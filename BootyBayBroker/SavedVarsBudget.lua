@@ -461,6 +461,19 @@ local function plan(root, safe)
     return result
 end
 
+-- `text` cut to `limit` bytes, backed off any UTF-8 continuation byte: the record is
+-- written into the account file, and the helper's parser refuses a split codepoint.
+local function clipUtf8(text, limit)
+    if #text <= limit then return text end
+    local cut = limit
+    while cut > 0 do
+        local b = text:byte(cut + 1)
+        if not b or b < 0x80 or b > 0xBF then break end
+        cut = cut - 1
+    end
+    return text:sub(1, cut)
+end
+
 -- The account `global` the record is written into, or nil when AceDB's logout pass
 -- unlinked an all-empty section (then no record: re-creating it would undo that sweep).
 local function savedGlobal(root)
@@ -485,7 +498,7 @@ function SavedVarsBudget.Enforce(self, safe)
         -- capped, and an error whose __tostring raises is recorded as unreadable.
         local spelled, text = pcall(tostring, result)
         if not spelled or type(text) ~= "string" or text == "" then text = "unreadable fault" end
-        record.fault = text:sub(1, MAX_FAULT_BYTES)
+        record.fault = clipUtf8(text, MAX_FAULT_BYTES)
     else
         record.literals = result.literals
         if #result.drops > 0 then

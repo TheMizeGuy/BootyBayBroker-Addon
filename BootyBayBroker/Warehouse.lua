@@ -1027,7 +1027,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     })
     if pane == nil then return nil end
     local host = pane:Host()
-    local rowHeight = themeRow("header", 22)
+    -- The window's press height, which every field on an editor row shares.
+    local rowHeight = themeRow("bar", 24)
     local state = { item = nil, editing = nil, refusal = nil }
     pane.state = state
 
@@ -1040,7 +1041,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     local editorPanel = callable(UI.Panel) and UI.Panel(host, {}) or UI.Frame(host, {})
     pane.editorPanel = editorPanel
     editorPanel.heading = UI.Label(editorPanel, {
-        font = "body", color = "text.hi",
+        font = "head", color = "text.head",
         point = { { "TOPLEFT", editorPanel, "TOPLEFT", EDITOR_PAD, -EDITOR_PAD },
             { "TOPRIGHT", editorPanel, "TOPRIGHT", -EDITOR_PAD, -EDITOR_PAD } },
     })
@@ -1054,7 +1055,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         items[#items + 1] = { id = choice.id, key = choice.key, fallback = choice.text() }
     end
     editor.policy = callable(UI.Dropdown) and UI.Dropdown(editor, {
-        width = EDITOR_POLICY_WIDTH, items = items, selected = "keep_bags",
+        width = EDITOR_POLICY_WIDTH, height = rowHeight, items = items, selected = "keep_bags",
         point = { "TOPRIGHT", editor, "TOPRIGHT", 0, 0 },
         onSelect = function() if pane.PaintEditor then pane:PaintEditor() end end,
     }) or nil
@@ -1065,9 +1066,11 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         onItem = function(itemId) pane:TakeItem(itemId) end,
     }) or nil
     local second = -(rowHeight + 4)
+    -- Labels and the check row stand on their row's middle, level with the field's text.
+    local middle, boxDrop = rowHeight / 2, (rowHeight - 20) / 2
     editor.countLabel = UI.Label(editor, {
         font = "body", color = "text.mid",
-        point = { "TOPLEFT", editor, "TOPLEFT", 0, second - 4 },
+        point = { "LEFT", editor, "TOPLEFT", 0, second - middle },
     })
     if editor.countLabel then editor.countLabel:SetResolver(TEXT.count) end
     editor.count = callable(UI.Stepper) and UI.Stepper(editor, {
@@ -1080,7 +1083,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     -- ticks the box.
     editor.mine = callable(UI.CheckBox) and UI.CheckBox(editor, {
         row = true, text = TEXT.thisCharacter, height = 20, fit = true,
-        point = { "TOPLEFT", editor, "TOPLEFT", 160, second - 1 },
+        point = { "TOPLEFT", editor, "TOPLEFT", 160, second - boxDrop },
     }) or nil
     -- The row's words, by the name the editor's measurements read them under.
     editor.mineLabel = editor.mine and editor.mine.text or nil
@@ -1103,7 +1106,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     local third = second - (rowHeight + 4)
     editor.bankKeepLabel = UI.Label(editor, {
         font = "body", color = "text.mid",
-        point = { "TOPLEFT", editor, "TOPLEFT", 0, third - 4 },
+        point = { "LEFT", editor, "TOPLEFT", 0, third - middle },
     })
     if editor.bankKeepLabel then editor.bankKeepLabel:SetResolver(TEXT.bankKeep) end
     editor.bankKeep = callable(UI.Stepper) and UI.Stepper(editor, {
@@ -1190,9 +1193,9 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         local room = width - beside - saveWidth - EDITOR_LABEL_GAP
         local below = width > 0 and boxX + rowWidth > room
         if below then
-            place(editor.mine, pulls and boxX or 0, third - 1)
+            place(editor.mine, pulls and boxX or 0, third - boxDrop)
         else
-            place(editor.mine, boxX, second - 1)
+            place(editor.mine, boxX, second - boxDrop)
         end
         return below
     end
@@ -1214,7 +1217,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
 
     -- The editor's one sentence: a refusal, or what the rule would move right now.
     pane.status = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
-    pane:Add(pane.status, { measure = true })
+    pane:Add(pane.status, { measure = true, gap = "md" })
 
     -- ── The list ────────────────────────────────────────────────────────────
     pane.list = UI.List(host, {
@@ -1225,7 +1228,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         emptyState = { titleResolver = TEXT.emptyTitle, becauseResolver = TEXT.emptyBecause },
         -- A search that matched no rule says so and offers Clear search: "No rules
         -- yet" over rules the search hid was untrue.
-        noMatchState = true,
+        noMatchState = true, stateFill = true,
         onSelectionChanged = function(list)
             if pane.mirroring then return end
             local ok, ids = pcall(list.Selection, list)
@@ -1240,8 +1243,9 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     -- the first folds to two in a translation and must not cut the bank's sentence.
     pane.values = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
     pane:Add(pane.values, { measure = true })
-    -- The card ends at its rows, and the presses that act on them follow it.
-    if pane.list then pane:Add(pane.list, { fill = true, fit = true, min = 22 + 3 * 20 }) end
+    -- The list's well fills the pane, rows from its top, and the presses that act on its
+    -- rows stand right under it at the pane's foot.
+    if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
 
     -- ── The presses under the list ──────────────────────────────────────────
     local buttons = UI.Frame(host, { height = rowHeight })
@@ -1324,7 +1328,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         pane:Refresh()
         changed()
     end)
-    pane:Add(buttons, { height = rowHeight })
+    pane:Add(buttons, { height = rowHeight, gap = "md" })
 
     -- The editor's fields as the player set them. Whose rule it is travels only when
     -- the player changed the box: an untouched box keeps the rule's stored character,
@@ -1915,6 +1919,11 @@ local HELD_REFUSALS = {
     destination_unsupported = true, adapter_unsupported = true, plan_inconsistent = true,
 }
 
+--- The run press's caption, for a bar that sizes its primary's slot before the press exists.
+function BBB.WarehouseRunCaption()
+    return TEXT.moveAll()
+end
+
 --- The press that runs the whole move list, mounted on `bar`: a `UI.ConfirmButton` whose
 --- click re-reads the list (`opts.steps()`, the list the host shows), stops on a
 --- difference, then hands it to `BBB:MoveRunBindCommit`. `opts.onRefresh()` hears the run
@@ -2426,8 +2435,9 @@ local function buildDock(owner, container)
     -- The empty list says what the last paint found: moves waiting on an unreadable bank,
     -- bags and bank that already match, or rules met with the task list's moves left.
     -- With no rule it says nothing: the head above already says there is none.
-    -- No title: the dock's tab says Warehouse.
+    -- No title: the dock's tab says Warehouse. It stands centred in the well it fills.
     container.list = UI.List(host, {
+        stateFill = true,
         emptyState = { becauseResolver = function()
             if container.waitsOnBank then
                 return ask(owner, "MoveRefusalText", "house_closed") or TEXT.dockNothing()
@@ -2439,16 +2449,29 @@ local function buildDock(owner, container)
     })
     container.provider = makeDockProvider()
     if container.list then
-        stack:Add(container.list, { fill = true, fit = true, min = 22 + 2 * 20 })
+        stack:Add(container.list, { fill = true, min = 22 + 2 * 20 })
     end
     -- What Move all will move, on two lines of its own: the bar's one-line note beside a
     -- 150-unit press is too narrow for several translations. It and the bar hold the
-    -- dock's foot while the list's card grows and shrinks above them.
+    -- dock's foot under the list's well.
     container.summary = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
     stack:Add(container.summary, { measure = true, pin = "bottom" })
     container.bar = UI.ActionBar(host, { family = "move" })
-    -- Pinned as well, for the paint whose summary says nothing and takes no room.
-    if container.bar then stack:Add(container.bar, { measure = true, pin = "bottom" }) end
+    -- Pinned as well, for the paint whose summary says nothing and takes no room. A bar
+    -- that tells its host its height (`bar:OnHeight`) has the list laid to its top in the
+    -- same call; one without it re-flows this stack itself.
+    if container.bar then
+        stack:Add(container.bar, { measure = true, pin = "bottom" })
+        local bar = container.bar
+        if type(bar.OnHeight) == "function" then
+            pcall(bar.OnHeight, bar, function()
+                if stack._barFlowing then return end
+                stack._barFlowing = true
+                pcall(stack.Reflow, stack)
+                stack._barFlowing = nil
+            end)
+        end
+    end
     -- Edit rules sits in the bar's secondary slot beside Move all, so the two presses read
     -- as one control row; a run's Stop takes the slot while it works.
     local editParent = container.bar and container.bar.slots and container.bar.slots.secondary
@@ -2531,6 +2554,9 @@ local function buildDock(owner, container)
                     say(container.summary, resolver and resolver() or nil)
                 end,
             })
+            if container.press ~= nil and container.press.button ~= nil then
+                call(container.bar, "SetPrimaryFamily", { container.press.button })
+            end
         end
         if container.press ~= nil then
             local mechanism = callable(UI.ConfirmMechanism) and UI.ConfirmMechanism("move")

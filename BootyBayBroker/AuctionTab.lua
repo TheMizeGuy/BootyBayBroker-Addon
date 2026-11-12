@@ -465,8 +465,7 @@ local function appVersionLine()
     if type(BBB.SafeEcho) ~= "function" then return nil end
     version = BBB.SafeEcho(version)
     if version == "" then return nil end
-    return "|cff9d9d9d"
-        .. BBB.FormatLabel("AH_TAB_APP_VERSION", "desktop app v%s", version) .. "|r"
+    return BBB.FormatLabel("AH_TAB_APP_VERSION", "desktop app v%s", version)
 end
 
 -- Has NOTHING been consented (a fresh install)? One condition over the three predicates
@@ -523,9 +522,12 @@ local function neutralText()
 end
 
 -- Would Sync now be refused right now? Only in combat (RequestSync prints the refusal
--- to chat, behind this window), so the button greys and says why on hover. Read at
--- refresh time, never captured: the panel ticks once a second while shown.
+-- to chat, behind this window), so the button greys and says why on hover. The edge
+-- first, then the lockdown, read at every repaint and at the click, never captured:
+-- `panel._fighting` is the edge BBB:OnAuctionTabCombat heard, since
+-- PLAYER_REGEN_DISABLED fires BEFORE InCombatLockdown answers true.
 local function syncBlocked()
+    if panel and panel._fighting then return true end
     return BBB.ActionKit.inCombat("open")
 end
 
@@ -688,10 +690,10 @@ local function identityLine()
     if identityMemo then return identityMemo end
     -- A local, so the refusal below tests the ANSWER rather than its input.
     local versionToken = clientAnswer(BBB.GameVersionToken, "string")
-    local line = "|cff9d9d9d" .. BBB.FormatLabel("AH_TAB_IDENTITY", "%s · %s · v%s",
+    local line = BBB.FormatLabel("AH_TAB_IDENTITY", "%s · %s · v%s",
         tostring(clientAnswer(BBB.GetDataKey, "string")),
         tostring(versionToken),
-        tostring(BBB.version)) .. "|r"
+        tostring(BBB.version))
     if not clientAnswer(BBB.GetUploadRealmName, "string") then return line end
     if BBB.IS_CLASSIC then
         local faction = clientAnswer(BBB.GetFactionKey, "string")
@@ -814,8 +816,8 @@ local function statusLines()
 end
 
 -- The sign-off: the data key, the addon and game versions and the desktop app's
--- version, as ONE dim line. No price, no market value, no "loaded" count, and no line
--- saying where prices are viewed or where a scan goes.
+-- version, as ONE dim line (the cell's own ink dims it). No price, no market value, no
+-- "loaded" count, and no line saying where prices are viewed or where a scan goes.
 local function signOffLine()
     local identity, app = identityLine(), appVersionLine()
     if identity and app then return identity .. " · " .. app end
@@ -939,6 +941,43 @@ local function refreshHint(state)
     if hint.Show then hint:Show() end
 end
 
+-- The hint's place under the band's first sentence: a line box and 4 px under the
+-- band's top while that sentence stands on one row, and under the sentence's own foot
+-- where a translation folds it, keeping the rows the sentence left of the band's four.
+-- Latched on the sentence's rows.
+local function placeHint()
+    local hint, idle = panel and panel.hint, panel and panel.idle
+    local progress, layout = panel and panel.progress, panel and panel._column
+    if type(hint) ~= "table" or type(progress) ~= "table" or type(layout) ~= "table"
+        or type(hint.SetPoint) ~= "function" then
+        return
+    end
+    local rows = 1
+    if type(idle) == "table" and idle.IsShown and idle:IsShown() then
+        local height = 0
+        local shell = toolkit()
+        if shell and type(shell.TextHeight) == "function" then
+            local ok, measured = pcall(shell.TextHeight, idle, layout.lineBox)
+            if ok and type(measured) == "number" then height = measured end
+        elseif type(idle.GetStringHeight) == "function" then
+            local ok, measured = pcall(idle.GetStringHeight, idle)
+            if ok and type(measured) == "number" then height = measured end
+        end
+        rows = math.max(1, math.floor(height / layout.lineBox + 0.5))
+    end
+    if panel._hintRows == rows then return end
+    panel._hintRows = rows
+    if hint.ClearAllPoints then hint:ClearAllPoints() end
+    if rows > 1 then
+        hint:SetPoint("TOPLEFT", idle, "BOTTOMLEFT", 0, -4)
+    else
+        hint:SetPoint("TOPLEFT", progress, "TOPLEFT", 0, -(layout.lineBox + 4))
+    end
+    if type(hint.SetMaxLines) == "function" and type(layout.idleLines) == "number" then
+        pcall(hint.SetMaxLines, hint, math.max(1, layout.idleLines - rows))
+    end
+end
+
 -- The bar's fill, a fraction 0..1. The kit's bar (UI.ProgressBar) takes it as a pair
 -- and draws it on either of its two bodies, a StatusBar or a texture fill; the client's
 -- own StatusBar, the build without the kit, takes it as a value against its 0..1 range.
@@ -1027,6 +1066,7 @@ local function refreshProgress(p, percent)
         if text then hint = outcomeCaptured(outcome) and "settled" or nil end
         refreshHint(hint)
         refreshIdle(p, text == nil)
+        pcall(placeHint)
         if not text then
             -- No sweep to report: the SECTION goes down and the idle sentence has the
             -- band, so a stale verdict never passes for a fresh one. The bar is
@@ -1051,6 +1091,7 @@ local function refreshProgress(p, percent)
     -- A sweep in flight owns the whole band; the bar draws in the hint's row.
     refreshIdle(p, false)
     refreshHint(nil)
+    pcall(placeHint)
     if section.text and section.text.SetText then
         setTextIfChanged(section.text, progressLine(p, percent))
     end
@@ -1101,6 +1142,10 @@ local statusHosted = false
 -- repaint so nothing new is drawn.
 local function showStatusGround(host, shown)
     if type(host) ~= "table" then return end
+    if type(host.SetGroundShown) == "function" then
+        pcall(host.SetGroundShown, host, shown)
+        return
+    end
     local fill = host.bgTexture
     if type(fill) == "table" then
         local method = shown and fill.Show or fill.Hide
@@ -1159,7 +1204,9 @@ end
 -- every BODY_REFRESH_TICKS ticks (its cells are session-invariant or move by the
 -- minute). Counted in ticks so a client with no server time still refreshes, and
 -- anything that opens the panel passes `force`. Safe because a consent change lands
--- only through a desktop write plus a /reload, never mid-tick.
+-- only through a desktop write plus a /reload, never mid-tick. The scanner's
+-- notification and the fight's edges repaint at once besides (OnScanStateChanged,
+-- OnAuctionTabCombat).
 local BODY_REFRESH_TICKS = 5
 local bodyCooldown = 0
 
@@ -1233,7 +1280,7 @@ local function placeBand(p)
     if panel._bandTop == top or type(progress.SetPoint) ~= "function" then return end
     panel._bandTop = top
     if progress.ClearAllPoints then progress:ClearAllPoints() end
-    progress:SetPoint("TOPLEFT", host, "TOPLEFT", layout.inset, -top)
+    progress:SetPoint("TOPLEFT", host, "TOPLEFT", layout.bandInset or layout.inset, -top)
 end
 
 -- `p` is optional so a caller that already read the scanner (the ticker) does not
@@ -1339,6 +1386,8 @@ local refreshTick
 
 -- One second, and ONLY while tickWanted: the chain re-arms from its own callback and
 -- otherwise stops, so an untouched tab costs nothing.
+-- What it alone moves has no event: a crawl's page counts, the gate and yield clocks,
+-- and the body's ages.
 local function scheduleRefresh(p)
     if refreshScheduled then return end
     -- `p` is the caller's progress read, threaded so the tick does not ask twice.
@@ -1372,26 +1421,31 @@ local INDICATOR_NAME = "BootyBayBrokerScanIndicator"
 -- ── The panel's layout, as named quantities ─────────────────────────────────
 -- Derived from the well: the panel is anchored TOPLEFT (22, -75) / BOTTOMRIGHT
 -- (-74, 40) inside Blizzard's 832 x 447 AuctionFrame, a 736 x 332 well on a 4-px
--- scale, inset by PANEL_INSET (12 + 440 + 24 + 248 + 12 = 736). The suite asserts the
+-- scale, inset by PANEL_INSET (12 + 496 + 24 + 192 + 12 = 736). The account column is
+-- as narrow as its counters; the house column takes the rest. The suite asserts the
 -- relationships, not the numbers.
 local PANEL_WIDTH = 736
 local PANEL_INSET = 12
 local COLUMN_GUTTER = 24
-local COLUMN_WIDTH = 440
--- One text line of the panel's 10-px face, which the bar clears (the band's strings are
--- full of descenders).
-local LINE_BOX = 14
+local COLUMN_WIDTH = 496
+-- One text line of the body face (1.2 x its 12 units), which the bar clears (the band's
+-- strings are full of descenders).
+local LINE_BOX = 15
 -- The body's leading: the lines are separate facts, not a paragraph.
 local BODY_SPACING = 4
--- The column headings ("This auction house", "Your account"): one row of the small
--- face, then a gap, then the column's first line. The body and the holdings start
--- under them at BODY_TOP.
-local HEADING_GAP = 6
-local BODY_TOP = PANEL_INSET + LINE_BOX + HEADING_GAP
+-- The column headings ("This auction house", "Your account") in the dock's section-head
+-- step: one line of that face, the gap within a group, then the column's first line.
+-- The body and the holdings start under them at BODY_TOP. This gap and the two under the
+-- body (AUTOSCAN_GAP, BAND_GAP) are the well's smallest step, which is what leaves the
+-- body seven rows over a speaking band (BODY_MAX_LINES): a translated verdict's three
+-- and the four lines under it.
+local HEAD_BOX = 17
+local HEADING_GAP = 4
+local BODY_TOP = PANEL_INSET + HEAD_BOX + HEADING_GAP
 -- The automatic-scan check box (where /bbb autoscan exists): one control row, a gap
 -- under the body.
 local AUTOSCAN_ROW = 22
-local AUTOSCAN_GAP = 8
+local AUTOSCAN_GAP = 4
 -- The buttons: a floor, the padding a caption gets past it, and the gutter between
 -- them. 120 is what "Scan now" and "Sync now" have always occupied, so enUS pixels
 -- do not move.
@@ -1400,8 +1454,8 @@ local BUTTON_PADDING = 24
 local BUTTON_HEIGHT = 22
 local BUTTON_GUTTER = 8
 -- The re-skin's own two quantities, both derived from the button row rather than
--- chosen: the footer rule sits one comfortable gap above the buttons, and the gutter
--- rule keeps the same gap off it.
+-- chosen: the footer rule sits one comfortable gap above the buttons, and what stands
+-- above it keeps the same gap off it.
 local FOOTER_RULE_Y = PANEL_INSET + BUTTON_HEIGHT + 10
 local RULE_INSET = 4
 -- The well's height where it is SHORTEST: under the dock's tab row (UI/AHDock.lua's
@@ -1417,7 +1471,7 @@ local IDLE_MAX_LINES = 4
 -- it may start: the idle row's four lines still end a rule inset above the footer rule
 -- of the shortest slot; the hint under it, one line shorter and anchored a line box
 -- and 4 px lower, ends on that rule there and clears it wherever the body is at its cap.
-local BAND_GAP = 12
+local BAND_GAP = 6
 local BAND_HEIGHT = 30
 local BAND_FLOOR = SLOT_HEIGHT - FOOTER_RULE_Y - RULE_INSET - IDLE_MAX_LINES * LINE_BOX
 -- The body's LINE CAP: every row it may occupy above the lowest band, with the check
@@ -1432,7 +1486,6 @@ local BODY_OPEN_MAX_LINES = math.floor((SLOT_HEIGHT - FOOTER_RULE_Y - RULE_INSET
     - AUTOSCAN_GAP - AUTOSCAN_ROW - BODY_TOP + BODY_SPACING) / (LINE_BOX + BODY_SPACING))
 -- The progress bar: as wide as the line above it and as tall as the dock's Scan tab
 -- bar, so the two hosts of one scan draw one bar.
-local BAR_WIDTH = COLUMN_WIDTH
 local BAR_HEIGHT = 6
 -- The TITLE's bound, from the INDICATOR's box, the only other thing of ours in
 -- Blizzard's header row. The title centres on the auction frame (x=416) and grows both
@@ -1441,7 +1494,7 @@ local BAR_HEIGHT = 6
 local TITLE_WIDTH = 180
 -- The right column's LINE CAP: it folds into everything from under its heading to the
 -- footer rule, since a joined sentence ("characters tracked: 0 · character sync is
--- off…") runs past the column's 248 units, and truncated it loses the fix.
+-- off…") runs past the column's width, and truncated it loses the fix.
 local HOLDINGS_MAX_LINES = math.floor(
     (SLOT_HEIGHT - FOOTER_RULE_Y - RULE_INSET - BODY_TOP + BODY_SPACING)
     / (LINE_BOX + BODY_SPACING))
@@ -1454,13 +1507,13 @@ local BADGE_BOX = 20
 local BODY_INDENT = BADGE_BOX + 4
 
 -- The badge's box (LINE_BOX + 2 tall) is CENTRED ON THE VERDICT'S FIRST LINE, whose
--- height is the step `Theme.font` answers for `small` (LINE_BOX where the theme
+-- height is the step `Theme.font` answers for `body` (LINE_BOX where the theme
 -- cannot say).
 local function badgeTop(shell)
     local line = LINE_BOX
     local theme = type(shell) == "table" and shell.Theme or nil
     if type(theme) == "table" and type(theme.font) == "function" then
-        local ok, descriptor = pcall(theme.font, "small")
+        local ok, descriptor = pcall(theme.font, "body")
         if ok and type(descriptor) == "table" and type(descriptor.size) == "number"
             and descriptor.size > 0 then
             line = descriptor.size
@@ -1534,20 +1587,37 @@ end
 
 local function drawTooltip(tip, owner, caption, bodyKey, bodyText, reasonFn)
     tip:SetOwner(owner, "ANCHOR_RIGHT")
-    -- The three registers of an addon tooltip (Theme.lua `tip.head`, `tip.body`,
-    -- `tip.reason`).
-    local hr, hg, hb = tipInk("tip.head", 1, 0.82, 0)
-    tip:AddLine(caption, hr, hg, hb)
-    -- The trailing true is wrap: these are sentences, not captions. A nil key is a body
-    -- the caller already resolved.
-    local br, bg, bb = tipInk("tip.body", 1, 1, 1)
-    tip:AddLine(bodyKey and label(bodyKey, bodyText) or bodyText, br, bg, bb, true)
-    -- Last, and only when there is one, in the tooltip's reason register (the warn
-    -- state's hue in every colour-vision palette).
+    -- A nil key is a body the caller already resolved.
+    local body = bodyKey and label(bodyKey, bodyText) or bodyText
+    -- Last, and only when there is one: a greyed press says why in the client's red, as
+    -- its own disabled tooltips do; a live press's line is a warning and keeps that hue.
     local why = reasonFn and reasonFn()
-    if type(why) == "string" and why ~= "" then
-        local rr, rg, rb = tipInk("tip.reason", 1, 0.5, 0)
-        tip:AddLine(why, rr, rg, rb, true)
+    if type(why) ~= "string" or why == "" then why = nil end
+    local read, enabled = pcall(function() return owner:IsEnabled() end)
+    local refused = read and enabled == false
+    -- The client's convention, through the kit's one writer where it loaded: the caption
+    -- the white title, the body the gold line.
+    local line = BBB.UI and BBB.UI.TooltipLine
+    if type(line) == "function" then
+        line(tip, "title", caption)
+        line(tip, "line", body)
+        if why then line(tip, refused and "refusal" or "reason", why) end
+    else
+        -- The palette's own registers (Theme.lua `tip.body`, `tip.head`, `tip.reason`,
+        -- `tip.refusal`); the trailing true is wrap: these are sentences, not captions.
+        local tr, tg, tb = tipInk("tip.body", 1, 1, 1)
+        tip:AddLine(caption, tr, tg, tb)
+        local lr, lg, lb = tipInk("tip.head", 1, 0.82, 0)
+        tip:AddLine(body, lr, lg, lb, true)
+        if why then
+            local rr, rg, rb
+            if refused then
+                rr, rg, rb = tipInk("tip.refusal", 1, 0.125, 0.125)
+            else
+                rr, rg, rb = tipInk("tip.reason", 1, 0.5, 0)
+            end
+            tip:AddLine(why, rr, rg, rb, true)
+        end
     end
     tip:Show()
 end
@@ -1667,19 +1737,24 @@ local function buildPanel(af)
     if frame.Hide then frame:Hide() end
 
     -- ── The status view's own surface ───────────────────────────────────────
-    -- UI.Panel is the ground and border under the whole view. FULL-BLEED, no padding of
-    -- its own: the columns are 440 + 32 + 264 against the 736-px well. Created BEFORE
-    -- the dock's reserved region, so the dock draws over it (same parent, same level:
-    -- creation order).
+    -- The ground under the whole view: the one the dock's well wears (UI.DockGround),
+    -- so the view looks the same standing alone as carried, else the kit's flat panel.
+    -- FULL-BLEED, no padding of its own: every cell keeps PANEL_INSET from its edge.
+    -- Created BEFORE the dock's reserved region, so the dock draws over it (same parent,
+    -- same level: creation order).
     local status = nil
     local shell = toolkit()
-    if shell and type(shell.Panel) == "function" then
+    local span = {
+        { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
+        { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 },
+    }
+    if shell and type(shell.DockGround) == "function" then
+        local built, made = pcall(shell.DockGround, frame, { foot = true, point = span })
+        if built and type(made) == "table" then status = made end
+    end
+    if status == nil and shell and type(shell.Panel) == "function" then
         local built, made = pcall(shell.Panel, frame, {
-            bg = "bg.panel", border = "line.hard",
-            point = {
-                { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
-                { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 },
-            },
+            bg = "bg.panel", border = "line.hard", point = span,
         })
         if built and type(made) == "table" then status = made end
     end
@@ -1692,6 +1767,12 @@ local function buildPanel(af)
     -- docked (ensureStatusDocked).
     statusHosted = status ~= nil
     statusDocked = false
+    -- The left column's hanging indent, where the state badge and the check box stand
+    -- in front of its words: the body and the band start on one x behind them, as the
+    -- dock's Scan tab hangs its rows under the state title.
+    local indent = (status and shell and type(shell.Badge) == "function")
+        and BODY_INDENT or 0
+    local bandWidth = COLUMN_WIDTH - indent
 
     if frame.CreateFontString then
         -- THE TITLE, IN BLIZZARD'S OWN TITLE BAND: the frame's top, centred, in
@@ -1721,12 +1802,14 @@ local function buildPanel(af)
         frame.title = title
 
         -- TWO COLUMNS, split by QUESTION and each headed: the left is what this addon
-        -- does at this auction house, the right what it holds for the account. The
-        -- headings are small and dim; the panel's title is in Blizzard's header band.
+        -- does at this auction house, the right what it holds for the account, parted
+        -- by the gutter's space alone. The headings take the dock's section-head step
+        -- (the Scan tab's), in the heading ink; the panel's title is in Blizzard's
+        -- header band.
         local holdingsX = PANEL_INSET + COLUMN_WIDTH + COLUMN_GUTTER
         local holdingsWidth = PANEL_WIDTH - holdingsX - PANEL_INSET
         local headHouse = cell(frame, {
-            font = "small", color = "text.mid", layer = "ARTWORK",
+            font = "head", color = "text.head", layer = "ARTWORK",
             justify = "LEFT", width = COLUMN_WIDTH, wrap = false,
             point = { "TOPLEFT", host, "TOPLEFT", PANEL_INSET, -PANEL_INSET },
         }, "GameFontDisableSmall")
@@ -1738,7 +1821,7 @@ local function buildPanel(af)
         end
         frame.headHouse = headHouse
         local headAccount = cell(frame, {
-            font = "small", color = "text.mid", layer = "ARTWORK",
+            font = "head", color = "text.head", layer = "ARTWORK",
             justify = "LEFT", width = holdingsWidth, wrap = false,
             point = { "TOPLEFT", host, "TOPLEFT", holdingsX, -PANEL_INSET },
         }, "GameFontDisableSmall")
@@ -1751,11 +1834,10 @@ local function buildPanel(af)
         frame.headAccount = headAccount
 
         -- FOLDING up to BODY_MAX_LINES rows, with the band following it (`placeBand`),
-        -- and indented where the state badge stands before the verdict's first line.
-        local indent = (status and shell and type(shell.Badge) == "function")
-            and BODY_INDENT or 0
+        -- on the hanging indent: the badge and the verdict's first line are the view's
+        -- state row, the dock's mark and title.
         local body = cell(frame, {
-            font = "small", color = "text.hi", layer = "ARTWORK",
+            font = "body", color = "text.hi", layer = "ARTWORK",
             justify = "LEFT", width = COLUMN_WIDTH - indent, wrap = true,
             maxLines = BODY_MAX_LINES,
             point = { "TOPLEFT", host, "TOPLEFT", PANEL_INSET + indent, -BODY_TOP },
@@ -1772,13 +1854,14 @@ local function buildPanel(af)
         -- which run above the constants' definitions.
         frame._bodyCap, frame._bodyOpenCap = BODY_MAX_LINES, BODY_OPEN_MAX_LINES
         frame._column = {
-            inset = PANEL_INSET, bodyTop = BODY_TOP, lineBox = LINE_BOX,
+            inset = PANEL_INSET, bandInset = PANEL_INSET + indent, bodyTop = BODY_TOP,
+            lineBox = LINE_BOX, idleLines = IDLE_MAX_LINES,
             autoscanGap = AUTOSCAN_GAP, autoscanRow = AUTOSCAN_ROW,
             bandGap = BAND_GAP, bandFloor = BAND_FLOOR,
         }
 
         local holdings = cell(frame, {
-            font = "small", color = "text.hi", layer = "ARTWORK",
+            font = "body", color = "text.hi", layer = "ARTWORK",
             -- FOLDING, up to HOLDINGS_MAX_LINES rows (see its comment).
             justify = "LEFT", wrap = true, maxLines = HOLDINGS_MAX_LINES,
             -- Stops one inset inside the well's right edge.
@@ -1815,18 +1898,18 @@ local function buildPanel(af)
     local progress = CreateFrame("Frame", nil, host)
     if progress then
         if progress.SetPoint then
-            progress:SetPoint("TOPLEFT", host, "TOPLEFT", PANEL_INSET, -BAND_FLOOR)
+            progress:SetPoint("TOPLEFT", host, "TOPLEFT", PANEL_INSET + indent, -BAND_FLOOR)
         end
-        -- The band matches the left column: the line in it is a sentence about the
+        -- The band matches the body's column: the line in it is a sentence about the
         -- same subject and wrapping the two differently would read as two columns.
-        if progress.SetSize then progress:SetSize(COLUMN_WIDTH, BAND_HEIGHT) end
+        if progress.SetSize then progress:SetSize(bandWidth, BAND_HEIGHT) end
         if progress.Hide then progress:Hide() end
 
         if progress.CreateFontString then
             -- Created on the section, where the fence walks it as
             -- `panel.progress.text`; the section is already carried.
             local text = cell(progress, {
-                font = "small", color = "text.hi", layer = "ARTWORK",
+                font = "body", color = "text.hi", layer = "ARTWORK",
                 justify = "LEFT",
                 point = { "TOPLEFT", progress, "TOPLEFT", 0, 0 },
                 -- BOUNDED TO THE COLUMN (a FontString with one anchor sizes to its
@@ -1834,7 +1917,7 @@ local function buildPanel(af)
                 -- wrapped: this row always has a neighbour beneath it (the bar while
                 -- scanning, the hint once settled). The outcome copy is held under the
                 -- column's 71-glyph budget, but translations are bounded only here.
-                width = COLUMN_WIDTH, wrap = false,
+                width = bandWidth, wrap = false,
             }, "GameFontHighlightSmall")
             progress.text = text
         end
@@ -1844,7 +1927,7 @@ local function buildPanel(af)
         local bar = nil
         if shell and type(shell.ProgressBar) == "function" then
             local okKit, made = pcall(shell.ProgressBar, progress, {
-                width = BAR_WIDTH, height = BAR_HEIGHT,
+                width = bandWidth, height = BAR_HEIGHT,
                 point = { "TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4) },
             })
             if okKit and type(made) == "table" and type(made.SetProgress) == "function" then
@@ -1868,7 +1951,7 @@ local function buildPanel(af)
             if bar.SetPoint then
                 bar:SetPoint("TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4))
             end
-            if bar.SetSize then bar:SetSize(BAR_WIDTH, BAR_HEIGHT) end
+            if bar.SetSize then bar:SetSize(bandWidth, BAR_HEIGHT) end
             if bar.SetStatusBarTexture then
                 bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
             end
@@ -1910,8 +1993,8 @@ local function buildPanel(af)
         -- sentence takes three translated. It renders only with the hint down, so the
         -- fold has the reserved panel to itself.
         local idle = cell(frame, {
-            font = "small", color = "text.hi", layer = "ARTWORK",
-            justify = "LEFT", width = COLUMN_WIDTH, wrap = true, maxLines = IDLE_MAX_LINES,
+            font = "body", color = "text.hi", layer = "ARTWORK",
+            justify = "LEFT", width = bandWidth, wrap = true, maxLines = IDLE_MAX_LINES,
             point = { "TOPLEFT", progress, "TOPLEFT", 0, 0 },
         }, "GameFontHighlightSmall")
         if idle then
@@ -1924,8 +2007,8 @@ local function buildPanel(af)
         -- idle line, so the band's other rows are its own: a window note appended to a
         -- translated hint takes three of them.
         local hint = cell(frame, {
-            font = "small", color = "text.low", layer = "ARTWORK",
-            justify = "LEFT", width = COLUMN_WIDTH, wrap = true, maxLines = IDLE_MAX_LINES - 1,
+            font = "body", color = "text.low", layer = "ARTWORK",
+            justify = "LEFT", width = bandWidth, wrap = true, maxLines = IDLE_MAX_LINES - 1,
             point = { "TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4) },
         }, "GameFontDisableSmall")
         if hint then
@@ -1947,7 +2030,9 @@ local function buildPanel(af)
         end
         if scan.SetScript then
             scan:SetScript("OnClick", function()
-                -- Re-read at the click: the band follows the scanner once a second.
+                -- The kit sounds no press whose click it does not bind.
+                if type(scan.Sound) == "function" then pcall(scan.Sound, scan) end
+                -- Re-read at the click: a crawl's pages move the band only on its tick.
                 local live = scanProgress()
                 if pauseShown(live) then
                     -- The player's pause, for this visit only (PauseScanForVisit).
@@ -2025,13 +2110,15 @@ local function buildPanel(af)
         end
         if sync.SetScript then
             sync:SetScript("OnClick", function()
-        -- The click re-checks the fight: the band greys this press only once a
-        -- second, and RequestSync's refusal would go to chat behind this window.
+        -- The click re-checks the fight: a lockdown with no edge heard greys this
+        -- press only on the tick, and RequestSync's refusal would go to chat behind
+        -- this window.
                 if syncBlocked() then
                     local p = scanProgress()
                     pcall(refreshPanel, p, sharePercent(p), true)
                     return
                 end
+                if type(sync.Sound) == "function" then pcall(sync.Sound, sync) end
                 -- The live-slot lane first (LiveSlots.lua): a sync press is one of its
                 -- triggers, and the reload below never returns.
                 if BBB.ConsumeLiveSlot then pcall(BBB.ConsumeLiveSlot, BBB, "sync") end
@@ -2074,44 +2161,31 @@ local function buildPanel(af)
     end
     frame.syncButton = sync
 
-    -- ── The two rules and the state badge ───────────────────────────────────
-    -- A line down the gutter, a line above the button row, and the state pill: no
-    -- string of the panel's and no digit. Each rule gets a HOST frame and is pinned
-    -- through its middle at both ends, so the host decides where it lands. One physical
-    -- pixel thick through the theme's hairline where it has one, else the catalog's
-    -- divider. Skipped whole without a catalog (decoration only).
+    -- ── The footer rule and the state badge ─────────────────────────────────
+    -- A line above the button row and the state pill: no string of the panel's and no
+    -- digit. The columns are parted by the gutter's space, never a line. The rule gets
+    -- a HOST frame and is pinned through its middle at both ends, so the host decides
+    -- where it lands. One physical pixel thick through the theme's hairline where it
+    -- has one, else the catalog's divider. Skipped whole without a catalog (decoration
+    -- only).
     local theme = shell and type(shell.Theme) == "table" and shell.Theme or nil
     local hairline = theme and type(theme.hairline) == "function" and theme.hairline or nil
-    local function rule(strip, vertical)
+    local function rule(strip)
         if hairline ~= nil then
             local drawn, line = pcall(hairline, strip, {
-                layer = "OVERLAY", token = "line.soft", axis = vertical and "w" or "h",
-                points = vertical and { { "TOP" }, { "BOTTOM" } }
-                    or { { "LEFT" }, { "RIGHT" } },
+                layer = "OVERLAY", token = "line.soft", axis = "h",
+                points = { { "LEFT" }, { "RIGHT" } },
             })
             if drawn and type(line) == "table" then return line end
         end
         if type(shell.Divider) ~= "function" then return nil end
         local drawn, line = pcall(shell.Divider, strip,
-            { orientation = vertical and "V" or "H", color = "line.soft" })
+            { orientation = "H", color = "line.soft" })
         if drawn and type(line) == "table" then return line end
         return nil
     end
     if status and shell and type(shell.Frame) == "function"
         and (hairline ~= nil or type(shell.Divider) == "function") then
-        local gutter = nil
-        local built, made = pcall(shell.Frame, status, {
-            width = COLUMN_GUTTER,
-            point = {
-                { "TOPLEFT", status, "TOPLEFT", PANEL_INSET + COLUMN_WIDTH, -PANEL_INSET },
-                { "BOTTOMLEFT", status, "BOTTOMLEFT", PANEL_INSET + COLUMN_WIDTH,
-                  FOOTER_RULE_Y + RULE_INSET },
-            },
-        })
-        if built and type(made) == "table" then gutter = made end
-        if gutter then gutter.rule = rule(gutter, true) end
-        frame.statusGutter = gutter
-
         -- A two-pixel strip whose CENTRE is the rule: a horizontal divider lands on
         -- its host's vertical middle.
         local footer = nil
@@ -2123,7 +2197,7 @@ local function buildPanel(af)
             },
         })
         if madeFooter and type(footerFrame) == "table" then footer = footerFrame end
-        if footer then footer.rule = rule(footer, false) end
+        if footer then footer.rule = rule(footer) end
         frame.statusFooter = footer
     end
 
@@ -2145,7 +2219,7 @@ local function buildPanel(af)
         local built, box = pcall(shell.CheckBox, status, {
             -- In the badge's own column (both UI.CHECK_BOX_SIZE wide), so its words
             -- start on the body's x.
-            row = true, width = COLUMN_WIDTH, font = "small", text = autoscanWords,
+            row = true, width = COLUMN_WIDTH, font = "body", text = autoscanWords,
             checked = scannerEnabled() == true,
             point = { "TOPLEFT", status, "TOPLEFT", PANEL_INSET, -BODY_TOP },
             onToggle = function(on)
@@ -2476,9 +2550,24 @@ function BBB:OnScanStateChanged()
     scheduleRefresh(p)
 end
 
+-- The fight's two edges grey and hand back the band's presses on the frame they fire.
+-- The edge is recorded before the repaint reads it, and only a panel on screen is
+-- repainted (every way onto it repaints it); no tick is armed here. Before the first
+-- build there is nothing to grey, and the lockdown answers by the time one is built.
+function BBB:OnAuctionTabCombat(event)
+    if not panel then return end
+    panel._fighting = event == "PLAYER_REGEN_DISABLED"
+    if not panelIsShown() then return end
+    local p = scanProgress()
+    pcall(refreshPanel, p, sharePercent(p))
+end
+
 function BBB:InitAuctionTab()
     -- Through the Collectors fan-out, never a bare RegisterEvent (AceEvent keeps one
     -- callback per event). Priority 20, behind the scanner and OwnedAuctions (10), so
     -- building a frame never delays the scanner's first query of the visit.
     self:AddEventListener("AUCTION_HOUSE_SHOW", "OnAuctionTabShow", 20)
+    -- Each edge in its own pcall: a client that does not publish one keeps the other.
+    pcall(self.AddEventListener, self, "PLAYER_REGEN_DISABLED", "OnAuctionTabCombat")
+    pcall(self.AddEventListener, self, "PLAYER_REGEN_ENABLED", "OnAuctionTabCombat")
 end

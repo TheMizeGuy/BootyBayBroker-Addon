@@ -654,7 +654,7 @@ end
 -- A narrowing list drops From, then Materials, then Queued (the Status cell says both:
 -- "ready 2/5", "2 materials short") before the one money column and its age.
 local COLUMNS = {
-    { key = "recipe", titleId = "RECIPE", flex = true, min = 140, cell = "text",
+    { key = "recipe", titleId = "RECIPE", flex = true, min = 140, cell = "item",
         sortable = true },
     { key = "origin", titleId = "FROM", width = 76, cell = "text", priority = 7 },
     { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 116,
@@ -677,37 +677,221 @@ COLUMNS.figureKeys = { age = true, profit = true }
 -- (`view.listColumns`).
 view.FLEX_NAME_MIN = 96
 
---- The queue list's figure and the age that dates it stand or go together: laid out from
---- the provider's whole set (`laid`), a list too narrow for Profit each hands back the set
---- without both, never Age alone, and without every column the list drops before them,
---- so the room they leave is not handed to a column of less worth. A width no wider than
---- the one that dropped them keeps the dropped set without laying it twice. While a resize
---- waits for the list to lay its new size out (`view.fitPending`), the layout is the old
---- size's and decides nothing: the fit after it does.
+-- The set `view.listColumns` last laid for each declared set, so a fill that moves nothing
+-- hands the list the table it already holds; `laidKept` the same per kept rank.
+view.laid = setmetatable({}, { __mode = "k" })
+view.laidKept = {}
+
+--- Where an item column's name starts in its cell: past the list's icon (a row less four)
+--- and the kit's small gap. 0 for any other column.
+function view.nameInset(column)
+    if type(column) ~= "table" or column.cell ~= "item" then return 0 end
+    return themeRow("regular", 20) - 4 + view.space("sm", 4)
+end
+
+--- A bar that tells its host its height (`bar:OnHeight`) has its pane's stack lay the
+--- list above to its top in the same call; a bar without it is laid out as before, by the
+--- stack it re-flows itself.
+function view.followBar(bar, stack)
+    if type(bar) ~= "table" or not callable(bar.OnHeight) or type(stack) ~= "table" then
+        return false
+    end
+    return (pcall(bar.OnHeight, bar, function()
+        if stack._barFlowing then return end
+        stack._barFlowing = true
+        call(stack, "Reflow")
+        stack._barFlowing = nil
+    end))
+end
+
+function view.space(token, fallback)
+    local theme = UI.Theme
+    if type(theme) ~= "table" or not callable(theme.space) then return fallback end
+    local ok, step = pcall(theme.space, token)
+    if ok and type(step) == "number" then return step end
+    return fallback
+end
+
+--- A row's name as an item column's cell draws it, off disk or not: through the sanitizer
+--- once at the fill, since the cell writes what it is handed.
+function view.safeName(text)
+    if type(text) ~= "string" or not callable(BBB.SafeEcho) then return text end
+    return BBB.SafeEcho(text, tonumber(UI.UNTRUSTED_DEFAULT_BYTES) or 480)
+end
+
+--- Bind an item column's cell: the row's own name beside its item's icon, or the name
+--- alone where the row names no item.
+function view.bindItem(cell, itemId, name)
+    if type(cell) ~= "table" then return end
+    if itemId ~= nil and callable(cell.BindItem) then
+        cell:BindItem(itemId, name)
+    elseif callable(cell.SetItem) then
+        cell:SetItem(nil, nil, name, true)
+    end
+end
+
+--- The queue list's figure and the age that dates it stand or go together: of the drop
+--- ranks down to theirs, the list takes the set laid for the most columns whose floors fit
+--- its width (`view.ladder`), so the name's rise is paid only by columns that stand there;
+--- a list too narrow for the figures takes the set without both, never Age alone, and
+--- without every column the list drops before them, so the room they leave is not handed
+--- to a column of less worth. While a resize waits for the list to lay its new size out
+--- (`view.fitPending`), the layout is the old size's and decides nothing: the fit after
+--- it does.
 function view.queueFit(list, provider, width)
     if type(list) ~= "table" or type(provider) ~= "table" or type(provider.laid) ~= "table" then
         return
     end
     if view.fitPending then return end
-    width = tonumber(width) or tonumber(call(list, "GetWidth"))
-    if provider.columns ~= provider.laid then
-        if width ~= nil and provider.fitWidth ~= nil and width <= provider.fitWidth then return end
-        provider.columns = provider.laid
+    width = tonumber(width) or view.laidWidth(list)
+    local set = view.queueSet(provider, width)
+    if provider.columns ~= set then
+        provider.columns = set
         call(list, "SetProvider", provider)
     end
-    provider.fitWidth, provider.fitLaid = nil, nil
-    if call(list, "ColumnShown", "profit") ~= false
-        or call(list, "ColumnShown", "age") ~= true then
-        return
-    end
-    provider.fitWidth, provider.fitLaid = width, provider.laid
-    provider.columns = view.queueKept(provider.laid)
+    if view.figuresStand(list) then return end
+    -- The list's own room is less than its measure (a search box in its header).
+    provider.columns = view.queueDropped(provider)
     call(list, "SetProvider", provider)
 end
 
+--- Whether the queue list shows Profit each, or drops its Age with it on its own.
+function view.figuresStand(list)
+    return call(list, "ColumnShown", "profit") ~= false
+        or call(list, "ColumnShown", "age") ~= true
+end
+
+--- The set the queue list takes at `width` (`view.queueFit`): the whole laid set where
+--- no width is known yet.
+function view.queueSet(provider, width)
+    if type(width) ~= "number" then return provider.laid end
+    local rank = 1
+    for _, column in ipairs(COLUMNS) do
+        if COLUMNS.figureKeys[column.key] and (tonumber(column.priority) or 1) > rank then
+            rank = tonumber(column.priority)
+        end
+    end
+    return view.ladder(provider, COLUMNS, width, rank) or view.queueDropped(provider)
+end
+
+--- What `set`'s columns of drop rank `rank` or lower need across by the list's own fit:
+--- each at its floor, in the compact money form the list takes before it drops a column.
+--- nil where the list cannot say.
+function view.coreNeed(set, rank)
+    if not callable(UI.ListDeclaredWidth) then return nil end
+    local core = {}
+    for _, column in ipairs(set) do
+        if (tonumber(column.priority) or 1) <= rank then
+            local floor = view.columnFloor(column)
+            if not column.flex and floor ~= column.width then
+                local copy = {}
+                for key, value in pairs(column) do copy[key] = value end
+                copy.width, copy.minWidth = floor, nil
+                column = copy
+            end
+            core[#core + 1] = column
+        end
+    end
+    local ok, need = pcall(UI.ListDeclaredWidth, core, nil, true)
+    if ok and type(need) == "number" then return need end
+    return nil
+end
+
+--- THE RANK LADDER. Of `declared`'s drop ranks, highest first and none under `least`, the
+--- set laid for the first whose columns (that rank and under) fit `width` at their floors:
+--- the whole set's own lay at the top rank, else the one whose name's rise only those
+--- columns pay (`view.layRank`), so a payer the list drops first never leaves the rise to
+--- push out a column it keeps. nil where none fits.
+function view.ladder(provider, declared, width, least)
+    local ranks = {}
+    for _, column in ipairs(declared) do
+        local priority = tonumber(column.priority) or 1
+        if priority > 1 then
+            local known = false
+            for _, rank in ipairs(ranks) do known = known or rank == priority end
+            if not known then ranks[#ranks + 1] = priority end
+        end
+    end
+    table.sort(ranks, function(a, b) return a > b end)
+    for index, rank in ipairs(ranks) do
+        if rank < (least or 1) then break end
+        local set = view.layRank(provider, declared, index > 1 and rank or nil)
+        local need = view.coreNeed(set, rank)
+        if need == nil or need <= width then return view.badgeWhole(set, rank, width) end
+    end
+    return nil
+end
+
+--- `set` with its badge's floor raised to the most the floors of `rank` still fit `width`
+--- with (its width where they fit whole): UI.List shrinks every floored column in
+--- proportion to its give, so a floor lower than the badge needed cut its word beside
+--- columns with blank to spare. The answer is held per set, rank and width, so a repaint
+--- hands the list the same table.
+function view.badgeWhole(set, rank, width)
+    view.wholeSets = view.wholeSets or setmetatable({}, { __mode = "k" })
+    local held = view.wholeSets[set]
+    if held ~= nil and held.rank == rank and held.width == width then return held.set end
+    local out = set
+    for index, column in ipairs(set) do
+        local floor, full = tonumber(column.minWidth), tonumber(column.width) or 0
+        if column.cell == "badge" and floor ~= nil and floor < full then
+            local whole = {}
+            for i, entry in ipairs(set) do whole[i] = entry end
+            local copy = {}
+            for key, value in pairs(column) do copy[key] = value end
+            copy.minWidth = nil
+            whole[index] = copy
+            local need = view.coreNeed(whole, rank)
+            -- A unit under what fits, so a rounding step never drops a column for it.
+            local raised = need ~= nil and full - math.max(0, math.ceil(need - width) + 1) or floor
+            if need ~= nil and need <= width then
+                out = whole
+            elseif raised > floor then
+                copy.minWidth = raised
+                out = whole
+            end
+        end
+    end
+    view.wholeSets[set] = { rank = rank, width = width, set = out }
+    return out
+end
+
+--- `declared` laid over the provider's last fill with only the columns of drop rank `rank`
+--- or under paying (`view.listColumns`' keptOnly; nil: every column), once per fill.
+function view.layRank(provider, declared, rank)
+    local ranked = provider.ranked
+    if ranked == nil then
+        ranked = {}
+        provider.ranked = ranked
+    end
+    local sets = ranked[declared]
+    if sets == nil then
+        sets = {}
+        ranked[declared] = sets
+    end
+    local key = rank or "all"
+    local set = sets[key]
+    if set == nil then
+        local fill = provider.fill or {}
+        local cap = nil
+        for _, column in ipairs(provider.laid or {}) do
+            if column.cell == "badge" then
+                cap = (tonumber(column.width) or 0) - (tonumber(column.minWidth) or column.width or 0)
+            end
+        end
+        set = view.listColumns(BBB, declared, fill.figures, provider.cache, fill.count or 0,
+            fill.badge, rank, cap)
+        sets[key] = set
+    end
+    return set
+end
+
 --- The queue's set without Profit each and its Age, and without every column the list
---- drops before them (`view.queueFit`).
-function view.queueKept(laid)
+--- drops before them (`view.queueFit`), its name paid only by the columns that stay.
+function view.queueDropped(provider)
+    local sets = provider.ranked and provider.ranked[COLUMNS]
+    if sets ~= nil and sets.dropped ~= nil then return sets.dropped end
+    local laid = view.layRank(provider, COLUMNS, 1)
     local rank = 1
     for _, column in ipairs(laid) do
         if COLUMNS.figureKeys[column.key] and (tonumber(column.priority) or 1) > rank then
@@ -720,39 +904,67 @@ function view.queueKept(laid)
             kept[#kept + 1] = column
         end
     end
+    provider.ranked[COLUMNS].dropped = kept
     return kept
 end
 
---- A paint's fresh fill handed to the queue list in one call where the answer is known:
---- at a width no wider than the one that dropped Profit each and its Age, over columns
---- that leave no more room than the ones dropped there, the list would drop them again,
---- so the dropped set goes straight in. Otherwise the whole set, and `view.queueFit`
---- decides from the list's own layout.
+--- A paint's fresh fill handed to the queue list in one call: the set its width takes
+--- where the width is known (`view.queueSet`), else the whole set, and `view.queueFit`
+--- checks the list's own layout of it.
 function view.queueHand(list, provider)
-    local width = tonumber(call(list, "GetWidth"))
-    if not view.fitPending and width ~= nil and provider.fitWidth ~= nil
-        and width <= provider.fitWidth and view.noRoomier(provider.laid, provider.fitLaid) then
-        provider.columns = view.queueKept(provider.laid)
-        list:SetProvider(provider)
-        return
+    local width = view.laidWidth(list)
+    if not view.fitPending and width ~= nil then
+        provider.columns = view.queueSet(provider, width)
     end
     list:SetProvider(provider)
     view.queueFit(list, provider, width)
 end
 
---- Whether `laid` is `before`'s columns, in order, none on a lower floor. The list fits a
---- set by its columns' floors alone (each shrinks to its floor before one is dropped), so
---- a set whose floors are no lower drops what `before` dropped at the same width or less.
-function view.noRoomier(laid, before)
-    if type(laid) ~= "table" or type(before) ~= "table" or #laid ~= #before then return false end
-    for index = 1, #laid do
-        local now, was = laid[index], before[index]
-        if now ~= was and (now.key ~= was.key
-            or view.columnFloor(now) < view.columnFloor(was)) then
-            return false
+--- ONE PANE, ONE MONEY FORM: the pane's list and bar take the compact form where either
+--- needs it (UI.PaneMoneyTight), and the detail's figures beside them spell it (`groups`:
+--- arrays of figure lines, a line's `value` its money). Answers the form.
+function view.paneForm(list, bar, groups)
+    if not callable(UI.PaneMoneyTight) then return nil end
+    local tight = UI.PaneMoneyTight(list, bar) == true
+    for _, group in ipairs(groups or {}) do
+        for _, row in pairs(group) do
+            if type(row) == "table" then call(row.value, "SetTight", tight) end
         end
     end
-    return true
+    return tight
+end
+
+-- Each tab's one form: its list, its bar and its detail's figures.
+function view.bomForm()
+    local panel = view.bomDetail
+    return view.paneForm(view.bomList, view.bomBar, panel and { panel.figures, panel.lineRows })
+end
+
+function view.needForm()
+    local panel = view.needDetail
+    return view.paneForm(view.needList, view.needFooter, panel and { { panel.unit } })
+end
+
+function view.queueForm()
+    local panel = view.pane
+    return view.paneForm(view.list, view.bar, panel and { panel.rows })
+end
+
+--- The pane's form taken again on every layout of `pane` (a resize carries the list
+--- across its form there), in the same call; `form` applies it.
+function view.holdPaneForm(pane, form)
+    if type(pane) ~= "table" or not callable(pane.Reflow) then return end
+    local base = pane.Reflow
+    pane.Reflow = function(frame)
+        local answer = base(frame)
+        form()
+        return answer
+    end
+end
+
+--- The width a list lays its columns at, else its frame's.
+function view.laidWidth(list)
+    return tonumber(call(list, "LaidWidth")) or tonumber(call(list, "GetWidth"))
 end
 
 --- A declared column's floor as the list settles it: a flex column's `minWidth` or `min`,
@@ -796,10 +1008,17 @@ end
 -- Fits the declared set to what a paint drew: a paint with no figure leaves its figure
 -- columns out (`figureKeys`); the age column (and other `fitKeys`, or `fitBareKeys` on a
 -- bare paint) widens to the widest string written, up to twice its width; a badge column
--- to `badge`'s measure. A widened column gives room back to the flex name first (its
--- `minWidth`), never more than it took, and a word column its blank (`view.wordSlack`).
--- Answers the set to hand the list (the declared one where nothing changes).
-function view.listColumns(self, columns, figures, cache, count, badge)
+-- to `badge`'s measure. A word column gives the flex name its blank (`view.wordSlack`),
+-- then a widened column what it took (its `minWidth`), never more: blank costs nothing,
+-- a widening is words. A badge's widening is paid from the blank left, before any gutter
+-- is laid from it, and may be cut by what blank could not pay before a column drops.
+-- `keptOnly`, a drop rank: only the columns of that rank or under give (the ones a list
+-- that keeps that rank still shows), so no column the list keeps there drops for the name
+-- where the others are gone; a badge's words narrower than its floor give the blank back
+-- too. `cutCap`: the most a badge is cut by (a narrower rank's set cuts its word no more
+-- than the whole set does; past that a column goes first). Answers the set to hand the
+-- list (the declared one where nothing changes).
+function view.listColumns(self, columns, figures, cache, count, badge, keptOnly, cutCap)
     local drop = type(columns.figureKeys) == "table" and columns.figureKeys or {}
     local fit = type(columns.fitKeys) == "table" and columns.fitKeys or { age = true }
     local fitBare = not figures and type(columns.fitBareKeys) == "table"
@@ -827,6 +1046,8 @@ function view.listColumns(self, columns, figures, cache, count, badge)
     -- What each column in `out` may give the flex name, by its place: a widened column
     -- what it took past its declared width (`extra` sums them), a word column its blank.
     local room, extra = {}, 0
+    -- The columns whose room is their own widening, and the badge's widening still owed.
+    local took, badgeAt, badgeCost = {}, nil, 0
     local out, changed = {}, false
     for index = 1, #columns do
         local column = columns[index]
@@ -843,6 +1064,18 @@ function view.listColumns(self, columns, figures, cache, count, badge)
                     wider.width = need
                     column = wider
                     changed = true
+                    badgeAt, badgeCost = #out + 1, need - declared
+                elseif keptOnly and need > 0 then
+                    -- Kept only: words narrower than the floor give the blank back before
+                    -- a figure drops, never under the caption.
+                    local floor = math.max(need, math.ceil(view.captionNeed(column) or declared))
+                    if floor < declared then
+                        local honest = {}
+                        for key, value in pairs(column) do honest[key] = value end
+                        honest.minWidth = floor
+                        column = honest
+                        changed = true
+                    end
                 end
             elseif (fit[column.key] or fitBare[column.key]) and declared > 0 then
                 -- A few units over the measured string, so a rounding step in the
@@ -857,79 +1090,242 @@ function view.listColumns(self, columns, figures, cache, count, badge)
                     column = wider
                     changed = true
                     room[#out + 1] = need - declared
-                    extra = extra + need - declared
+                    took[#out + 1] = true
                 end
             end
             out[#out + 1] = column
         end
     end
+    -- Kept only: a column the list drops before that rank leaves no room where the rank
+    -- needs it, so its blank pays nothing.
+    local rank = tonumber(keptOnly)
+    local function pays(column)
+        return rank == nil or (tonumber(column.priority) or 1) <= rank
+    end
+    for index, given in pairs(room) do
+        if pays(out[index]) then extra = extra + given else room[index] = 0 end
+    end
     local flexAt = nil
     for index = 1, #out do
         if out[index].flex and flexAt == nil then flexAt = index end
     end
-    -- The figure before blank: a flex name column whose every name this fill wrote is
-    -- narrower than its floor lowers the floor to the widest (never under FLEX_NAME_MIN),
-    -- so a short deficit is paid from blank rather than by dropping a column.
-    local floor, tallest = 0, 0
-    if flexAt ~= nil then
-        local flex = out[flexAt]
-        floor = tonumber(flex.minWidth) or tonumber(flex.min) or 0
-        tallest = math.ceil(widest(flex.key, floor))
-        if tallest > 0 then
-            local names = math.max(tallest + 4, view.FLEX_NAME_MIN)
-            if names < floor then
-                local lowered = {}
-                for key, value in pairs(flex) do lowered[key] = value end
-                lowered.minWidth = names
-                out[flexAt] = lowered
-                changed = true
+    -- The blank each word column leaves, measured once and only where something asks.
+    local slackMeasured = false
+    local function measureSlack()
+        if slackMeasured then return 0 end
+        slackMeasured = true
+        local found = 0
+        for index = 1, #out do
+            if room[index] == nil and index ~= flexAt then
+                room[index] = pays(out[index]) and view.wordSlack(out[index], widest) or 0
+                found = found + room[index]
             end
         end
+        return found
     end
-    -- The name before the sentence: where what the widened columns took and the blank the
-    -- word columns leave cover the rise, the flex column's floor rises to its widest name
-    -- and those columns give that much back. A rise they cannot cover is not made: the
-    -- floors never sum wider, so no column drops for it.
-    if flexAt ~= nil and tallest + 1 > floor then
-        local nameKey, cover = out[flexAt].key, extra
-        if cover > 0 then tallest = math.ceil(widest(nameKey, floor + cover)) end
-        if tallest + 1 - floor > cover then
-            local before = cover
-            for index = 1, #out do
-                if room[index] == nil and index ~= flexAt then
-                    room[index] = view.wordSlack(out[index], widest)
-                    cover = cover + room[index]
+    -- `owed` taken from the columns' room, each lowering its floor by its share: blank
+    -- before words (`wordsToo`), and within each rightmost first, a sentence before the
+    -- age that dates a figure; or in `order`, blank alone. Answers what no column could
+    -- give.
+    local function settle(owed, wordsToo, order)
+        local function take(index)
+            local give = math.min(room[index], owed)
+            local given = {}
+            for k, value in pairs(out[index]) do given[k] = value end
+            given.minWidth = (tonumber(given.minWidth) or given.width) - give
+            out[index] = given
+            room[index] = room[index] - give
+            owed = owed - give
+        end
+        if order ~= nil then
+            for _, index in ipairs(order) do
+                if owed > 0 and (room[index] or 0) > 0 and not took[index] then take(index) end
+            end
+            return owed
+        end
+        for pass = 1, wordsToo and 4 or 2 do
+            for index = #out, 1, -1 do
+                local aged = drop[out[index].key] == true
+                if owed > 0 and (room[index] or 0) > 0 and aged == (pass % 2 == 0)
+                    and (took[index] == true) == (pass > 2) then
+                    take(index)
                 end
             end
-            if cover > before then tallest = math.ceil(widest(nameKey, floor + cover)) end
         end
-        local raise = tallest + 1 - floor
-        if raise > cover then raise = 0 end
-        if raise > 0 then
+        return owed
+    end
+    -- THE NAME'S FLOOR. A flex name column whose every name this fill wrote is narrower
+    -- than its floor lowers it to the widest (never under FLEX_NAME_MIN), so a short
+    -- deficit is paid from blank rather than by dropping a column. A name past the floor
+    -- rises to its words where what the widened columns took and the blank the word
+    -- columns leave cover the rise, and those columns give that much back; a rise they
+    -- cannot cover is not made. An item column's names stand past their icon, and the
+    -- icon's room is paid the same way over the floor the bare names take; where it cannot
+    -- be, the bare names' floor stands. The floors never sum wider, so no column drops for
+    -- a name or its icon.
+    local pay = 0
+    if flexAt ~= nil then
+        local key = out[flexAt].key
+        local floor = tonumber(out[flexAt].minWidth) or tonumber(out[flexAt].min) or 0
+        -- The room the others can give: the widened columns' extra, then (measured once,
+        -- where that falls short) the blank each word column leaves.
+        local cover = extra
+        local function coverFor(cost)
+            if cost > cover then cover = cover + measureSlack() end
+            return cover
+        end
+        -- The floor the names take with `pad` units before each, and the rise past it,
+        -- measured exactly only up to what the others could cover.
+        local function ask(pad)
+            local words = widest(key, floor - pad)
+            if words <= 0 then return floor, 0 end
+            local need = math.ceil(words) + pad
+            local names = math.max(need + 4, view.FLEX_NAME_MIN)
+            if names < floor then return names, 0 end
+            if need + 1 <= floor then return floor, 0 end
+            need = math.ceil(widest(key, floor + coverFor(need + 1 - floor) + 1 - pad)) + pad
+            return floor, need + 1 - floor
+        end
+        local bare, bareRise = ask(0)
+        local art, artRise = bare, bareRise
+        local inset = view.nameInset(out[flexAt])
+        if inset > 0 then art, artRise = ask(inset) end
+        local cost, floorTo = art + artRise - bare, bare
+        if cost <= 0 or cost <= coverFor(cost) then
+            floorTo, pay = art + artRise, math.max(cost, 0)
+        elseif bareRise > 0 and bareRise <= coverFor(bareRise) then
+            floorTo, pay = bare + bareRise, bareRise
+        end
+        if floorTo ~= floor then
             local named = {}
-            for key, value in pairs(out[flexAt]) do named[key] = value end
-            named.minWidth = floor + raise
+            for k, value in pairs(out[flexAt]) do named[k] = value end
+            named.minWidth = floorTo
             out[flexAt] = named
             changed = true
-            -- Rightmost first, a sentence before the age that dates a figure: a Status cell
-            -- that gives way (`view.bomFit`) takes its share with it, never the age's.
-            for pass = 1, 2 do
-                for index = #out, 1, -1 do
-                    local aged = drop[out[index].key] == true
-                    if raise > 0 and (room[index] or 0) > 0 and aged == (pass == 2) then
-                        local give = math.min(room[index], raise)
-                        local given = {}
-                        for key, value in pairs(out[index]) do given[key] = value end
-                        given.minWidth = given.width - give
-                        out[index] = given
-                        raise = raise - give
+        end
+    end
+    if pay > 0 then
+        changed = true
+        measureSlack()
+        settle(pay, true)
+    end
+    if badgeCost > 0 then
+        measureSlack()
+        -- From the column the list keeps longest first: a column it drops sooner leaves
+        -- the badge its room only while it stands.
+        local order = {}
+        for index = 1, #out do order[index] = index end
+        table.sort(order, function(a, b)
+            local pa, pb = tonumber(out[a].priority) or 1, tonumber(out[b].priority) or 1
+            if pa ~= pb then return pa < pb end
+            return a < b
+        end)
+        local unpaid = settle(badgeCost, false, order)
+        if cutCap ~= nil and unpaid > cutCap then unpaid = cutCap end
+        if unpaid > 0 then
+            local cut = {}
+            for k, value in pairs(out[badgeAt]) do cut[k] = value end
+            cut.minWidth = cut.width - unpaid
+            out[badgeAt] = cut
+        end
+    end
+    if view.layGutters(out, widest) then changed = true end
+    if not changed then return columns end
+    -- A fill that moved nothing hands the list the set it already holds.
+    local memo = view.laid
+    if rank ~= nil then
+        memo = view.laidKept[rank] or setmetatable({}, { __mode = "k" })
+        view.laidKept[rank] = memo
+    end
+    local held = memo[columns]
+    if view.sameSet(out, held) then return held end
+    memo[columns] = out
+    return out
+end
+
+--- Whether two laid sets lay the same columns at the same widths, floors and gutters.
+function view.sameSet(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
+    for index = 1, #a do
+        local x, y = a[index], b[index]
+        if x.key ~= y.key or x.width ~= y.width or x.minWidth ~= y.minWidth
+            or x.inset ~= y.inset then
+            return false
+        end
+    end
+    return true
+end
+
+-- The room a word column after another word column keeps before it, over the list's gap.
+view.GUTTER = 8
+
+--- Whether a column draws words from its left edge (a name, a sentence, a badge).
+function view.wordColumn(column)
+    if type(column) ~= "table" or column.justify == "RIGHT" then return false end
+    return column.cell == "item" or column.cell == "text" or column.cell == "badge"
+end
+
+--- Whether the list keeps `payer` at least as long as `column`: a lower drop rank, or the
+--- same rank and earlier, since the list drops the later of a tie first.
+function view.outlasts(payer, column, payerAt, columnAt)
+    local p, c = tonumber(payer.priority) or 1, tonumber(column.priority) or 1
+    if p == 1 then return true end
+    return p < c or (p == c and payerAt <= columnAt)
+end
+
+--- THE GUTTERS: a word column after a word column stands up to view.GUTTER off it, paid
+--- by narrowing a word column the list keeps as long (itself first) by its blank, width
+--- and floor alike, so no set sums wider at any width and no column drops for the room.
+--- Answers whether a gutter was laid.
+function view.layGutters(out, widest)
+    local laid = false
+    -- The gutter of the column the list keeps longest is paid first.
+    local turns = {}
+    for index = 2, #out do turns[#turns + 1] = index end
+    table.sort(turns, function(a, b)
+        local pa, pb = tonumber(out[a].priority) or 1, tonumber(out[b].priority) or 1
+        if pa ~= pb then return pa < pb end
+        return a < b
+    end)
+    for _, index in ipairs(turns) do
+        local column = out[index]
+        if view.wordColumn(out[index - 1]) and view.wordColumn(column) and column.cell ~= "item"
+            and column.inset == nil and column.lead == nil and not column.flex then
+            local need, plan = view.GUTTER, {}
+            local order = { index }
+            for at = 1, #out do
+                if at ~= index then order[#order + 1] = at end
+            end
+            for _, at in ipairs(order) do
+                local payer = out[at]
+                if need > 0 and payer.cell == "text" and not payer.flex
+                    and tonumber(payer.width) ~= nil and view.outlasts(payer, column, at, index) then
+                    local given = payer.width - (tonumber(payer.minWidth) or payer.width)
+                    local spare = view.wordSlack(payer, widest) - given
+                    if spare > 0 then
+                        plan[at] = math.min(spare, need)
+                        need = need - plan[at]
                     end
                 end
             end
+            local inset = view.GUTTER - need
+            if inset >= 2 then
+                for at, give in pairs(plan) do
+                    local copy = {}
+                    for k, value in pairs(out[at]) do copy[k] = value end
+                    copy.width = copy.width - give
+                    if tonumber(copy.minWidth) ~= nil then copy.minWidth = copy.minWidth - give end
+                    out[at] = copy
+                end
+                local copy = {}
+                for k, value in pairs(out[index]) do copy[k] = value end
+                copy.inset = inset
+                out[index] = copy
+                laid = true
+            end
         end
     end
-    if not changed then return columns end
-    return out
+    return laid
 end
 
 -- The origin word a queue row carries: the player's own, or the task list's.
@@ -1451,6 +1847,8 @@ local function makeProvider()
                     cell:SetNumber(cache:Get(id, key))
                 elseif COLUMNS[c].cell == "money" then
                     bindMoney(cell, self.money[id])
+                elseif COLUMNS[c].cell == "item" then
+                    view.bindItem(cell, self.rows[id].outputItemId, cache:Get(id, key))
                 elseif COLUMNS[c].cell == "badge" then
                     -- The tone and the word's resolver built at the fill: a bind that
                     -- formats nothing. A resolver, because the word is the addon's own
@@ -1511,7 +1909,7 @@ local function makeProvider()
                 said[word] = true
                 said[#said + 1] = word
             end
-            memoCell(cache, i, "recipe", owner:CraftRecipeName(row))
+            memoCell(cache, i, "recipe", view.safeName(owner:CraftRecipeName(row)))
             -- What is still QUEUED: a local row's count, the crafts a plan task still wants.
             memoCell(cache, i, "make", COUNT_SORT.counts.make(row))
             memoCell(cache, i, "mats", BBB.FormatLabel("CRAFT_QUEUE_MATS_ALL",
@@ -1532,8 +1930,11 @@ local function makeProvider()
             self.index[i] = i
         end
         for i = #self.rows + 1, #self.index do self.index[i] = nil end
-        self.laid = view.listColumns(owner, COLUMNS, figures, cache, #self.rows,
-            view.badgeWidth(owner, said))
+        local badge = view.badgeWidth(owner, said)
+        self.laid = view.listColumns(owner, COLUMNS, figures, cache, #self.rows, badge)
+        -- What `view.layRank` lays each narrower rank's set from, once it is asked.
+        self.fill = { figures = figures, badge = badge, count = #self.rows }
+        self.ranked = { [COLUMNS] = { all = self.laid } }
         self.columns = self.laid
         return true
     end
@@ -1554,12 +1955,14 @@ end
 -- ── The confirm pane ────────────────────────────────────────────────────────
 -- The one place this file builds a money region (tier (ii)). Every row is cleared on
 -- deselection: the frame walk reads hidden regions too.
+-- One pitch for every line of a detail: a line and its gap are 20 units, the heading's
+-- included; only the compact reagent table (a task's materials in columns) steps 18.
 local PANE = {
     MONEY_ROWS = 5,
     REAGENT_ROWS = 6,
     PADDING = 8,
     GAP = 2,
-    TITLE_HEIGHT = 20,
+    TITLE_HEIGHT = 18,
     MONEY_HEIGHT = 18,
     REAGENT_HEIGHT = 16,
     NAME_WIDTH = 190,
@@ -1571,6 +1974,8 @@ local PANE = {
     MATERIAL_LINES = 8,
     -- The queued-quantity row a pane over one of the player's own rows carries.
     QUEUED_ROW_HEIGHT = 24,
+    -- The heading's item art: the list rows' icon, a line of the heading's face.
+    HEAD_ICON = 16,
 }
 
 -- The hue a figure line's VALUE takes: a state's (`ok` for a profit, `danger` for a
@@ -1628,15 +2033,15 @@ function PANE.shortTone(region, short)
     if r ~= nil then pcall(region.SetTextColor, region, r, g, b) end
 end
 
--- A detail pane's title is the selected row's name in text.hi; with nothing selected it
--- is the prompt, in text.mid, a hint rather than a heading.
+-- A detail pane's title is the selected row's name in the heading register; with nothing
+-- selected it is the prompt, in text.mid, a hint rather than a heading.
 function PANE.prompt(region, prompting)
     local theme = UI.Theme
     if type(region) ~= "table" or not callable(region.SetTextColor)
         or type(theme) ~= "table" or not callable(theme.color) then
         return
     end
-    local ok, r, g, b = pcall(theme.color, prompting and "text.mid" or "text.hi")
+    local ok, r, g, b = pcall(theme.color, prompting and "text.mid" or "text.head")
     if ok and r ~= nil then pcall(region.SetTextColor, region, r, g, b) end
 end
 
@@ -1713,10 +2118,20 @@ function PANE.layNames(rows, stepper)
         end
     end
     if width > PANE.NAME_MAX then width = PANE.NAME_MAX end
-    local valueWidth = 0
+    -- The money column as wide as the widest figure it holds now, never over the worst
+    -- case it reserves: the sources after it keep the rest. With no figure, the 120 it had.
+    local valueWidth, most = 0, 0
+    for _, row in ipairs(rows) do
+        local value = row.value
+        if not row.spans and value ~= nil and callable(UI.TextWidth) then
+            local need = math.ceil(UI.TextWidth(value, 0)) + PANE.COLUMN_GAP
+            if need > most then most = need end
+        end
+    end
+    if most <= PANE.COLUMN_GAP then most = 120 end
     for _, row in ipairs(rows) do
         local line = row.line
-        valueWidth = tonumber(row.valueWidth) or paneValueWidth()
+        valueWidth = math.min(most, tonumber(row.valueWidth) or paneValueWidth())
         call(row.name, "ClearAllPoints")
         call(row.name, "SetPoint", "LEFT", line, "LEFT", 0, 0)
         if row.spans then
@@ -1726,6 +2141,7 @@ function PANE.layNames(rows, stepper)
         end
         call(row.value, "ClearAllPoints")
         call(row.value, "SetPoint", "LEFT", line, "LEFT", width + PANE.COLUMN_GAP, 0)
+        call(row.value, "SetWidth", valueWidth)
         call(row.source, "ClearAllPoints")
         call(row.source, "SetPoint", "LEFT", line, "LEFT",
             width + 2 * PANE.COLUMN_GAP + valueWidth, 0)
@@ -1755,11 +2171,12 @@ end
 
 -- How many material lines a pane with `figureLines` money lines may show: half the tab's
 -- height less the rest, at most `built`, never none, so a long recipe at the 720x440
--- minimum still leaves its list a row.
-local function materialLineCap(pane, figureLines, built, lineHeight)
+-- minimum still leaves its list a row. `rowsOver`: what the pane stands between its title
+-- and its figures (the queue pane's queued row), none by default.
+local function materialLineCap(pane, figureLines, built, lineHeight, rowsOver)
     local height = pane and callable(pane.Height) and pane:Height() or nil
     if type(height) ~= "number" or height <= 0 then return built end
-    local fixed = PANE.TITLE_HEIGHT + PANE.QUEUED_ROW_HEIGHT + 2 * PANE.PADDING + 2 * PANE.GAP
+    local fixed = PANE.TITLE_HEIGHT + 2 * PANE.PADDING + PANE.GAP + (tonumber(rowsOver) or 0)
         + (tonumber(figureLines) or 0) * (PANE.MONEY_HEIGHT + PANE.GAP)
     local cap = math.floor((height / 2 - fixed) / (lineHeight + PANE.GAP))
     if cap < 1 then cap = 1 end
@@ -1820,6 +2237,44 @@ local function layoutReagents(panel, count)
     end
 end
 
+-- A detail's heading row: the selected row's item art at the heading's height, and the
+-- name (`panel.title`, pinned to the row's right edge so a long one truncates) beside it.
+function PANE.buildHead(panel, host, stack)
+    local head = UI.Frame(host, { height = PANE.TITLE_HEIGHT })
+    if head == nil then
+        panel.title = UI.Label(host, { font = "head", color = "text.head" })
+        stack:Add(panel.title, { height = PANE.TITLE_HEIGHT })
+        return
+    end
+    panel.head = head
+    local size = PANE.HEAD_ICON
+    panel.icon = callable(UI.ItemCell) and UI.ItemCell(head, { size = size, width = size,
+        showName = false, mouse = false, point = { "LEFT", head, "LEFT", 0, 0 } }) or nil
+    setShown(panel.icon, false)
+    panel.title = UI.Label(head, { font = "head", color = "text.head",
+        point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", head, "RIGHT", 0, 0 } } })
+    stack:Add(head, { height = PANE.TITLE_HEIGHT })
+end
+
+--- The heading's item art for `itemId` (nil for none): the name starts past it where it
+--- shows, at the heading's edge where the row names no item or the client draws none.
+function PANE.headItem(panel, itemId)
+    local icon, title, head = panel and panel.icon, panel and panel.title, panel and panel.head
+    if title == nil or head == nil then return end
+    local shown = false
+    if icon ~= nil then
+        if itemId ~= nil then icon:BindItem(itemId) else icon:SetItem(nil) end
+        shown = itemId ~= nil and icon:ShowsIcon() == true
+        setShown(icon, shown)
+    end
+    local inset = shown and (PANE.HEAD_ICON + view.space("sm", 4)) or 0
+    if panel.titleInset == inset then return end
+    panel.titleInset = inset
+    call(title, "ClearAllPoints")
+    call(title, "SetPoint", "LEFT", head, "LEFT", inset, 0)
+    call(title, "SetPoint", "RIGHT", head, "RIGHT", 0, 0)
+end
+
 local function buildPane(parent)
     local panel = UI.Panel(parent, {})
     if panel == nil then return nil end
@@ -1833,10 +2288,7 @@ local function buildPane(parent)
     if stack == nil then return nil end
     local host = stack:Host()
 
-    -- No point of its own: the stack pins it on both edges, so a long recipe name
-    -- truncates at the pane's width instead of running past it.
-    panel.title = UI.Label(host, { font = "head", color = "text.hi" })
-    stack:Add(panel.title, { height = PANE.TITLE_HEIGHT })
+    PANE.buildHead(panel, host, stack)
 
     local valueWidth = paneValueWidth()
     local sourceLeft = PANE.NAME_WIDTH + PANE.COLUMN_GAP + valueWidth + PANE.COLUMN_GAP
@@ -1881,7 +2333,7 @@ local function buildPane(parent)
     for i = 1, PANE.REAGENT_ROWS do
         -- Parented to the stack's host rather than to a line: which line a reagent
         -- sits on follows the pane's width, and a FontString keeps its parent.
-        local reagent = UI.Label(host, { font = "small", color = "text.mid", width = 160 })
+        local reagent = UI.Label(host, { font = "body", color = "text.mid", width = 160 })
         panel.reagents[i] = reagent
         panel["reagent" .. i] = reagent
     end
@@ -1891,13 +2343,13 @@ local function buildPane(parent)
     -- task's pane keeps the columns: a market price beside its leaves would mix the two.
     panel.materials = {}
     for index = 1, PANE.MATERIAL_LINES do
-        local row = figureLine(host, PANE.REAGENT_HEIGHT, PANE.NAME_WIDTH)
+        local row = figureLine(host, PANE.MONEY_HEIGHT, PANE.NAME_WIDTH)
         panel.materials[index] = row
         panel["material" .. index] = row.name
         panel["materialLine" .. index] = row.line
         panel["materialValue" .. index] = row.value
         panel["materialSource" .. index] = row.source
-        stack:Add(row.line, { height = PANE.REAGENT_HEIGHT })
+        stack:Add(row.line, { height = PANE.MONEY_HEIGHT })
         setShown(row.line, false)
     end
 
@@ -1948,7 +2400,7 @@ local function buildPane(parent)
             if type(text) == "string" and text ~= "" then figureLines = figureLines + 1 end
         end
         local cap = materialLineCap(view.panes and view.panes.queue or nil, figureLines,
-            PANE.MATERIAL_LINES, PANE.REAGENT_HEIGHT)
+            PANE.MATERIAL_LINES, PANE.MONEY_HEIGHT, PANE.QUEUED_ROW_HEIGHT + PANE.GAP)
         for index = 1, #self.materials do
             local text = call(self.materials[index].name, "GetText")
             setShown(self.materials[index].line,
@@ -1968,6 +2420,7 @@ end
 -- whether it may be disarmed is the caller's decision (see `disarmLane`).
 local function clearPaneRegions(panel)
     if panel.title then panel.title:SetUntrusted(nil) end
+    PANE.headItem(panel, nil)
     for i = 1, #panel.rows do clearFigureLine(panel.rows[i]) end
     for i = 1, #panel.reagents do
         if panel.reagents[i] then panel.reagents[i]:SetUntrusted(nil) end
@@ -2012,6 +2465,7 @@ local function paintPane(self, row)
     local ok, action, reason = pcall(self.WorkflowActionTask, self, row.taskUid)
     setShown(panel, true)
     if panel.title then panel.title:SetUntrusted(self:CraftRecipeName(row)) end
+    PANE.headItem(panel, row.outputItemId)
     if not ok or type(action) ~= "table" then
         -- The reason word, and nothing else. No figure is written at all, so the
         -- pane cannot be carrying one from the last selection either.
@@ -2136,7 +2590,7 @@ do
     -- flexes, the words next, the counter and Status last, right-aligned. Narrowing drops
     -- the note first and the source second.
     local GATHER_COLUMNS = {
-        { key = "item", titleId = "ITEM", flex = true, min = 150, cell = "text",
+        { key = "item", titleId = "ITEM", flex = true, min = 150, cell = "item",
             sortable = true },
         { key = "via", titleKey = "CRAFT_COL_SOURCE", titleFallback = "Source", width = 120,
             cell = "text", priority = 2 },
@@ -2518,6 +2972,8 @@ do
                 if cell ~= nil and GATHER_COLUMNS[c].cell == "badge" then
                     cell:SetState(self.tones[id] or "muted", nil, nil, self.marks[id])
                     if cell.text then cell.text:SetResolver(self.words[id]) end
+                elseif cell ~= nil and GATHER_COLUMNS[c].cell == "item" then
+                    view.bindItem(cell, self.rows[id].itemId, cache:Get(id, key))
                 elseif cell ~= nil then
                     cell:SetUntrusted(cache:Get(id, key))
                 end
@@ -2549,7 +3005,7 @@ do
                     said[word] = true
                     said[#said + 1] = word
                 end
-                memoCell(cache, i, "item", view.gatherItemName(owner, row))
+                memoCell(cache, i, "item", view.safeName(view.gatherItemName(owner, row)))
                 memoCell(cache, i, "progress", view.gatherCounterText(owner, row.have, row.need))
                 memoCell(cache, i, "via", view.gatherViaText(owner, row))
                 memoCell(cache, i, "note", row.note)
@@ -2656,7 +3112,7 @@ BBB.CRAFT_BOM_STATES = BOM_STATES
 -- sorts by what it shows (copper, `COUNT_SORT`). The profession column groups, filters
 -- (`chooser`) and searches.
 local BOM_COLUMNS = {
-    { key = "recipe", titleId = "RECIPE", flex = true, min = 150, cell = "text",
+    { key = "recipe", titleId = "RECIPE", flex = true, min = 150, cell = "item",
         sortable = true },
     { key = "profession", titleKey = "CRAFT_COL_PROFESSION", titleFallback = "Profession",
         width = 104, cell = "text", priority = 8 },
@@ -2675,7 +3131,8 @@ BOM_COLUMNS.figureKeys = { age = true, profit = true, cost = true }
 -- Sized to what they hold: the age and the shortfall sentence, which outlasts the
 -- counters, so the counters give way to it before it cuts.
 BOM_COLUMNS.fitKeys = { age = true, short = true }
--- The set a list of one profession (`several` false) or of several lays.
+-- The set a list of one profession (`several` false) or of several lays, and each
+-- without the Status sentence (`bare`), which `view.bomFit` hands a list too narrow for it.
 view.bomColumnsFor = (function()
     local sets = { [true] = {}, [false] = {} }
     for _, column in ipairs(BOM_COLUMNS) do
@@ -2689,37 +3146,40 @@ view.bomColumnsFor = (function()
             sets[false][#sets[false] + 1] = column
         end
     end
-    for _, set in pairs(sets) do
+    local bare = {}
+    for several, set in pairs(sets) do
         set.figureKeys, set.fitKeys = BOM_COLUMNS.figureKeys, BOM_COLUMNS.fitKeys
+        local without = { figureKeys = set.figureKeys, fitKeys = set.fitKeys }
+        for _, column in ipairs(set) do
+            if column.key ~= "short" then without[#without + 1] = column end
+        end
+        bare[several] = without
     end
-    return function(several) return sets[several == true] end
+    return function(several, withoutStatus)
+        return (withoutStatus and bare or sets)[several == true]
+    end
 end)()
 
 --- The Recipes set the list lays at `width`: the whole set where the Status sentence
 --- stands uncut beside every column that outlasts it (the name, the figures and the age
---- that dates them), else the set without it, so the cost and the made count it would
---- push out keep their place. The list's own pass drops the counters first and never
---- takes one back once the sentence goes too.
-function view.bomFit(columns, width)
-    if type(width) ~= "number" or width <= 0 or not callable(UI.ListDeclaredWidth) then
-        return columns
+--- that dates them), else the set without it, laid again without it, so the cost and
+--- the made count it would push out keep their place. Each judged as the list fits, rank
+--- by rank (`view.ladder`). The whole laid set where no width is known yet.
+function view.bomFit(provider, width)
+    local declared = provider.declared
+    if type(width) ~= "number" or width <= 0 or type(declared) ~= "table" then
+        return provider.laid
     end
     local status = nil
-    for index = 1, #columns do
-        if columns[index].key == "short" then status = columns[index] end
+    for _, column in ipairs(provider.laid) do
+        if column.key == "short" then status = column end
     end
-    if status == nil then return columns end
-    local rank = tonumber(status.priority) or 1
-    local core, without = {}, {}
-    for index = 1, #columns do
-        local column = columns[index]
-        if (tonumber(column.priority) or 1) <= rank then core[#core + 1] = column end
-        if column ~= status then without[#without + 1] = column end
+    if status ~= nil then
+        local set = view.ladder(provider, declared, width, tonumber(status.priority) or 1)
+        if set ~= nil then return set end
+        declared = view.bomColumnsFor(provider.several, true)
     end
-    local ok, need = pcall(UI.ListDeclaredWidth, core)
-    if not ok or type(need) ~= "number" or need <= width then return columns end
-    without.figureKeys, without.fitKeys = columns.figureKeys, columns.fitKeys
-    return without
+    return view.ladder(provider, declared, width) or view.layRank(provider, declared, 1)
 end
 
 -- The tab's captions, as resolver calls (what the locale scanner reads) beside the
@@ -2785,8 +3245,11 @@ LOCATIONS.TEXT = {
 local DETAIL = {
     ROWS = 8,
     MAX_PREREQ_ROWS = 6,
-    TITLE_HEIGHT = 20,
-    LINE_HEIGHT = 16,
+    TITLE_HEIGHT = PANE.TITLE_HEIGHT,
+    -- A material line and the figure lines above it step alike (PANE's pitch); the
+    -- Materials tab's sentences under its one figure keep the note step.
+    LINE_HEIGHT = PANE.MONEY_HEIGHT,
+    NOTE_HEIGHT = 16,
     STEPPER_HEIGHT = 24,
     FIGURE_ROWS = 5,
     NEED_LINES = 6,
@@ -3849,6 +4312,8 @@ local function makeBomProvider()
                     cell:SetNumber(cache:Get(id, key))
                 elseif BOM_MONEY[key] then
                     bindMoney(cell, money and money[key])
+                elseif BOM_COLUMNS[c].cell == "item" then
+                    view.bindItem(cell, self.rows[id].outputItemId, cache:Get(id, key))
                 else
                     cell:SetUntrusted(cache:Get(id, key))
                 end
@@ -3902,7 +4367,7 @@ local function makeBomProvider()
         local figures = false
         for i = 1, #self.rows do
             local row = self.rows[i]
-            memoCell(cache, i, "recipe", owner:CraftBomRecipeName(row))
+            memoCell(cache, i, "recipe", view.safeName(owner:CraftBomRecipeName(row)))
             memoCell(cache, i, "profession", row.profession)
             memoCell(cache, i, "makes", row.makes)
             memoCell(cache, i, "short", owner:CraftBomShortText(row, true))
@@ -3916,9 +4381,12 @@ local function makeBomProvider()
         end
         for i = #self.rows + 1, #self.index do self.index[i] = nil end
         local several = #owner:CraftBomProfessions(self.rows) > 1
-        self.laid = view.listColumns(owner, view.bomColumnsFor(several), figures, cache,
-            #self.rows)
-        self.columns = view.bomFit(self.laid, call(view.bomList, "GetWidth"))
+        self.several, self.declared = several, view.bomColumnsFor(several)
+        self.laid = view.listColumns(owner, self.declared, figures, cache, #self.rows)
+        -- What `view.layRank` lays each narrower rank's set from, once it is asked.
+        self.fill = { figures = figures, count = #self.rows }
+        self.ranked = { [self.declared] = { all = self.laid } }
+        self.columns = view.bomFit(self, view.laidWidth(view.bomList))
         return true
     end
 
@@ -3983,8 +4451,7 @@ local function buildBomDetail(parent)
     local stack = panel.stack
     if stack == nil then return nil end
     local host = stack:Host()
-    panel.title = UI.Label(host, { font = "head", color = "text.hi" })
-    stack:Add(panel.title, { height = DETAIL.TITLE_HEIGHT })
+    PANE.buildHead(panel, host, stack)
 
     -- The four money lines. Handles on the panel too, so the derived frame walk
     -- reaches them: the fence follows non-underscore keys.
@@ -4078,6 +4545,7 @@ end
 -- Every region the detail can leave a value in, CLEARED; the press is the caller's.
 local function clearBomRegions(panel)
     if panel.title then panel.title:SetUntrusted(nil) end
+    PANE.headItem(panel, nil)
     for index = 1, #panel.figures do clearFigureLine(panel.figures[index]) end
     for index = 1, #panel.lineRows do
         local row = panel.lineRows[index]
@@ -4260,6 +4728,7 @@ local function paintBomDetail(self, rows)
     if panel.title then
         panel.title:SetUntrusted(self:CraftBomRecipeName(row))
         PANE.prompt(panel.title, false)
+        PANE.headItem(panel, row.outputItemId)
     end
     paintFigures(self, panel.figures, row, bomCraft.qty)
     local entries = detailEntries(self, row, bomCraft.qty)
@@ -4709,6 +5178,7 @@ local function paintLocalPane(self, row)
     if row == nil then return false end
     setShown(panel, true)
     if panel.title then panel.title:SetUntrusted(self:CraftRecipeName(row)) end
+    PANE.headItem(panel, row.outputItemId)
     paintFigures(self, panel.rows, row, row.remaining)
     local entries = row.readable and detailEntries(self, row, row.remaining) or {}
     local laid = {}
@@ -4766,7 +5236,7 @@ end
 -- two money columns last. Narrowing drops the unit figure, then alts and bank, then bags;
 -- the age outlasts the cost it describes.
 local NEED_COLUMNS = {
-    { key = "item", titleId = "ITEM", flex = true, min = 130, cell = "text",
+    { key = "item", titleId = "ITEM", flex = true, min = 130, cell = "item",
         sortable = true },
     { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 116,
         cell = "text", priority = 2, color = "text.mid" },
@@ -4970,6 +5440,8 @@ local function makeNeedsProvider()
                     cell:SetNumber(cache:Get(id, key))
                 elseif NEED_MONEY[key] then
                     bindMoney(cell, money and money[key])
+                elseif NEED_COLUMNS[c].cell == "item" then
+                    view.bindItem(cell, self.rows[id].itemId, cache:Get(id, key))
                 else
                     cell:SetUntrusted(cache:Get(id, key))
                 end
@@ -5005,7 +5477,7 @@ local function makeNeedsProvider()
         local figures = false
         for i = 1, #self.rows do
             local row = self.rows[i]
-            memoCell(cache, i, "item", view.needName(owner, row))
+            memoCell(cache, i, "item", view.safeName(view.needName(owner, row)))
             memoCell(cache, i, "need", row.need)
             memoCell(cache, i, "bags", row.bags)
             memoCell(cache, i, "bank", row.bank)
@@ -5058,8 +5530,7 @@ local function buildNeedsDetail(parent)
     local stack = panel.stack
     if stack == nil then return nil end
     local host = stack:Host()
-    panel.title = UI.Label(host, { font = "head", color = "text.hi" })
-    stack:Add(panel.title, { height = DETAIL.TITLE_HEIGHT })
+    PANE.buildHead(panel, host, stack)
     panel.unit = figureLine(host, PANE.MONEY_HEIGHT, PANE.NAME_WIDTH)
     panel.unitLine = panel.unit.line
     panel.unitName, panel.unitValue, panel.unitSource =
@@ -5070,11 +5541,11 @@ local function buildNeedsDetail(parent)
         local line = UI.Label(host, { font = "small", color = "text.mid" })
         panel.lines[index] = line
         panel["line" .. index] = line
-        stack:Add(line, { measure = true, min = DETAIL.LINE_HEIGHT })
+        stack:Add(line, { measure = true, min = DETAIL.NOTE_HEIGHT })
     end
     function panel:ContentHeight()
         local cap = materialLineCap(view.panes and view.panes.materials or nil, 1,
-            DETAIL.NEED_LINES, DETAIL.LINE_HEIGHT)
+            DETAIL.NEED_LINES, DETAIL.NOTE_HEIGHT)
         for index = 1, #self.lines do
             local text = call(self.lines[index], "GetText")
             setShown(self.lines[index], index <= cap and type(text) == "string" and text ~= "")
@@ -5091,6 +5562,7 @@ local function paintNeedsDetail(self, rows)
     setShown(panel, #rows > 0)
     if panel.title then panel.title:SetUntrusted(nil) end
     clearFigureLine(panel.unit)
+    PANE.headItem(panel, nil)
     for index = 1, #panel.lines do panel.lines[index]:SetUntrusted(nil) end
     local row = nil
     for index = 1, #rows do
@@ -5107,6 +5579,7 @@ local function paintNeedsDetail(self, rows)
     if panel.title then
         panel.title:SetUntrusted(view.needName(self, row))
         PANE.prompt(panel.title, false)
+        PANE.headItem(panel, row.itemId)
     end
     if row.figures and row.figure ~= nil then
         paintFigureLine(panel.unit, FIGURE_TEXT.each(), row.figure.copper,
@@ -5823,6 +6296,8 @@ local function mountPress(bar, mount, key)
     local press = host[key]
     if type(press) == "table" then
         call(press, "SetParent", bar.slots.primary)
+        -- The slot at one width under every word the press wears.
+        call(bar, "SetPrimaryFamily", { press })
         if callable(bar.SetPrimary) then pcall(bar.SetPrimary, bar, press) end
     end
     return host
@@ -5921,6 +6396,7 @@ end
 -- The section's metrics (spec section 3.6 and section 1.3's section chrome). The
 -- list floors are a header and one row, so the queue at the 720x440 minimum keeps a
 -- row on screen with its pane and bar open; the body's is the floor under all three.
+-- Above the floor a list takes the whole height its pane leaves it.
 local METRICS = {
     HEADING_WIDTH = 200,
     TAB_WIDTH = 96,
@@ -6422,6 +6898,7 @@ function BBB:RefreshCraftingSection()
             view.bomList:SetProvider(view.bomProvider)
         end
         bomRow = paintBomDetail(self, bomRows)
+        view.bomForm()
         mirrorSelection(view.bomList, view.bomProvider, bomSelection.key, "recipes")
     else
         clearBomDetail()
@@ -6456,6 +6933,8 @@ function BBB:RefreshCraftingSection()
         end
         paintNeedsDetail(self, needRows)
         view.withBarHeld(view.needFooter, paintNeedsFooter, self, needRows, needs)
+        -- The To buy column, the footer's total and the unit figure: one money form.
+        view.needForm()
         mirrorSelection(view.needList, view.needProvider, needSelection.key, "materials")
     else
         view.needRows = nil
@@ -6491,6 +6970,7 @@ function BBB:RefreshCraftingSection()
         view.provider.nextKey = target and target.key or nil
         view.provider:Fill(rows, self)
         view.queueHand(view.list, view.provider)
+        view.queueForm()
     end
     if view.gatherProvider and view.gatherList then
         view.gatherProvider:Fill(gathered, self)
@@ -6658,6 +7138,7 @@ function BBB:SelectCraftingTab(id)
         if pane ~= nil then setShown(pane, TABS[i] == wanted) end
     end
     if view.tabs ~= nil then call(view.tabs, "Select", wanted) end
+    view.followGround()
     if view.heading ~= nil then call(view.heading, "Refresh") end
     paintSearchBoxes()
     if view.building then return true end
@@ -6703,6 +7184,28 @@ function view.emptyTab(self, tab, list, count, title, because, action)
     return count == 0
 end
 
+--- The chosen tab opens into what is under it: the list's header band while the list
+--- shows its table, the list's well while a state stands in for it (the band comes down
+--- with the heads). Run whenever the band comes or goes and on every tab change.
+function view.followGround()
+    local tabs = view.tabs
+    if tabs == nil or not callable(tabs.SetGround) then return end
+    local pane = view.panes and view.panes[view.tab] or nil
+    local header = pane and pane.list and pane.list.header or nil
+    local token = nil
+    if header == nil or call(header, "IsShown") ~= true then
+        local theme, recipe = UI.Theme, nil
+        if type(theme) == "table" and callable(theme.material) then
+            local ok, found = pcall(theme.material, "well")
+            if ok then recipe = found end
+        end
+        token = type(recipe) == "table" and recipe.ground or "bg.well"
+    end
+    if view.ground == token then return end
+    view.ground = token
+    tabs:SetGround(token)
+end
+
 -- The container is shown with its window; a section that went dirty while it was not
 -- catches up then. Hoisted: one handler for the life of the file.
 local function onContainerShow()
@@ -6718,6 +7221,38 @@ local function openingTab(self)
     return "recipes"
 end
 
+-- The bars' plain presses at the wider of their words, and at that width under each:
+-- the line beside them says its sentence in the room a wider floor would have taken.
+-- Clear queue's two words, Queue's and Shop this's one; the bars take the widths again.
+function view.fitQuiet()
+    local clear, shop = view.queueClear, view.bomShop
+    if type(clear) == "table" and callable(clear.FitWidth) then
+        clear:SetKey("CRAFT_QUEUE_CLEAR_YES", "Yes, clear")
+        local width = clear:FitWidth()
+        clear:SetKey("CRAFT_QUEUE_CLEAR", "Clear queue")
+        width = math.max(width, clear:FitWidth())
+        if view.clearArmed then clear:SetKey("CRAFT_QUEUE_CLEAR_YES", "Yes, clear") end
+        call(clear, "SetWidth", width)
+        local bar = view.queueLocalBar
+        if type(bar) == "table" and callable(bar.SetTertiary) then bar:SetTertiary({ clear }) end
+    end
+    local queue = view.bomQueue
+    if type(queue) == "table" and callable(queue.FitWidth) then
+        call(queue, "SetWidth", queue:FitWidth())
+        local bar = view.bomBar
+        if type(bar) == "table" and callable(bar.SetSecondary) then bar:SetSecondary(queue) end
+    end
+    if type(shop) == "table" and callable(shop.FitWidth) then
+        call(shop, "SetWidth", shop:FitWidth())
+        local bar = view.bomBar
+        if type(bar) == "table" and callable(bar.SetTertiary) then
+            local presses = { shop }
+            if view.bomTertiary ~= "plan" then presses[2] = view.bomStepper end
+            bar:SetTertiary(presses)
+        end
+    end
+end
+
 local function buildSection(self, container, win)
     view.container, view.window = container, win
     if not widgetsReady() then return true end
@@ -6731,8 +7266,9 @@ local function buildSection(self, container, win)
     local tabHeight = themeRow("header", 22)
     local gap = themeSpace("sm", 4)
 
-    -- The section is one measured stack: the title row, the tab row, a banner that takes
-    -- no room while empty, and a body whose panes each end in their list, detail and bar.
+    -- The section is one measured stack: the title row, a banner that takes no room while
+    -- empty, the tab row, and a body whose panes each end in their list, detail and bar.
+    -- The tab row stands on the body with no gap, so the chosen tab opens into the list.
     local stack = UI.Stack(container, {
         gap = "sm",
         point = { { "TOPLEFT", container, "TOPLEFT", 0, 0 },
@@ -6750,7 +7286,7 @@ local function buildSection(self, container, win)
     view.ageProbe = UI.Label(container, { hideOnRefusal = false })
     call(view.ageProbe, "Hide")
     -- Its twin in the face a badge draws its word in (`view.badgeWidth`).
-    view.badgeProbe = UI.Label(container, { font = "small", hideOnRefusal = false })
+    view.badgeProbe = UI.Label(container, { font = "body", hideOnRefusal = false })
     call(view.badgeProbe, "Hide")
 
     -- The title row: the section and the tab on screen (in UI.SectionHeader's title
@@ -6786,6 +7322,19 @@ local function buildSection(self, container, win)
     view.meta = container.meta
     stack:Add(titleRow, { height = rowHeight })
 
+    -- The banner: one sentence, always in the tree, taking no room while it is
+    -- empty. A REGION rather than a state view, because the section never replaces
+    -- its own tab bar. Pinned across the section from the start so the first
+    -- sentence it is given is measured at its width.
+    container.banner = UI.TextBlock(host, {
+        maxLines = 2, font = "body", color = "text.mid",
+        point = { { "TOPLEFT", host, "TOPLEFT", 0, 0 },
+            { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
+    })
+    view.banner = container.banner
+    -- The title's own sentence, held under it closer than the tabs are.
+    stack:Add(container.banner, { measure = true, gap = "xs" })
+
     -- The tab row: the tabs on the left, the tab on screen's search box at its right end
     -- (not in the list's header, over the columns).
     local tabRow = UI.Frame(host, { height = tabHeight })
@@ -6803,8 +7352,9 @@ local function buildSection(self, container, win)
             { id = "materials", key = "CRAFT_TAB_MATERIALS", fallback = "Materials" },
             { id = "gather", key = "CRAFT_TAB_GATHER", fallback = "Gather" },
         },
-        -- As wide as their words, as every section's tabs are (the kit's `fit`).
-        fit = true, tabWidth = METRICS.TAB_WIDTH,
+        -- As wide as their words, as every section's tabs are (the kit's `fit`). The
+        -- chosen tab wears the list's header band, the surface it opens into.
+        fit = true, tabWidth = METRICS.TAB_WIDTH, ground = "bg.card",
         point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
         onSelect = function(id) BBB:SelectCraftingTab(id) end,
     })
@@ -6820,26 +7370,15 @@ local function buildSection(self, container, win)
     chooser.build(tabRow, container, tabHeight)
     stack:Add(tabRow, { height = tabHeight })
 
-    -- The banner: one sentence, always in the tree, taking no room while it is
-    -- empty. A REGION rather than a state view, because the section never replaces
-    -- its own tab bar. Pinned across the section from the start so the first
-    -- sentence it is given is measured at its width.
-    container.banner = UI.TextBlock(host, {
-        maxLines = 2, font = "body", color = "text.mid",
-        point = { { "TOPLEFT", host, "TOPLEFT", 0, 0 },
-            { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
-    })
-    view.banner = container.banner
-    stack:Add(container.banner, { measure = true })
-
     local body = UI.Frame(host)
     container.body = body
-    stack:Add(body, { fill = true, min = METRICS.BODY_MIN })
+    stack:Add(body, { fill = true, min = METRICS.BODY_MIN, gap = 0 })
 
     view.panes = {}
     for i = 1, #TABS do
+        -- The list's well, the detail card and the action band are separate surfaces.
         local pane = UI.Stack(body, {
-            gap = "sm",
+            gap = "md",
             point = { { "TOPLEFT", body, "TOPLEFT", 0, 0 },
                 { "BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0 } },
         })
@@ -6851,11 +7390,13 @@ local function buildSection(self, container, win)
         return {
             search = true, searchParent = tabRow, searchWidth = METRICS.SEARCH_WIDTH,
             searchPoint = { "RIGHT", tabRow, "RIGHT", 0, 0 },
-            sectionId = SECTION_ID, emptyState = emptyState,
+            sectionId = SECTION_ID, emptyState = emptyState, stateFill = true,
             -- A search that matched nothing is not an empty tab: the kit's view says
             -- so and offers Clear search.
             noMatchState = true,
             onSelectionChanged = onPick,
+            -- The tab bar stands on the list's band: the chosen tab opens into it.
+            headerOpensUp = true,
         }
     end
 
@@ -6868,7 +7409,7 @@ local function buildSection(self, container, win)
             listOpts(onGatherPick, quietEmptyState("gather")))
         view.gatherList = gatherPane.list
         if gatherPane.list then
-            gatherPane:Add(gatherPane.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
+            gatherPane:Add(gatherPane.list, { fill = true, min = METRICS.LIST_MIN })
         end
         -- The tick at the action bar's right end: a plain press, never the commit slot (a
         -- tick is a checklist mark), with its sentence as the context.
@@ -6883,6 +7424,7 @@ local function buildSection(self, container, win)
             if gatherPane.tick ~= nil then tickBar:SetSecondary(gatherPane.tick) end
             gatherPane.tickReason = tickBar.contextNote
             gatherPane:Add(tickBar, { measure = true })
+            view.followBar(tickBar, gatherPane)
         end
         view.gatherTick, view.gatherReason = gatherPane.tick, tickBar
         view.gatherProvider = makeGatherProvider()
@@ -6896,13 +7438,13 @@ local function buildSection(self, container, win)
             listOpts(onBomPick, quietEmptyState("recipes")))
         view.bomList = recipesPane.list
         if recipesPane.list then
-            recipesPane:Add(recipesPane.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
-            -- A resize can carry the list across the width the Status cell needs.
+            recipesPane:Add(recipesPane.list, { fill = true, min = METRICS.LIST_MIN })
+            -- A resize can carry the list across the width a rank's set needs.
             call(recipesPane.list, "HookScript", "OnSizeChanged", function(list, width)
                 local provider = view.bomProvider
                 if provider == nil or provider.laid == nil then return end
-                local fitted = view.bomFit(provider.laid, tonumber(width))
-                if #fitted == #provider.columns then return end
+                local fitted = view.bomFit(provider, tonumber(width))
+                if fitted == provider.columns then return end
                 provider.columns = fitted
                 call(list, "SetProvider", provider)
             end)
@@ -6914,8 +7456,10 @@ local function buildSection(self, container, win)
         end
         local bar = UI.ActionBar(recipesHost, { family = QUEUE_FAMILY })
         recipesPane.bar, view.bomBar = bar, bar
+        view.holdPaneForm(recipesPane, view.bomForm)
         if bar ~= nil then
             recipesPane:Add(bar, { measure = true, pin = "bottom" })
+            view.followBar(bar, recipesPane)
             mountPress(bar, function(addon, frame)
                 return addon:CraftMountLocalConfirm(frame, nil, "recipes")
             end, LANE_PRESS.recipes.key)
@@ -6931,8 +7475,11 @@ local function buildSection(self, container, win)
                 width = 110, key = "CRAFT_BOM_SHOP", fallback = "Shop this",
                 onClick = function() BBB:CraftBomShopThis() end,
             })
+            -- At the bar's own press height, so the row stands as one; mounted, it
+            -- follows the bar's row as the bar's width moves it.
             local stepper = UI.Stepper(bar.slots.tertiary, {
                 min = 1, max = queueQtyMax(), value = 1, width = 96,
+                height = callable(bar.PressHeight) and bar:PressHeight() or themeRow("bar", 24),
                 onChange = function(value)
                     BBB:SetCraftBomQty(value)
                     BBB:RefreshCraftingSection()
@@ -6978,7 +7525,7 @@ local function buildSection(self, container, win)
             listOpts(onNeedPick, quietEmptyState("materials")))
         view.needList = materialsPane.list
         if materialsPane.list then
-            materialsPane:Add(materialsPane.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
+            materialsPane:Add(materialsPane.list, { fill = true, min = METRICS.LIST_MIN })
         end
         materialsPane.detail = buildNeedsDetail(materialsHost)
         view.needDetail = materialsPane.detail
@@ -6998,7 +7545,9 @@ local function buildSection(self, container, win)
             if footer.shop ~= nil then footer:SetSecondary(footer.shop) end
             footer.note = footer.contextNote
             materialsPane:Add(footer, { measure = true })
+            view.followBar(footer, materialsPane)
         end
+        view.holdPaneForm(materialsPane, view.needForm)
         view.needProvider = makeNeedsProvider()
     end
 
@@ -7011,7 +7560,7 @@ local function buildSection(self, container, win)
     if queuePane ~= nil then
         queuePane.list = container.list
         if container.list then
-            queuePane:Add(container.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
+            queuePane:Add(container.list, { fill = true, min = METRICS.LIST_MIN })
         end
     end
     -- A resize can carry the list across the width Profit each needs; Age goes with it.
@@ -7031,8 +7580,8 @@ local function buildSection(self, container, win)
     end)
     container.pane = buildPane(queueHost)
     view.pane = container.pane
-    -- The selected row's detail follows the card as one block, with or without a bar; the
-    -- bars alone are pinned, so a short queue's room sits between the detail and them.
+    -- The list's well takes every unit its detail and bars leave, so a short queue's room
+    -- is the well's own, under its rows; the detail sits on the bars at the foot.
     if queuePane ~= nil and container.pane then
         queuePane:Add(container.pane, { measure = true })
     end
@@ -7042,6 +7591,8 @@ local function buildSection(self, container, win)
         if queuePane ~= nil then
             queuePane.bar = bar
             queuePane:Add(bar, { measure = true, pin = "bottom" })
+            view.followBar(bar, queuePane)
+            view.holdPaneForm(queuePane, view.queueForm)
         end
         mountPress(bar, BBB.CraftMountConfirm, LANE_PRESS.queue.key)
         voiceBar(bar, "queue")
@@ -7063,6 +7614,7 @@ local function buildSection(self, container, win)
         if queuePane ~= nil then
             queuePane.localBar = localBar
             queuePane:Add(localBar, { measure = true, pin = "bottom" })
+            view.followBar(localBar, queuePane)
         end
         local remove = UI.Button(localBar.slots.secondary, {
             width = 90, key = "CRAFT_QUEUE_REMOVE", fallback = "Remove",
@@ -7077,8 +7629,8 @@ local function buildSection(self, container, win)
             fallback = "Clear queue",
             onClick = function() view.queueClearShown(BBB) end,
         })
-        if clear ~= nil and callable(localBar.SetTertiary) then localBar:SetTertiary({ clear }) end
         container.clear, view.queueClear = clear, clear
+        view.fitQuiet()
         mountPress(localBar, function(addon, frame)
             return addon:CraftMountLocalConfirm(frame, nil, "queue")
         end, LANE_PRESS.queueLocal.key)
@@ -7093,17 +7645,27 @@ local function buildSection(self, container, win)
     end
     if view.pane then clearPane(false) end
 
+    -- A list's band comes and goes with its state (the kit's own, and a search that
+    -- matched nothing), and the chosen tab's ground follows it.
+    view.ground = nil
+    for i = 1, #TABS do
+        local header = view.panes[TABS[i]] and view.panes[TABS[i]].list
+            and view.panes[TABS[i]].list.header or nil
+        call(header, "HookScript", "OnShow", view.followGround)
+        call(header, "HookScript", "OnHide", view.followGround)
+    end
+
     view.provider = makeProvider()
     view.building = nil
     call(container, "SetScript", "OnShow", onContainerShow)
     -- A text scale that changes under the section: the fitted column widths (the ages,
     -- the Status words) were measured in the old face, so one repaint measures them
-    -- again, and the width that dropped Profit each is asked of the list again too.
-    -- Held on the view, because the broadcast keeps its listeners weakly.
+    -- again, every rank's set with them. Held on the view, because the broadcast keeps
+    -- its listeners weakly.
     if view.themeListener == nil and callable(UI.OnThemeChange) then
         view.themeListener = { OnThemeChanged = function(_, kind)
             if kind == nil or kind == "scale" then
-                if view.provider ~= nil then view.provider.fitWidth = nil end
+                view.fitQuiet()
                 scheduleRefresh()
             end
         end }

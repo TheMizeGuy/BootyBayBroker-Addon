@@ -60,7 +60,7 @@ BBB.LEDGER_RETAIN_DAYS = BBB.LEDGER_RETAIN_DAYS or 90
 local MAX_LEDGER_ROWS = 1000
 local MAX_LEDGER_SEEN_OBSERVATIONS = 600
 
--- The local store's ceiling: BBB:LedgerSummary unpacks every row on each paint.
+-- The local store's ceiling: BBB:LedgerSummary walks every row on each paint.
 local MAX_LEDGER_LOCAL_ROWS = 1000
 
 -- Refused mail sales a full local store keeps waiting to record (noteRefusedInvoice),
@@ -292,6 +292,11 @@ end
 local function laneEnabled()
     return switchOn(BBB.LEDGER_ENABLED)
 end
+
+-- What the views read off this file, kept between their reads: `records` holds the
+-- resident records (summaryRowOf), `n` is the change mark every write a view could read
+-- moves (BBB:LedgerRevision), and the rest is the scope the last mark found the stores in.
+local views = { n = 0, records = setmetatable({}, { __mode = "k" }) }
 
 -- The character this file belongs to, as the client spells it. It is a REQUIRED
 -- cell: the reader drops a row whose `charIdx` resolves to nothing, so a client
@@ -665,6 +670,7 @@ local function reidentify(self, store, owner)
     store.storeRef = mintStoreRef(self)
     store.owner = owner
     store.uploadedThru = 0
+    views.n = views.n + 1
 end
 
 -- Give a store with no readable identity one, and a copied store one of its own. An
@@ -675,6 +681,7 @@ local function ensureStoreIdentity(self, store)
         if owner == nil or store.owner == owner then return end
         if type(store.owner) ~= "string" then
             store.owner = owner
+            views.n = views.n + 1
             return
         end
     end
@@ -1321,7 +1328,10 @@ function BBB:RetireLedgerObservation(preImage)
     if not store then return false end
     if store.seen[preImage] == nil then
         -- A refused sale whose mail left unrecorded is lost for good.
-        if forgetRefusal(store, preImage) then bumpCounter(store, "refused") end
+        if forgetRefusal(store, preImage) then
+            bumpCounter(store, "refused")
+            views.n = views.n + 1
+        end
         return false
     end
     if type(store.retired) ~= "table" then store.retired = {} end
@@ -1386,6 +1396,7 @@ local function reconcileCaptureFloor(self, store)
     local floor = captureFloor(self)
     if floor <= 0 or appliedFloor == floor then return floor end
     appliedFloor = floor
+    views.n = views.n + 1
     local families, lone = {}, {}
     for i = 1, #store.seenOrder do
         local preImage = store.seenOrder[i]
@@ -1429,6 +1440,7 @@ local function applyStamp(self, store, stamp)
     if stamp.captureOrdinal <= held then return false, "stale" end
     store.uploadedThru = stamp.captureOrdinal
     store.legacyUploadedThru = nil
+    views.n = views.n + 1
     return true
 end
 
@@ -1477,6 +1489,9 @@ local function maintain(self, store)
             kept[#kept + 1] = row
         end
     end
+    -- A pass that took nothing keeps the list it read, which the views' mark holds.
+    if #kept == #store.rows then return end
+    views.n = views.n + 1
     store.rows = kept
 end
 
@@ -1659,6 +1674,7 @@ local function pruneRefusedInvoices(store, cutoff)
     for preImage, at in pairs(held) do
         if type(preImage) ~= "string" or not validSafeInteger(at) or at < cutoff then
             held[preImage] = nil
+            views.n = views.n + 1
         end
     end
     if next(held) == nil then store.refusedInvoices = nil end
@@ -1696,6 +1712,7 @@ local function maintainLocal(self, store)
     rowsRemoved = rowsRemoved + removed
     store.rows = kept
     store.refused = 0
+    views.n = views.n + 1
 end
 
 -- The local store for a READ, its age window applied first, so no surface sums a row
@@ -1740,6 +1757,8 @@ end
 -- the caps. Returns true, or false and a refusal word: `unsupported_kind`, `invalid_basis`,
 -- `invalid_details`, `no_server_clock`, `store_unreadable`, `overflow`.
 function BBB:RecordLedgerObservation(kind, details)
+    -- Every exit below may move a count a view reads (a refusal's included).
+    views.n = views.n + 1
     local kindCode = LEDGER_KIND_CODES[kind]
     if not kindCode then return false, "unsupported_kind" end
     if type(details) ~= "table" then return false, "invalid_details" end
@@ -1932,7 +1951,6 @@ end
 -- filter: it is a claim about the client, not about a range.
 
 -- The daily net series' window, in days; file-local like every surface-bounding cap.
-local LEDGER_DAY_SECONDS = 86400
 local LEDGER_DAILY_SERIES_DAYS = 30
 
 -- The ordered item rollup's own ceiling. `itemsByKey` is bounded by the store's row
@@ -2036,13 +2054,27 @@ end
 --- packed cells: the store's own identity cells plus the seven money figures and the
 --- buyer bit resolved once, so no consumer transcribes a flag constant this file keeps
 --- deliberately file-local. nil for a row this build cannot spell.
+---
+--- RESIDENT: a record is a function of the row's three slots and the two names its cells
+--- resolve through, so it is made once and kept (`views.records`, keyed weakly by the row,
+--- never a field on it: rows are SavedVariables), and made again only when one of those
+--- five reads differently. A record is SHARED by every summary that reads its row.
 local function summaryRowOf(store, held)
+    local kept = type(held) == "table" and views.records[held] or nil
+    if kept ~= nil then
+        local record = kept.record
+        if kept.packed == held[3] and record.ordinal == held[1] and record.at == held[2]
+            and store.chars[kept.charIdx] == record.character
+            and (kept.nameIdx == nil or store.names[kept.nameIdx] == record.itemName) then
+            return record
+        end
+    end
     local ordinal, at, kind, basis, character, itemName = decodeRow(store, held)
     if ordinal == nil then return nil end
     local itemId, flags = decoded[4], decoded[11]
     local sale, purchase, cost, mailed, gross, fee, net, returned =
         rowMoney(kind, decoded[7], decoded[8], decoded[9], decoded[10], flags)
-    return {
+    local record = {
         ordinal = ordinal,
         at = at,
         kind = kind,
@@ -2059,6 +2091,9 @@ local function summaryRowOf(store, held)
         returned = returned,
         signedNet = sale - purchase - cost - mailed,
     }
+    views.records[held] = { record = record, packed = held[3], charIdx = decoded[3],
+        nameIdx = decoded[5] }
+    return record
 end
 
 --- The trailing thirty-day net array, dense, or nil when no row falls inside it. A day with
@@ -2087,19 +2122,19 @@ local function dailyNetSeries(rows, anchor)
                     offset = ok and type(shifted) == "number" and shifted - whole or false
                     offsets[hour] = offset
                 end
-                if offset then return math.floor((at + offset) / LEDGER_DAY_SECONDS) end
+                if offset then return math.floor((at + offset) / DAY_SECONDS) end
             end
             local ok, index = pcall(localDayOf, at)
             if ok and type(index) == "number" then return index end
         end
-        return math.floor(at / LEDGER_DAY_SECONDS)
+        return math.floor(at / DAY_SECONDS)
     end
     local last = dayOf(anchor)
     local first = last - (LEDGER_DAILY_SERIES_DAYS - 1)
     local byDay = {}
     for i = 1, #rows do
         local row = rows[i]
-        local utcDay = math.floor(row.at / LEDGER_DAY_SECONDS)
+        local utcDay = math.floor(row.at / DAY_SECONDS)
         if utcDay >= first - 1 and utcDay <= last + 1 then
             local day = dayOf(row.at)
             if day >= first and day <= last then
@@ -2116,7 +2151,7 @@ local function dailyNetSeries(rows, anchor)
     if not occupied then return nil end
     return {
         values = values, firstBucket = first, lastBucket = last,
-        seconds = LEDGER_DAY_SECONDS, labelUtc = labelUtc,
+        seconds = DAY_SECONDS, labelUtc = labelUtc,
     }
 end
 
@@ -2128,7 +2163,8 @@ end
 
 --- Integer-copper sums over a filtered set, plus the daily net series and the per-item
 --- rollup. `filter` honours `kind`, `character` and `since`, never `limit`: a total over a
---- truncated set is a wrong number. Everything returned is this call's own copy.
+--- truncated set is a wrong number. Everything returned is this call's own copy except
+--- the records in `rows`, which are the resident ones every call shares: read, never write.
 function BBB:LedgerSummary(filter)
     if type(filter) ~= "table" then filter = nil end
     local kind = filter and filter.kind or nil
@@ -2350,6 +2386,49 @@ function BBB:LedgerState()
     }
 end
 
+--- The views' change mark: a number that moves whenever BBB:LedgerSummary or
+--- BBB:LedgerState may answer differently than at the last call. Writes move it as they
+--- land; this read runs the two reads' own upkeep first (an age-window prune, a stamp, a
+--- floor), then moves it where the stores' scope moved (the lane's switch, a generation,
+--- standalone mode, a replaced file) or a policy or cap LedgerState reports did (the lane's
+--- consent and floor, the three caps, the retention days). A view holding a paint repaints
+--- only when it moved.
+function BBB:LedgerRevision()
+    local store, isLocal = peekStore(self)
+    if store and not isLocal then maintain(self, store) end
+    local held = readLocal(self, false)
+    local readable, current = readableStore(self)
+    local prior = readable and priorList(readable) or nil
+    local lane, generation, alone = laneEnabled(), self:CollectionGeneration(), standalone(self)
+    local localRows = held and held.rows or nil
+    local rows = readable and readable.rows or nil
+    local mark = views
+    local consent, floor = syncAllowed(self), captureFloor(self)
+    local queue, kept, seen = queueCap(), localCap(), seenCap()
+    local retain = BBB.StoredBound(BBB.LEDGER_RETAIN_DAYS, 90)
+    if mark.consent ~= consent or mark.floor ~= floor or mark.queue ~= queue
+        or mark.kept ~= kept or mark.seen ~= seen or mark.retain ~= retain then
+        mark.consent, mark.floor, mark.queue = consent, floor, queue
+        mark.kept, mark.seen, mark.retain = kept, seen, retain
+        mark.n = mark.n + 1
+    end
+    if mark.lane ~= lane or mark.generation ~= generation or mark.alone ~= alone
+        or mark.held ~= held or mark.localRows ~= localRows
+        or mark.localCount ~= (localRows and #localRows or -1)
+        or mark.readable ~= readable or mark.current ~= current or mark.rows ~= rows
+        or mark.rowCount ~= (rows and #rows or -1) or mark.prior ~= prior
+        or mark.priorCount ~= (prior and #prior or -1) then
+        mark.lane, mark.generation, mark.alone = lane, generation, alone
+        mark.held, mark.localRows = held, localRows
+        mark.localCount = localRows and #localRows or -1
+        mark.readable, mark.current, mark.rows = readable, current, rows
+        mark.rowCount, mark.prior, mark.priorCount = rows and #rows or -1, prior,
+            prior and #prior or -1
+        mark.n = mark.n + 1
+    end
+    return mark.n
+end
+
 --- Where a new ledger row lands now: "generation" (drained by the helper), "local"
 --- (standalone), or nil (recording off, or a helper-written install whose policy is not
 --- loaded). The Dashboard reads it.
@@ -2411,6 +2490,7 @@ function BBB:LedgerLocalClear(before)
     rowsRemoved = rowsRemoved + removed
     store.rows = kept
     store.refused = 0
+    views.n = views.n + 1
     if #kept == 0 then
         store.keys, store.names, store.chars = {}, {}, {}
     else
@@ -2604,14 +2684,40 @@ function IF.maintain(self, store)
     IF.forget(store)
 end
 
--- Admit one row against the cap, evicting the oldest row (an unacknowledged one, since
+-- A row's kind code (its first cell), or 0 for a row no reader parses.
+function IF.kindOf(row)
+    local packed = type(row) == "table" and row[3] or nil
+    return type(packed) == "string" and tonumber(packed:match("^(%d+),")) or 0
+end
+
+-- Where a full queue gives a row up: the oldest row of the kind with the most rows queued,
+-- so a flood of one kind (another player's mail) spends its own rows before this
+-- character's loot and removals; between kinds of equal count, the oldest row.
+function IF.victim(rows)
+    local counts, first = {}, {}
+    for i = 1, #rows do
+        local kind = IF.kindOf(rows[i])
+        counts[kind] = (counts[kind] or 0) + 1
+        if first[kind] == nil then first[kind] = i end
+    end
+    local best = nil
+    for kind, count in pairs(counts) do
+        if best == nil or count > counts[best]
+            or (count == counts[best] and first[kind] < first[best]) then
+            best = kind
+        end
+    end
+    return best and first[best] or 1
+end
+
+-- Admit one row against the cap, evicting IF.victim's row (an unacknowledged one, since
 -- acknowledged rows have already gone) and counting it lost; refused and counted past the
 -- per-admission budget.
 function IF.admit(store, row)
     local cap = IF.cap()
     local budget = MAX_LEDGER_EVICTIONS_PER_ADMISSION
     while #store.rows >= cap and budget > 0 do
-        table.remove(store.rows, 1)
+        table.remove(store.rows, IF.victim(store.rows))
         rowsRemoved = rowsRemoved + 1
         bumpCounter(store, "overflowLost")
         IF.forget(store)

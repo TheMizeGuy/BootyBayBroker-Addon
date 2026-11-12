@@ -1595,6 +1595,71 @@ local function groundsFor(dock)
     return "template"
 end
 
+-- THE GROUND THE KIT STANDS ON INSIDE A CLIENT'S WINDOW (the companion's template, the
+-- legacy well under the dock, the legacy status view): the panel's step in the hue of the
+-- client frame round it (`frameHue`), lit from above under the theme's grain, under the
+-- shade the host's frame throws on it from its top edge and inside the bevel the client's
+-- panel templates frame their content with, so the body reads as the frame's own. A
+-- client without the bevel keeps, where `opts.foot` asks, the light on the rim under the
+-- ground. No outline of ours, since the host's frame is its edge. A build that cannot
+-- make the surface draws the flat ground and line it always did.
+-- `ground:SetGroundShown(shown)` takes the ground away and leaves the frame's children.
+local GROUND_PARTS = { "grain", "shade", "bevel", "foot" }
+
+-- Retail's own frames are grey steel, so a ground inside one is the slate; WoW Forever's
+-- and the Classic family's are bronze and gold, so theirs is the stone. The client picks
+-- that art by its game type alone (the same frame atlases draw the steel and Forever's
+-- bronze), so the edition is what names it.
+local function frameHue()
+    if type(BBB.GetGameVersion) ~= "function" then return "stone" end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return (ok and version == "retail") and "slate" or "stone"
+end
+
+function UI.DockGround(parent, opts)
+    if type(UI.Panel) ~= "function" then return nil end
+    opts = type(opts) == "table" and opts or {}
+    local ground = UI.Panel(parent, {
+        material = frameHue(), level = opts.level, point = opts.point,
+    })
+    if ground == nil then return nil end
+    local material = UI.Material
+    if ground.surface ~= nil and type(material) == "table" then
+        local function part(kind, spec)
+            local builder = material[kind]
+            if type(builder) ~= "function" then return nil end
+            local ok, handle = pcall(builder, ground, spec)
+            if not ok or type(handle) ~= "table" then return nil end
+            return handle
+        end
+        ground.grain = part("grain")
+        ground.shade = part("shade")
+        local bevel = part("inset")
+        if bevel ~= nil and not bevel.flat then ground.bevel = bevel end
+        if opts.foot and ground.bevel == nil then
+            ground.foot = part("lip", { token = "foot", edge = "bottom", offset = -1 })
+        end
+    end
+    function ground:SetGroundShown(shown)
+        shown = shown and true or false
+        if self.surface ~= nil then
+            pcall(self.surface.SetShown, self.surface, shown)
+            for _, name in ipairs(GROUND_PARTS) do
+                local part = self[name]
+                if part ~= nil then pcall(part.SetShown, part, shown) end
+            end
+            return true
+        end
+        call(self.bgTexture, shown and "Show" or "Hide")
+        local t = theme()
+        if t ~= nil and type(t.paintBorder) == "function" then
+            pcall(t.paintBorder, self, "line.hard", (not shown) and 0 or nil)
+        end
+        return true
+    end
+    return ground
+end
+
 local function showGrounds(dock)
     local which = groundsFor(dock)
     if dock.ground ~= nil then call(dock.ground, which == "well" and "Show" or "Hide") end
@@ -1604,7 +1669,56 @@ local function showGrounds(dock)
     if dock.skinGround ~= nil then
         call(dock.skinGround, which == "skin" and "Show" or "Hide")
     end
+    -- The chosen tab wears the ground it opens into: the window's under a host skin,
+    -- the bar's own otherwise. A bar that cannot be told keeps its own.
+    local bar = dock.content ~= nil and dock.content.tabBar or nil
+    if bar ~= nil and type(bar.SetGround) == "function" then
+        pcall(bar.SetGround, bar, which == "skin" and "bg.window" or nil)
+    end
     return which
+end
+
+-- A stack and a list take a new size a frame later (the wait is for a drag, which
+-- resizes many times a frame), so a tab the player picks would draw at its old layout
+-- first. This runs what the frames under the one shown are owed, now: `Flush` is a field
+-- the kit puts on its own frames, never a client method. Parents first, since a stack's
+-- reflow is what hands its list a size; the size is read before the flush because the
+-- client works a frame's box out, and tells the frame, only when asked. A list's rows
+-- hold no layout of their own, so the walk stops at a list. Answers whether anything ran.
+local function flushLayout(ok, ...)
+    local ran = false
+    if not ok then return ran end
+    for i = 1, select("#", ...) do
+        local frame = select(i, ...)
+        if type(frame) == "table" and call(frame, "IsShown") ~= false then
+            local flush = rawget(frame, "Flush")
+            if type(flush) == "function" then
+                call(frame, "GetWidth")
+                call(frame, "GetHeight")
+                local fine, did = pcall(flush, frame)
+                ran = (fine and did == true) or ran
+            end
+            if type(rawget(frame, "SetListSize")) ~= "function"
+                and type(frame.GetChildren) == "function" then
+                ran = flushLayout(pcall(frame.GetChildren, frame)) or ran
+            end
+        end
+    end
+    return ran
+end
+
+-- A child laid out may ask its stack for one more pass; the cap ends a pair that never
+-- settles.
+local FLUSH_PASSES = 3
+
+local function flushSelected(dock)
+    local frame = dock.frames ~= nil and dock.selected ~= nil and dock.frames[dock.selected]
+        or nil
+    if frame == nil then return false end
+    for _ = 1, FLUSH_PASSES do
+        if not flushLayout(true, frame) then break end
+    end
+    return true
 end
 
 local function selectTab(dock, id)
@@ -1634,6 +1748,7 @@ local function selectTab(dock, id)
     -- Lazy-built tabs publish their sizing contract through the surface entry.
     -- Refit after painting so the selected surface's container is available.
     if type(dock.Refit) == "function" then dock:Refit() end
+    flushSelected(dock)
     return true
 end
 
@@ -1665,7 +1780,8 @@ local function placeWell(dock)
     local embedded = dock.mode == "embedded"
     local inset = embedded and UI.DOCK_WELL_INSET or 0
     local top = embedded and themeSpace("md", 8) or 0
-    local bar = content.tabBar
+    -- The tab row, or the heading a one-section dock stands in its place.
+    local bar = content.tabBar or content.heading
     local row = tabHeight(bar)
     if bar ~= nil then
         call(bar, "ClearAllPoints")
@@ -1688,6 +1804,25 @@ local function placeWell(dock)
     return below
 end
 
+-- The row a one-section dock heads its pane with: the section's caption in the head face
+-- and the heading ink, bounded to the row, on the tab row's height and over the rule
+-- the tab bar stands on, so the pane under it does not move.
+local function buildHeading(content, tab)
+    local row = UI.Frame(content, { height = tabHeight() })
+    if row == nil then return nil end
+    row.title = UI.Label(row, {
+        font = "head", color = "text.head", key = tab.key, fallback = tab.fallback,
+        point = { { "LEFT", row, "LEFT", 0, 0 }, { "RIGHT", row, "RIGHT", 0, 0 } },
+    })
+    if type(UI.Divider) == "function" then
+        row.rule = UI.Divider(row, { layer = "BORDER", color = "line.hard", point = {
+            { "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0 },
+            { "BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0 },
+        } })
+    end
+    return row
+end
+
 local function buildContent(dock)
     if dock.content ~= nil then return dock.content end
     resolveSections(dock)
@@ -1705,18 +1840,16 @@ local function buildContent(dock)
     -- THE EMBEDDED WELL'S GROUND, under the tab row and every pane alike, on the
     -- EMBEDDED mount only (the companion's chrome holds its own, `ensurePanel`). Created
     -- FIRST so the bar and the section frames draw over it by creation order.
-    if type(UI.Panel) == "function" then
-        dock.ground = UI.Panel(content, {
-            bg = "bg.panel", border = "line.hard",
-            point = {
-                { "TOPLEFT", content, "TOPLEFT", 0, 0 },
-                { "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0 },
-            },
-        })
-        if dock.ground ~= nil then
-            call(dock.ground, "Hide")
-            content.ground = dock.ground
-        end
+    dock.ground = UI.DockGround(content, {
+        foot = true,
+        point = {
+            { "TOPLEFT", content, "TOPLEFT", 0, 0 },
+            { "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0 },
+        },
+    })
+    if dock.ground ~= nil then
+        call(dock.ground, "Hide")
+        content.ground = dock.ground
     end
 
     -- The surface frames FIRST, so the tab bar's first selection (its onSelect fires as
@@ -1763,6 +1896,15 @@ local function buildContent(dock)
     for _, id in ipairs(dock.spec.sections) do
         local key, fallback = captionPair(dock, id)
         tabs[#tabs + 1] = { id = id, key = key, fallback = fallback }
+    end
+    -- ONE SECTION IS A HEADING, NOT A TAB: a bar of one tab says there is somewhere else
+    -- to go. The same words in the head face and the heading ink, on the row the bar
+    -- would take, over the rule the bar stands on; `mount` selects the section itself.
+    if #tabs == 1 then
+        content.heading = buildHeading(content, tabs[1])
+        content["tab_" .. tabs[1].id] = content.heading and content.heading.title or nil
+        placeWell(dock)
+        return content
     end
     -- The theme's own tabs, fitted to their words, the strip every surface inside this
     -- dock speaks; Blizzard's art stays where it meets Blizzard's frame (the chrome and
@@ -1940,6 +2082,31 @@ local function panelTopInset(panel)
     return UI.DOCK_TITLE_BAR + UI.DOCK_BODY_PAD
 end
 
+-- The room each side of the content: one body padding from the chrome's edge. A
+-- template's own ground starts further in on its left than on its right, so there the
+-- same total is split to leave the content as far inside that ground on one side as on
+-- the other.
+local function bodySides(dock)
+    local pad = UI.DOCK_BODY_PAD
+    if groundsFor(dock) ~= "template" then return pad, pad end
+    local rect = UI.DOCK_TEMPLATE_GROUND
+    local lean = (rect.left + rect.right) / 2
+    return pad + lean, pad - lean
+end
+
+-- Seat the content tree in the chrome: under the title bar, between the sides its ground
+-- gives it. At the mount, and again when a host skin changes the ground under it.
+local function placeContent(dock)
+    local panel, content = dock.panel, dock.content
+    if panel == nil or content == nil or dock.mode ~= "companion" then return false end
+    local body = panelBody(panel)
+    local left, right = bodySides(dock)
+    call(content, "ClearAllPoints")
+    call(content, "SetPoint", "TOPLEFT", body, "TOPLEFT", left, -panelTopInset(panel))
+    call(content, "SetPoint", "BOTTOMRIGHT", body, "BOTTOMRIGHT", -right, UI.DOCK_BODY_PAD)
+    return true
+end
+
 -- The title the panel's own bar carries: THE PRODUCT, on every tab, as the legacy
 -- panel and the window say it. The tab names the surface; each surface's heading names
 -- what is in it.
@@ -1966,14 +2133,19 @@ local function ensureClose(dock)
     if panel == nil or dock.closeButton ~= nil then return dock.closeButton end
     local own = frameOrNil(field(panel, "CloseButton"))
     if own ~= nil then
-        call(own, "SetScript", "OnClick", function() dock:Toggle() end)
+        -- The host's own sound covers a dock that closes with it; closed alone by its X
+        -- it makes the sound a closing window makes.
+        call(own, "SetScript", "OnClick", function()
+            if type(UI.Sound) == "function" then pcall(UI.Sound, "windowClose") end
+            dock:Toggle()
+        end)
         dock.closeButton = own
         return own
     end
     if type(UI.Button) ~= "function" then return nil end
     dock.closeButton = UI.Button(panel, {
         kind = "ghost", native = true, templates = { "UIPanelCloseButton" },
-        caption = "CLOSE",
+        caption = "CLOSE", sound = "windowClose",
         point = { { "TOPRIGHT", panel, "TOPRIGHT", -UI.DOCK_COMPANION_GAP,
             -UI.DOCK_COMPANION_GAP } },
         onClick = function() dock:Toggle() end,
@@ -2060,19 +2232,17 @@ local function ensurePanel(dock)
     -- and the content tree all stand a level over them.
     local level = call(panel, "GetFrameLevel")
     if type(level) ~= "number" then level = nil end
-    if type(UI.Panel) == "function" then
-        local rect = UI.DOCK_TEMPLATE_GROUND
-        dock.chromeGround = UI.Panel(panel, {
-            bg = "bg.panel", border = "line.hard", level = level,
-            point = {
-                { "TOPLEFT", panel, "TOPLEFT", rect.left, rect.top },
-                { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", rect.right, rect.bottom },
-            },
-        })
-        if dock.chromeGround ~= nil then
-            call(dock.chromeGround, "Hide")
-            panel.ground = dock.chromeGround
-        end
+    local rect = UI.DOCK_TEMPLATE_GROUND
+    dock.chromeGround = UI.DockGround(panel, {
+        level = level,
+        point = {
+            { "TOPLEFT", panel, "TOPLEFT", rect.left, rect.top },
+            { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", rect.right, rect.bottom },
+        },
+    })
+    if dock.chromeGround ~= nil then
+        call(dock.chromeGround, "Hide")
+        panel.ground = dock.chromeGround
     end
     if dock.spec.hostSkin and type(UI.Frame) == "function" then
         dock.skinGround = UI.Frame(panel, {
@@ -2760,6 +2930,8 @@ local function ensureToggle(dock, host)
             kind = "ghost", native = true, templates = TOGGLE_TEMPLATES,
             width = TOGGLE_FALLBACK_WIDTH,
             key = key, fallback = fallback,
+            -- A tab in the host's own row, so it sounds as one.
+            sound = "tab",
             onClick = function() dock:Toggle() end,
         })
         if dock.toggle == nil then return nil end
@@ -2847,6 +3019,7 @@ local function skinDock(dock, host)
     end
     dock.skinned = true
     showGrounds(dock)
+    placeContent(dock)
     if dock.toggle ~= nil then
         matchRowHeight(dock, lastHostTab(host))
         paintToggleState(dock, dock.open == true)
@@ -2954,10 +3127,7 @@ local function mount(dock, host)
         call(content, "SetParent", body)
         call(content, "ClearAllPoints")
         if panel ~= nil then
-            local pad = UI.DOCK_BODY_PAD
-            call(content, "SetPoint", "TOPLEFT", body, "TOPLEFT", pad,
-                -panelTopInset(panel))
-            call(content, "SetPoint", "BOTTOMRIGHT", body, "BOTTOMRIGHT", -pad, pad)
+            placeContent(dock)
             -- The chrome hangs off the content tree as well, so the price fence's
             -- derived walk — which follows non-underscore handles and starts at
             -- `Dock:Content()` — reaches the title bar. A number rendered into a
@@ -2994,6 +3164,8 @@ local function mount(dock, host)
         end
         showSurface(dock, true)
     end
+    -- The mount sized the dock after its tab was selected.
+    flushSelected(dock)
     dock.host = host
     dock.open = true
     handOff(dock, true)

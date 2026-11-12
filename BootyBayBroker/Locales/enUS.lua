@@ -2994,6 +2994,11 @@ L["MAIL_SEND_BLOCK_ATTACHMENTS_OVER_CAP"] =
 L["MAIL_SEND_BLOCK_RECIPIENT_INCOMPATIBLE"] = "you cannot mail that character from here."
 L["MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED"] =
     "this addon has never seen that character; allow the name with /bbb logistics allow <name>."
+-- A recipient named on a realm the sender is not known to be on: a name alone allows a
+-- character on the sender's own realm only. %s is the recipient as the plan spells it,
+-- name and realm, so the command can be typed as printed.
+L["MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED_REALM"] = "a name alone allows a character on this"
+    .. " realm only; allow this one with its realm: /bbb logistics allow %s."
 L["MAIL_SEND_BLOCK_COD_NOT_CLEARABLE"] =
     "the game would not clear the mail's payment fields."
 L["MAIL_SEND_BLOCK_ITEM_ABSENT"] = "that item is not in your bags."
@@ -4976,8 +4981,8 @@ L["UI_DASH_TODO_MORE"] = "… and %d more"
 -- The ledger's three reasons the net shows no figure (no desktop app has connected,
 -- recording switched off, a character known only from before this build).
 -- UI_DASH_VALUE_OLDEST / _MIXED wrap a price's own age sentence ("updated 3h ago").
--- UI_DASH_SCOPE_MORE and _FIRST page the character picker. UI_DASH_COL_SEEN heads the
--- column of when each character was last played or read, balance or not.
+-- UI_DASH_COL_SEEN heads the column of when each character was last played or read,
+-- balance or not.
 L["UI_DASH_VALUE_NO_POOL"] = "No prices for this realm"
 L["UI_DASH_VALUE_NOT_HERE"] = "Not priced at this auction house"
 L["UI_DASH_VALUE_NOT_HERE_N_ONE"] = "%d character not priced here"
@@ -4989,8 +4994,6 @@ L["UI_DASH_LEDGER_UNRECORDED"] = "Recorded once the desktop app is connected"
 L["UI_DASH_LEDGER_OFF"] = "Transaction recording is off"
 L["UI_DASH_LEDGER_UNPLAYED"] = "Shown after you next play this character"
 L["UI_DASH_AUC_PARTIAL"] = "part of the list"
-L["UI_DASH_SCOPE_FIRST"] = "Back to the first"
-L["UI_DASH_SCOPE_MORE"] = "Show %d more"
 L["CMD_DASHBOARD_PROFIT_UNRECORDED"] = "Profit: sales and purchases are recorded once the desktop app is connected."
 L["CMD_DASHBOARD_PROFIT_UNPLAYED"] = "Profit: shown after you next play this character."
 L["CMD_DASHBOARD_ITEMS_NO_POOL"] = "Items: there are no prices for this realm."

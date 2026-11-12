@@ -707,10 +707,67 @@ function UI.SetNativeTitle(frame, text)
     return region
 end
 
+-- ── Materials, read at call time ────────────────────────────────────────────
+--
+-- A named surface on `frame` (UI.Material.surface), or nil where this build carries no
+-- material module or the theme no such name: the caller then draws without one.
+function ctl.surface(frame, name, opts)
+    local material = UI.Material
+    if type(material) ~= "table" or type(material.surface) ~= "function" then return nil end
+    local ok, surface = pcall(material.surface, frame, name, opts)
+    if not ok or type(surface) ~= "table" then return nil end
+    return surface
+end
+
+-- One piece of a material by its builder's name (fill, ring, pill, lip, wash, spinner,
+-- ...), or nil.
+function ctl.piece(builder, frame, opts)
+    local material = UI.Material
+    local build = type(material) == "table" and material[builder] or nil
+    if type(build) ~= "function" then return nil end
+    local ok, handle = pcall(build, frame, opts)
+    if not ok or type(handle) ~= "table" then return nil end
+    return handle
+end
+
+-- A named surface's recipe (Theme.material), or nil.
+function ctl.recipe(name)
+    local theme = themeTable()
+    if not theme or type(theme.material) ~= "function" then return nil end
+    local ok, recipe = pcall(theme.material, name)
+    if not ok or type(recipe) ~= "table" then return nil end
+    return recipe
+end
+
+-- Whether a dressed caption casts its shadow (dark ink on a light plate casts none).
+function ctl.textShadow(region, on)
+    local theme = themeTable()
+    if not theme or type(theme.SetTextShadow) ~= "function" then return false end
+    return (pcall(theme.SetTextShadow, region, on))
+end
+
+-- Put `frame` on a named surface. `bgTexture` answers the ground's first piece and
+-- `borderArm` whichever outline the surface drew, so a caller that only asks whether
+-- the frame has a ground or an edge reads what it read before.
+function ctl.wear(frame, name)
+    local surface = ctl.surface(frame, name)
+    if surface == nil then return nil end
+    frame.surface, frame._material = surface, name
+    local fill = surface.parts.fill
+    frame.bgTexture = fill and fill.regions[1] or nil
+    frame.borderArm = frame._borderPath or (surface.parts.edge ~= nil and "ring") or nil
+    return surface
+end
+
 -- ── 1. UI.Frame — the base container ────────────────────────────────────────
 --
 -- Named only when the caller must publish a global (the window root): every named
 -- frame is a _G key, which run.lua's leak net polices.
+--
+-- `opts.material` names one of the theme's surfaces (Theme.material: "card", "well",
+-- "chrome", ...) and the frame wears it as `frame.surface`; `opts.bg` and `opts.border`
+-- are the lower-level pair, a flat ground and a four-strip edge, drawn when no material
+-- is named or this build cannot make one.
 function UI.Frame(parent, opts)
     opts = options(opts) or {}
     local frame, template = createNative(opts.kind or "Frame", parent, opts)
@@ -722,9 +779,14 @@ function UI.Frame(parent, opts)
     -- The theme grounds and edges a frame Blizzard did not: see the native block
     -- above for why that is one condition rather than two paths.
     if not (opts.native and template ~= nil) then
-        frame.bgTexture = fillBackground(frame, opts.bg)
-        if opts.border then
-            frame.borderArm = applyThemeBorder(frame, opts.border ~= true and opts.border or nil)
+        local surface = type(opts.material) == "string" and ctl.wear(frame, opts.material)
+            or nil
+        if surface == nil then
+            frame.bgTexture = fillBackground(frame, opts.bg)
+            if opts.border then
+                frame.borderArm = applyThemeBorder(frame,
+                    opts.border ~= true and opts.border or nil)
+            end
         end
     end
     return frame
@@ -857,28 +919,35 @@ function UI.Label(parent, opts)
 end
 
 -- ── 2. UI.Panel — a titled section panel ────────────────────────────────────
+--
+-- A panel is the `card` surface: raised by tone and a lit top, with no outline.
+-- `opts.material` names another surface ("well" for a recessed one). A caller that
+-- states a ground or an edge of its own (`bg`, `border`: palette tokens) gets that flat
+-- pair instead, and `false` for either still means none.
 function UI.Panel(parent, opts)
     opts = options(opts) or {}
-    -- `false` is a real answer for both — a panel inside a panel wants neither a
-    -- second ground nor a second edge — so the default is filled in only for `nil`.
-    local bg, border = opts.bg, opts.border
+    local bg, border, material = opts.bg, opts.border, opts.material
+    if type(material) ~= "string" then
+        -- Only a panel that states neither a ground nor an edge takes the surface.
+        material = (material == nil and bg == nil and not border) and "card" or nil
+    end
+    -- The flat pair, which is also what a build without the material module draws.
     if bg == nil then bg = "bg.panel" end
-    if border == nil then border = "line.hard" end
+    if border == nil and material ~= nil then border = "line.hard" end
     local frame = UI.Frame(parent, {
         kind = opts.kind, template = opts.template,
         width = opts.width, height = opts.height, point = opts.point,
-        bg = bg or nil, border = border or nil,
+        material = material, bg = bg or nil, border = border or nil,
         level = opts.level, strata = opts.strata,
     })
     if not frame then return nil end
     frame.padding = type(opts.padding) == "number" and opts.padding
         or themeSpace("md", 8)
     if opts.title ~= nil or opts.titleFallback ~= nil then
-        -- text.hi, like every other panel heading: a Settings panel's title in
-        -- text.mid read as a caption of its own rows rather than as their heading.
+        -- The heading register: a panel's title is told from its rows by hue.
         frame.title = UI.Label(frame, {
             key = opts.title, fallback = opts.titleFallback,
-            font = "head", color = "text.hi",
+            font = "head", color = "text.head",
             point = { "TOPLEFT", frame, "TOPLEFT", frame.padding, -frame.padding },
         })
     end
@@ -903,9 +972,9 @@ function UI.Value(parent, opts)
     })
     if not region then return nil end
 
-    -- A refused number renders the muted glyph, never 0: "none" and "unreadable"
-    -- are different facts and a player reading a stock column cannot tell them
-    -- apart once both say zero.
+    -- A refused number renders the missing figure's mark, never 0: "none" and
+    -- "unreadable" are different facts and a player reading a stock column cannot tell
+    -- them apart once both say zero.
     function region:SetNumber(value)
         if self._content == "number" and self._value == value then
             return self._valueOk == true
@@ -918,7 +987,7 @@ function UI.Value(parent, opts)
             -- The glyph landing is not the CALL succeeding: a caller that read the
             -- return as "the number rendered" would treat a refusal as a value.
             self._valueOk = false
-            applyText(self, stateGlyph("muted"))
+            applyText(self, UI.MONEY_MISSING)
             ctl.markMuted(self, true)
             return false
         end
@@ -978,13 +1047,15 @@ end
 -- closed the coin before it, the digit, and the next coin's own escape.
 local LONE_LOWER_DIGIT = "|t(%d)|TInterface\\MoneyFrame\\"
 local PADDED_LOWER_DIGIT = "|t0%1|TInterface\\MoneyFrame\\"
+local COIN_THEN_DIGIT, SPACED_COIN_DIGIT = "|t(%d)", "|t %1"
 
 -- The table form of a line-form money string, or nil for a nil/non-string input; a
 -- string with no coin escape comes back unchanged. PADDED so the coins line up down a
 -- column: a silver or copper count after a higher coin takes two digits ("8g 05s
 -- 00c"); the leading denomination never does, and no digit is dropped. `unpadded`
--- keeps the short spelling for a lone figure.
-function UI.CompactMoney(text, size, unpadded)
+-- keeps the short spelling for a lone figure; `tight` sets each coin against the next
+-- figure, for a compact cell (a dock's, a narrow bar's) where every unit is a name's.
+function UI.CompactMoney(text, size, unpadded, tight)
     if type(text) ~= "string" then return nil end
     if not text:find("|TInterface\\MoneyFrame\\", 1, true) then return text end
     local px = math.floor(tonumber(size) or numberFaceSize())
@@ -995,6 +1066,9 @@ function UI.CompactMoney(text, size, unpadded)
     end
     local out = text:gsub(LINE_COIN_TAIL, tail)
     if unpadded ~= true then out = out:gsub(LONE_LOWER_DIGIT, PADDED_LOWER_DIGIT) end
+    -- A space after every coin another denomination follows, as the client's own coin
+    -- strings carry, so a digit never stands against the coin before it.
+    if tight ~= true then out = out:gsub(COIN_THEN_DIGIT, SPACED_COIN_DIGIT) end
     -- Only a gold figure of four digits or more has anything to group, and the
     -- leading run is the gold whenever a gold coin is present.
     if out:find("^%d%d%d%d") and out:find("GoldIcon", 1, true) then
@@ -1005,20 +1079,23 @@ end
 
 -- The one money column width, MEASURED: the worst case a column must hold,
 -- 99,999g 99s 99c, rendered in table form on a probe wearing the number face, plus
--- sm of room on each side, never under 96. Measured once and cached; a scale
--- broadcast drops the cache, because the legibility floor may have raised the face.
+-- sm of room on each side, never under 96; `tight` measures the compact cell's form.
+-- Measured once per form and cached; a scale broadcast drops the cache, because the
+-- legibility floor may have raised the face.
 UI.MONEY_COLUMN_FLOOR = 96
 local WORST_CASE_COPPER = 999999999
-local moneyColumnWidth = nil
+-- Each form's cached width beside the face it was measured in, as the probe wore it:
+-- one stamp per form, so measuring one form never vouches for the other.
+local moneyColumns = { [true] = {}, [false] = {} }
 local moneyProbe = nil
--- The face the cached width was measured in, as the probe wore it.
-local moneyFacePath, moneyFaceSize = nil, nil
 
 -- The listener that drops the cache, held here so the weak-keyed broadcast registry
 -- does not collect it.
 local moneyWidthListener = {
     OnThemeChanged = function(_, kind)
-        if kind == nil or kind == "scale" then moneyColumnWidth = nil end
+        if kind == nil or kind == "scale" then
+            moneyColumns[true].width, moneyColumns[false].width = nil, nil
+        end
     end,
 }
 
@@ -1032,15 +1109,17 @@ local function moneyProbeFace()
     return path, size
 end
 
-function UI.MoneyColumnWidth()
+function UI.MoneyColumnWidth(tight)
+    tight = tight == true
     -- THE CACHE ANSWERS ONLY FOR THE FACE IT WAS MEASURED IN. Listeners hear a
     -- broadcast in no particular order, so one that re-lays itself (a list, a
     -- dashboard block) could ask before the listener above had dropped the cache,
     -- and lay itself out at the old face's width for the rest of the session.
-    if moneyColumnWidth ~= nil then
+    local entry = moneyColumns[tight]
+    if entry.width ~= nil then
         local path, size = moneyProbeFace()
-        if path == moneyFacePath and size == moneyFaceSize then return moneyColumnWidth end
-        moneyColumnWidth = nil
+        if path == entry.path and size == entry.size then return entry.width end
+        entry.width = nil
     end
     local floorWidth = UI.MONEY_COLUMN_FLOOR
     if type(BBB.FormatMoneyIcons) ~= "function" then return floorWidth end
@@ -1053,12 +1132,12 @@ function UI.MoneyColumnWidth()
     applyThemeFont(moneyProbe, "num")
     local ok, line = pcall(BBB.FormatMoneyIcons, BBB, WORST_CASE_COPPER)
     if not ok or type(line) ~= "string" then return floorWidth end
-    applyText(moneyProbe, UI.CompactMoney(line))
+    applyText(moneyProbe, UI.CompactMoney(line, nil, nil, tight))
     local measured = UI.TextWidth(moneyProbe, 0) + 2 * themeSpace("sm", 4)
     local width = math.ceil(measured)
     if width < floorWidth then width = floorWidth end
-    moneyColumnWidth = width
-    moneyFacePath, moneyFaceSize = moneyProbeFace()
+    entry.width = width
+    entry.path, entry.size = moneyProbeFace()
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(moneyWidthListener) end
     return width
 end
@@ -1078,9 +1157,23 @@ function ctl.moneyString(region, copper)
     end
     if text == nil then return nil end
     if region._moneyMode == "table" then
-        text = UI.CompactMoney(text, nil, region._unpadded) or text
+        text = UI.CompactMoney(text, ctl.coinSize(region), region._unpadded, region._tight)
+            or text
     end
     return text
+end
+
+-- THE COIN STANDS AS TALL AS ITS FIGURE: the face the cell's digits wear, as the client's
+-- own coins match their digits, so a coin is centred on its numerals at every size and
+-- never hangs small and high beside a large figure. nil (the number face) where the
+-- region cannot say.
+function ctl.coinSize(region)
+    local getFont = type(region) == "table" and region.GetFont or nil
+    if type(getFont) ~= "function" then return nil end
+    local ok, _, size = pcall(getFont, region)
+    size = ok and tonumber(size) or nil
+    if size == nil or size ~= size or size <= 0 then return nil end
+    return math.floor(size + 0.5)
 end
 
 function UI.MoneyText(parent, opts)
@@ -1094,8 +1187,10 @@ function UI.MoneyText(parent, opts)
     region._icons = opts.icons ~= false
     region._moneyMode = opts.mode == "table" and "table" or "line"
     -- Table money pads its silver and copper (UI.CompactMoney) so a column of them
-    -- lines up; `pad = false` keeps a lone figure's short spelling.
+    -- lines up; `pad = false` keeps a lone figure's short spelling, `tight = true` the
+    -- compact cell's coins set against the next figure.
     region._unpadded = opts.pad == false or nil
+    region._tight = opts.tight == true or nil
 
     -- The figure through ctl.moneyString, or the muted glyph for a refused amount.
     function region:SetCopper(copper)
@@ -1108,8 +1203,7 @@ function UI.MoneyText(parent, opts)
         local text = ctl.moneyString(self, copper)
         if text == nil then
             self._copperOk = false
-            applyText(self, stateGlyph("muted"))
-            ctl.markMuted(self, true)
+            ctl.moneyMissing(self)
             return false
         end
         self._copperOk = true
@@ -1131,8 +1225,7 @@ function UI.MoneyText(parent, opts)
         local text = ctl.moneyString(self, -n)
         if text == nil then
             self._copperOk = false
-            applyText(self, stateGlyph("muted"))
-            ctl.markMuted(self, true)
+            ctl.moneyMissing(self)
             return false
         end
         self._copperOk = true
@@ -1141,6 +1234,26 @@ function UI.MoneyText(parent, opts)
     end
 
     function region:MoneyMode() return self._moneyMode end
+
+    -- The compact cell's form (UI.CompactMoney's `tight`), switched in place: the figure
+    -- it holds is drawn again in the new form.
+    function region:SetTight(tight)
+        tight = tight == true or nil
+        if self._tight == tight then return false end
+        self._tight = tight
+        local content, copper = self._content, self._copper
+        if content == "money" then
+            self._content = nil
+            self:SetCopper(copper)
+        elseif content == "signed" then
+            self._content = nil
+            self:SetSignedCopper(copper)
+        elseif content == "boundMoney" then
+            self._content = nil
+            self:BindCopper(copper)
+        end
+        return true
+    end
 
     region.BindCopper = ctl.bindCopper
     region._inkToken = opts.color or "text.hi"
@@ -1185,6 +1298,16 @@ function ctl.markMuted(region, muted)
     paintText(region, ctl.cellInk(region))
 end
 
+-- A FIGURE CELL WITH NO FIGURE (money, a number or a count: none handed to it, or one
+-- refused) draws the em dash every table writes for a missing figure, never a zero, in the
+-- muted ink. Not a state's glyph: a state mark keeps its ASCII hyphen.
+UI.MONEY_MISSING = "\226\128\148"
+
+function ctl.moneyMissing(region)
+    applyText(region, UI.MONEY_MISSING)
+    ctl.markMuted(region, true)
+end
+
 -- region:SetInk(token): the cell's own colour, for a pooled cell a list dresses for the
 -- column it serves now.
 function ctl.cellSetInk(self, token)
@@ -1210,17 +1333,26 @@ end
 -- re-binds before this listener hears the broadcast keeps the old size until it next does.
 ctl.MAX_COPPER = 10 ^ 12
 
-function ctl.moneyFormatSet()
+function ctl.moneyFormatSet(size)
     local separator = BBB.DigitGroupSeparator()
-    local set = ctl.moneyFormats
+    size = tonumber(size)
+    local sets = ctl.moneyFormats
+    if sets == nil then
+        sets = {}
+        ctl.moneyFormats = sets
+    end
+    -- Keyed by the coin's size, or "num" for the number face's (read only at a build).
+    local key = size and math.floor(size) or "num"
+    local set = sets[key]
     if set ~= nil and set.separator == separator then return set end
-    local px = math.floor(numberFaceSize())
+    local px = size and math.floor(size) or math.floor(numberFaceSize())
     local function coinTail(denomination)
         return ("|TInterface\\MoneyFrame\\UI-%sIcon:%d:%d:2:0|t"):format(denomination, px, px)
     end
     local gold, silver, copper = coinTail("Gold"), coinTail("Silver"), coinTail("Copper")
     local group = separator:gsub("%%", "%%%%") .. "%.3d"
-    local function shapes(lower)
+    local function shapes(lower, gap)
+        lower = gap .. lower
         local tail = gold .. lower .. silver .. lower .. copper
         return {
             copper = "%d" .. copper,
@@ -1231,8 +1363,9 @@ function ctl.moneyFormatSet()
         }
     end
     set = { separator = separator, grouped = separator ~= "",
-        padded = shapes("%.2d"), short = shapes("%d") }
-    ctl.moneyFormats = set
+        padded = shapes("%.2d", " "), short = shapes("%d", " "),
+        tightPadded = shapes("%.2d", ""), tightShort = shapes("%d", "") }
+    sets[key] = set
     return set
 end
 
@@ -1245,7 +1378,7 @@ function ctl.bindCopper(self, copper)
         or type(BBB.DigitGroupSeparator) ~= "function" then
         return self:SetCopper(copper)
     end
-    local set = ctl.moneyFormatSet()
+    local set = ctl.moneyFormatSet(ctl.coinSize(self))
     if self._content == "boundMoney" and self._copper == copper and self._moneySet == set then
         return self._copperOk == true
     end
@@ -1254,8 +1387,7 @@ function ctl.bindCopper(self, copper)
     if n == nil or n ~= n or n < 0 or n > ctl.MAX_COPPER then
         self._content, self._copper, self._moneySet, self._copperOk =
             "boundMoney", copper, set, false
-        applyText(self, ctl.mutedGlyph())
-        ctl.markMuted(self, true)
+        ctl.moneyMissing(self)
         return false
     end
     ctl.markMuted(self, false)
@@ -1263,7 +1395,12 @@ function ctl.bindCopper(self, copper)
     local g = math.floor(n / 10000)
     local s = math.floor((n % 10000) / 100)
     local c = n % 100
-    local shape = self._unpadded and set.short or set.padded
+    local shape
+    if self._tight then
+        shape = self._unpadded and set.tightShort or set.tightPadded
+    else
+        shape = self._unpadded and set.short or set.padded
+    end
     local ok
     if g > 0 then
         if not set.grouped or g < 1000 then
@@ -1303,7 +1440,7 @@ function ctl.countFormatSet()
 end
 
 -- region:BindCount(n) on UI.Value: a count, floored, digit-grouped as BBB.GroupDigits
--- groups it; the muted glyph for anything that is not a count the client can print.
+-- groups it; the missing figure's mark for anything that is not a count it can print.
 function ctl.bindCount(self, value)
     local set = ctl.countFormatSet()
     if self._content == "count" and self._value == value and self._countSet == set then
@@ -1313,7 +1450,7 @@ function ctl.bindCount(self, value)
     local n = tonumber(value)
     if n == nil or n ~= n or n < 0 or n >= ctl.COUNT_LIMIT then
         self._content, self._value, self._countSet, self._valueOk = "count", value, set, false
-        applyText(self, ctl.mutedGlyph())
+        applyText(self, UI.MONEY_MISSING)
         ctl.markMuted(self, true)
         return false
     end
@@ -1375,17 +1512,29 @@ if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(ctl.binderListener
 -- Declared here because UI.Button takes it at build time. AuctionTab.lua's
 -- attachTooltip shape: `reasonFn` is a FUNCTION, so a greyed control explains its
 -- state, and the dismissal is OURS-ONLY (the shared GameTooltip may carry another
--- addon's content). Three registers, each a palette token (Theme.lua tip.*): the head
--- in gold, the body in white, the reason in the warn hue; the literals below are the
--- floor without a theme.
-ctl.TIP_HEAD = { 1, 0.82, 0 }
-ctl.TIP_BODY = { 1, 1, 1 }
+-- addon's content). A control's tooltip wears the client's own control-tooltip inks
+-- (GameTooltip_SetTitle, GameTooltip_AddNormalLine, GameTooltip_AddErrorLine): its title
+-- in white (tip.body), what it does in the client's gold (tip.head), why a greyed control
+-- is refused in the client's red (tip.refusal), and a warning on a live one in the warn
+-- hue (tip.reason); the literals below are the floor without a theme.
+ctl.TIP_TITLE = { 1, 1, 1 }
+ctl.TIP_LINE = { 1, 0.82, 0 }
 ctl.TIP_REASON = { 0.878, 0.639, 0.243 }
+ctl.TIP_REFUSAL = { 1, 0.125, 0.125 }
 
 function ctl.tipColor(token, floor)
     local r, g, b = themeColor(token)
     if r == nil then return floor[1], floor[2], floor[3] end
     return r, g, b
+end
+
+-- Whether the control a tooltip is about is greyed: the kit's own state where it keeps
+-- one, else the client button's.
+function ctl.tipRefused(owner)
+    if type(owner) ~= "table" then return false end
+    if owner._uiEnabled ~= nil then return owner._uiEnabled == false end
+    local ok, enabled = call(owner, "IsEnabled")
+    return ok and enabled == false
 end
 
 -- A reason drawn as a tooltip's own line opens on a capital (the shared reasons are
@@ -1423,25 +1572,53 @@ function UI.OpenOnCapital(text)
     return ctl.openOnCapital(text)
 end
 
+-- THE ONE TOOLTIP WRITER: every line of ours on the shared tooltip goes through it by
+-- ROLE, so no caller picks an ink and every tooltip in the window reads one way, the
+-- client's: `title` white (GameTooltip_SetTitle); `line`, what a thing is or does, gold
+-- (GameTooltip_AddNormalLine); `pair`, a label in text.mid with its figure white at the
+-- right edge; `note`, a note on the line above in text.low; `reason`, a warning on a live
+-- control in the warn hue; `refusal`, why a greyed control is refused, in the client's red
+-- (GameTooltip_AddErrorLine). `figure` puts a white figure at the right edge of any role;
+-- `indent` sets the line one step in. Answers whether a line was written.
+ctl.TIP_INDENT = "  "
+ctl.TIP_ROLES = {
+    title = { "tip.body", ctl.TIP_TITLE },
+    line = { "tip.head", ctl.TIP_LINE },
+    pair = { "text.mid", { 0.73, 0.71, 0.66 } },
+    note = { "text.low", { 0.58, 0.56, 0.52 } },
+    reason = { "tip.reason", ctl.TIP_REASON },
+    refusal = { "tip.refusal", ctl.TIP_REFUSAL },
+}
+
+function UI.TooltipLine(tip, role, text, figure, indent)
+    local ink = ctl.TIP_ROLES[role]
+    if ink == nil or type(tip) ~= "table" or type(text) ~= "string" or text == "" then
+        return false
+    end
+    if indent then text = ctl.TIP_INDENT .. text end
+    local r, g, b = ctl.tipColor(ink[1], ink[2])
+    if type(figure) == "string" and figure ~= "" and type(tip.AddDoubleLine) == "function" then
+        local fr, fg, fb = ctl.tipColor("tip.body", ctl.TIP_TITLE)
+        return (pcall(tip.AddDoubleLine, tip, text, figure, r, g, b, fr, fg, fb))
+    end
+    if type(tip.AddLine) ~= "function" then return false end
+    return (pcall(tip.AddLine, tip, text, r, g, b, true))
+end
+
 local function drawTooltip(tip, owner, caption, body, reasonFn)
     tip:SetOwner(owner, "ANCHOR_RIGHT")
-    if type(caption) == "string" and caption ~= "" then
-        local r, g, b = ctl.tipColor("tip.head", ctl.TIP_HEAD)
-        tip:AddLine(caption, r, g, b)
-    end
-    if type(body) == "string" and body ~= "" then
-        local r, g, b = ctl.tipColor("tip.body", ctl.TIP_BODY)
-        tip:AddLine(body, r, g, b, true)
-    end
+    UI.TooltipLine(tip, "title", caption)
+    UI.TooltipLine(tip, "line", body)
     local why = reasonFn and reasonFn()
     if type(why) == "string" and why ~= "" then
-        local r, g, b = ctl.tipColor("tip.reason", ctl.TIP_REASON)
-        tip:AddLine(ctl.openOnCapital(why), r, g, b, true)
+        UI.TooltipLine(tip, ctl.tipRefused(owner) and "refusal" or "reason",
+            ctl.openOnCapital(why))
     end
     tip:Show()
 end
 
--- The client's own fade where the tooltip has one (D5): it ends hidden.
+-- Hidden at once, as the client hides a control's tooltip (its FadeOut is for the
+-- world cursor's).
 local function hideOurTooltip(owner)
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
@@ -1449,7 +1626,6 @@ local function hideOurTooltip(owner)
         local ok, current = pcall(tip.GetOwner, tip)
         if ok and current ~= nil and current ~= owner then return end
     end
-    if type(tip.FadeOut) == "function" and pcall(tip.FadeOut, tip) then return end
     pcall(tip.Hide, tip)
 end
 
@@ -1481,7 +1657,8 @@ function UI.AttachTooltip(frame, opts)
             or type(tip.Show) ~= "function" then
             return
         end
-        if reasonOnly then
+        -- A press whose caption the client cut says it whole, as a tab does.
+        if reasonOnly and not ctl.captionCut(self) then
             local fine, why = pcall(reasonFn)
             if not fine or type(why) ~= "string" or why == "" then return end
         end
@@ -1509,20 +1686,26 @@ end
 
 -- ── 6. UI.Button — a caption, a click, and a reason when it cannot ──────────
 --
--- The five kinds are FILLS AND EDGES, not behaviours: primary the accent, danger the
--- danger fill, secondary the raised ground, ghost an outline, flat neither (a row or a
--- word that shows only the hover ground). `danger.fill`, not the `danger` state hue,
--- which fails the caption's contrast floor. The secondary's ground is bg.hover, a step
--- under bg.active, so a pressable block and a SELECTED one (bg.active and its accent
--- mark) never wear the same fill.
-local BUTTON_FILL = {
-    primary = "accent",
-    secondary = "bg.hover",
-    danger = "danger.fill",
-    ghost = nil,
-    flat = nil,
-}
+-- THE FIVE KINDS ARE SURFACES, not behaviours. primary, secondary and danger stand on a
+-- plate (Theme.material "plate.<kind>"): a rounded fill lit from its top, lighter under
+-- the pointer, darker and without its lip while held, stepped down to fill.disabled
+-- while greyed. ghost has no plate at rest and takes one under the pointer. flat has no
+-- shape at all: a row or a word, over a square hover ground. Every state is the
+-- surface's own (surface:SetState) on pieces made at build, and shows at once.
+--
+--   opts.material  a surface to wear in place of the kind's plate (a tab wears "tab");
+--                  false for none at all, where the builder draws its own states.
+--   opts.border    false on a ghost makes it a row its caller grounds: no plate, the
+--                  flat kind's square grounds.
+--   opts.sound     the UI.Sound key an accepted click plays on its way to
+--                  `opts.onClick`: "press" when absent, false for none (a control built
+--                  on this one, a tab or a check row, plays its own). A caller that
+--                  binds OnClick itself calls `button:Sound()` where it accepts one.
 
+-- The kinds that stand on a fill of their own, which SetKind moves between.
+local BUTTON_FILL = { primary = true, secondary = true, danger = true }
+
+-- A caption's ink at rest per kind, where its surface names none.
 local BUTTON_TEXT = {
     primary = "accent.text",
     secondary = "text.hi",
@@ -1531,66 +1714,31 @@ local BUTTON_TEXT = {
     flat = "text.mid",
 }
 
--- The kinds a caller may name. A table of its own because two of them have no fill,
--- and BUTTON_FILL[kind] ~= nil cannot tell "no fill" from "no such kind".
 ctl.KINDS = { primary = true, secondary = true, danger = true, ghost = true,
     flat = true }
 
--- THE EDGE, per kind, at rest and greyed: one pixel on every kind but flat, the
--- primary's in the pressed accent and the secondary's and ghost's in `edge.press`, an
--- edge that still shows on the secondary's own ground. Greyed, every filled kind steps
--- down to `fill.disabled` with `text.disabled` (rule L1's floor); the primary keeps a
--- muted gold edge so its slot stays recognisable.
-ctl.EDGE = {
-    primary = "edge.primary",
-    secondary = "edge.press",
-    danger = "line.hard",
-    ghost = "edge.press",
+-- The plate each kind stands on.
+ctl.PLATE = {
+    primary = "plate.primary",
+    secondary = "plate.secondary",
+    danger = "plate.danger",
+    ghost = "plate.ghost",
 }
 
-ctl.EDGE_OFF = {
-    primary = "accent.muted",
-    secondary = "line.hard",
-    danger = "line.hard",
-    ghost = "line.soft",
-    -- A flat press has no edge of its own; one a field wears (a dropdown) fades.
-    flat = "line.soft",
-}
+-- A flat press has no edge of its own; one a field wears (a dropdown's) fades greyed.
+ctl.EDGE_OFF = { flat = "line.soft" }
 
 ctl.OFF_FILL = "fill.disabled"
 ctl.OFF_TEXT = "text.disabled"
 ctl.OFF_ALPHA = 0.7
 
--- THE HOVER GROUND, per kind: a texture on BACKGROUND (the client's HIGHLIGHT layer
--- would draw over the caption). Every hover LIFTS: the primary takes a text.hi veil
--- (its dark caption gains contrast), the danger fill its own lighter step (a veil would
--- wash its light caption under the floor), the secondary steps up to bg.active, ghost
--- and flat take bg.hover. `sublevel`: a filled kind's hover sits over its fill (1); a
--- ghost's goes UNDER (-2) the selection marks its callers draw at 0, so a selected row
--- under the pointer keeps both.
-local BUTTON_HOVER = {
-    primary = { token = "text.hi", alpha = 0.20, sublevel = 1 },
-    secondary = { token = "bg.active", sublevel = 1 },
-    danger = { token = "danger.hover", sublevel = 1 },
-    ghost = { token = "bg.hover", sublevel = -2 },
-    flat = { token = "bg.hover", sublevel = -2 },
-}
+-- THE SQUARE GROUNDS of a shapeless press (flat, or a ghost built as a row): bg.hover
+-- under the pointer and bg.active while held, both UNDER the selection marks a caller
+-- draws at sublevel 0, so a selected row under the pointer keeps them.
+local BUTTON_HOVER = { token = "bg.hover", sublevel = -2 }
+ctl.PRESS = { token = "bg.active", sublevel = -1 }
 
--- THE PRESSED GROUND, shown only while the mouse is down on an offered press, so every
--- kind reads differently held than hovered: the primary's pressed accent and the danger
--- fill's darker step over their hover, the secondary sinking a step under its rest
--- ground, and bg.active under a ghost's or flat's marks.
-ctl.PRESS = {
-    primary = { token = "accent.dim", sublevel = 2 },
-    secondary = { token = "bg.row", sublevel = 2 },
-    danger = { token = "danger.press", sublevel = 2 },
-    ghost = { token = "bg.active", sublevel = -1 },
-    flat = { token = "bg.active", sublevel = -1 },
-}
-
--- A press's hover ground comes up over this long (D5) and goes at once on the way out;
--- a list or a state view opening comes up over the second.
-ctl.HOVER_FADE_SECONDS = 0.10
+-- A list or a state view opening comes up over this long.
 ctl.OPEN_FADE_SECONDS = 0.12
 
 -- An alpha fade-in from 0 for `region`, built once and played by the caller; nil where
@@ -1616,16 +1764,13 @@ function ctl.playFade(region)
     call(fade, "Play")
 end
 
--- Show `region` through its fade where it has one.
-function ctl.showFaded(region)
-    call(region, "Show")
-    ctl.playFade(region)
-end
-
-function ctl.hideFaded(region)
-    local fade = region._fade
-    if fade ~= nil then call(fade, "Stop") end
-    call(region, "Hide")
+-- One of the client's interface sounds by its kit key (UI.Sound), where this build
+-- carries the helper; never raising.
+function ctl.sound(key)
+    local play = UI.Sound
+    if type(play) ~= "function" then return false end
+    local ok, played = pcall(play, key)
+    return ok and played == true
 end
 
 -- Whether a press answers a click now: one that does not offers neither hover nor
@@ -1636,31 +1781,103 @@ function ctl.clickable(button)
     return ok and click ~= nil
 end
 
--- Shared by every button. The press offset is written only when it changes.
+-- The state a press's surface wears: greyed first, then held, then under the pointer.
+function ctl.pressState(self)
+    if self._uiEnabled == false then return "disabled" end
+    if self._held then return "press" end
+    if self._hovered then return "hover" end
+    return nil
+end
+
+-- The caption's ink for the state the press is in, and whether it casts its shadow:
+-- the greyed ink, else the caller's own, else what the surface names for a caption on
+-- it. The marks drawn in the caption's ink follow it. Latched on each.
+function ctl.inkPress(self)
+    if self._native then return end
+    local token, shadow = nil, true
+    if self._uiEnabled == false then
+        token = ctl.OFF_TEXT
+    elseif not self._ownInk and self.surface ~= nil then
+        token, shadow = self.surface:Ink()
+    end
+    token = token or self._textToken
+    local caption = self.caption
+    if caption ~= nil then
+        if self._ink ~= token then
+            self._ink = token
+            paintText(caption, token)
+        end
+        if self._inkShadow ~= shadow then
+            self._inkShadow = shadow
+            ctl.textShadow(caption, shadow)
+        end
+    end
+    local marks = self._marks
+    if marks ~= nil then
+        local markToken = self._uiEnabled ~= false and self._markToken or token
+        if self._markInk ~= markToken then
+            self._markInk = markToken
+            for i = 1, #marks do ctl.inkMark(marks[i], markToken) end
+        end
+    end
+end
+
+-- Dress a press for the state it is in: its surface, or a shapeless press's two square
+-- grounds, then its caption. A re-tint of what the build made, never a new region.
+function ctl.paintPress(self)
+    local state = ctl.pressState(self)
+    if self.surface ~= nil then
+        self.surface:SetState(state)
+    else
+        local hover, press = self.hoverTexture, self.pressTexture
+        if hover ~= nil then
+            call(hover, (state == "hover" or state == "press") and "Show" or "Hide")
+        end
+        if press ~= nil then call(press, state == "press" and "Show" or "Hide") end
+    end
+    ctl.inkPress(self)
+end
+
+-- A builder made of a press (a tab, a segment, a stepper's end) names its own painter.
+function ctl.repaintPress(self)
+    local paint = self._painter or ctl.paintPress
+    paint(self)
+end
+
+-- The caption's offset while held: one unit down and right on a press that answers a
+-- click, none on one that does not or that stands still (`_pressStill`, the chosen tab).
+-- Written only when it changes.
+function ctl.pressOffset(self, clickable)
+    local moves = clickable and not self._pressStill
+    if self._pressMoves ~= moves then
+        self._pressMoves = moves
+        call(self, "SetPushedTextOffset", moves and 1 or 0, moves and -1 or 0)
+    end
+end
+
+-- Shared by every button.
 local function buttonHoverEnter(self)
     local clickable = ctl.clickable(self)
-    if self._pressMoves ~= clickable then
-        self._pressMoves = clickable
-        call(self, "SetPushedTextOffset", clickable and 1 or 0, clickable and -1 or 0)
-    end
-    local ground = self.hoverTexture
-    if ground ~= nil and clickable and self:IsUIEnabled() then ctl.showFaded(ground) end
+    ctl.pressOffset(self, clickable)
+    self._hovered = (clickable and self:IsUIEnabled()) or nil
+    ctl.repaintPress(self)
 end
 
 local function buttonHoverLeave(self)
-    local ground = self.hoverTexture
-    if ground ~= nil then ctl.hideFaded(ground) end
-    if self.pressTexture ~= nil then call(self.pressTexture, "Hide") end
+    self._hovered, self._held = nil, nil
+    ctl.repaintPress(self)
 end
 
 function ctl.pressDown(self)
-    local ground = self.pressTexture
-    if ground == nil or self._pressToken == nil then return end
-    if ctl.clickable(self) and self:IsUIEnabled() then call(ground, "Show") end
+    if not (ctl.clickable(self) and self:IsUIEnabled()) then return end
+    self._held = true
+    ctl.repaintPress(self)
 end
 
 function ctl.pressUp(self)
-    if self.pressTexture ~= nil then call(self.pressTexture, "Hide") end
+    if not self._held then return end
+    self._held = nil
+    ctl.repaintPress(self)
 end
 
 -- A ground of the button's own on BACKGROUND at `sublevel`, hidden. Where a client
@@ -1676,24 +1893,53 @@ function ctl.stateGround(frame, token, alpha, sublevel)
     return texture
 end
 
-local function hoverGround(frame, kind)
-    local shape = BUTTON_HOVER[kind]
-    if shape == nil then return nil end
-    local texture = ctl.stateGround(frame, shape.token, shape.alpha, shape.sublevel)
+-- A shapeless press's two grounds; answers the hover one.
+local function hoverGround(frame)
+    local texture = ctl.stateGround(frame, BUTTON_HOVER.token, nil, BUTTON_HOVER.sublevel)
     if not texture then return nil end
-    texture._fade = ctl.fadeIn(texture, ctl.HOVER_FADE_SECONDS)
-    -- Every kind gets a pressed ground, so a press re-kinded to the primary has one; a
-    -- kind with none leaves it unpainted and never shows it.
-    local press = ctl.PRESS[kind]
-    frame._pressToken = press and press.token or nil
-    frame.pressTexture = ctl.stateGround(frame, frame._pressToken, nil,
-        press and press.sublevel or ctl.PRESS.primary.sublevel)
+    frame.pressTexture = ctl.stateGround(frame, ctl.PRESS.token, nil, ctl.PRESS.sublevel)
+    return texture
+end
+
+-- A press hidden while held or under the pointer comes back at rest, as the client's
+-- own do: no mouse-up or leave reaches a hidden frame.
+function ctl.pressRest(self)
+    if self._held == nil and self._hovered == nil then return end
+    self._held, self._hovered = nil, nil
+    ctl.repaintPress(self)
+end
+
+-- The scripts that move a press between its states, hooked so a caller's own stay.
+function ctl.wirePress(frame)
     local wire = type(frame.HookScript) == "function" and "HookScript" or "SetScript"
     call(frame, wire, "OnEnter", buttonHoverEnter)
     call(frame, wire, "OnLeave", buttonHoverLeave)
     call(frame, wire, "OnMouseDown", ctl.pressDown)
     call(frame, wire, "OnMouseUp", ctl.pressUp)
-    return texture
+    call(frame, wire, "OnHide", ctl.pressRest)
+end
+
+-- The flat look of a filled press with no plate: its recipe's ground and flat edge, the
+-- greyed ground and edge while it is greyed. Paints in place; builds them the first time.
+function ctl.flatPlate(frame, kind)
+    local recipe = ctl.recipe(ctl.PLATE[kind])
+    if recipe == nil then return end
+    local greyed = frame._uiEnabled == false
+    local off = (recipe.states or {}).disabled or {}
+    local ground = greyed and (off.ground or ctl.OFF_FILL) or recipe.ground
+    local edge = greyed and (off.flatEdge or recipe.flatEdge) or recipe.flatEdge
+    if frame.bgTexture == nil then
+        frame.bgTexture = fillBackground(frame, ground)
+    else
+        paintTexture(frame.bgTexture, ground)
+    end
+    if edge ~= nil then
+        if frame.borderArm == nil then
+            frame.borderArm = applyThemeBorder(frame, edge)
+        else
+            ctl.paintBorder(frame, edge)
+        end
+    end
 end
 
 local DEFAULT_BUTTON_HEIGHT = 22
@@ -1757,19 +2003,33 @@ function UI.Button(parent, opts)
     -- The caption's own register, for a press that is a row of content rather than a
     -- command (a check row's words, a menu row): a palette token and a font token,
     -- each defaulting to the kind's.
-    frame._textToken = (type(opts.textColor) == "string" and opts.textColor)
-        or BUTTON_TEXT[kind] or "text.hi"
+    frame._ownInk = type(opts.textColor) == "string"
+    frame._textToken = (frame._ownInk and opts.textColor) or BUTTON_TEXT[kind] or "text.hi"
     frame._font = type(opts.font) == "string" and opts.font or "body"
+    frame._filled = BUTTON_FILL[kind] == true
+    if opts.sound == nil then
+        frame._sound = "press"
+    else
+        frame._sound = type(opts.sound) == "string" and opts.sound or nil
+    end
     if not native then
-        frame.bgTexture = fillBackground(frame, BUTTON_FILL[kind])
-        frame.hoverTexture = hoverGround(frame, kind)
-        -- `border = false` is the opt-in for a row a caller grounds itself (a
-        -- Dashboard character row, a To do line): rows get no border (spec 1.3).
-        local edge = ctl.EDGE[kind]
-        if opts.border ~= false and edge ~= nil then
-            frame._edge = edge
-            frame.borderArm = applyThemeBorder(frame, edge)
+        -- `border = false` on a ghost is a row a caller grounds itself (a Dashboard
+        -- character row, a list head): rows get no plate and no border.
+        local material = opts.material
+        if material == nil and not (kind == "ghost" and opts.border == false) then
+            material = ctl.PLATE[kind]
         end
+        if type(material) == "string" and ctl.wear(frame, material) ~= nil
+            and not frame._filled then
+            frame.bgTexture = nil
+        end
+        if frame.surface == nil and material ~= false then
+            -- No plate could be made (a build without the material module): a filled
+            -- kind keeps the flat ground and edge its plate's recipe names.
+            if frame._filled then ctl.flatPlate(frame, kind) end
+            frame.hoverTexture = hoverGround(frame)
+        end
+        ctl.wirePress(frame)
         -- The press: the caption moves one unit down and right while the button is
         -- held, as every client button's does, until a hover finds no click to offer
         -- (buttonHoverEnter). A native template states its own.
@@ -1790,10 +2050,10 @@ function UI.Button(parent, opts)
     -- this theme's greys is the same mistake as painting our fill over the art.
     if caption and not native then
         applyThemeFont(caption, frame._font)
-        paintText(caption, frame._textToken)
         ctl.placeCaption(frame, caption)
     end
     frame.caption = caption
+    ctl.inkPress(frame)
 
     -- A template-less Button has NO caption region (GetFontString answers nil and
     -- SetText renders nothing), so the button makes one the first time it has a word,
@@ -1814,11 +2074,16 @@ function UI.Button(parent, opts)
         -- better than none. A caption made while the press is greyed (a confirm
         -- stage's word arriving after its SetUIEnabled) is made greyed.
         applyThemeFont(region, frame._font)
-        paintText(region, frame._uiEnabled == false and ctl.OFF_TEXT or frame._textToken)
         if not call(frame, "SetFontString", region) then
             frame._ownCaption = region
         end
         frame.caption = region
+        if frame._native then
+            paintText(region, frame._uiEnabled == false and ctl.OFF_TEXT or frame._textToken)
+        else
+            frame._ink, frame._inkShadow = nil, nil
+            ctl.inkPress(frame)
+        end
         return region
     end
 
@@ -1977,40 +2242,28 @@ function UI.Button(parent, opts)
             self._reasonId, self._reasonKey = nil, nil
         else
             call(self, "Disable")
-            -- Greyed under the pointer: the hover and press grounds go with the offer.
-            if self.hoverTexture ~= nil then ctl.hideFaded(self.hoverTexture) end
-            if self.pressTexture ~= nil then call(self.pressTexture, "Hide") end
+            -- Greyed under the pointer: the hover and the press go with the offer.
+            self._hovered, self._held = nil, nil
         end
         -- A NATIVE button greys itself (its template's disabled font and textures,
         -- swapped in by Disable): the theme's greys would paint over the client's art.
         if self._native then return enabled end
-        if self.caption then
-            paintText(self.caption, enabled and self._textToken or ctl.OFF_TEXT)
-        end
-        -- Marks drawn from the palette (a stepper's minus and plus, a dropdown's
-        -- disclosure) are the caption's ink and grey with it.
-        local marks = self._marks
-        if marks ~= nil then
-            local token = enabled and (self._markToken or self._textToken) or ctl.OFF_TEXT
-            for i = 1, #marks do ctl.inkMark(marks[i], token) end
-        end
-        -- The ground and the edge follow the state (ctl.EDGE). Latched: the confirm
-        -- machinery calls this on every stage.
+        -- Latched: the confirm machinery calls this on every stage.
         if self._groundEnabled ~= enabled then
             self._groundEnabled = enabled
-            local fill = BUTTON_FILL[self._kind]
-            if self.bgTexture ~= nil and fill ~= nil then
-                paintTexture(self.bgTexture, enabled and fill or ctl.OFF_FILL)
-            end
             -- A dead ghost or flat press has no ground to step down to, so the whole
             -- press recedes: its text.disabled caption alone sits too near its live
             -- text.mid.
-            if fill == nil then call(self, "SetAlpha", enabled and 1 or ctl.OFF_ALPHA) end
+            if not self._filled then call(self, "SetAlpha", enabled and 1 or ctl.OFF_ALPHA) end
+            if self._filled and self.surface == nil then ctl.flatPlate(self, self._kind) end
+            -- An edge a caller drew on a shapeless press (a dropdown's field).
             if self._edge ~= nil then
                 ctl.paintBorder(self, enabled and self._edge
                     or (ctl.EDGE_OFF[self._kind] or self._edge))
             end
         end
+        -- The surface steps down and the caption and its marks take the greyed ink.
+        ctl.repaintPress(self)
         return enabled
     end
 
@@ -2018,54 +2271,43 @@ function UI.Button(parent, opts)
         return self._uiEnabled ~= false
     end
 
-    -- THE KIND, CHANGED IN PLACE (fill, hover, edge and caption ink) on the same press,
-    -- so a surface whose leading action moves re-kinds one button instead of keeping a
-    -- hidden twin. Painted for the state the press is in. Between the FILLED kinds
+    -- THE KIND, CHANGED IN PLACE on the same press, so a surface whose leading action
+    -- moves re-kinds one button instead of keeping a hidden twin: the plate takes the
+    -- other kind's recipe, in the state the press is in. Between the FILLED kinds
     -- only: a ghost, flat or native press answers false and changes nothing.
     function frame:SetKind(nextKind)
         if type(nextKind) ~= "string" or not ctl.KINDS[nextKind] then return false end
         if self._kind == nextKind then return true end
-        local fill = BUTTON_FILL[nextKind]
-        if self._native or self.bgTexture == nil or fill == nil then return false end
-        local was = self._kind
-        self._kind = nextKind
-        local enabled = self._uiEnabled ~= false
-        paintTexture(self.bgTexture, enabled and fill or ctl.OFF_FILL)
-        local hover = BUTTON_HOVER[nextKind]
-        if self.hoverTexture ~= nil and hover ~= nil then
-            paintTexture(self.hoverTexture, hover.token, hover.alpha)
+        if self._native or not self._filled or not BUTTON_FILL[nextKind] then return false end
+        if self.surface == nil and self.bgTexture ~= nil then
+            self._kind = nextKind
+            ctl.flatPlate(self, nextKind)
+            if not self._ownInk then self._textToken = BUTTON_TEXT[nextKind] or "text.hi" end
+            ctl.repaintPress(self)
+            return true
         end
-        local press = ctl.PRESS[nextKind]
-        self._pressToken = press and press.token or nil
-        if self.pressTexture ~= nil then
-            call(self.pressTexture, "Hide")
-            if press ~= nil then
-                paintTexture(self.pressTexture, press.token)
-            else
-                ctl.clearPaint(self.pressTexture)
-            end
+        local surface = self.surface
+        if surface == nil or self._material ~= ctl.PLATE[self._kind]
+            or type(surface.SetRecipe) ~= "function" then
+            return false
         end
-        if self._edge ~= nil then
-            self._edge = ctl.EDGE[nextKind] or self._edge
-            ctl.paintBorder(self, enabled and self._edge
-                or (ctl.EDGE_OFF[nextKind] or self._edge))
-        end
+        local name = ctl.PLATE[nextKind]
+        local ok, worn = pcall(surface.SetRecipe, surface, name)
+        if not ok or worn ~= true then return false end
+        self._kind, self._material = nextKind, name
         -- The caption's ink follows the kind unless the caller named its own.
-        if self._textToken == (BUTTON_TEXT[was] or "text.hi") then
-            self._textToken = BUTTON_TEXT[nextKind] or "text.hi"
-        end
-        if self.caption then
-            paintText(self.caption, enabled and self._textToken or ctl.OFF_TEXT)
-        end
-        local marks = self._marks
-        if marks ~= nil and self._markToken == nil then
-            local token = enabled and self._textToken or ctl.OFF_TEXT
-            for i = 1, #marks do ctl.inkMark(marks[i], token) end
-        end
+        if not self._ownInk then self._textToken = BUTTON_TEXT[nextKind] or "text.hi" end
+        ctl.repaintPress(self)
         return true
     end
 
     function frame:Kind() return self._kind end
+
+    -- The sound this press makes when a click is accepted; nothing while greyed.
+    function frame:Sound()
+        if self._sound == nil or self._uiEnabled == false then return false end
+        return ctl.sound(self._sound)
+    end
 
     if type(opts.onClick) == "function" then
         call(frame, "SetScript", "OnClick", function(self, ...)
@@ -2073,6 +2315,7 @@ function UI.Button(parent, opts)
             -- the enabled state is re-read at click time rather than trusted to the
             -- client's own disable.
             if not self:IsUIEnabled() then return end
+            self:Sound()
             return opts.onClick(self, ...)
         end)
     end
@@ -2246,12 +2489,19 @@ end
 -- Ready (`ok`) and done keep different marks, so the mark alone tells them apart. The
 -- ASCII marks stay beside them as the fallback and in every string a chat line or
 -- tooltip carries.
-ctl.STATE_GLYPHS = { ok = "plus", warn = "warn", danger = "close", info = "info",
+ctl.STATE_GLYPHS = { ok = "ok", warn = "warn", danger = "close", info = "info",
     muted = "minus", done = "check", skipped = "chevronRight" }
+-- Ready's own mark where the atlas carries it; the plus it shared with the stepper's
+-- increment where it does not.
+ctl.STATE_GLYPH_FALLBACK = { ok = "plus" }
 
 -- The atlas glyph a state's mark draws, or nil for a state that has none.
 function UI.StateGlyphName(state)
-    return type(state) == "string" and ctl.STATE_GLYPHS[state] or nil
+    if type(state) ~= "string" then return nil end
+    local name = ctl.STATE_GLYPHS[state]
+    local fallback = ctl.STATE_GLYPH_FALLBACK[state]
+    if fallback ~= nil and ctl.glyphCell(name) == nil then return fallback end
+    return name
 end
 
 -- A STATE MARK's cell for a line in `token`'s face: the art fills about two thirds of
@@ -2504,88 +2754,112 @@ local function armNativeTabArt(button)
     return true
 end
 
--- THE THEMED TAB (every tab not wearing Blizzard's art): no box; the caption text.mid
--- idle and text.hi selected, a 2-unit `select.mark` underline under the selected tab,
--- and ONE line.hard rule under the whole bar. The hover is a LIFT, not a block: the
--- word lifts to text.hi over a 1-unit text.low line where the underline goes, visibly
--- weaker than the selection. A greyed tab offers neither; a greyed selected tab keeps
--- its underline over its text.disabled word.
+-- THE THEMED TAB (every tab not wearing Blizzard's art) is a plate with a rounded top
+-- (Theme.material "tab"): the chosen tab takes the tone of the surface it opens into,
+-- a `select.mark` line along its top and the surface's lit ink; an idle tab is sunk a
+-- step, lifted under the pointer. The bar's rule runs under the idle tabs (each carries
+-- its own stretch of it) and the chosen tab breaks it. A greyed tab offers no lift; a
+-- greyed chosen one keeps its plate and its mark over a text.disabled word. The bar
+-- plays the tab sound for a tab the player newly chooses, and a tab whose word the
+-- client cut says it whole on hover. `opts.ground` (a palette token; `SetGround` later) is
+-- the tone of the surface under the bar, which the chosen tab wears, where it is not the
+-- recipe's own; a bar given one draws no rule and no feet, that surface's edge being the line.
 ctl.TAB_FIT_FLOOR = 48
 
-function ctl.tabUnderline(button)
+-- The chosen tab's line: the selection mark along the plate's top, between its corners.
+function ctl.tabMark(button)
     local mark = ctl.rule(button, "ARTWORK", nil, "h", ctl.mark(2))
     if not mark then return nil end
-    call(mark, "SetPoint", "BOTTOMLEFT", button, "BOTTOMLEFT", 0, 0)
-    call(mark, "SetPoint", "BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 0)
+    local recipe = ctl.recipe(button._material)
+    local inset = recipe and tonumber(recipe.radius) or 0
+    call(mark, "SetPoint", "TOPLEFT", button, "TOPLEFT", inset, 0)
+    call(mark, "SetPoint", "TOPRIGHT", button, "TOPRIGHT", -inset, 0)
     ctl.clearPaint(mark)
     return mark
 end
 
--- A themed tab's marks for its state: the underline (select.mark selected, clear
--- idle) and its word (text.hi under the pointer or selected, text.mid idle,
--- text.disabled greyed).
+-- An idle tab's stretch of the bar's rule, along its foot.
+function ctl.tabFoot(button)
+    local foot = ctl.rule(button, "ARTWORK", "line.hard", "h")
+    if not foot then return nil end
+    call(foot, "SetPoint", "BOTTOMLEFT", button, "BOTTOMLEFT", 0, 0)
+    call(foot, "SetPoint", "BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 0)
+    return foot
+end
+
+-- A themed tab for its state: the plate (chosen, under the pointer, or idle), the mark
+-- and the foot, and the word in the plate's ink (text.disabled greyed).
 function ctl.paintTab(button)
     local enabled = button:IsUIEnabled()
+    local active = button._tabActive == true
+    local surface = button.surface
+    if surface ~= nil then
+        local state = active and "selected" or ((enabled and button._hovered) and "hover" or nil)
+        surface:SetState(state)
+        -- The surface the bar opens into where its owner named one, else the state's own.
+        local fill = surface.parts.fill
+        if fill ~= nil then
+            local recipe = surface.recipe
+            local own = state ~= nil and recipe.states and recipe.states[state] or nil
+            local ground = (active and button._tabGround) or (own and own.ground)
+                or recipe.ground
+            if fill.token ~= ground then fill:Paint(ground) end
+        end
+    end
     if button.selection then
-        if button._tabActive then
+        if active then
             paintTexture(button.selection, "select.mark")
         else
             ctl.clearPaint(button.selection)
         end
     end
-    if button.caption then
-        local token = button._textToken
-        if not enabled then
-            token = ctl.OFF_TEXT
-        elseif button._tabHovered then
-            token = "text.hi"
-        end
+    -- A bar standing on a named surface draws no rule of its own: that surface's edge is
+    -- the line.
+    if button.foot then
+        call(button.foot, (active or button._tabGround ~= nil) and "Hide" or "Show")
+    end
+    local token = button._textToken
+    if not enabled then
+        token = ctl.OFF_TEXT
+    elseif surface ~= nil then
+        token = surface:Ink() or token
+    elseif button._hovered then
+        token = "text.hi"
+    end
+    if button.caption and button._ink ~= token then
+        button._ink = token
         paintText(button.caption, token)
     end
 end
 
-local function tabHoverEnter(self)
-    if self:IsUIEnabled() then
-        self._tabHovered = true
-        ctl.paintTab(self)
-    end
+-- Whether the client cut a press's caption short.
+function ctl.captionCut(button)
+    local caption = button.caption
+    if caption == nil then return false end
+    local ok, cut = call(caption, "IsTruncated")
+    if ok and type(cut) == "boolean" then return cut end
+    local okWidth, width = call(caption, "GetWidth")
+    return okWidth and type(width) == "number" and width > 0
+        and UI.TextWidth(caption, 0) > width + 0.5
 end
 
-local function tabHoverLeave(self)
-    if self._tabHovered then
-        self._tabHovered = nil
-        ctl.paintTab(self)
+-- A tab whose word the client cut says it whole on hover, as the client's own tabs do;
+-- a greyed one already says why, under its whole word.
+function ctl.tabEnter(button)
+    if not button:IsUIEnabled() or not ctl.captionCut(button) then return end
+    local tip = _G.GameTooltip
+    if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
+        or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
+        return
     end
+    pcall(drawTooltip, tip, button, button:GetText(), nil, nil)
 end
 
--- Swaps the flat kind's ground for the tab's own hover (the block above): the line is
--- what buttonHoverEnter shows and SetUIEnabled hides, and the word's lift rides the
--- same two scripts. Greying repaints the marks.
-function ctl.tabHover(button)
-    local line = ctl.rule(button, "ARTWORK", nil, "h")
-    if line then
-        call(line, "SetDrawLayer", "ARTWORK", -1)
-        call(line, "SetPoint", "BOTTOMLEFT", button, "BOTTOMLEFT", 0, 0)
-        call(line, "SetPoint", "BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 0)
-        paintTexture(line, "text.low")
-        call(line, "Hide")
-        line._fade = ctl.fadeIn(line, ctl.HOVER_FADE_SECONDS)
-    end
-    if button.hoverTexture ~= nil then call(button.hoverTexture, "Hide") end
-    button.hoverTexture = line
-    -- A tab is a word, never a block, pressed or not.
-    if button.pressTexture ~= nil then call(button.pressTexture, "Hide") end
-    button.pressTexture = nil
-    ctl.hookScript(button, "OnEnter", tabHoverEnter)
-    ctl.hookScript(button, "OnLeave", tabHoverLeave)
-    local greyCaption = button.SetUIEnabled
-    function button:SetUIEnabled(enabled)
-        local result = greyCaption(self, enabled)
-        if not enabled then self._tabHovered = nil end
-        ctl.paintTab(self)
-        return result
-    end
-    return line
+-- The shared tooltip put away where `owner` holds it, and only then.
+function ctl.dropOwnedTip(owner)
+    local tip = _G.GameTooltip
+    local ok, current = call(tip, "GetOwner")
+    if ok and current ~= nil and current == owner then call(tip, "Hide") end
 end
 
 function UI.TabBar(parent, opts)
@@ -2612,28 +2886,43 @@ function UI.TabBar(parent, opts)
                 or (type(opts.tabWidth) == "number" and opts.tabWidth) or 96
             local button = UI.Button(frame, {
                 -- A native tab is built off Blizzard's template, which the theme
-                -- leaves alone; a themed tab is flat (see the block above), and so is
-                -- a native one whose ladder fell through to no template.
-                kind = "flat", width = width,
+                -- leaves alone; a themed tab wears the tab plate (see the block
+                -- above), and so does a native one whose ladder fell through.
+                kind = "flat", material = "tab", width = width,
                 -- A native tab keeps its template's own height (32 for the tab
                 -- family); a themed tab is the bar's row, as it always was.
                 height = (not nativeTabs) and height or nil,
                 native = nativeTabs or nil, templates = opts.tabTemplates,
                 key = spec.key, fallback = spec.fallback, caption = spec.caption,
                 point = { "TOPLEFT", frame, "TOPLEFT", x, 0 },
+                -- The bar plays the tab's sound, and only for a tab newly chosen.
+                sound = false,
                 onClick = function()
+                    if frame._selected ~= spec.id then ctl.sound("tab") end
                     frame:Select(spec.id)
                 end,
             })
             if button then
                 button._tabId = spec.id
-                -- The selection mark is the TAB BAR's, not the button kind's. Painted
-                -- transparent now, tinted on Select. A tab wearing Blizzard's own art
-                -- gets none: its selected state is the template's, and a texture of
-                -- ours over it is the very thing `native` exists to stop.
+                -- The marks are the TAB BAR's, not the button kind's. A tab wearing
+                -- Blizzard's own art gets none: its selected state is the template's,
+                -- and a texture of ours over it is the very thing `native` exists to
+                -- stop.
                 if not button._native then
-                    button.selection = ctl.tabUnderline(button)
-                    ctl.tabHover(button)
+                    button._painter = ctl.paintTab
+                    button._tabGround = type(opts.ground) == "string" and opts.ground or nil
+                    button.selection = ctl.tabMark(button)
+                    button.foot = ctl.tabFoot(button)
+                    -- A tab of a stated width bounds its word, so the client cuts one
+                    -- that is too long; a fitted tab is as wide as its word.
+                    local word = (not opts.fit) and button:EnsureCaption() or nil
+                    if word ~= nil then
+                        local inset = themeSpace("sm", 4)
+                        call(word, "ClearAllPoints")
+                        call(word, "SetPoint", "LEFT", button, "LEFT", inset, 0)
+                        call(word, "SetPoint", "RIGHT", button, "RIGHT", -inset, 0)
+                    end
+                    ctl.hookScript(button, "OnEnter", ctl.tabEnter)
                     themed = true
                 else
                     armNativeTabArt(button)
@@ -2646,14 +2935,33 @@ function UI.TabBar(parent, opts)
     end
     if #frame.order == 0 then return nil end
 
-    -- The rule the themed tabs stand on, the bar's full width, under the tabs (a
-    -- child frame draws over its parent's textures).
+    -- The rule the themed tabs stand on, the bar's full width: it shows between and
+    -- past the tabs, each idle tab draws its own stretch, and the chosen one covers it.
+    -- Made either way and shown only while the bar names no surface it opens into.
     if themed then
         frame.rule = ctl.rule(frame, "BORDER", "line.hard", "h")
         if frame.rule then
             call(frame.rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
             call(frame.rule, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+            if type(opts.ground) == "string" then call(frame.rule, "Hide") end
         end
+    end
+
+    -- THE SURFACE THE BAR OPENS INTO, changed in place (a pane whose ground moved): every
+    -- themed tab's ground repainted, the chosen tab's in it; nil goes back to
+    -- `opts.ground`, else to the recipe's own. Draws the rule and the feet only without one.
+    function frame:SetGround(token)
+        local ground = type(token) == "string" and token
+            or (type(opts.ground) == "string" and opts.ground) or nil
+        for i = 1, #self.order do
+            local button = self.tabs[self.order[i]]
+            if not button._native and button._tabGround ~= ground then
+                button._tabGround = ground
+                ctl.paintTab(button)
+            end
+        end
+        if self.rule then call(self.rule, ground ~= nil and "Hide" or "Show") end
+        return ground
     end
 
     -- TABS AS WIDE AS THEIR WORDS (`opts.fit`): each themed tab takes its caption's ink
@@ -2782,6 +3090,9 @@ function UI.TabBar(parent, opts)
             if not painted and not button._native then
                 button._tabActive = active
                 button._textToken = active and "text.hi" or "text.mid"
+                -- The chosen tab is not pressed again: its word stays put under a press.
+                button._pressStill = active or nil
+                ctl.pressOffset(button, ctl.clickable(button))
                 ctl.paintTab(button)
             elseif not painted and button.selection then
                 if active then
@@ -2791,6 +3102,8 @@ function UI.TabBar(parent, opts)
                 end
             end
         end
+        -- As the client's own: a tab chosen takes away the tooltip it holds.
+        ctl.dropOwnedTip(self.tabs[id])
         if type(opts.onSelect) == "function" then pcall(opts.onSelect, id) end
         return true
     end
@@ -2817,43 +3130,76 @@ end
 -- ── 10b. UI.ChipGroup — one of a few, side by side ──────────────────────────
 --
 -- ONE CONTROL FOR EVERY ONE-OF CHOICE (a time range, a row height, a palette): a
--- segmented group, one line.hard outline around the set and a line.soft divider
--- between members, each as wide as its word plus `md` each side (never under
--- `minWidth`) or all `chipWidth` wide. The selected member takes the bg.active ground,
--- a text.hi word and the `select.mark` underline; the hover ground sits under it.
+-- segmented control. One recessed trough (Theme.material "field") holds the members
+-- side by side, each as wide as its word plus `md` each side (never under `minWidth`)
+-- or all `chipWidth` wide and as tall as the track, so the whole track answers the
+-- pointer. ONE raised thumb (the secondary plate) stands inside the chosen member,
+-- whose word is text.hi over the others' text.mid; the pointer lifts another member's
+-- word to text.hi and nothing else. The thumb is made at the build and only moved.
 --
 -- opts: chips = { { id, text = fn | key + fallback | caption = id | untrusted = s,
 -- maxBytes } }, selected, onSelect(id), point, height (Theme.control "md"), minWidth
 -- (UI.CHIP_MIN_WIDTH), chipWidth. The build's own selection is not reported. Methods:
 -- Select(id[, quiet]), Selected(), Refresh(), Layout() -> width, SetChipShown(id,
--- shown), Chip(id).
+-- shown), Chip(id). `group.thumb` is the plate and `thumb._chip` the member it stands in.
 UI.CHIP_MIN_WIDTH = 44
+-- How far a plate stands inside its member, in units.
+ctl.CHIP_INSET = 2
 
--- One member's marks for its two states. Selected and offered: the bg.active ground,
--- the select.mark underline and a text.hi word. Selected and GREYED: the greyed
--- press's own fill.disabled ground under its text.disabled word, because
--- text.disabled on bg.active is the 3.58:1 pair rule L1 forbids; the underline stays,
--- since which choice is current is still true while it cannot be changed. A member
--- that is not selected is clear in both states.
+-- The plate of the group's own under its members: a frame the members draw over, moved
+-- into one of them at a time.
+function ctl.chipPlate(group, material)
+    local plate = createFrame("Frame", group)
+    if not plate then return nil end
+    -- Scenery under a member, never in the mouse's way.
+    plate._decoration = true
+    call(plate, "EnableMouse", false)
+    local ok, level = call(group, "GetFrameLevel")
+    if ok and type(level) == "number" then call(plate, "SetFrameLevel", level + 1) end
+    plate.surface = ctl.surface(plate, material)
+    call(plate, "Hide")
+    return plate
+end
+
+-- Stand a plate on a member (nil puts it away). Latched on the member.
+function ctl.seatPlate(plate, chip)
+    if plate == nil or plate._chip == chip then return end
+    plate._chip = chip
+    if chip == nil then
+        call(plate, "Hide")
+        return
+    end
+    local inset = ctl.wholePixels(chip, ctl.CHIP_INSET)
+    call(plate, "ClearAllPoints")
+    call(plate, "SetPoint", "TOPLEFT", chip, "TOPLEFT", inset, -inset)
+    call(plate, "SetPoint", "BOTTOMRIGHT", chip, "BOTTOMRIGHT", -inset, inset)
+    if plate.surface ~= nil then plate.surface:Recut() end
+    call(plate, "Show")
+end
+
+-- The group's thumb and one member's word for the state it is in. The thumb stands in
+-- the chosen member and steps down with it when it is greyed (which choice is current
+-- is still true while it cannot be changed); an offered member that is not the chosen
+-- one lifts its word under the pointer.
 function ctl.paintChip(chip)
+    local group = chip._group
     local enabled = chip:IsUIEnabled()
-    if chip.selection then
-        if chip._chipActive then
-            paintTexture(chip.selection, enabled and "bg.active" or ctl.OFF_FILL)
-        else
-            ctl.clearPaint(chip.selection)
+    local thumb = group and group.thumb or nil
+    if chip._chipActive and thumb ~= nil then
+        ctl.seatPlate(thumb, chip)
+        if thumb.surface ~= nil then
+            thumb.surface:SetState((not enabled) and "disabled" or nil)
         end
     end
-    if chip.mark then
-        if chip._chipActive then
-            paintTexture(chip.mark, "select.mark")
-        else
-            ctl.clearPaint(chip.mark)
-        end
+    local token = enabled and chip._textToken or ctl.OFF_TEXT
+    if enabled and (chip._hovered or chip._held) then token = "text.hi" end
+    if chip.caption and chip._ink ~= token then
+        chip._ink = token
+        paintText(chip.caption, token)
     end
-    if chip.caption then
-        paintText(chip.caption, enabled and chip._textToken or ctl.OFF_TEXT)
-    end
+    -- A greyed member recedes as a dead flat press does, but the chosen one keeps its
+    -- word at full strength on the greyed thumb, where it clears the text floor.
+    if not enabled then call(chip, "SetAlpha", chip._chipActive and 1 or ctl.OFF_ALPHA) end
 end
 
 function UI.ChipGroup(parent, opts)
@@ -2861,22 +3207,25 @@ function UI.ChipGroup(parent, opts)
     local specs = type(opts.chips) == "table" and opts.chips or nil
     if not specs then return nil end
     local height = tonumber(opts.height) or ctl.control("md", 22)
-    local frame = UI.Frame(parent, { height = height, point = opts.point })
+    -- The trough is a field, so the control reads as one family with an edit box beside it.
+    local frame = UI.Frame(parent, { height = height, point = opts.point, material = "field" })
     if not frame then return nil end
-    frame.borderArm = applyThemeBorder(frame, "line.hard")
-    frame.buttons, frame.order, frame.dividers = {}, {}, {}
-    -- The members sit inside the one-pixel outline and between one-pixel dividers, so
-    -- the group's insets are physical pixels too (Layout re-reads them).
-    local inner = height - 2 * ctl.onePixel(frame)
+    frame.buttons, frame.order = {}, {}
+    frame.thumb = ctl.chipPlate(frame, ctl.PLATE.secondary)
     for i = 1, #specs do
         local spec = specs[i]
         if type(spec) == "table" and spec.id ~= nil then
             local chip = UI.Button(frame, {
-                kind = "flat", height = inner,
+                kind = "flat", material = false, height = height,
                 width = tonumber(opts.chipWidth) or UI.CHIP_MIN_WIDTH,
                 key = spec.key, fallback = spec.fallback, caption = spec.caption,
-                point = { "TOPLEFT", frame, "TOPLEFT", 1, -1 },
-                onClick = function() frame:Select(spec.id) end,
+                point = { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
+                -- The group plays the choice's sound, and only for a member newly chosen.
+                sound = false,
+                onClick = function()
+                    if frame._selected ~= spec.id then ctl.sound("tab") end
+                    frame:Select(spec.id)
+                end,
             })
             if chip then
                 -- A resolver the caller owns keeps its literal key beside its literal
@@ -2887,19 +3236,12 @@ function UI.ChipGroup(parent, opts)
                 elseif spec.untrusted ~= nil then
                     chip:SetUntrusted(spec.untrusted, spec.maxBytes)
                 end
-                chip._chipId = spec.id
-                chip.selection = createTexture(chip, "BACKGROUND")
-                if chip.selection then
-                    call(chip.selection, "SetAllPoints", chip)
-                    ctl.clearPaint(chip.selection)
-                end
-                chip.mark = ctl.tabUnderline(chip)
-                -- Greying a member repaints its selection marks too (ctl.paintChip).
-                local greyCaption = chip.SetUIEnabled
-                function chip:SetUIEnabled(enabled)
-                    local result = greyCaption(self, enabled)
-                    ctl.paintChip(self)
-                    return result
+                chip._chipId, chip._group = spec.id, frame
+                chip._painter = ctl.paintChip
+                -- Over the thumb, whatever level the client gave it.
+                local ok, level = call(frame, "GetFrameLevel")
+                if ok and type(level) == "number" then
+                    call(chip, "SetFrameLevel", level + 2)
                 end
                 frame.buttons[spec.id] = chip
                 frame.order[#frame.order + 1] = spec.id
@@ -2911,61 +3253,42 @@ function UI.ChipGroup(parent, opts)
     end
     if #frame.order == 0 then return nil end
 
-    local function divider(index)
-        local line = frame.dividers[index]
-        if line == nil then
-            line = ctl.rule(frame, "BORDER", "line.soft", "w")
-            if line == nil then return nil end
-            frame.dividers[index] = line
-        end
-        return line
-    end
-
     function frame:Chip(id) return self.buttons[id] end
 
-    -- Places every shown member left to right inside the outline and answers the
+    -- Places every shown member left to right inside the track and answers the
     -- group's width. Runs at the build, on Refresh (a translation moves every width)
     -- and on SetChipShown.
     function frame:Layout()
         local pad = themeSpace("md", 8)
         local floor = tonumber(opts.minWidth) or UI.CHIP_MIN_WIDTH
-        local one = ctl.onePixel(self)
-        inner = height - 2 * one
-        local x = one
-        local shown = 0
+        local x = 0
         for i = 1, #self.order do
             local chip = self.buttons[self.order[i]]
             local ok, visible = call(chip, "IsShown")
             if not ok or visible ~= false then
-                if shown > 0 then
-                    local line = divider(shown)
-                    if line then
-                        call(line, "SetHeight", inner)
-                        call(line, "ClearAllPoints")
-                        call(line, "SetPoint", "TOPLEFT", self, "TOPLEFT", x, -one)
-                        call(line, "Show")
-                    end
-                    x = x + one
-                end
                 local width = tonumber(opts.chipWidth)
                 if width == nil then
                     local ink = chip.caption and UI.TextWidth(chip.caption, 0) or 0
                     width = math.max(floor, math.ceil(ink + 2 * pad))
                 end
                 call(chip, "SetWidth", width)
-                call(chip, "SetHeight", inner)
                 call(chip, "ClearAllPoints")
-                call(chip, "SetPoint", "TOPLEFT", self, "TOPLEFT", x, -one)
+                call(chip, "SetPoint", "TOPLEFT", self, "TOPLEFT", x, 0)
                 x = x + width
-                shown = shown + 1
             end
         end
-        for i = math.max(shown, 1), #self.dividers do
-            call(self.dividers[i], "Hide")
-        end
-        x = x + one
         call(self, "SetWidth", x)
         self._width = x
+        if self.surface ~= nil then self.surface:Recut() end
+        -- A new scale moves the pixel the thumb's inset is made of.
+        local thumb = self.thumb
+        if thumb ~= nil and thumb._chip ~= nil then
+            local chip = thumb._chip
+            thumb._chip = nil
+            ctl.seatPlate(thumb, chip)
+            local ok, visible = call(chip, "IsShown")
+            if ok and visible == false then call(thumb, "Hide") end
+        end
         return x
     end
 
@@ -2992,6 +3315,9 @@ function UI.ChipGroup(parent, opts)
         local chip = self.buttons[id]
         if chip == nil then return false end
         call(chip, shown and "Show" or "Hide")
+        -- The thumb is the group's, so it goes with a chosen member that is put away.
+        local thumb = self.thumb
+        if thumb ~= nil and thumb._chip == chip then call(thumb, shown and "Show" or "Hide") end
         self:Layout()
         return true
     end
@@ -3003,7 +3329,6 @@ function UI.ChipGroup(parent, opts)
         return self:Layout()
     end
 
-    -- A new scale moves the pixel the insets are made of.
     function frame:OnThemeChanged(kind)
         if kind == nil or kind == "scale" then self:Layout() end
     end
@@ -3015,7 +3340,6 @@ function UI.ChipGroup(parent, opts)
     if not frame:Select(opts.selected, true) then frame:Select(frame.order[1], true) end
     return frame
 end
-
 -- ── 11. UI.CheckBox ─────────────────────────────────────────────────────────
 --
 -- OUR flag is the source of truth and the client's checked state is MIRRORED from it:
@@ -3048,9 +3372,12 @@ function ctl.checkRow(parent, opts)
         height = tonumber(opts.height) or ctl.control("md", 22),
         key = opts.key, fallback = opts.fallback,
         enabled = opts.enabled,
+        -- The row says which way it went, in place of a press's one sound.
+        sound = false,
         onClick = function(self)
             local nextState = not self:GetChecked()
             self:SetChecked(nextState)
+            ctl.sound(nextState and "checkOn" or "checkOff")
             if type(opts.onToggle) == "function" then pcall(opts.onToggle, nextState) end
         end,
     })
@@ -3117,8 +3444,22 @@ function UI.CheckBox(parent, opts)
     if not frame then return nil end
     sizeFrame(frame, size, size)
     anchor(frame, opts.point)
-    frame.box = fillBackground(frame, "bg.row")
-    frame.borderArm = applyThemeBorder(frame, "line.control")
+    -- A sunk box on the field's own ground and corners, inside a ring that is all an
+    -- unticked box shows, so it reads as one family with the fields beside it; where
+    -- the build has no material module, the flat ground and four strips.
+    local field = ctl.recipe("field")
+    local radius = field and field.radius or 0
+    frame._restGround = field and field.ground or "bg.well"
+    frame.ground = ctl.piece("fill", frame, { token = frame._restGround, radius = radius })
+    frame.ring = frame.ground and ctl.piece("ring", frame,
+        { token = "line.control", radius = radius }) or nil
+    if frame.ground ~= nil then
+        frame.box = frame.ground.regions[1]
+        frame.borderArm = frame._borderPath or (frame.ring ~= nil and "ring") or nil
+    else
+        frame.box = fillBackground(frame, frame._restGround)
+        frame.borderArm = applyThemeBorder(frame, "line.control")
+    end
     frame.check = UI.Glyph(frame, "check", { size = size - 2, token = "accent",
         point = { "CENTER", frame, "CENTER", 0, 0 } })
     if frame.check == nil then
@@ -3164,8 +3505,15 @@ function UI.CheckBox(parent, opts)
         greyed = greyed and true or false
         if self._greyed == greyed then return greyed end
         self._greyed = greyed
-        if self.box then paintTexture(self.box, greyed and ctl.OFF_FILL or "bg.row") end
-        ctl.paintBorder(self, greyed and "line.soft" or "line.control")
+        local ground = greyed and ctl.OFF_FILL or self._restGround
+        local edge = greyed and "line.soft" or "line.control"
+        if self.ground ~= nil then
+            self.ground:Paint(ground)
+            if self.ring ~= nil then self.ring:Paint(edge) end
+        else
+            if self.box then paintTexture(self.box, ground) end
+            ctl.paintBorder(self, edge)
+        end
         if self.check and self.check._glyphPath ~= nil then
             ctl.tintGlyph(self.check, greyed and ctl.OFF_TEXT or "accent")
         end
@@ -3181,6 +3529,7 @@ function UI.CheckBox(parent, opts)
     call(frame, "SetScript", "OnClick", function(self)
         local next = not self:GetChecked()
         self:SetChecked(next)
+        if not self._greyed then ctl.sound(next and "checkOn" or "checkOff") end
         if type(opts.onToggle) == "function" then pcall(opts.onToggle, next) end
     end)
 
@@ -3195,11 +3544,25 @@ end
 -- called: false is already the default, and insecure code may not call it in combat
 -- (ADDON_ACTION_BLOCKED, which no pcall catches).
 --
--- THE FOCUSED FIELD SAYS SO: its edge is `line.focus`, back to line.hard when it lets
--- go. The gain and loss are HOOKED so a caller's own handler keeps running; a caller
--- that REPLACES the loss handler has the un-light hooked again (ctl.keepUnlightHook);
--- lighting a box puts out the one lit before, and a hidden box puts itself out.
+-- THE FIELD is the theme's sunk `field` surface (UI.Material): a rounded well with the
+-- light on its rim, no outline at rest. THE FOCUSED FIELD SAYS SO: its rounded accent
+-- ring lights (on the flat arm its edge turns `line.focus` from line.hard), and its text
+-- is selected, as the client's own boxes select theirs (InputBoxScriptTemplate), so a
+-- figure typed over a filled box replaces it; letting go deselects it. The gain and loss
+-- are HOOKED so a caller's own handler keeps running; a caller that REPLACES the loss
+-- handler has the un-light hooked again (ctl.keepUnlightHook); lighting a box puts out
+-- the one lit before, and a hidden box puts itself out.
 ctl.litField = nil
+
+-- The field's surface in its state: focus while lit.
+function ctl.paintField(box)
+    local surface = box.surface
+    if surface == nil then
+        ctl.paintBorder(box, box._focusLit and "line.focus" or "line.hard")
+        return
+    end
+    surface:SetState(box._focusLit and "focus" or nil)
+end
 
 function ctl.lightField(box, lit)
     if lit then
@@ -3211,7 +3574,7 @@ function ctl.lightField(box, lit)
     end
     if box._focusLit == lit then return end
     box._focusLit = lit
-    ctl.paintBorder(box, lit and "line.focus" or "line.hard")
+    ctl.paintField(box)
 end
 
 function ctl.hookScript(frame, script, fn)
@@ -3221,7 +3584,10 @@ function ctl.hookScript(frame, script, fn)
     return (call(frame, "SetScript", script, fn))
 end
 
-function ctl.unlightField(box) ctl.lightField(box, false) end
+function ctl.unlightField(box)
+    ctl.lightField(box, false)
+    call(box, "HighlightText", 0, 0)
+end
 
 -- The handler the client answers for `script` now, or nil.
 function ctl.scriptOf(frame, script)
@@ -3248,8 +3614,13 @@ function UI.EditBox(parent, opts)
     if not frame then return nil end
     sizeFrame(frame, opts.width, opts.height or ctl.control("md", 22))
     anchor(frame, opts.point)
-    frame.bgTexture = fillBackground(frame, "bg.row")
-    frame.borderArm = applyThemeBorder(frame, "line.hard")
+    frame.surface = ctl.surface(frame, "field")
+    if frame.surface == nil then
+        frame.bgTexture = fillBackground(frame, "bg.row")
+        frame.borderArm = applyThemeBorder(frame, "line.hard")
+    else
+        ctl.hookScript(frame, "OnSizeChanged", ctl.recutSurface)
+    end
     applyThemeFont(frame, "body")
     paintText(frame, "text.hi")
     call(frame, "SetAutoFocus", false)
@@ -3310,14 +3681,21 @@ function UI.EditBox(parent, opts)
     end)
     ctl.hookScript(frame, "OnEditFocusLost", ctl.unlightField)
     frame._lossHandler = ctl.scriptOf(frame, "OnEditFocusLost")
-    ctl.hookScript(frame, "OnEditFocusGained", function(self)
-        ctl.lightField(self, true)
-        ctl.keepUnlightHook(self)
-    end)
+    ctl.hookScript(frame, "OnEditFocusGained", ctl.fieldGained)
     ctl.hookScript(frame, "OnHide", ctl.unlightField)
 
     frame:UpdatePlaceholder()
     return frame
+end
+
+function ctl.fieldGained(box)
+    ctl.lightField(box, true)
+    ctl.keepUnlightHook(box)
+    call(box, "HighlightText")
+end
+
+function ctl.recutSurface(frame)
+    if frame.surface ~= nil then frame.surface:Recut() end
 end
 
 -- ── UI.ChainFocus — Tab moves between fields ────────────────────────────────
@@ -3464,16 +3842,21 @@ end
 
 -- ── 13. UI.SearchBox ────────────────────────────────────────────────────────
 --
--- An edit box, a magnifier and a debounce: ONE timer in flight (a held key cannot
--- queue thirty callbacks); a shift-clicked item LINK reduces to the item's name; and it
--- ISSUES NO QUERY, it filters rows already in the list.
+-- A field with the client's layout (SearchBoxTemplate): the magnifier at the left, dim at
+-- rest and lit while the box holds the keyboard or a query, and a clear press at the
+-- right while it holds a query (the hint, shown only while it holds none, keeps that
+-- band). The query reaches the list ON THE KEYSTROKE'S FRAME, as the
+-- client's own in-memory filters do, and at most once a frame: a keystroke later in a
+-- frame that already delivered is held for one timer to the next. A shift-clicked item
+-- LINK reduces to the item's name; and it ISSUES NO QUERY, it filters rows already in the
+-- list. opts.delay (seconds) holds every delivery that long after the last keystroke
+-- instead, for a filter too dear to run per frame; no shipped caller passes one.
 --
 -- opts.onLink(itemId, link, name) makes the box a LINK TARGET: the client's inserter
 -- puts a shift-clicked link only into its own boxes, so while this box holds the
 -- keyboard the inserter's post-hook (the one UI.ItemDropTarget shares) shows the item's
 -- name here and hands the item to onLink, which then stands for that query: onChange
 -- does not hear it as well.
-UI.SEARCH_DEBOUNCE_SECONDS = 0.18
 
 -- FrameXML's own search glyph, the atlas's fallback. DOCUMENTED rather than verified
 -- per flavor, like every path in Theme.icon: a client that does not resolve it draws
@@ -3516,9 +3899,9 @@ function UI.SearchBox(parent, opts)
         box.placeholder:SetResolver(UI.SearchPlaceholder)
     end
 
-    -- The magnifier is the atlas's glass in text.low, else the CLIENT's own file, and a
-    -- client that has neither draws nothing: an ASCII stand-in would put a character in
-    -- the corner of the box that reads as content the player typed.
+    -- The magnifier is the atlas's glass, else the CLIENT's own file, and a client that
+    -- has neither draws nothing: an ASCII stand-in would put a character in the box that
+    -- reads as content the player typed.
     box.icon = UI.Glyph(box, "search", { size = ctl.SEARCH_GLYPH, token = "text.low",
         layer = "OVERLAY" })
     box._iconSize = box.icon and ctl.SEARCH_GLYPH or DEFAULT_ICON_SIZE
@@ -3532,16 +3915,13 @@ function UI.SearchBox(parent, opts)
     end
     if box.icon then
         local inset = ctl.fieldInset()
-        call(box.icon, "SetPoint", "RIGHT", box, "RIGHT", -inset, 0)
-        -- Both the hint and the typed query stop short of the magnifier: the hint's
-        -- right edge is the glyph's left, and the text insets keep what the player
-        -- types from running under it.
-        if box.placeholder then
-            call(box.placeholder, "ClearAllPoints")
-            call(box.placeholder, "SetPoint", "LEFT", box, "LEFT", inset, 0)
-            call(box.placeholder, "SetPoint", "RIGHT", box.icon, "LEFT", -themeSpace("xs", 2), 0)
-        end
-        call(box, "SetTextInsets", inset, box._iconSize + 2 * inset, 0, 0)
+        call(box.icon, "SetPoint", "LEFT", box, "LEFT", inset, 0)
+        -- The hint and the typed query start after the magnifier; the query stops short
+        -- of the clear press's band at the right, and the hint short of its mark.
+        local lead = inset + box._iconSize + themeSpace("xs", 2)
+        local band = box._iconSize + 2 * inset
+        ctl.placeHint(box)
+        call(box, "SetTextInsets", lead, band, 0, 0)
     end
 
     -- The hint fits its box or steps down to one word ("Search", with the sentence on
@@ -3558,11 +3938,13 @@ function UI.SearchBox(parent, opts)
         if not okW or type(width) ~= "number" or width ~= width or width <= 0 then
             return nil
         end
-        -- The hint's room: the box less its two insets, and less the magnifier and
-        -- the gap before it where the box draws one (the hint's own anchors).
+        -- The hint's room: the box less its two insets, less the magnifier and the gap
+        -- after it where the box draws one, and less the clear mark and the gap before
+        -- it while that shows (the hint's own anchors, ctl.placeHint).
         local inset = ctl.fieldInset()
         local room = width - 2 * inset
         if self.icon then room = room - self._iconSize - themeSpace("xs", 2) end
+        if self._clearShown then room = room - self._iconSize - themeSpace("xs", 2) end
         if current ~= UI.SearchPlaceholder then hint:SetResolver(UI.SearchPlaceholder) end
         -- The WHOLE sentence: the hint is bounded on both edges, and a modern client
         -- answers GetStringWidth with the width it already cut it to, which is never
@@ -3601,25 +3983,33 @@ function UI.SearchBox(parent, opts)
         return reduceItemLink(self:GetContents())
     end
 
+    local delay = tonumber(opts.delay)
+    if delay ~= nil and delay <= 0 then delay = nil end
+
     local function deliver()
         box._pending = false
+        box._deliveredAt = ctl.frameTime()
         local query = box:Query()
         if box._delivered == query then return end
         box._delivered = query
         if type(opts.onChange) == "function" then pcall(opts.onChange, query) end
     end
 
-    -- A client with no C_Timer delivers synchronously: a filter that never fires is
-    -- worse than one that fires on every keystroke, and the debounce is a cost
-    -- control rather than a correctness property.
+    -- The keystroke's frame delivers; a second keystroke in that frame waits one timer
+    -- for the next. A client with no C_Timer delivers every keystroke: a filter that
+    -- never fires is worse than one that fires twice in a frame.
     local function schedule()
+        local now = ctl.frameTime()
+        if delay == nil and (now == nil or box._deliveredAt ~= now) and not box._pending then
+            return deliver()
+        end
         local timer = _G.C_Timer
         if type(timer) ~= "table" or type(timer.After) ~= "function" then
             return deliver()
         end
         if box._pending then return end
         box._pending = true
-        local ok = pcall(timer.After, UI.SEARCH_DEBOUNCE_SECONDS, deliver)
+        local ok = pcall(timer.After, delay or 0, deliver)
         if not ok then
             box._pending = false
             deliver()
@@ -3638,9 +4028,9 @@ function UI.SearchBox(parent, opts)
         call(self, "ClearFocus")
     end)
 
-    -- THE CLEAR PRESS takes the magnifier's place while the box holds text: one press
-    -- empties the filter and gives the keyboard back. It covers the band the text insets
-    -- already keep clear, so neither the hint nor the query moves.
+    -- THE CLEAR PRESS stands at the right while the box holds the keyboard or a query:
+    -- one press empties the filter and gives the keyboard back. It covers the band the
+    -- text insets keep clear, and while it shows the hint stops short of its mark.
     if box.icon and ctl.glyphCell("close") ~= nil then
         box.clear = ctl.searchClear(box, function()
             box:SetContents("")
@@ -3651,12 +4041,10 @@ function UI.SearchBox(parent, opts)
     local placeholderShown = box.UpdatePlaceholder
     function box:UpdatePlaceholder()
         placeholderShown(self)
-        local holding = self:GetContents() ~= ""
-        if self.clear == nil or self._clearShown == holding then return end
-        self._clearShown = holding
-        call(self.clear, holding and "Show" or "Hide")
-        call(self.icon, holding and "Hide" or "Show")
+        ctl.searchMarks(self)
     end
+    ctl.hookScript(box, "OnEditFocusGained", ctl.searchMarks)
+    ctl.hookScript(box, "OnEditFocusLost", ctl.searchMarks)
     box:UpdatePlaceholder()
 
     if type(opts.onLink) == "function" then
@@ -3675,9 +4063,51 @@ function UI.SearchBox(parent, opts)
     return box
 end
 
--- The search box's clear press: as wide as the band its magnifier sits in and as tall
--- as the box, the atlas's close mark in the magnifier's ink and size, brightening under
--- the pointer. Hidden until the box holds text.
+-- The frame clock (GetTime answers one value for a whole frame), or nil.
+function ctl.frameTime()
+    local clock = _G.GetTime
+    if type(clock) ~= "function" then return nil end
+    local ok, now = pcall(clock)
+    if not ok or type(now) ~= "number" then return nil end
+    return now
+end
+
+-- The magnifier lit and the clear press shown while the box holds the keyboard or a
+-- query, as the client's search box does: letting the keyboard go puts both out only
+-- when the box is empty. Latched.
+function ctl.searchMarks(box)
+    local holding = box:GetContents() ~= ""
+    local okFocus, focused = call(box, "HasFocus")
+    local active = holding or (okFocus and focused == true)
+    if box._searchActive ~= active then
+        box._searchActive = active
+        if box.icon ~= nil and box.icon._glyphPath ~= nil then
+            ctl.tintGlyph(box.icon, active and "text.hi" or "text.low")
+        end
+    end
+    if box.clear ~= nil and box._clearShown ~= active then
+        box._clearShown = active
+        call(box.clear, active and "Show" or "Hide")
+        ctl.placeHint(box)
+        box:FitPlaceholder()
+    end
+end
+
+-- A search box's hint: after the magnifier, and short of the clear mark while that
+-- shows, so the hint never sits under it; re-anchored only when the mark comes or goes.
+function ctl.placeHint(box)
+    local hint = box.placeholder
+    if hint == nil then return end
+    local inset = ctl.fieldInset()
+    local lead = inset + box._iconSize + themeSpace("xs", 2)
+    call(hint, "ClearAllPoints")
+    call(hint, "SetPoint", "LEFT", box, "LEFT", lead, 0)
+    call(hint, "SetPoint", "RIGHT", box, "RIGHT", -(box._clearShown and lead or inset), 0)
+end
+
+-- The search box's clear press: as wide as the band at the box's right and as tall as
+-- the box, the atlas's close mark in the magnifier's size, brightening under the pointer.
+-- Hidden while the box is idle and empty; a press plays the client's click.
 function ctl.searchClear(box, onClear)
     local press = createFrame("Button", box)
     if not press then return nil end
@@ -3688,7 +4118,10 @@ function ctl.searchClear(box, onClear)
     call(press, "EnableMouse", true)
     press.glyph = UI.Glyph(press, "close", { size = box._iconSize, token = "text.low",
         layer = "OVERLAY", point = { "RIGHT", press, "RIGHT", -inset, 0 } })
-    call(press, "SetScript", "OnClick", function() onClear() end)
+    call(press, "SetScript", "OnClick", function()
+        ctl.sound("press")
+        onClear()
+    end)
     call(press, "SetScript", "OnEnter", function(self)
         if self.glyph then ctl.tintGlyph(self.glyph, "text.hi") end
         local tip = _G.GameTooltip
@@ -3702,19 +4135,44 @@ function ctl.searchClear(box, onClear)
         if self.glyph then ctl.tintGlyph(self.glyph, "text.low") end
         hideOurTooltip(self)
     end)
+    -- Held, the mark sinks one unit right and down, as the client's clear mark does; a
+    -- press hidden while held or hovered (a clear hides it under the pointer) comes back
+    -- at rest, its hover tooltip gone with it.
+    call(press, "SetScript", "OnMouseDown", function(self, mouse)
+        if mouse == nil or mouse == "LeftButton" then ctl.sinkMark(self, true) end
+    end)
+    call(press, "SetScript", "OnMouseUp", function(self) ctl.sinkMark(self, false) end)
+    call(press, "SetScript", "OnHide", function(self)
+        ctl.sinkMark(self, false)
+        if self.glyph then ctl.tintGlyph(self.glyph, "text.low") end
+        ctl.dropOwnedTip(self)
+    end)
     call(press, "Hide")
     return press
+end
+
+-- The clear press's mark at rest or sunk under a press; latched.
+function ctl.sinkMark(press, down)
+    local glyph = press.glyph
+    if glyph == nil or (press._sunk == true) == down then return end
+    press._sunk = down or nil
+    local x, y = -ctl.fieldInset(), 0
+    if down then x, y = x + 1, -1 end
+    call(glyph, "ClearAllPoints")
+    call(glyph, "SetPoint", "RIGHT", press, "RIGHT", x, y)
 end
 
 -- ── 14. UI.Dropdown ─────────────────────────────────────────────────────────
 --
 -- A field plus a pooled popup list, NOT UIDropDownMenu: Blizzard's is a global-state
--- singleton every addon shares, a taint vector. The closed control wears an edit box's
--- ground and edge with the atlas's disclosure chevron; the popup's rows are nav rows
--- high and borderless, the current choice marked by the accent leading bar and
--- bg.active. The list lifts off the page by its ground, bg.hover one step over the
--- field's bg.row, inside a one-pixel line.hard edge (no shadow slab), and fades in
--- over 0.12 s as it opens.
+-- singleton every addon shares, a taint vector. The closed control is the theme's sunk
+-- field surface with the atlas's disclosure chevron, lifting a step under the pointer
+-- and lighting its ring while its list is open; the list is the OVERLAY (ctl.overlay):
+-- a raised rounded card with one edge and a soft shadow, over every window
+-- (FULLSCREEN_DIALOG, as the client's menus are), opened at once. Its rows are nav rows
+-- high (ctl.choiceRow), lit by an instant added wash under the pointer, the current
+-- choice marked by the accent leading bar and a gold wash from it. The client's own menu
+-- sounds play as the player opens and closes it.
 --
 -- SetItems replaces the list; the row pool GROWS ONCE and holds only the rows shown
 -- (at most UI.DROPDOWN_MAX_ROWS, fewer where the screen has less room, never under
@@ -3727,7 +4185,9 @@ end
 -- maxBytes, level, glyph, count, open, keepOpen } }, selected, onSelect(id), width (140),
 -- popupWidth, popupMaxWidth, height (Theme.control "md"), point, dynamic (may be built,
 -- or emptied, with no items), emptyText (a resolver for the word shown while no item is
--- offered), maxRows, escape (false leaves Escape to the window).
+-- offered), maxRows, escape (false leaves Escape to the window), bindRow(row, item) (a
+-- view's own cells on a row, at each bind). The list's floor and ceiling follow the
+-- field's width as it opens, not the width it was built at.
 -- A TREE IN THE LIST (any item naming a `level`): an item stands ctl.TREE_STEP in per
 -- level past the first, every row keeps a disclosure glyph's slot, `glyph` names the
 -- glyph ("chevronRight", "chevronDown"), `count` draws a dimmed count at the row's end
@@ -3744,6 +4204,33 @@ end
 UI.DROPDOWN_MAX_ROWS = 12
 UI.DROPDOWN_MIN_ROWS = 4
 UI.DROPDOWN_WHEEL_ROWS = 3
+
+-- THE OVERLAY every layer that opens over the page wears (a dropdown's list, a menu, a
+-- popup list): the theme's `overlay` surface where the material module draws it, else
+-- the flat bg.hover ground inside a line.hard edge. Its rows stand ctl.popupInset in
+-- from every side, clear of the rounded corners. Answers the surface or nil.
+ctl.POPUP_STRATA = "FULLSCREEN_DIALOG"
+
+function ctl.overlay(frame)
+    local surface = ctl.surface(frame, "overlay")
+    if surface ~= nil then
+        frame.surface = surface
+        return surface
+    end
+    frame.bgTexture = fillBackground(frame, "bg.hover")
+    frame.borderArm = applyThemeBorder(frame, "line.hard")
+    return nil
+end
+
+-- The overlay's inner margin, a whole number of `frame`'s pixels.
+function ctl.popupInset(frame)
+    return ctl.wholePixels(frame, themeSpace("sm", 4))
+end
+
+-- How far a list hangs under its field.
+function ctl.popupGap(frame)
+    return ctl.wholePixels(frame, themeSpace("xs", 2))
+end
 
 -- THE PRESS ELSEWHERE: while a list is open, the client's GLOBAL_MOUSE_DOWN closes it
 -- when the press lands outside the list and its field, and the press goes on to what it
@@ -3767,7 +4254,7 @@ function ctl.pressWatcher()
         -- A menu opened under its button leaves the press on that button to the button,
         -- which closes it; closed here first, the button's click would open it again.
         local onAnchor = open._anchor ~= nil and select(2, call(open._anchor, "IsMouseOver"))
-        if onField ~= true and onList ~= true and onAnchor ~= true then open:Close() end
+        if onField ~= true and onList ~= true and onAnchor ~= true then ctl.dismiss(open) end
     end)
     ctl.watcher = watcher
     return watcher
@@ -3782,61 +4269,99 @@ function ctl.dropCatcher()
     if type(root) ~= "table" then return nil end
     local catcher = createFrame("Frame", root)
     if not catcher then return nil end
-    call(catcher, "SetFrameStrata", "DIALOG")
+    call(catcher, "SetFrameStrata", ctl.POPUP_STRATA)
     call(catcher, "SetAllPoints", root)
     call(catcher, "EnableMouse", true)
     call(catcher, "SetScript", "OnMouseDown", function()
         local open = ctl.openDropdown
-        if open ~= nil then open:Close() end
+        if open ~= nil then ctl.dismiss(open) end
     end)
     call(catcher, "Hide")
     ctl.catcher = catcher
     return catcher
 end
 
--- ESCAPE CLOSES AN OPEN LAYER, NOT THE WINDOW UNDER IT. The client's Escape hides a shown
--- frame named in UIMenus before it closes any window, and UIMenus is a list of names:
--- ONE named stand-in, shown while any holder's layer is open, is entered there once, and
--- its hiding closes every holder's layer. Made at the first hold, so a session that opens
--- none publishes no global; a client with no UIMenus keeps Escape as it was. A kit
--- dropdown holds it while its list is open; any layer over a page may hold it so.
-UI.ESCAPE_PROXY_NAME = "BootyBayBrokerMenuEscape"
+-- ESCAPE CLOSES AN OPEN LAYER, NOT THE WINDOW UNDER IT. The client's CloseMenus answers
+-- nothing, so its Escape chain always goes on to CloseAllWindows; the layer takes the key
+-- before the binding runs, on every client, as the client's own dialogs do: ONE keyboard
+-- frame, shown only while a layer is held, that takes Escape and passes every other key
+-- on. Nothing goes into the client's Escape handler list: it walks that list outside a
+-- secure call, so an addon's entry would taint every later Escape (stop-casting
+-- included). Passing keys on may not be changed in combat, so a fight leaves the flag as
+-- it stands, and a frame that cannot pass keys on is not shown in one: there Escape is
+-- the client's, closing the window and its layer with it, as on a client whose frames
+-- take no keyboard. Made at the first hold; nothing is named in a global. Any layer over
+-- a page may hold it.
 ctl.escapeHolds = {}
 
-function ctl.escapeProxy()
-    if ctl.escape ~= nil then return ctl.escape end
-    local menus = rawget(_G, "UIMenus")
-    if type(menus) ~= "table" then return nil end
-    local proxy = createFrame("Frame", _G.UIParent, nil, UI.ESCAPE_PROXY_NAME)
-    if not proxy then return nil end
-    call(proxy, "SetSize", 1, 1)
-    call(proxy, "Hide")
-    call(proxy, "SetScript", "OnHide", function(self)
-        -- Hidden with UIParent rather than by Escape, it puts its own flag down too, or
-        -- the next Escape would be spent on a stand-in that holds nothing.
-        call(self, "Hide")
-        local holds = ctl.escapeHolds
-        if next(holds) == nil then return end
-        ctl.escapeHolds = {}
-        for owner, close in pairs(holds) do pcall(close, owner) end
-    end)
-    local listed = false
-    for i = 1, #menus do
-        if menus[i] == UI.ESCAPE_PROXY_NAME then listed = true end
-    end
-    if not listed then pcall(table.insert, menus, UI.ESCAPE_PROXY_NAME) end
-    ctl.escape = proxy
-    return proxy
+-- Close every held layer; answers whether one was held.
+function ctl.closeHolds()
+    local holds = ctl.escapeHolds
+    if next(holds) == nil then return false end
+    ctl.escapeHolds = {}
+    if ctl.escapeKeys then call(ctl.escapeKeys, "Hide") end
+    for owner, close in pairs(holds) do pcall(close, owner) end
+    return true
 end
 
--- `close(owner)` runs when Escape is pressed while `owner` holds; answers whether the
--- client offers the stand-in at all.
+function ctl.inCombat()
+    local lockdown = _G.InCombatLockdown
+    if type(lockdown) ~= "function" then return false end
+    local ok, locked = pcall(lockdown)
+    return ok and locked == true
+end
+
+-- The keyboard frame's flag, set only outside a fight; answers whether keys pass now.
+function ctl.passKeys(frame, pass)
+    local ok, now = call(frame, "GetPropagateKeyboardInput")
+    if ok and now == pass then return pass end
+    if ctl.inCombat() then return ok and now == true end
+    call(frame, "SetPropagateKeyboardInput", pass)
+    return pass
+end
+
+function ctl.isEscapeKey(key)
+    if key == "ESCAPE" then return true end
+    local binding = _G.GetBindingFromClick
+    if type(binding) ~= "function" then return false end
+    local ok, action = pcall(binding, key)
+    return ok and action == "TOGGLEGAMEMENU"
+end
+
+-- The road this client offers, settled at the first hold: "keys" or false.
+function ctl.escapeRoad()
+    if ctl.road ~= nil then return ctl.road end
+    ctl.road = false
+    local keys = createFrame("Frame", _G.UIParent)
+    if not keys or type(keys.EnableKeyboard) ~= "function"
+        or type(keys.SetPropagateKeyboardInput) ~= "function" then
+        return ctl.road
+    end
+    call(keys, "SetFrameStrata", "FULLSCREEN_DIALOG")
+    call(keys, "SetSize", 1, 1)
+    call(keys, "Hide")
+    call(keys, "EnableKeyboard", true)
+    call(keys, "SetScript", "OnKeyDown", function(self, key)
+        if ctl.isEscapeKey(key) and next(ctl.escapeHolds) ~= nil then
+            ctl.passKeys(self, false)
+            ctl.closeHolds()
+            return
+        end
+        ctl.passKeys(self, true)
+    end)
+    ctl.escapeKeys = keys
+    ctl.road = "keys"
+    return ctl.road
+end
+
+-- `close(owner)` runs when Escape is pressed while `owner` holds; answers whether this
+-- client lets the layer take Escape at all.
 function UI.HoldEscape(owner, close)
     if owner == nil or type(close) ~= "function" then return false end
-    local proxy = ctl.escapeProxy()
-    if proxy == nil then return false end
+    if ctl.escapeRoad() ~= "keys" then return false end
+    if not ctl.passKeys(ctl.escapeKeys, true) then return false end
     ctl.escapeHolds[owner] = close
-    call(proxy, "Show")
+    call(ctl.escapeKeys, "Show")
     return true
 end
 
@@ -3844,42 +4369,70 @@ end
 function UI.ReleaseEscape(owner)
     if owner == nil or ctl.escapeHolds[owner] == nil then return false end
     ctl.escapeHolds[owner] = nil
-    if next(ctl.escapeHolds) == nil and ctl.escape ~= nil then call(ctl.escape, "Hide") end
+    if next(ctl.escapeHolds) == nil and ctl.escapeKeys then call(ctl.escapeKeys, "Hide") end
     return true
 end
 
+-- A layer the player put away (Escape, a press beside it, its own field again): it
+-- closes with the client's menu-close sound. A layer closed by the code that drives it
+-- (another opening, its window hiding, its items emptying) closes in silence.
+function ctl.dismiss(layer)
+    if layer == nil then return end
+    local ok, open = call(layer, "IsOpen")
+    if ok and open == false then return end
+    layer:Close()
+    ctl.sound("menuClose")
+end
+
 -- Hoisted, so an opening list builds no closure for its hold.
-function ctl.closeDropdown(drop) drop:Close() end
+function ctl.closeDropdown(drop) ctl.dismiss(drop) end
 
 -- ── The choice row: the dropdown's list, the tree pane and the row menu ──────
 --
 -- ONE ROW for every list of choices the kit draws: a flat press a nav row high, its words
--- at the inset, the hover ground, and the current choice's pair (the bg.active ground and
--- the accent leading bar) hidden until a host marks it. A row in a tree carries a
--- disclosure glyph and a count, each made the first bind that names one, so a plain list
--- builds what it always did. Its words rest at `rest` (`treeRest` in a tree) and lift to
--- text.hi under the pointer, on the current choice and along the open path; an empty
--- node's words and every count rest at `low` and lift with the row (rule L1). Only the
--- pane's own ground (bg.panel) takes text.low; a list on bg.hover keeps `low` at text.mid.
+-- at the inset, and two pieces of LIGHT made with it and only shown or hidden: the wash
+-- the pointer adds (Material.wash, at once, as the client's menu rows light), and the
+-- current choice's pair, the accent leading bar and a gold wash fading from it
+-- (`wash.select`), hidden until a host marks it. The press's own hover and press grounds
+-- are put away where the wash draws, so the row carries no square slab. Where the
+-- material module is absent the press keeps its hover ground (`hover`) and the choice
+-- its bg.active ground, as before. A row in a tree carries a disclosure glyph and a
+-- count, each made the first bind that names one. Its words rest at `rest` (`treeRest`
+-- in a tree) and lift to text.hi under the pointer, on the current choice and along the
+-- open path; an empty node's words and every count rest at `low` and lift with the row
+-- (rule L1). Only the pane's own ground (bg.panel) takes text.low.
 -- opts: width, height, point, inset, onClick, hover = { token, alpha } (the flat press's
--- bg.hover when nil), rest ("text.hi"), treeRest ("text.mid"), low ("text.mid").
+-- bg.hover when nil; the fallback arm's), rest ("text.hi"), treeRest ("text.mid"),
+-- low ("text.mid").
 ctl.TREE_STEP = 12
 
 function ctl.choiceRow(parent, opts)
     local rest = opts.rest or "text.hi"
+    -- Silent as a press: each list, menu and tree sounds its own pick, or none.
+    -- Built with no grounds of its own: the light takes their place, and only a build
+    -- without the material module gives the press its square two.
     local row = UI.Button(parent, {
         kind = "flat", justify = "LEFT", captionLeft = opts.inset, textColor = rest,
         width = opts.width, height = opts.height, point = opts.point, onClick = opts.onClick,
+        sound = false, material = false,
     })
     if row == nil then return nil end
-    if row.hoverTexture and opts.hover then
-        paintTexture(row.hoverTexture, opts.hover[1], opts.hover[2])
-    end
-    row.selection = createTexture(row, "BACKGROUND")
-    if row.selection then
-        call(row.selection, "SetAllPoints", row)
-        paintTexture(row.selection, "bg.active")
-        call(row.selection, "Hide")
+    row.wash = ctl.piece("wash", row, { token = "wash", shown = false })
+    if row.wash ~= nil and #row.wash.regions > 0 then
+        row.selection = ctl.piece("wash", row, { token = "wash.select", fade = true,
+            shown = false, sublevel = -5 })
+    else
+        row.wash = nil
+        row.hoverTexture = hoverGround(row)
+        if row.hoverTexture and opts.hover then
+            paintTexture(row.hoverTexture, opts.hover[1], opts.hover[2])
+        end
+        row.selection = createTexture(row, "BACKGROUND")
+        if row.selection then
+            call(row.selection, "SetAllPoints", row)
+            paintTexture(row.selection, "bg.active")
+            call(row.selection, "Hide")
+        end
     end
     row.mark = ctl.rule(row, "ARTWORK", "select.mark", "w", ctl.mark(2))
     if row.mark then
@@ -3892,7 +4445,24 @@ function ctl.choiceRow(parent, opts)
     row._rest, row._words = rest, rest
     ctl.hookScript(row, "OnEnter", ctl.choiceEnter)
     ctl.hookScript(row, "OnLeave", ctl.choiceLeave)
+    -- A hidden row hears no leave: its light goes with it, as the press's state does.
+    ctl.hookScript(row, "OnHide", ctl.choiceLeave)
     return row
+end
+
+-- The current choice's pair shown or hidden, on either arm. Words in a quality's ink
+-- take the bar alone: the gold wash over the overlay's ground would take them under the
+-- text floor (UI.QualityInk is lifted for a list row's lightest ground).
+function ctl.markChoice(row, current)
+    local selection = row.selection
+    if selection ~= nil then
+        if type(selection.SetShown) == "function" and selection.regions ~= nil then
+            selection:SetShown(current and row._quality == nil)
+        else
+            call(selection, current and "Show" or "Hide")
+        end
+    end
+    if row.mark then call(row.mark, current and "Show" or "Hide") end
 end
 
 -- The row's inks for its state, each latched.
@@ -3928,11 +4498,26 @@ function ctl.choiceCut(row)
     return okWidth and type(width) == "number" and UI.TextWidth(caption, 0) > width + 0.5
 end
 
+-- A greyed row's light under the pointer, as a share of a live row's: the client's menu
+-- lights a disabled entry faintly (MenuVariants.DisabledHighlightOpacity).
+ctl.OFF_LIGHT = 0.4
+
+function ctl.dimWash(row, dim)
+    if row._washDim == dim then return end
+    row._washDim = dim
+    local regions = row.wash.regions
+    for i = 1, #regions do call(regions[i], "SetAlpha", dim and ctl.OFF_LIGHT or 1) end
+end
+
 -- Hoisted, shared by every choice row. A name cut short says itself whole on hover, as
 -- the client's own category list does (TruncatedTooltipScript_OnEnter); a whole one draws
--- no tooltip at all.
+-- no tooltip at all. A greyed row takes a faint light and no press.
 function ctl.choiceEnter(row)
     row._hovered = true
+    if row.wash ~= nil then
+        ctl.dimWash(row, row._uiEnabled == false)
+        row.wash:Show()
+    end
     ctl.inkChoice(row)
     if not ctl.choiceCut(row) then return end
     local tip = _G.GameTooltip
@@ -3945,6 +4530,7 @@ end
 
 function ctl.choiceLeave(row)
     row._hovered = nil
+    if row.wash ~= nil then row.wash:Hide() end
     ctl.inkChoice(row)
 end
 
@@ -3996,11 +4582,11 @@ function ctl.bindChoice(row, level, glyph, count, tree, open)
 end
 
 -- The width a list needs for a bound row's words whole: its lead, the words, its count's
--- room, the inset after and a unit of the list's edge each side.
-function ctl.choiceNeed(row)
+-- room, the inset after and the list's margin (`edge`, a unit when nil) each side.
+function ctl.choiceNeed(row, edge)
     local ink = row.caption and UI.TextWidth(row.caption, 0) or 0
     return math.ceil((row._captionLeft or row._inset) + ink + (row._captionRight or 0)
-        + row._inset + 2)
+        + row._inset + 2 * (edge or 1))
 end
 
 -- How many rows fit between `field`'s foot and the screen's, or nil where the client
@@ -4018,9 +4604,65 @@ function ctl.rowsBelow(field, rowHeight)
     local okRootScale, rootScale = call(root, "GetEffectiveScale")
     if not okRoot or type(rootBottom) ~= "number" or rootBottom ~= rootBottom then return nil end
     if not okRootScale or type(rootScale) ~= "number" or rootScale <= 0 then rootScale = 1 end
-    -- The list hangs one unit under the field and carries a unit of edge each side.
-    local room = (bottom * scale - rootBottom * rootScale) / scale - 3
+    -- The list hangs its gap under the field and carries its margin above and below.
+    local room = (bottom * scale - rootBottom * rootScale) / scale
+        - ctl.popupGap(field) - 2 * ctl.popupInset(field)
     return math.floor(room / rowHeight)
+end
+
+-- How many rows fit between `field`'s top and the screen's, or nil where the client
+-- cannot say yet.
+function ctl.rowsAbove(field, rowHeight)
+    local okTop, top = call(field, "GetTop")
+    local root = _G.UIParent
+    if not okTop or type(top) ~= "number" or top ~= top or type(root) ~= "table" then
+        return nil
+    end
+    local okRoot, rootTop = call(root, "GetTop")
+    if not okRoot or type(rootTop) ~= "number" or rootTop ~= rootTop then return nil end
+    local scale = ctl.scaleOf(field) or 1
+    local rootScale = ctl.scaleOf(root) or 1
+    local room = (rootTop * rootScale - top * scale) / scale
+        - ctl.popupGap(field) - 2 * ctl.popupInset(field)
+    return math.floor(room / rowHeight)
+end
+
+-- The dropdown's field in its state: greyed, lit while its list is open, a step lighter
+-- under the pointer. Re-tints the pieces made at build.
+function ctl.paintDropField(drop)
+    local surface = drop.surface
+    if surface == nil then return end
+    local state = nil
+    if drop._uiEnabled == false then
+        state = "disabled"
+    elseif drop._listOpen then
+        state = "focus"
+    end
+    surface:SetState(state)
+    local fill = surface.parts.fill
+    if fill == nil then return end
+    local recipe = surface.recipe
+    local ground = state and recipe.states and recipe.states[state]
+        and recipe.states[state].ground or recipe.ground
+    if state ~= "disabled" and drop._fieldHover then ground = "bg.row" end
+    if fill.token ~= ground then fill:Paint(ground) end
+end
+
+-- The field's painter in place of a press's: the field owns every state it draws, so a
+-- press going down or up never sets one its recipe lacks over its open-list ring.
+function ctl.paintDropPress(drop)
+    ctl.inkPress(drop)
+    ctl.paintDropField(drop)
+end
+
+function ctl.dropFieldEnter(drop)
+    drop._fieldHover = true
+    ctl.paintDropField(drop)
+end
+
+function ctl.dropFieldLeave(drop)
+    drop._fieldHover = nil
+    ctl.paintDropField(drop)
 end
 
 function ctl.dropdownItems(list)
@@ -4112,28 +4754,49 @@ function UI.Dropdown(parent, opts)
     local rowHeight = themeRow("nav", 24)
     local inset = themeSpace("md", 8)
     local wedge = ctl.DISCLOSURE_WIDTHS[1]
-    -- The list's edge is one physical pixel, and its rows sit inside it.
-    local edge = ctl.onePixel(parent)
+    -- The list's rows stand its margin in from every side, and it hangs its gap under
+    -- the field; both whole pixels, re-cut as it opens.
+    local edge = ctl.popupInset(parent)
+    local gap = ctl.popupGap(parent)
 
     local frame = UI.Button(parent, {
         kind = "flat", justify = "LEFT", captionLeft = inset,
         captionRight = wedge + themeSpace("sm", 4), textColor = "text.hi",
         width = width, height = opts.height or ctl.control("md", 22),
         point = opts.point,
+        -- Toggle plays the client's menu sounds, so the press plays none of its own.
+        sound = false, material = false,
         onClick = function(self) self:Toggle() end,
     })
     if not frame then return nil end
     frame.items = items
-    -- The field: an edit box's ground under the hover and the press (sublevel -3, they
-    -- are -2 and -1) and its edge, which fades to line.soft while the field is greyed.
-    frame.field = createTexture(frame, "BACKGROUND")
-    if frame.field then
-        call(frame.field, "SetDrawLayer", "BACKGROUND", -3)
-        call(frame.field, "SetAllPoints", frame)
-        paintTexture(frame.field, "bg.row")
+    frame._dropField = true
+    -- The field: the theme's sunk field surface, the press making no square grounds of
+    -- its own. Where the material module is absent, an edit box's ground under the
+    -- press's two (sublevel -3, they are -2 and -1) and its edge, which fades to
+    -- line.soft while the field is greyed.
+    frame.surface = ctl.surface(frame, "field")
+    if frame.surface ~= nil then
+        frame._painter = ctl.paintDropPress
+        ctl.hookScript(frame, "OnEnter", ctl.dropFieldEnter)
+        ctl.hookScript(frame, "OnLeave", ctl.dropFieldLeave)
+        local setEnabled = frame.SetUIEnabled
+        function frame:SetUIEnabled(enabled)
+            local result = setEnabled(self, enabled)
+            ctl.paintDropField(self)
+            return result
+        end
+    else
+        frame.field = createTexture(frame, "BACKGROUND")
+        if frame.field then
+            call(frame.field, "SetDrawLayer", "BACKGROUND", -3)
+            call(frame.field, "SetAllPoints", frame)
+            paintTexture(frame.field, "bg.row")
+        end
+        frame._edge = "line.hard"
+        frame.borderArm = applyThemeBorder(frame, "line.hard")
+        frame.hoverTexture = hoverGround(frame)
     end
-    frame._edge = "line.hard"
-    frame.borderArm = applyThemeBorder(frame, "line.hard")
     frame._markToken = "text.mid"
     frame.chevron = ctl.disclosureMark(frame, inset)
 
@@ -4145,19 +4808,18 @@ function UI.Dropdown(parent, opts)
 
     local popup = UI.Frame(frame, {
         width = popupWidth, height = rowHeight * math.max(frame._visible, 1) + 2 * edge,
-        point = { "TOPLEFT", frame, "BOTTOMLEFT", 0, -edge },
-        bg = "bg.hover", border = "line.hard", strata = "DIALOG",
+        point = { "TOPLEFT", frame, "BOTTOMLEFT", 0, -gap }, strata = ctl.POPUP_STRATA,
     })
     frame.popup = popup
     if popup then
         call(popup, "Hide")
         popup.rows = {}
-        -- A level the catcher can sit under.
+        -- A level the catcher and the overlay's shadow can sit under.
         local okLevel, level = call(popup, "GetFrameLevel")
         if not okLevel or type(level) ~= "number" or level < 2 then
             call(popup, "SetFrameLevel", 2)
         end
-        popup._fade = ctl.fadeIn(popup, ctl.OPEN_FADE_SECONDS)
+        -- The overlay is dressed as the list first opens: a field never opened costs none.
     end
 
     local placePopup
@@ -4178,6 +4840,7 @@ function UI.Dropdown(parent, opts)
             -- Select writes the choice before it reports, so the caller's refill finds it
             -- unchanged: the flag asks that refill to bring it into view.
             frame._pickRefill = true
+            ctl.sound("press")
             if frame._selectedId == row._itemId then
                 if type(opts.onSelect) == "function" then pcall(opts.onSelect, row._itemId) end
             else
@@ -4187,7 +4850,7 @@ function UI.Dropdown(parent, opts)
             return
         end
         frame:Select(row._itemId)
-        frame:Close()
+        ctl.dismiss(frame)
     end
 
     local function ensureRow(index)
@@ -4217,8 +4880,7 @@ function UI.Dropdown(parent, opts)
         for i = 1, #popup.rows do
             local row = popup.rows[i]
             local current = i <= self._visible and row._itemId == self._selectedId
-            if row.selection then call(row.selection, current and "Show" or "Hide") end
-            if row.mark then call(row.mark, current and "Show" or "Hide") end
+            ctl.markChoice(row, current)
             if row._current ~= current then
                 row._current = current
                 ctl.inkChoice(row)
@@ -4245,6 +4907,7 @@ function UI.Dropdown(parent, opts)
             row._words = nil
             ctl.inkChoice(row)
         end
+        if type(opts.bindRow) == "function" then pcall(opts.bindRow, row, spec) end
     end
 
     -- The first item to show so the choice is in view, centred where the list has rows
@@ -4316,28 +4979,45 @@ function UI.Dropdown(parent, opts)
         markRows(self)
     end
 
+    -- The list's floor and its ceiling from the field's width NOW (a field its host
+    -- resized since the build): never narrower than the field or `popupWidth`, never
+    -- wider than `popupMaxWidth` (twice the field, never under 320).
+    local function listBounds(self)
+        local ok, live = call(self, "GetWidth")
+        local field = (ok and type(live) == "number" and live > 0 and live == live) and live
+            or width
+        local floor = math.max(field, tonumber(opts.popupWidth) or 0)
+        local ceiling = tonumber(opts.popupMaxWidth) or math.max(2 * field, 320)
+        -- The scrollbar's band goes beside the widest of the two, so a row keeps it.
+        local want = math.max(floor, self._wordsWidth or 0) + (self._wordsBand or 0)
+        if want > ceiling then want = ceiling end
+        return want, floor
+    end
+
     -- THE LIST OPENS TOWARD THE ROOM, measured as it opens: right from the field's left
     -- edge where the width fits, else left from its right edge, else the side with more
     -- room, cut to it (never under the field's width). Unmeasurable keeps the right.
     function placePopup(self)
-        local want = self._wantWidth or popupWidth
-        local side, wide = ctl.dropdownSide(self, want, popupWidth)
+        local want, floor = listBounds(self)
+        local side, wide = ctl.dropdownSide(self, want, floor)
         applyWidth(self, wide)
         if side == self._popupSide then return end
         self._popupSide = side
         call(popup, "ClearAllPoints")
         if side == "left" then
-            call(popup, "SetPoint", "TOPRIGHT", self, "BOTTOMRIGHT", 0, -edge)
+            call(popup, "SetPoint", "TOPRIGHT", self, "BOTTOMRIGHT", 0, -gap)
         else
-            call(popup, "SetPoint", "TOPLEFT", self, "BOTTOMLEFT", 0, -edge)
+            call(popup, "SetPoint", "TOPLEFT", self, "BOTTOMLEFT", 0, -gap)
         end
     end
 
-    -- A new scale moves the pixel the list's insets are made of: re-placed as it opens.
+    -- A new scale moves the pixels the list's margin and gap are made of: re-placed as it
+    -- opens.
     local function placeEdges(self)
-        local unit = ctl.onePixel(self)
-        if unit == edge then return end
-        edge = unit
+        local unit = ctl.popupInset(self)
+        local hang = ctl.popupGap(self)
+        if unit == edge and hang == gap then return end
+        edge, gap = unit, hang
         for i = 1, #popup.rows do
             call(popup.rows[i], "ClearAllPoints")
             call(popup.rows[i], "SetPoint", "TOPLEFT", popup, "TOPLEFT", edge,
@@ -4362,10 +5042,10 @@ function UI.Dropdown(parent, opts)
         -- field, never under 320), so the player reads each whole choice: its lead, its
         -- words and its count. Every item is measured before the shown rows bind, so the
         -- list never widens under the pointer.
-        local widest = popupWidth
+        local widest = 0
         local function measure(row)
             if row == nil then return end
-            local need = ctl.choiceNeed(row)
+            local need = ctl.choiceNeed(row, edge)
             if need > widest then widest = need end
         end
         if count > self._visible then
@@ -4379,11 +5059,9 @@ function UI.Dropdown(parent, opts)
         end
         bindWindow(self)
         for i = 1, self._visible do measure(popup.rows[i]) end
-        if count > self._visible then widest = widest + (UI.SCROLLBAR_WIDTH or 12) end
-        local ceiling = tonumber(opts.popupMaxWidth) or math.max(2 * width, 320)
-        if widest > ceiling then widest = ceiling end
-        self._wantWidth = widest
-        if self:IsOpen() then placePopup(self) else applyWidth(self, widest) end
+        self._wordsWidth = widest
+        self._wordsBand = count > self._visible and (UI.SCROLLBAR_WIDTH or 12) or 0
+        if self:IsOpen() then placePopup(self) else applyWidth(self, (listBounds(self))) end
     end
 
     function frame:VisibleRows() return self._visible end
@@ -4483,7 +5161,11 @@ function UI.Dropdown(parent, opts)
     function frame:Close()
         if not self.popup then return false end
         standDown(self)
-        ctl.hideFaded(self.popup)
+        call(self.popup, "Hide")
+        if self._listOpen then
+            self._listOpen = nil
+            ctl.paintDropField(self)
+        end
         -- A hidden row hears no leave, so none keeps the pointer's lift for the next open.
         for i = 1, #self.popup.rows do
             local row = self.popup.rows[i]
@@ -4512,9 +5194,15 @@ function UI.Dropdown(parent, opts)
             markRows(self)
         end
         placePopup(self)
-        ctl.showFaded(self.popup)
+        if not self.popup._dressed then
+            self.popup._dressed = true
+            ctl.overlay(self.popup)
+        end
+        call(self.popup, "Show")
         local shown = self:IsOpen()
         if shown then
+            self._listOpen = true
+            ctl.paintDropField(self)
             ctl.openDropdown = self
             if opts.escape ~= false then UI.HoldEscape(self, ctl.closeDropdown) end
             local watcher = type(self.popup.IsMouseOver) == "function"
@@ -4536,9 +5224,15 @@ function UI.Dropdown(parent, opts)
     -- Which way the list opens now, for a test or a surface: "right" or "left".
     function frame:PopupSide() return self._popupSide end
 
+    -- The player's own press on the field: the client's menu sounds go with it.
     function frame:Toggle()
-        if self:IsOpen() then return self:Close() end
-        return self:Open()
+        if self:IsOpen() then
+            ctl.dismiss(self)
+            return true
+        end
+        local opened = self:Open()
+        if opened then ctl.sound("menuOpen") end
+        return opened
     end
 
     -- Every word again, for a translation that arrived after the build.
@@ -4584,7 +5278,8 @@ end
 -- the first allocates nothing.
 -- opts: onPick(key | nil) when a pick moved the selection (nil is All), allText (the All
 -- row's words as a resolver; MARKET_CATEGORY_ALL), bg and border (the card's ground and
--- edge: bg.panel and line.hard, false for none), width, height, point.
+-- edge: bg.panel and line.hard, false for none), material (a named surface the pane wears
+-- in their place, such as "well"; bg and border stay its flat arm), width, height, point.
 -- Methods: SetNodes(roots), SetSelected(key) -> moved, Selected() -> key | nil,
 -- SetCounts(fn) (fn(node) a node's count, fn(nil) the All row's; a non-number shows no
 -- count), ContentHeight(), VisibleRows(), ScrollOffset(), ScrollTo(first - 1), and
@@ -4643,7 +5338,8 @@ function UI.TreeList(parent, opts)
     if ground == nil then ground = "bg.panel" end
     if border == nil then border = "line.hard" end
     local frame = UI.Frame(parent, { width = opts.width, height = opts.height,
-        point = opts.point, bg = ground or nil, border = border or nil })
+        point = opts.point, bg = ground or nil, border = border or nil,
+        material = type(opts.material) == "string" and opts.material or nil })
     if not frame then return nil end
     local rowHeight = themeRow("nav", 24)
     local inset = themeSpace("md", 8)
@@ -4694,9 +5390,7 @@ function UI.TreeList(parent, opts)
                 row:SetUntrusted(node.name)
             end
         end
-        local current = row._current
-        if row.selection then call(row.selection, current and "Show" or "Hide") end
-        if row.mark then call(row.mark, current and "Show" or "Hide") end
+        ctl.markChoice(row, row._current)
     end
 
     local onRowClick
@@ -4937,7 +5631,9 @@ function ctl.menuChecked(entry)
 end
 
 -- A press that keeps the menu open: a check flips (a plain `checked` flips in place), a
--- radio or a keepOpen press runs, and every row reads its state again.
+-- radio or a keepOpen press runs, and every row reads its state again. Each plays the
+-- client's sound for its kind once: a check its on or off, any other press its click;
+-- a press that closes the menu closes it in silence.
 function ctl.menuPress(row)
     local entry = row._entry
     if type(entry) ~= "table" then return end
@@ -4945,10 +5641,12 @@ function ctl.menuPress(row)
     if kind == "check" then
         local now = not ctl.menuChecked(entry)
         if type(entry.checked) ~= "function" then entry.checked = now end
+        ctl.sound(now and "checkOn" or "checkOff")
         if type(entry.onToggle) == "function" then pcall(entry.onToggle, now) end
         ctl.menuMarks(ctl.menuFrame)
         return
     end
+    ctl.sound("press")
     if kind == "radio" or entry.keepOpen == true then
         if type(entry.onPress) == "function" then pcall(entry.onPress) end
         ctl.menuMarks(ctl.menuFrame)
@@ -4968,8 +5666,7 @@ function ctl.menuMarks(frame)
         local checked = (kind == "check" or kind == "radio") and ctl.menuChecked(entry)
         if row.box ~= nil then row.box:SetChecked(kind == "check" and checked) end
         local current = kind == "radio" and checked
-        if row.selection then call(row.selection, current and "Show" or "Hide") end
-        if row.mark then call(row.mark, current and "Show" or "Hide") end
+        ctl.markChoice(row, current)
         if row._current ~= current then
             row._current = current
             ctl.inkChoice(row)
@@ -4980,13 +5677,13 @@ end
 function ctl.buildMenu()
     local root = _G.UIParent
     if type(root) ~= "table" then return nil end
-    local menu = UI.Frame(root, { bg = "bg.hover", border = "line.hard", strata = "DIALOG",
+    local menu = UI.Frame(root, { strata = ctl.POPUP_STRATA,
         width = UI.MENU_MIN_WIDTH, height = themeRow("nav", 24) })
     if menu == nil then return nil end
     call(menu, "Hide")
     local okLevel, level = call(menu, "GetFrameLevel")
     if not okLevel or type(level) ~= "number" or level < 2 then call(menu, "SetFrameLevel", 2) end
-    menu._fade = ctl.fadeIn(menu, ctl.OPEN_FADE_SECONDS)
+    ctl.overlay(menu)
     -- The press watcher reads an open layer's field and list: the menu is both.
     menu.popup = menu
     menu.rows = {}
@@ -5009,7 +5706,7 @@ function ctl.buildMenu()
             UI.ReleaseEscape(self)
         end
         ctl.menuOwner = nil
-        ctl.hideFaded(self)
+        call(self, "Hide")
         for i = 1, #self.rows do
             if self.rows[i]._hovered then ctl.choiceLeave(self.rows[i]) end
         end
@@ -5136,11 +5833,11 @@ function ctl.menuEntryHeight(entry, rowHeight)
 end
 
 -- One pooled row bound to `entry`'s kind; answers the width its words need.
-function ctl.bindMenuRow(frame, row, entry, inset)
+function ctl.bindMenuRow(frame, row, entry, inset, edge)
     local kind = entry.kind
     row._entry = entry
     row._quality = (kind == "check" or kind == "radio") and tonumber(entry.quality) or nil
-    row._restPlain = kind == "title" and "text.mid" or "text.hi"
+    row._restPlain = kind == "title" and "text.head" or "text.hi"
     ctl.bindChoice(row, 1, nil, nil, false, false)
     if kind == "check" then
         if row.box == nil then
@@ -5166,17 +5863,19 @@ function ctl.bindMenuRow(frame, row, entry, inset)
     else
         row:SetUntrusted(entry.text ~= nil and tostring(entry.text) or nil)
     end
+    -- A disabled entry still hears the pointer (it lights faintly and says a cut name
+    -- whole) and takes no press: the greyed press refuses the click.
     local pressable = kind ~= "title" and kind ~= "gap" and kind ~= "range"
     row:SetUIEnabled(not pressable or entry.disabled ~= true)
-    call(row, "EnableMouse", pressable and entry.disabled ~= true)
+    call(row, "EnableMouse", pressable)
     -- SetUIEnabled paints the words in the row's own token: the state's ink again.
     row._words = nil
     ctl.inkChoice(row)
     if kind == "range" then
         local range = frame.range
-        return range and (range:Measure() + 2 * inset + 2) or 0
+        return range and (range:Measure() + 2 * inset + 2 * (edge or 1)) or 0
     end
-    return ctl.choiceNeed(row)
+    return ctl.choiceNeed(row, edge)
 end
 
 -- The menu's level boxes, made at the first range entry and shared by every menu.
@@ -5201,7 +5900,7 @@ end
 function ctl.layMenu(frame, entries)
     local rowHeight = themeRow("nav", 24)
     local inset = themeSpace("md", 8)
-    local edge = ctl.onePixel(frame)
+    local edge = ctl.popupInset(frame)
     local widest = UI.MENU_MIN_WIDTH
     local range = nil
     for i = 1, #entries do
@@ -5223,7 +5922,7 @@ function ctl.layMenu(frame, entries)
                 range:SetRange(entry.min, entry.max)
             end
         end
-        local need = ctl.bindMenuRow(frame, row, entry, inset)
+        local need = ctl.bindMenuRow(frame, row, entry, inset, edge)
         if need > widest then widest = need end
     end
     if frame.range and range == nil then
@@ -5303,8 +6002,10 @@ function ctl.menuMethods.Open(menu, entries, at)
             if ctl.menuOwner == menu then ctl.menuFrame:Close() end
         end)
     end
-    if not ctl.menuShown() then ctl.showFaded(frame) end
+    local opening = not ctl.menuShown()
+    if opening then call(frame, "Show") end
     if not ctl.menuShown() then return false end
+    if opening then ctl.sound("menuOpen") end
     -- Shown: the boxes and the marks read now.
     ctl.menuMarks(frame)
     if ctl.openDropdown ~= frame then
@@ -5359,54 +6060,373 @@ function ctl.showLevelText(box, text)
     if box ~= nil and box:GetContents() ~= text then box:SetContents(text) end
 end
 
+-- ── 14d. UI.PopupList — the kit's popup list for a picker a view draws itself ──
+--
+-- The dropdown's list without its field, for a view whose own control opens a list of
+-- choices (the Dashboard's scope picker): the OVERLAY surface on
+-- FULLSCREEN_DIALOG under `owner`, opened at once; pooled choice rows a nav row high (the
+-- added wash under the pointer, the current choice's accent bar and gold wash); at most
+-- `maxRows` shown, the wheel and a scrollbar reaching the rest; the one open layer the
+-- kit allows (opening it closes an open dropdown or menu); a press elsewhere, or Escape,
+-- closes it and not the window (UI.HoldEscape), a press on `owner` is left to `owner`.
+-- Toggle() is the player's press and plays the client's menu sounds; a pick plays its
+-- close. It builds its rows on the first SetItems that needs them, and never on a hover.
+-- opts: width (owner's), maxRows (UI.DROPDOWN_MAX_ROWS), point (an anchor tuple; under
+-- `owner` from its left edge by the overlay's gap), onPick(id, item) (the list closes
+-- first), bindRow(row, item) (a view's own cells on a row, at each bind), escape (false
+-- leaves Escape to the window).
+-- Items: { id, text = resolver | untrusted = words | caption = id | key + fallback }.
+-- Methods: SetItems(items[, selectedId]) -> count, Select(id), Selected(), Open() ->
+-- shown, Close(), Toggle(), IsOpen(), Row(i), VisibleRows(), ScrollTo(first - 1);
+-- `rows` the pooled rows (row._item the item each shows), `surface` the overlay. An
+-- `owner` that is a kit dropdown field stays lit while the list is open, as its own does.
+function ctl.lightOwner(owner, lit)
+    if type(owner) ~= "table" or owner._dropField ~= true then return end
+    lit = lit or nil
+    if owner._listOpen == lit then return end
+    owner._listOpen = lit
+    ctl.paintDropField(owner)
+end
+
+function UI.PopupList(owner, opts)
+    opts = options(opts) or {}
+    if type(owner) ~= "table" then return nil end
+    local okWidth, ownerWidth = call(owner, "GetWidth")
+    local width = tonumber(opts.width)
+        or (okWidth and type(ownerWidth) == "number" and ownerWidth > 0 and ownerWidth) or 160
+    local rowHeight = themeRow("nav", 24)
+    local inset = themeSpace("md", 8)
+    local edge = ctl.popupInset(owner)
+    local maxRows = math.max(1, math.floor(tonumber(opts.maxRows) or UI.DROPDOWN_MAX_ROWS))
+    local frame = UI.Frame(owner, { width = width, height = rowHeight + 2 * edge,
+        strata = ctl.POPUP_STRATA })
+    if not frame then return nil end
+    call(frame, "ClearAllPoints")
+    if type(opts.point) == "table" then
+        anchor(frame, opts.point)
+    else
+        call(frame, "SetPoint", "TOPLEFT", owner, "BOTTOMLEFT", 0, -ctl.popupGap(owner))
+    end
+    call(frame, "Hide")
+    local okLevel, level = call(frame, "GetFrameLevel")
+    if not okLevel or type(level) ~= "number" or level < 2 then call(frame, "SetFrameLevel", 2) end
+    ctl.overlay(frame)
+    frame.popup, frame._anchor = frame, owner
+    frame.rows, frame.items = {}, {}
+    frame._first, frame._visible = 0, 0
+
+    local function pick(row)
+        local item = row._item
+        if item == nil then return end
+        frame._selectedId = item.id
+        ctl.dismiss(frame)
+        if type(opts.onPick) == "function" then pcall(opts.onPick, item.id, item) end
+    end
+
+    -- The list's own width as it stands (a view may size it to its rows after the build).
+    local function rowWidth()
+        local band = (#frame.items > frame._visible) and UI.SCROLLBAR_WIDTH or 0
+        local ok, live = call(frame, "GetWidth")
+        local wide = (ok and type(live) == "number" and live == live and live > 0) and live
+            or width
+        return wide - 2 * edge - band
+    end
+
+    local function ensureRow(i)
+        local row = frame.rows[i]
+        if row ~= nil then return row end
+        row = ctl.choiceRow(frame, { inset = inset, width = rowWidth(), height = rowHeight,
+            point = { "TOPLEFT", frame, "TOPLEFT", edge, -edge - (i - 1) * rowHeight },
+            hover = { "bg.active", 0.5 }, onClick = pick })
+        if row == nil then return nil end
+        frame.rows[i] = row
+        frame["row" .. i] = row
+        return row
+    end
+
+    local function bindWindow()
+        local count, visible = #frame.items, frame._visible
+        local limit = math.max(0, count - visible)
+        if frame._first > limit then frame._first = limit end
+        if frame._first < 0 then frame._first = 0 end
+        local wide = rowWidth()
+        for i = 1, visible do
+            local row = ensureRow(i)
+            local item = frame.items[frame._first + i]
+            if row ~= nil and item ~= nil then
+                row._item = item
+                if row._boundWidth ~= wide then
+                    row._boundWidth = wide
+                    call(row, "SetWidth", wide)
+                end
+                ctl.bindChoice(row, 1, nil, nil, false, false)
+                ctl.itemWords(row, item)
+                local current = item.id == frame._selectedId
+                ctl.markChoice(row, current)
+                if row._current ~= current then
+                    row._current = current
+                    ctl.inkChoice(row)
+                end
+                if type(opts.bindRow) == "function" then pcall(opts.bindRow, row, item) end
+                call(row, "Show")
+            end
+        end
+        for i = visible + 1, #frame.rows do
+            frame.rows[i]._item = nil
+            call(frame.rows[i], "Hide")
+        end
+        call(frame, "SetHeight", rowHeight * math.max(visible, 1) + 2 * edge)
+        local bar = frame.scrollBar
+        if bar == nil and count > visible then
+            bar = UI.ScrollBar(frame, {
+                point = { { "TOPRIGHT", frame, "TOPRIGHT", -edge, -edge },
+                    { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -edge, edge } },
+                onChange = function(offset) frame:ScrollTo(offset) end,
+            })
+            frame.scrollBar = bar
+        end
+        if bar ~= nil then
+            bar:SetTrackHeight(rowHeight * visible)
+            bar:SetRange(count, visible)
+            bar:SetOffset(frame._first)
+        end
+    end
+
+    function frame:SetItems(items, selectedId)
+        self.items = ctl.dropdownItems(items)
+        if selectedId ~= nil then self._selectedId = selectedId end
+        self._visible = math.min(#self.items, self._rowCap or maxRows)
+        bindWindow()
+        if #self.items == 0 then self:Close() end
+        return #self.items
+    end
+
+    -- The first item to show so the current choice is in view, centred where the list
+    -- has rows either side of it.
+    local function revealFirst(visible)
+        local first = frame._first
+        for i = 1, #frame.items do
+            if frame.items[i].id == frame._selectedId then
+                if i <= first or i > first + visible then first = i - math.ceil(visible / 2) end
+                break
+            end
+        end
+        return first
+    end
+
+    -- THE LIST PLACES ITSELF ON THE SCREEN as it opens, as the dropdown's does: as many
+    -- rows as the room under its owner holds, never under UI.DROPDOWN_MIN_ROWS; where
+    -- even those do not fit below and the room above holds them, it hangs above its
+    -- owner instead (the caller's anchor mirrored, and put back at the next opening).
+    local function placeOnScreen(self)
+        if self._home ~= nil then
+            local home = self._home
+            local ok, point = call(self, "GetPoint", 1)
+            if ok and point == home.flipped then
+                call(self, "ClearAllPoints")
+                call(self, "SetPoint", home[1], home[2], home[3], home[4], home[5])
+            end
+            self._home = nil
+        end
+        local cap = maxRows
+        local below = ctl.rowsBelow(owner, rowHeight)
+        if below ~= nil and below < cap then cap = math.max(UI.DROPDOWN_MIN_ROWS, below) end
+        local visible = math.min(#self.items, cap)
+        if below == nil or below >= visible then return cap, visible end
+        local above = ctl.rowsAbove(owner, rowHeight)
+        if above == nil or above < visible or above <= below then return cap, visible end
+        if type(self.GetPoint) ~= "function" then return cap, visible end
+        local ok, point, relativeTo, relativePoint, x, y = pcall(self.GetPoint, self, 1)
+        if not ok or type(point) ~= "string" or type(relativePoint) ~= "string"
+            or not point:find("^TOP") or not relativePoint:find("^BOTTOM") then
+            return cap, visible
+        end
+        local flipped = point:gsub("^TOP", "BOTTOM")
+        self._home = { point, relativeTo, relativePoint, x, y, flipped = flipped }
+        call(self, "ClearAllPoints")
+        call(self, "SetPoint", flipped, relativeTo, (relativePoint:gsub("^BOTTOM", "TOP")),
+            x, -(tonumber(y) or 0))
+        return cap, visible
+    end
+
+    function frame:Select(id)
+        self._selectedId = id
+        bindWindow()
+        return true
+    end
+
+    function frame:Selected() return self._selectedId end
+    function frame:Row(i) return self.rows[i] end
+    function frame:VisibleRows() return self._visible end
+
+    function frame:ScrollTo(first)
+        first = math.floor((tonumber(first) or 0) + 0.5)
+        local limit = math.max(0, #self.items - self._visible)
+        if first > limit then first = limit end
+        if first < 0 then first = 0 end
+        if first == self._first then return false end
+        self._first = first
+        bindWindow()
+        return true
+    end
+
+    call(frame, "EnableMouseWheel", true)
+    call(frame, "SetScript", "OnMouseWheel", function(self, delta)
+        self:ScrollTo(self._first - (tonumber(delta) or 0) * UI.DROPDOWN_WHEEL_ROWS)
+    end)
+
+    function frame:IsOpen()
+        local ok, shown = call(self, "IsShown")
+        return ok and shown == true
+    end
+
+    local function standDown(self)
+        ctl.lightOwner(owner, false)
+        if ctl.openDropdown ~= self then return end
+        ctl.openDropdown = nil
+        if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
+        if ctl.watcher then call(ctl.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
+        UI.ReleaseEscape(self)
+    end
+
+    function frame:Close()
+        standDown(self)
+        call(self, "Hide")
+        for i = 1, #self.rows do
+            if self.rows[i]._hovered then ctl.choiceLeave(self.rows[i]) end
+        end
+        return true
+    end
+
+    function frame:Open()
+        if #self.items == 0 then return false end
+        local other = ctl.openDropdown
+        if other ~= nil and other ~= self then other:Close() end
+        -- Placed on the screen, then the current choice brought into view.
+        local cap, visible = placeOnScreen(self)
+        local first = revealFirst(visible)
+        if cap ~= self._rowCap or visible ~= self._visible then
+            self._rowCap, self._visible, self._first = cap, visible, first
+            bindWindow()
+        else
+            self:ScrollTo(first)
+        end
+        call(self, "Show")
+        if not self:IsOpen() then return false end
+        ctl.lightOwner(owner, true)
+        if ctl.openDropdown ~= self then
+            ctl.openDropdown = self
+            if opts.escape ~= false then UI.HoldEscape(self, ctl.closeDropdown) end
+            local watcher = type(self.IsMouseOver) == "function" and ctl.pressWatcher() or nil
+            local catcher = watcher == nil and ctl.dropCatcher() or nil
+            if watcher then call(watcher, "RegisterEvent", "GLOBAL_MOUSE_DOWN") end
+            if catcher then
+                local okAt, at = call(self, "GetFrameLevel")
+                if okAt and type(at) == "number" and at >= 2 then
+                    call(catcher, "SetFrameLevel", at - 1)
+                end
+                call(catcher, "Show")
+            end
+        end
+        return true
+    end
+
+    function frame:Toggle()
+        if self:IsOpen() then
+            ctl.dismiss(self)
+            return true
+        end
+        local opened = self:Open()
+        if opened then ctl.sound("menuOpen") end
+        return opened
+    end
+
+    -- However it went (its owner or its window hiding), the layer goes with it, its own
+    -- shown flag included, so it never stands open again when its window comes back.
+    ctl.hookScript(frame, "OnHide", ctl.popupHidden)
+    frame._standDown = standDown
+    return frame
+end
+
+function ctl.popupHidden(popup)
+    popup._standDown(popup)
+    local ok, shown = call(popup, "IsShown")
+    if ok and shown == true then popup:Close() end
+end
+
 -- ── 15. UI.ProgressBar ──────────────────────────────────────────────────────
 --
--- A StatusBar where the client knows the type, a plain frame with a fill texture where
--- it does not (CreateFrame raises on an unknown type). A non-finite or out-of-range
--- pair renders an INDETERMINATE track, never a clamped number.
+-- A round-ended track and a round-ended fill on it, both the kit's own art
+-- (UI.Material.pill: two caps and the run between) on plain frames, so the bar draws
+-- alike on every client and needs no StatusBar. The fill is a frame as wide as the share
+-- done, never narrower than the bar is tall while anything is done (round ends need
+-- that much). A non-finite or out-of-range pair renders an INDETERMINATE track, never a
+-- clamped number.
 local DEFAULT_BAR_HEIGHT = 8
 
 function UI.ProgressBar(parent, opts)
     opts = options(opts) or {}
     local height = type(opts.height) == "number" and opts.height or DEFAULT_BAR_HEIGHT
     local width = type(opts.width) == "number" and opts.width or 120
-    local frame = createFrame("StatusBar", parent, opts.template)
-    local usesStatusBar = frame ~= nil
-    if not frame then
-        frame = createFrame("Frame", parent, opts.template)
-    end
+    local frame = createFrame("Frame", parent, opts.template)
     if not frame then return nil end
-    frame._statusBar = usesStatusBar
+    -- Read by callers that dressed a client StatusBar themselves: this bar is never one.
+    frame._statusBar = false
     sizeFrame(frame, width, height)
     anchor(frame, opts.point)
-    -- The track is the theme's bar.track, a graphic at 3:1 on the bar's ground, so the
-    -- share still to read shows where the bar ends.
-    frame.track = fillBackground(frame, "bar.track")
+    -- The track is the theme's bar.track inside a one-pixel capsule rim (bar.rim), a
+    -- graphic at 3:1 on the bar's ground, so the share still to read shows where the bar
+    -- ends.
+    frame.rail = ctl.piece("pill", frame, { token = "bar.track", rim = "bar.rim",
+        thickness = height, layer = "BACKGROUND", sublevel = -7 })
+    if frame.rail ~= nil then
+        frame.track = frame.rail.regions[1]
+    else
+        frame.track = fillBackground(frame, "bar.track")
+    end
 
     local fillColor = opts.color or "accent"
-    if usesStatusBar then
-        call(frame, "SetMinMaxValues", 0, 1)
-        call(frame, "SetValue", 0)
-        -- A client StatusBar draws its fill FROM A TEXTURE, and SetStatusBarColor
-        -- tints that texture: a bar given a colour and no texture draws no fill at
-        -- all, so Shopping's run bar sat on the client as an empty track. The flat
-        -- white, tinted below.
-        call(frame, "SetStatusBarTexture", "Interface\\Buttons\\WHITE8X8")
-        local r, g, b, a = themeColor(fillColor)
-        if r ~= nil then call(frame, "SetStatusBarColor", r, g, b, a) end
-    else
-        frame.fill = createTexture(frame, "ARTWORK")
-        if frame.fill then
-            paintTexture(frame.fill, fillColor)
-            call(frame.fill, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, 0)
-            call(frame.fill, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
-            call(frame.fill, "SetWidth", 0)
+    frame.fill = createFrame("Frame", frame)
+    if frame.fill then
+        call(frame.fill, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, 0)
+        call(frame.fill, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+        call(frame.fill, "SetWidth", height)
+        frame.fill.shape = ctl.piece("pill", frame.fill, { token = fillColor,
+            thickness = height, layer = "BACKGROUND", sublevel = -7 })
+        if frame.fill.shape == nil then
+            frame.fill.ground = fillBackground(frame.fill, fillColor)
         end
+        call(frame.fill, "Hide")
     end
     -- NOT `_width`: a frame's own bookkeeping field names are the client's, and a
     -- widget that parks its geometry on one is a widget whose arithmetic silently
-    -- follows somebody else's resize.
-    frame._barWidth = width
+    -- follows somebody else's resize. The build width stands in only until the bar
+    -- has a drawn width of its own.
+    frame._barWidth, frame._barHeight = width, height
+
+    -- The fill for the latched share at the width the bar is DRAWN at: a bar its host
+    -- stretches between two anchors fills against that span, not the width it was
+    -- built with. Latched on the share and the width, so a repeat writes nothing.
+    function frame:FillToWidth()
+        local fill = self.fill
+        if fill == nil then return false end
+        local ok, live = call(self, "GetWidth")
+        local span = (ok and type(live) == "number" and live == live and live > 0) and live
+            or self._barWidth
+        local fraction = self._fraction or 0
+        if self._fillSpan == span and self._fillShare == fraction then return true end
+        self._fillSpan, self._fillShare = span, fraction
+        local share = span * fraction
+        if share > 0 then
+            call(fill, "SetWidth", math.max(share, math.min(self._barHeight, span)))
+            call(fill, "Show")
+        else
+            call(fill, "Hide")
+        end
+        return true
+    end
+    -- A size hook, never a poll: the client says when the span moved.
+    ctl.hookScript(frame, "OnSizeChanged", function(self) self:FillToWidth() end)
 
     -- Latched on BOTH inputs, so a list rebinding the same pair to the same bar
     -- does no arithmetic and no client call at all.
@@ -5421,24 +6441,29 @@ function UI.ProgressBar(parent, opts)
         self._indeterminate = not valid
         local fraction = valid and (a / b) or 0
         self._fraction = valid and fraction or nil
-        if self._statusBar then
-            call(self, "SetValue", valid and fraction or 0)
-        elseif self.fill then
-            call(self.fill, "SetWidth", valid and (self._barWidth * fraction) or 0)
-        end
+        self:FillToWidth()
         -- The track only changes colour when VALIDITY changes, so it is latched
         -- separately from the pair: repainting the same colour on every tick is a
         -- client call per row per frame, bought for nothing.
         local trackToken = valid and "bar.track" or "line.soft"
         if self.track and self._trackToken ~= trackToken then
             self._trackToken = trackToken
-            paintTexture(self.track, trackToken)
+            if self.rail ~= nil then
+                self.rail:Paint(trackToken)
+                -- The rim says where a counted bar ends; a bar with no count has no end.
+                if self.rail.rim ~= nil then self.rail.rim:SetShown(valid) end
+            else
+                paintTexture(self.track, trackToken)
+            end
         end
         return valid
     end
 
     function frame:Fraction() return self._fraction end
     function frame:IsIndeterminate() return self._indeterminate == true end
+    -- The share the fill draws, 0 while there is none to draw: what a client status bar
+    -- answered when the bar was one.
+    function frame:GetValue() return self._fraction or 0 end
 
     -- The first pair is always READ, a missing one included: a fresh bar's nil/nil
     -- latch must not match "no pair" and claim a determinate 0%.
@@ -5449,13 +6474,16 @@ end
 
 -- ── 16. UI.Divider ──────────────────────────────────────────────────────────
 --
--- `thickness` is in physical pixels (1). The caller's own `point` REPLACES the default
--- pair rather than adding to it: a rule pinned on its own two corners and also on the
--- parent's midline takes its thickness from the anchors, not from the grid.
+-- THE ONE DIVIDER: a quiet rule (line.soft) between two groups on one surface, where
+-- space alone does not part them. `thickness` is in physical pixels (1). The caller's
+-- own `point` REPLACES the default pair rather than adding to it: a rule pinned on its
+-- own two corners and also on the parent's midline takes its thickness from the
+-- anchors, not from the grid. opts: color, orientation ("V"), thickness, inset, layer
+-- ("OVERLAY"), point.
 function UI.Divider(parent, opts)
     opts = options(opts) or {}
     local vertical = opts.orientation == "V"
-    local texture = ctl.rule(parent, "OVERLAY", opts.color or "line.soft",
+    local texture = ctl.rule(parent, opts.layer or "OVERLAY", opts.color or "line.soft",
         vertical and "w" or "h",
         type(opts.thickness) == "number" and opts.thickness or 1)
     if not texture then return nil end
@@ -5470,7 +6498,6 @@ function UI.Divider(parent, opts)
     end
     return texture
 end
-
 -- Its own scope: Lua 5.1 allows 200 active locals in one chunk and this file's main
 -- chunk sits near that limit, so a section whose locals nothing after it reads keeps
 -- them inside a do-block. Its UI.* functions stay public.
@@ -5490,7 +6517,12 @@ do
 -- done, skipped, each ONE tone and ONE word on every surface. `SetStatus(id, reason)`
 -- draws the reason after the word in text.mid ("! Blocked · bank closed");
 -- `SetState(state, key, fallback)` (or `SetState(state, resolver)`) is the free form;
--- `SetCount(n)` draws a count after the mark (a nav row's "! 2").
+-- `SetCount(n)` draws a count after the mark (a nav row's "! 2") and stands the badge
+-- on a pill while it carries one, the mark and the figure `sm` in from its round ends
+-- wherever its width holds that padding. `PaddedWidth()` answers the width the badge
+-- needs for what it shows now, the padding included: a caller sizes a badge to it
+-- rather than adding up the parts. A badge built to a width grows only as far as its
+-- parts need, so a caller that lays out by the parts keeps its layout.
 UI.BADGE_GLYPH_SLOT = 12
 
 -- One function per word, the literal key beside its fallback where the locale
@@ -5562,8 +6594,11 @@ function UI.Badge(parent, opts)
     -- The mark the slot shows: the atlas's glyph in the state's hue, over the ASCII
     -- mark it stands in for.
     frame.glyphMark = ctl.stateMark(frame, frame.glyph, "body", UI.BADGE_GLYPH_SLOT)
+    -- The words' type step (`opts.font`, "small"): a badge in a list cell takes the row's
+    -- body step, so its word sits on the line its neighbours' words do.
+    frame._font = type(opts.font) == "string" and opts.font or "small"
     frame.text = UI.Label(frame, {
-        font = "small",
+        font = frame._font,
         point = { "LEFT", frame.glyph or frame, frame.glyph and "RIGHT" or "LEFT", xs, 0 },
     })
     if not frame.glyph and not frame.text then return nil end
@@ -5572,7 +6607,7 @@ function UI.Badge(parent, opts)
     -- width, or two horizontal anchors the caller declares with `bounded`.
     frame._bounded = type(opts.width) == "number" or opts.bounded == true
     frame._baseWidth = type(opts.width) == "number" and opts.width or nil
-    frame._wordCut = false
+    frame._wordCut, frame._wordLead, frame._lead = false, 0, 0
 
     -- The hues for the current state, painted unconditionally: the state's latch is
     -- SetState's business, and a colour-vision broadcast has to be able to repaint a
@@ -5625,16 +6660,17 @@ function UI.Badge(parent, opts)
         local count = self.count ~= nil and self._count ~= nil
         local reason = self.reason ~= nil and self._reason ~= nil
         local cut = wordCut(self, word, count or reason)
+        local lead = self._lead or 0
         local shape = (word and 1 or 0) + (count and 2 or 0) + (reason and 4 or 0)
-            + (cut and 8 or 0)
+            + (cut and 8 or 0) + (lead > 0 and 16 or 0)
         if self._tailShape == shape then return end
         self._tailShape = shape
-        if self.text ~= nil and self._wordCut ~= cut then
-            self._wordCut = cut
+        if self.text ~= nil and (self._wordCut ~= cut or self._wordLead ~= lead) then
+            self._wordCut, self._wordLead = cut, lead
             call(self.text, "ClearAllPoints")
             call(self.text, "SetPoint", "LEFT", self.glyph or self,
-                self.glyph and "RIGHT" or "LEFT", xs, 0)
-            if cut then call(self.text, "SetPoint", "RIGHT", self, "RIGHT", 0, 0) end
+                self.glyph and "RIGHT" or "LEFT", self.glyph and xs or (lead + xs), 0)
+            if cut then call(self.text, "SetPoint", "RIGHT", self, "RIGHT", -lead, 0) end
         end
         -- A cut word leaves its tail no room: the count and the reason stand down
         -- (off the screen, still held by the badge) until the word fits again.
@@ -5753,7 +6789,7 @@ function UI.Badge(parent, opts)
         end
         if self._reason == reason then return true end
         if self.reason == nil then
-            self.reason = UI.Label(self, { font = "small", color = "text.mid" })
+            self.reason = UI.Label(self, { font = self._font, color = "text.mid" })
             if self.reason == nil then return false end
             -- ONE resolver per badge, reading the reason off the badge, so a row
             -- rebound to a new reason allocates no closure.
@@ -5776,6 +6812,58 @@ function UI.Badge(parent, opts)
 
     function frame:Reason() return self._reason end
 
+    local function onPill(self)
+        return self.pill ~= nil and self._count ~= nil and self.pill:IsShown()
+    end
+
+    -- The mark's slot, then the word, the count and the reason at their gaps.
+    local function partsWidth(self)
+        local width = UI.BADGE_GLYPH_SLOT
+        if hasText(self.text) then width = width + xs + UI.TextWidth(self.text, 0) end
+        if self._count ~= nil and hasText(self.count) then
+            width = width + xs + UI.TextWidth(self.count, 0)
+        end
+        if self._reason ~= nil and hasText(self.reason) then
+            width = width + themeSpace("sm", 4) + UI.TextWidth(self.reason, 0)
+        end
+        return width
+    end
+
+    -- THE PADDED NATURAL WIDTH: the parts, then the pill's padding at both round ends
+    -- while the badge stands on one, else the gap after its last part. Whole units.
+    function frame:PaddedWidth()
+        if onPill(self) then return math.ceil(partsWidth(self) + 2 * themeSpace("sm", 4)) end
+        return math.ceil(partsWidth(self) + xs)
+    end
+
+    -- The mark stands its pill's padding in from the badge's left edge while the badge
+    -- stands on one and its width holds the padded parts; at the edge otherwise, so a
+    -- badge its caller sized tighter keeps every part inside it.
+    local function fitLead(self)
+        local lead = 0
+        if onPill(self) then
+            local ok, width = call(self, "GetWidth")
+            if ok and type(width) == "number" and width + 0.5 >= self:PaddedWidth() then
+                lead = themeSpace("sm", 4)
+            end
+        end
+        if self._lead == lead then return end
+        self._lead = lead
+        if self.glyph ~= nil then
+            call(self.glyph, "ClearAllPoints")
+            call(self.glyph, "SetPoint", "LEFT", self, "LEFT", lead, 0)
+        end
+        placeTail(self)
+    end
+
+    -- How far the mark stands in from the badge's left edge at the width it has now: the
+    -- pill's padding while it stands on its pill with room for the padded parts, else
+    -- none. Read after a SetWidth, it places the mark first, ahead of the size hook.
+    function frame:MarkLead()
+        fitLead(self)
+        return self._lead or 0
+    end
+
     -- A count after the word (or the mark), in text.mid, not the state's hue: on a
     -- selected or hovered row `danger` and `info` fall under the 4.5:1 a figure needs
     -- (rule L2). The mark carries the hue. nil clears it.
@@ -5787,14 +6875,22 @@ function UI.Badge(parent, opts)
         self._count = n
         if n == nil then
             if self.count then self.count:Clear() end
+            if self.pill ~= nil then self.pill:Hide() end
+            fitLead(self)
             placeTail(self)
             if self._baseWidth ~= nil then call(self, "SetWidth", self._baseWidth) end
             return true
         end
         if self.count == nil then
-            self.count = UI.Label(self, { font = "small", color = "text.mid" })
+            self.count = UI.Label(self, { font = self._font, color = "text.mid" })
             if self.count == nil then return false end
+            -- A badge that counts is a pill: a quiet lit ground under the mark and its
+            -- figure, made with the count's own region the first time one is drawn.
+            self.pill = ctl.piece("pill", self, { token = "wash", layer = "BACKGROUND",
+                sublevel = -7 })
+            if self.pill ~= nil then ctl.hookScript(self, "OnSizeChanged", fitLead) end
         end
+        if self.pill ~= nil then self.pill:Show() end
         local digits = tostring(n)
         if type(BBB.GroupDigits) == "function" then digits = BBB.GroupDigits(digits) end
         applyText(self.count, digits)
@@ -5802,11 +6898,9 @@ function UI.Badge(parent, opts)
         -- A badge built to a width (a nav row's 14) grows to hold its count, so the
         -- figure is inside the frame it belongs to rather than hanging past its edge.
         if self._baseWidth ~= nil then
-            local need = UI.BADGE_GLYPH_SLOT + xs
-            if hasText(self.text) then need = need + UI.TextWidth(self.text, 0) + xs end
-            need = math.ceil(need + UI.TextWidth(self.count, 0) + xs)
-            call(self, "SetWidth", math.max(self._baseWidth, need))
+            call(self, "SetWidth", math.max(self._baseWidth, math.ceil(partsWidth(self) + xs)))
         end
+        fitLead(self)
         return true
     end
 
@@ -5845,11 +6939,47 @@ end
 --   search — UI.SearchBox reduces the link the client inserts.
 -- opts.interactive = false turns all three off (a dropdown's cell must SELECT).
 --
+-- THE ICON is cropped of the art's own edge, as the client's lists crop it, and FRAMED
+-- in its quality's colour by the client's own Interface\Common\WhiteIconFrame laid over
+-- it (the frame the client's item buttons tint), shown only for a quality the bags frame
+-- (Uncommon and up) whose ink the client answers, and only where the file loads.
+-- opts.size: units, or "large" (UI.ITEM_CELL_LARGE) for a detail's heading; opts.font: the
+-- name's type step ("body"; "head" for a heading). Never a price.
+--
 -- THE ASYNC HALF: GetItemInfo answers nil for an uncached item, so the cell renders the
 -- caller's name (else placeholder, else the id) and waits for the data. Both event
 -- spellings are registered, each pcall'd (RegisterEvent raises on one the client does
 -- not publish); neither registering means the placeholder stands. No poll, no spinner.
 local ITEM_DATA_EVENTS = { "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" }
+
+UI.ITEM_CELL_LARGE = 32
+ctl.ICON_CROP_LOW, ctl.ICON_CROP_HIGH = 0.08, 0.92
+ctl.QUALITY_FRAME = "Interface\\Common\\WhiteIconFrame"
+ctl.QUALITY_FRAMED = 2
+
+-- The quality frame over a cell's icon in the quality's ink, or put away: shown only
+-- while the icon is, for a framed quality, where the client answers its colour.
+function ctl.frameQuality(cell)
+    local border = cell.iconFrame
+    if border == nil then return false end
+    local quality = tonumber(cell._itemQuality)
+    local shown = false
+    if cell._iconShown and quality ~= nil and quality >= ctl.QUALITY_FRAMED then
+        local r, g, b = ctl.qualityInk(quality)
+        if r ~= nil then
+            if cell._frameInk ~= quality then
+                cell._frameInk = quality
+                call(border, "SetVertexColor", r, g, b, 1)
+            end
+            shown = true
+        end
+    end
+    if cell._frameShown ~= shown then
+        cell._frameShown = shown
+        call(border, shown and "Show" or "Hide")
+    end
+    return shown
+end
 
 local itemWatcher = nil
 local itemWaiters = nil
@@ -5893,14 +7023,74 @@ function ctl.instantIcon(id)
     return icon
 end
 
--- A QUALITY'S INK: the client's colour (its reader, else ITEM_QUALITY_COLORS) lifted to
--- the text floor on bg.active, the lightest ground a row takes (Theme.liftInk), so a
--- rare or epic name reads on a selected row as well as at rest. Memoized per quality on
--- the client's colour (a client may let the player recolour qualities), dropped on a
--- theme broadcast (a host ground moves bg.active). nil where neither answers.
+-- A QUALITY'S INK: the client's colour (its reader, else ITEM_QUALITY_COLORS) lifted
+-- toward white in whole-percent steps, as Theme.liftInk lifts, until it reads at the
+-- text floor on the lightest ground a list row's words stand on (ctl.rowLightest), so a
+-- rare or epic name reads on a chosen row under the pointer as well as at rest.
+-- Memoized per quality on the client's colour (a client may let the player recolour
+-- qualities) and on that ground (a host ground moves it), so a listener reading it
+-- inside a broadcast never reads a stale one. nil where neither answers. Published as
+-- UI.QualityInk: an item's name, its icon's frame and any surface naming a quality wear
+-- this one ink.
 ctl.qualityInks = {}
+ctl.TEXT_FLOOR = 4.5
+-- A list row's two grounds and the light it adds over them, chosen and under the pointer.
+ctl.ROW_GROUNDS = { "bg.row", "bg.rowAlt" }
+ctl.ROW_WASHES = { "wash.row.select", "wash.row" }
+
+function ctl.linear(c)
+    if c <= 0.04045 then return c / 12.92 end
+    return ((c + 0.055) / 1.055) ^ 2.4
+end
+
+function ctl.luminance(r, g, b)
+    return 0.2126 * ctl.linear(r) + 0.7152 * ctl.linear(g) + 0.0722 * ctl.linear(b)
+end
+
+-- The lightest ground a row's words stand on: the theme's own answer where it publishes
+-- one, else each row ground under the chosen row's wash and the pointer's, added as the
+-- client adds them, and never darker than bg.active, the opaque selection's ground.
+function ctl.rowLightest(theme)
+    if type(theme.rowLightest) == "function" then
+        local ok, r, g, b = pcall(theme.rowLightest)
+        if ok and type(r) == "number" and type(g) == "number" and type(b) == "number" then
+            return r, g, b
+        end
+    end
+    if type(theme.color) ~= "function" then return nil end
+    local lr, lg, lb = theme.color("bg.active")
+    local lightest = lr ~= nil and ctl.luminance(lr, lg, lb) or -1
+    for i = 1, #ctl.ROW_GROUNDS do
+        local r, g, b = theme.color(ctl.ROW_GROUNDS[i])
+        if r ~= nil then
+            for j = 1, #ctl.ROW_WASHES do
+                local wr, wg, wb, wa = theme.color(ctl.ROW_WASHES[j])
+                if wr ~= nil then
+                    wa = wa or 1
+                    r, g, b = math.min(1, r + wr * wa), math.min(1, g + wg * wa),
+                        math.min(1, b + wb * wa)
+                end
+            end
+            local lum = ctl.luminance(r, g, b)
+            if lum > lightest then lightest, lr, lg, lb = lum, r, g, b end
+        end
+    end
+    return lr, lg, lb
+end
+
+-- `r, g, b` mixed toward white until it reads at the text floor on the ground `gr, gg, gb`.
+function ctl.liftOn(r, g, b, gr, gg, gb)
+    local base = ctl.luminance(gr, gg, gb) + 0.05
+    for step = 0, 100 do
+        local t = step / 100
+        local mr, mg, mb = r + (1 - r) * t, g + (1 - g) * t, b + (1 - b) * t
+        if (ctl.luminance(mr, mg, mb) + 0.05) / base >= ctl.TEXT_FLOOR then return mr, mg, mb end
+    end
+    return 1, 1, 1
+end
 
 function ctl.qualityInk(quality)
+    quality = tonumber(quality)
     if quality == nil then return nil end
     local reader = itemApi("GetItemQualityColor") or _G.GetItemQualityColor
     local r, g, b
@@ -5914,20 +7104,25 @@ function ctl.qualityInk(quality)
         if type(colour) == "table" then r, g, b = colour.r, colour.g, colour.b end
     end
     if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return nil end
+    local theme = themeTable()
+    local gr, gg, gb
+    if theme then gr, gg, gb = ctl.rowLightest(theme) end
     local ink = ctl.qualityInks[quality]
-    if ink ~= nil and ink.r == r and ink.g == g and ink.b == b then
+    if ink ~= nil and ink.r == r and ink.g == g and ink.b == b and ink.gr == gr
+        and ink.gg == gg and ink.gb == gb then
         return ink[1], ink[2], ink[3]
     end
     local lr, lg, lb = r, g, b
-    local theme = themeTable()
-    if theme and type(theme.liftInk) == "function" then
-        local ok, nr, ng, nb = pcall(theme.liftInk, r, g, b, "bg.active")
-        if ok and type(nr) == "number" then lr, lg, lb = nr, ng, nb end
-    end
+    if gr ~= nil then lr, lg, lb = ctl.liftOn(r, g, b, gr, gg, gb) end
     ink = ink or {}
-    ink.r, ink.g, ink.b, ink[1], ink[2], ink[3] = r, g, b, lr, lg, lb
+    ink.r, ink.g, ink.b, ink.gr, ink.gg, ink.gb = r, g, b, gr, gg, gb
+    ink[1], ink[2], ink[3] = lr, lg, lb
     ctl.qualityInks[quality] = ink
     return lr, lg, lb
+end
+
+function UI.QualityInk(quality)
+    return ctl.qualityInk(quality)
 end
 
 -- A name in its quality's ink. False where the quality has none, and the caller paints
@@ -5940,8 +7135,16 @@ end
 
 -- An item cell's name in the low ink, text.mid while its row is raised (SetRaised).
 function ctl.paintLowInk(cell)
-    cell._lowInk = true
+    cell._lowInk, cell._qualityName = true, false
     return paintText(cell.text, cell._raised and "text.mid" or "text.low")
+end
+
+-- An item cell's name in its quality's ink where the cell names qualities and the
+-- quality has one, else text.hi; remembered, so a colour broadcast can re-tint it.
+function ctl.inkName(cell, quality)
+    cell._lowInk = false
+    cell._qualityName = (cell._quality and ctl.paintQuality(cell.text, quality)) == true
+    if not cell._qualityName then paintText(cell.text, "text.hi") end
 end
 
 -- The waiting set is bounded (a list of ten thousand uncached items would hold every
@@ -6050,7 +7253,8 @@ end
 -- answer where the name starts and why.
 function UI.ItemCell(parent, opts)
     opts = options(opts) or {}
-    local size = type(opts.size) == "number" and opts.size or DEFAULT_ICON_SIZE
+    local size = type(opts.size) == "number" and opts.size
+        or (opts.size == "large" and UI.ITEM_CELL_LARGE) or DEFAULT_ICON_SIZE
     local frame = UI.Frame(parent, {
         kind = "Button", width = opts.width, height = opts.height or size,
         point = opts.point,
@@ -6068,6 +7272,8 @@ function UI.ItemCell(parent, opts)
     -- its name at its own edge.
     frame._iconShown = false
     frame._cellWidth = type(opts.width) == "number" and opts.width or nil
+    -- The name's type step (a detail's heading names its item in "head").
+    frame._font = type(opts.font) == "string" and opts.font or "body"
     if opts.mouse == false then call(frame, "EnableMouse", false) end
 
     frame.icon = createTexture(frame, "ARTWORK")
@@ -6075,13 +7281,26 @@ function UI.ItemCell(parent, opts)
         call(frame.icon, "SetPoint", "LEFT", frame, "LEFT", 0, 0)
         call(frame.icon, "SetWidth", size)
         call(frame.icon, "SetHeight", size)
+        call(frame.icon, "SetTexCoord", ctl.ICON_CROP_LOW, ctl.ICON_CROP_HIGH,
+            ctl.ICON_CROP_LOW, ctl.ICON_CROP_HIGH)
+        local border = createTexture(frame, "OVERLAY")
+        if border then
+            local ok, loaded = call(border, "SetTexture", ctl.QUALITY_FRAME)
+            if ok and loaded ~= false then
+                call(border, "SetAllPoints", frame.icon)
+                call(border, "Hide")
+                frame.iconFrame = border
+            else
+                call(border, "Hide")
+            end
+        end
     end
     if frame._showName then
         -- Bounded on BOTH edges: an item name is the widest thing in most rows, and a
         -- name with no right edge ran on under the next column. placeName moves its
         -- left edge with the slot.
         frame.text = UI.Label(frame, {
-            font = "body", color = "text.hi",
+            font = frame._font, color = "text.hi",
             point = { { "LEFT", frame, "LEFT", 0, 0 }, { "RIGHT", frame, "RIGHT", 0, 0 } },
         })
     end
@@ -6092,7 +7311,7 @@ function UI.ItemCell(parent, opts)
     function frame:NameInset()
         local sm = themeSpace("sm", 4)
         if self.icon == nil then return sm end
-        if self._iconSlot == "fit" and not self._iconShown then return 0 end
+        if self._iconHeld or (self._iconSlot == "fit" and not self._iconShown) then return 0 end
         return self._iconSize + sm
     end
 
@@ -6122,10 +7341,13 @@ function UI.ItemCell(parent, opts)
         end
     end
 
-    -- The icon shown or hidden, and the name placed for it.
+    -- The icon shown or hidden, its quality frame with it, and the name placed for it.
     local function showIcon(self, shown)
+        self._iconWanted = shown and true or false
+        shown = shown and not self._iconHeld
         if self.icon then call(self.icon, shown and "Show" or "Hide") end
         self._iconShown = shown and self.icon ~= nil or false
+        ctl.frameQuality(self)
         placeName(self)
     end
 
@@ -6136,6 +7358,16 @@ function UI.ItemCell(parent, opts)
         placeName(self)
         return true
     end
+
+    -- `held`: the icon and its room give way to the name (a list column too narrow for
+    -- both, UI.List's `want`); let go, the icon the item has comes back.
+    function frame:SetIconHeld(held)
+        held = held == true
+        if (self._iconHeld == true) == held then return false end
+        self._iconHeld = held or nil
+        showIcon(self, self._iconWanted == true)
+        return true
+    end
     placeName(frame)
 
     -- AS TALL AS THE TALLER OF ITS TWO PARTS. A compact row's icon is 12 and the name
@@ -6144,7 +7376,7 @@ function UI.ItemCell(parent, opts)
     local function cellHeight(self, icon)
         local h = icon
         if self.text ~= nil then
-            local line = lineHeightOf(self.text, "body")
+            local line = lineHeightOf(self.text, self._font)
             if line > h then h = line end
         end
         return h
@@ -6197,8 +7429,7 @@ function UI.ItemCell(parent, opts)
             -- repaints it with the client's own.
             if self._fallbackName ~= nil
                 and applyUntrusted(self.text, self._fallbackName, nil, false) then
-                self._lowInk = false
-                paintText(self.text, "text.hi")
+                ctl.inkName(self, nil)
                 return false
             end
             local text = nil
@@ -6211,10 +7442,7 @@ function UI.ItemCell(parent, opts)
             return false
         end
         applyText(self.text, name)
-        self._lowInk = false
-        if not (self._quality and ctl.paintQuality(self.text, self._itemQuality)) then
-            paintText(self.text, "text.hi")
-        end
+        ctl.inkName(self, self._itemQuality)
         return true
     end
 
@@ -6257,8 +7485,7 @@ function UI.ItemCell(parent, opts)
             showIcon(self, false)
             if self.text then
                 if name ~= nil and applyUntrusted(self.text, name, nil, false) then
-                    self._lowInk = false
-                    paintText(self.text, "text.hi")
+                    ctl.inkName(self, nil)
                 else
                     applyText(self.text, stateGlyph("muted"))
                     ctl.paintLowInk(self)
@@ -6292,6 +7519,8 @@ function UI.ItemCell(parent, opts)
             if id ~= nil then path = ctl.instantIcon(id) end
             if path ~= nil then call(self.icon, "SetTexture", path) end
             showIcon(self, path ~= nil)
+        else
+            ctl.frameQuality(self)
         end
         if self.text then
             if name == nil then
@@ -6303,10 +7532,7 @@ function UI.ItemCell(parent, opts)
                 ctl.paintLowInk(self)
             else
                 applyText(self.text, name)
-                self._lowInk = false
-                if not (self._quality and ctl.paintQuality(self.text, quality)) then
-                    paintText(self.text, "text.hi")
-                end
+                ctl.inkName(self, quality)
             end
         end
         return name ~= nil
@@ -6335,6 +7561,15 @@ function UI.ItemCell(parent, opts)
         end
         return self._link
     end
+
+    -- A host ground moves the quality ink: the frame and a name in that ink re-tint.
+    function frame:OnThemeChanged(kind)
+        if kind ~= nil and kind ~= "colour" then return end
+        self._frameInk = nil
+        ctl.frameQuality(self)
+        if self._qualityName and self.text then ctl.paintQuality(self.text, self._itemQuality) end
+    end
+    if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(frame) end
 
     -- A cell built off the mouse (a list row's, which owns the click, the hover and
     -- the tooltip itself) carries no mouse script at all: none of the three could
@@ -6383,22 +7618,31 @@ end
 -- ── 19. UI.StateView — six variants, one model ──────────────────────────────
 --
 -- `refused` is its own variant: `unsupported` is MUTED on purpose, and an action the
--- client just refused must fail VISIBLY. No indefinite spinner: `loading` carries a
--- deadline and converts itself to `error` through ONE timer per loading state, latched
--- by a generation counter; `working` is a long job of the player's own (a scan), with
--- a bar where it can count and no deadline.
+-- client just refused must fail VISIBLY. A wait on the game is never open-ended: `loading`
+-- carries a deadline and converts itself to `error` through ONE timer per loading state,
+-- latched by a generation counter; `working` is a long job of the player's own (a scan):
+-- the spinner turns while it runs, with no deadline, and its bar shows from the first count.
 --
--- Three lines in falling strength (title text.hi, reason text.mid, next step text.low),
--- then the next-step press where an in-game action exists (`model.action`). The
--- register is carried by the MARK: the danger variants lead with the danger glyph in a
--- fixed slot, the muted ones draw none (a dash before "Nothing here yet" reads as a
--- row), though the muted glyph is still WRITTEN to the hidden region for readers.
+-- ONE GEOMETRY for every variant: a large quiet MARK leads a centred block (the state's glyph
+-- from the addon's atlas: the danger hue on error and refused, a quiet text.low on the
+-- rest; while `loading` waits it is the turning spinner, which stops at the deadline as
+-- the view becomes the timed-out one), then three lines in falling strength (title in
+-- the heading register text.head, reason text.mid, next step text.low), then the
+-- next-step press where an in-game action exists (`model.action`). The view draws no
+-- outline; `opts.well` sets it on the theme's sunk well where its caller gives it no
+-- ground. Where the atlas does not draw the large mark, the danger variants lead the
+-- title with their glyph in a fixed slot and the muted ones draw none (a dash before
+-- "Nothing here yet" reads as a row), the muted glyph still WRITTEN for readers.
 --
--- Two placements: "top" (the default), inset by `opts.inset`, for a short pane; and
--- "center", about two fifths down and at most UI.STATE_CENTER_MAX_WIDTH wide, where the
--- view stands in for a list or a section. Rows advance by what each MEASURED.
+-- It appears at once with the page around it; only a variant change while it is on
+-- screen fades the new one in. Two placements: "top" (the default), inset by
+-- `opts.inset`, for a short pane; and "center", about two fifths down and at most
+-- UI.STATE_CENTER_MAX_WIDTH wide, where the view stands in for a list or a section.
+-- Rows advance by what each MEASURED. `opts.control` ("md", or "lg") is the next-step
+-- press's height through Theme.control, so a view in the window stands its press 24 high.
 UI.STATE_LOADING_TIMEOUT = 8
 UI.STATE_GLYPH_SLOT = 14
+UI.STATE_MARK_SIZE = 28
 UI.STATE_CENTER_MAX_WIDTH = 440
 UI.STATE_PROGRESS_WIDTH = 220
 -- The most lines a TOP-placed view's reason takes, where the view is tall enough to
@@ -6406,15 +7650,59 @@ UI.STATE_PROGRESS_WIDTH = 220
 UI.STATE_TOP_REASON_LINES = 4
 
 local STATE_VARIANTS = {
-    empty = { state = "muted", muted = true },
-    loading = { state = "muted", muted = true, deadline = true },
-    working = { state = "info", muted = false, progress = true },
-    error = { state = "danger", muted = false, glyph = true },
-    unsupported = { state = "muted", muted = true },
-    refused = { state = "danger", muted = false, glyph = true },
+    empty = { state = "muted", muted = true, mark = "info" },
+    loading = { state = "muted", muted = true, deadline = true, spinner = true },
+    working = { state = "info", muted = false, progress = true, mark = "info", spinner = true },
+    error = { state = "danger", muted = false, glyph = true, mark = "close" },
+    unsupported = { state = "muted", muted = true, mark = "info" },
+    refused = { state = "danger", muted = false, glyph = true, mark = "close" },
 }
 
 local STATE_PLACEMENTS = { top = true, center = true }
+
+-- A centred view's turning spinner, made the first time it waits (most views never do)
+-- and kept; asked for once, so a client that cannot turn one is not asked again.
+-- A CENTRED PARAGRAPH'S LINES, BALANCED: where every line but the last fills the width
+-- and the last holds under a quarter of it (a word or two alone), the width narrows to the
+-- least that keeps the line count, found on the client's own wrap in a few tries (no
+-- region made, nothing cut: a try the line cap would cut counts as too narrow). Answers
+-- the width set.
+ctl.BALANCE_SHARE, ctl.BALANCE_TRIES = 0.25, 8
+
+function ctl.balanceLines(region, width, token)
+    call(region, "SetWidth", width)
+    local line = lineHeightOf(region, token)
+    if line <= 0 then return width end
+    local function lines() return math.floor(UI.TextHeight(region, 0) / line + 0.5) end
+    local count = lines()
+    if count < 2 then return width end
+    local whole = UI.TextWidth(region, 0)
+    if whole - (count - 1) * width > width * ctl.BALANCE_SHARE then return width end
+    local lo, hi = math.floor(whole / count), width
+    for _ = 1, ctl.BALANCE_TRIES do
+        if hi - lo <= 1 then break end
+        local mid = math.floor((lo + hi) / 2)
+        call(region, "SetWidth", mid)
+        local _, cut = call(region, "IsTruncated")
+        if lines() <= count and cut ~= true then hi = mid else lo = mid end
+    end
+    call(region, "SetWidth", hi)
+    return hi
+end
+
+function ctl.stateSpinner(view)
+    if view._spinnerAsked then return view.spinner end
+    view._spinnerAsked = true
+    local spinner = ctl.piece("spinner", view, { size = UI.STATE_MARK_SIZE,
+        token = "text.mid", point = { "TOPLEFT", view, "TOPLEFT", 0, 0 } })
+    if spinner ~= nil and (spinner.frame == nil or spinner.flat) then
+        if spinner.frame ~= nil then call(spinner.frame, "Hide") end
+        spinner = nil
+    end
+    if spinner ~= nil then call(spinner.frame, "Hide") end
+    view.spinner = spinner
+    return spinner
+end
 
 function UI.StateView(parent, opts)
     opts = options(opts) or {}
@@ -6428,15 +7716,22 @@ function UI.StateView(parent, opts)
     frame._placement = STATE_PLACEMENTS[opts.placement] and opts.placement or "top"
     frame._maxWidth = type(opts.maxWidth) == "number" and opts.maxWidth
         or UI.STATE_CENTER_MAX_WIDTH
+    -- The next-step press's height (Theme.control): "md", or "lg" for a view in the window.
+    frame._control = opts.control == "lg" and "lg" or "md"
     frame.glyph = UI.Label(frame, {
         font = "head", width = UI.STATE_GLYPH_SLOT, justify = "CENTER",
     })
     frame.glyphMark = ctl.stateMark(frame, frame.glyph, "head", UI.STATE_GLYPH_SLOT)
-    -- The view comes up over 0.12 s as it appears and when its variant changes (D5);
-    -- the same variant set again, a refresh, does not flicker.
+    -- The large mark, made with the view and only shown, hidden and re-tinted after; the
+    -- wait's spinner at the first wait (ctl.stateSpinner).
+    frame.mark = UI.Glyph(frame, "info", { size = UI.STATE_MARK_SIZE, token = "text.low",
+        layer = "ARTWORK" })
+    if frame.mark ~= nil and frame.mark._glyphPath == nil then frame.mark = nil end
+    if opts.well == true then frame.surface = ctl.surface(frame, "well") end
+    -- A variant change while the view is on screen fades the new one in over 0.12 s;
+    -- the same variant set again, a refresh, does not flicker, and showing it does not.
     frame._fade = ctl.fadeIn(frame, ctl.OPEN_FADE_SECONDS)
-    ctl.hookScript(frame, "OnShow", ctl.playFade)
-    frame.title = UI.Label(frame, { font = "head", color = "text.hi" })
+    frame.title = UI.Label(frame, { font = "head", color = "text.head" })
     -- BOUNDED on both edges to the block's width: two lines at most for the reason,
     -- three for the next step (the longest sentence a view says, in German).
     local rowStep = themeRow("nav", 24)
@@ -6498,15 +7793,25 @@ function UI.StateView(parent, opts)
         end
         local shape = STATE_VARIANTS[self._variant or ""] or STATE_VARIANTS.empty
         local titled = hasText(self.title)
-        local glyphShown = shape.glyph == true and self.glyph ~= nil
+        local progressShown = self.progress ~= nil and self._progressShown == true
+        -- A working view's bar shows from its first count; with none yet (an indefinite
+        -- read, or none of N done) its row is held empty, so nothing moves when it fills.
+        local counted = progressShown and (self.progress:Fraction() or 0) > 0
+        -- The large mark heads a CENTRED block, the view that stands in for a list or a
+        -- section; a pane's own short top-placed state and a lone sentence keep their
+        -- rows as they were.
+        local spinning = center and shape.spinner == true and ctl.stateSpinner(self) ~= nil
+        local marked = spinning or (center and titled and shape.mark ~= nil and self.mark ~= nil)
+        local glyphShown = shape.glyph == true and self.glyph ~= nil and not marked
         if self.glyph then call(self.glyph, glyphShown and "Show" or "Hide") end
         ctl.showStateMark(self.glyphMark, self.glyph, UI.StateGlyphName(shape.state),
             glyphShown)
-        local progressShown = self.progress ~= nil and self._progressShown == true
         local actionShown = self.action ~= nil and self._actionShown == true
 
         -- Pass one: the block's height, for a centred block's vertical placement.
+        local markSize = UI.STATE_MARK_SIZE
         local blockH = 0
+        if marked then blockH = blockH + markSize + gap end
         if titled or glyphShown then blockH = blockH + rowStep end
         -- The sentences fold at the block width, so it is set before they measure. A
         -- centred block stands in for a whole list and has the room: its reason may
@@ -6528,6 +7833,13 @@ function UI.StateView(parent, opts)
         end
         local becauseShown = hasText(self.because)
         local nextShown = hasText(self.nextStep)
+        -- A centred paragraph whose last line would hold a word alone is narrowed to its
+        -- own balanced width, keeping its lines.
+        local becauseW, nextW = blockW, blockW
+        if center and blockW then
+            if becauseShown then becauseW = ctl.balanceLines(self.because, blockW, "body") end
+            if nextShown then nextW = ctl.balanceLines(self.nextStep, blockW, "small") end
+        end
         -- The press's note (SetActionNote) goes with the press.
         local noteShown = actionShown and self.actionNote ~= nil and hasText(self.actionNote)
         if self.actionNote then
@@ -6557,14 +7869,56 @@ function UI.StateView(parent, opts)
         end
         if becauseShown then blockH = blockH + advance(self.because) end
         blockH = blockH + rest
+        -- What the view asks for counts its mark; a host that gives it less room (a card
+        -- too short for the block) gets the rows without the mark, so nothing leaves it.
+        local asked = blockH
+        local tall = measured(self, "GetHeight")
+        if marked and tall ~= nil and blockH + 2 * inset > tall + 0.5 then
+            marked, spinning = false, false
+            blockH = blockH - markSize - gap
+            if shape.glyph == true and self.glyph ~= nil and titled then
+                glyphShown = true
+                call(self.glyph, "Show")
+                ctl.showStateMark(self.glyphMark, self.glyph, UI.StateGlyphName(shape.state),
+                    true)
+            end
+        end
 
+        -- A CENTRED BLOCK'S TOP IS ONE POINT FOR EVERY VARIANT: the mark's top two fifths
+        -- of the way down the room around it, the rows growing down from it, so loading
+        -- turning to error moves nothing. A block too tall for that point rises only as
+        -- far as it must to end inside the view.
         local y = inset
         if center then
             local height = measured(self, "GetHeight") or tonumber(opts.height)
-            if height and height > blockH + 2 * inset then
-                y = math.max(inset, math.floor((height - blockH) * 0.4))
+            if height then
+                y = math.floor((height - markSize) * 0.4)
+                if y + blockH + inset > height then y = math.floor(height - blockH - inset) end
+                if y < inset then y = inset end
             end
         end
+
+        -- The large mark (or the spinner) leads the block, centred or at the inset.
+        if self.mark then
+            call(self.mark, "ClearAllPoints")
+            if center then
+                call(self.mark, "SetPoint", "TOP", self, "TOP", 0, -y)
+            else
+                call(self.mark, "SetPoint", "TOPLEFT", self, "TOPLEFT", inset, -y)
+            end
+            call(self.mark, (marked and not spinning) and "Show" or "Hide")
+        end
+        if self.spinner then
+            local holder = self.spinner.frame
+            call(holder, "ClearAllPoints")
+            if center then
+                call(holder, "SetPoint", "TOP", self, "TOP", 0, -y)
+            else
+                call(holder, "SetPoint", "TOPLEFT", self, "TOPLEFT", inset, -y)
+            end
+            call(holder, spinning and "Show" or "Hide")
+        end
+        if marked then y = y + markSize + gap end
 
         -- The title row: the danger mark in its slot, then the title. A hidden mark
         -- keeps an anchor at the row's start, so it is never an unplaced region.
@@ -6617,10 +7971,10 @@ function UI.StateView(parent, opts)
             end
             place(self, self.title, y, false)
         end
-        place(self, self.because, y, center, blockW)
+        place(self, self.because, y, center, becauseW)
         if becauseShown then y = y + advance(self.because) end
         if self.progress then
-            call(self.progress, progressShown and "Show" or "Hide")
+            call(self.progress, (progressShown and counted) and "Show" or "Hide")
             call(self.progress, "ClearAllPoints")
             if center then
                 call(self.progress, "SetPoint", "TOP", self, "TOP", 0, -(y + gap))
@@ -6629,7 +7983,7 @@ function UI.StateView(parent, opts)
             end
             if progressShown then y = y + rowStep end
         end
-        place(self, self.nextStep, y, center, blockW)
+        place(self, self.nextStep, y, center, nextW)
         if nextShown then y = y + advance(self.nextStep) end
         if self.action then
             call(self.action, "ClearAllPoints")
@@ -6642,8 +7996,8 @@ function UI.StateView(parent, opts)
         if self.actionNote then
             place(self, self.actionNote, y + gap + rowStep + gap, center, blockW)
         end
-        self._blockHeight = blockH
-        return blockH
+        self._blockHeight = asked
+        return asked
     end
 
     -- A line under the next-step press saying why it is greyed and when it comes back,
@@ -6694,8 +8048,16 @@ function UI.StateView(parent, opts)
         if self.glyphMark and descriptor then
             ctl.tintState(self.glyphMark, shape.state, descriptor)
         end
-        -- The title at full strength in EVERY variant: the register is the mark's job.
-        if self.title then paintText(self.title, "text.hi") end
+        if self.mark and shape.mark then
+            ctl.setGlyph(self.mark, shape.mark)
+            if shape.muted then
+                ctl.tintGlyph(self.mark, "text.low")
+            elseif descriptor then
+                ctl.tintState(self.mark, shape.state, descriptor)
+            end
+        end
+        -- The title in the heading register in EVERY variant: the register is the mark's.
+        if self.title then paintText(self.title, "text.head") end
     end
 
     -- One row, three ways to fill it, in the order a caller means them: a
@@ -6719,7 +8081,10 @@ function UI.StateView(parent, opts)
         self._generation = self._generation + 1
         local changed = self._variant ~= nil and self._variant ~= variant
         self._variant = variant
-        if changed then ctl.playFade(self) end
+        if changed then
+            local okVisible, visible = call(self, "IsVisible")
+            if okVisible and visible then ctl.playFade(self) end
+        end
         self._model = model
         paintVariant(self, variant)
         setRow(self.title, model and model.titleResolver,
@@ -6768,15 +8133,20 @@ function UI.StateView(parent, opts)
             if self.progress == nil then return false end
         end
         self._progressShown = true
-        call(self.progress, "Show")
+        -- Shown by Layout, and only once it has a count to draw.
         return self.progress:SetProgress(done, total)
     end
 
     -- Move the working view's bar without re-setting the view: a scan reporting its
-    -- page count every page must not re-resolve three sentences each time.
+    -- page count every page must not re-resolve three sentences each time. The first
+    -- count (and a count going back to none) re-lays the block: the bar fills its held
+    -- row.
     function frame:SetProgress(done, total)
         if self._variant ~= "working" or self.progress == nil then return false end
-        return self.progress:SetProgress(done, total)
+        local before = (self.progress:Fraction() or 0) > 0
+        local valid = self.progress:SetProgress(done, total)
+        if ((self.progress:Fraction() or 0) > 0) ~= before then self:Layout() end
+        return valid
     end
 
     -- The next-step press: `{ caption = <a locale-resolved string> | captionResolver
@@ -6792,7 +8162,10 @@ function UI.StateView(parent, opts)
             return false
         end
         if not self.action then
-            self.action = UI.Button(self, { kind = "secondary", width = 140 })
+            -- Sized to its caption by the one rule every fitted press keeps, never
+            -- narrower than the old fixed press.
+            self.action = UI.Button(self, { kind = "secondary", width = 140,
+                size = self._control, fit = true, minWidth = 140 })
         end
         if not self.action then return false end
         if type(action.captionResolver) == "function" then
@@ -6803,14 +8176,13 @@ function UI.StateView(parent, opts)
         else
             self.action:SetKey(action.key, action.fallback)
         end
-        -- Sized to its caption, never narrower than the old fixed press.
-        local need = UI.TextWidth(self.action.caption, 0) + 2 * themeSpace("lg", 12)
-        call(self.action, "SetWidth", math.max(140, math.ceil(need)))
+        self.action:FitWidth()
         -- Through the button's OWN enabled reading rather than around it: a
         -- re-arm affordance a surface greyed with SetReason must not fire from a
         -- template that still delivers clicks to a disabled control.
         call(self.action, "SetScript", "OnClick", function(button)
             if not button:IsUIEnabled() then return end
+            button:Sound()
             pcall(action.onClick)
         end)
         if action.reason ~= nil then
@@ -6902,21 +8274,30 @@ local WHITE_TEXTURE = "Interface\\Buttons\\WHITE8X8"
 -- 2.5.8) on a high-density display, since the rows abut it.
 UI.SCROLLBAR_WIDTH = 13
 UI.SCROLLBAR_MIN_THUMB = 20
--- The thumb's width inside the band: a slim strip centred in a gutter, the way the rows
--- beside it read, rather than a box filling the band edge to edge. It is a GRAPHIC a
--- player has to find and grab, so its tokens (`thumb`, `thumb.hover` under the pointer,
--- `thumb.drag` while held) clear the 3:1 non-text floor on the gutter's ground.
-UI.SCROLLBAR_THUMB_WIDTH = 4
+-- The thumb's width inside the band, and the trough's: a rounded thumb (a pill) riding a
+-- rounded trough wider than it, centred in the band, so the two read as a control. The
+-- thumb is a GRAPHIC a player has to find and grab, so its tokens (`thumb`, `thumb.hover`
+-- under the pointer, `thumb.drag` while held) clear the 3:1 non-text floor on the grounds
+-- a track stands on; the track is the theme's `track` ground, sunk under the page.
+UI.SCROLLBAR_THUMB_WIDTH = 8
+UI.SCROLLBAR_TRACK_WIDTH = 11
 
 -- The thumb in the token for its state: held, under the pointer, or at rest. A build
--- without a drag token holds it at the hover's.
+-- without a drag token holds it at the hover's. The pill where the material drew it,
+-- else the client's thumb texture itself.
 function ctl.paintThumb(bar)
-    local thumb = bar.thumb
-    if thumb == nil then return end
     local token = (bar._thumbDrag and "thumb.drag") or (bar._thumbHover and "thumb.hover")
         or "thumb"
     if bar._thumbToken == token then return end
     bar._thumbToken = token
+    local grip = bar.grip
+    if grip ~= nil then
+        grip:SetState((token == "thumb.drag" and "drag") or (token == "thumb.hover" and "hover")
+            or nil)
+        return
+    end
+    local thumb = bar.thumb
+    if thumb == nil then return end
     if not paintTexture(thumb, token) and token == "thumb.drag" then
         paintTexture(thumb, "thumb.hover")
     end
@@ -6924,14 +8305,98 @@ end
 
 function ctl.thumbEnter(bar) bar._thumbHover = true; ctl.paintThumb(bar) end
 function ctl.thumbLeave(bar) bar._thumbHover = nil; ctl.paintThumb(bar) end
-function ctl.thumbDown(bar) bar._thumbDrag = true; ctl.paintThumb(bar) end
+-- The press takes the thumb (the client's Slider jumps it under the pointer): it holds,
+-- and plays the client's scroll click.
+function ctl.thumbDown(bar)
+    bar._thumbDrag = true
+    ctl.paintThumb(bar)
+    if bar._needed then ctl.sound("page") end
+end
 function ctl.thumbUp(bar) bar._thumbDrag = nil; ctl.paintThumb(bar) end
+
+-- The theme's `track` and `thumb` surfaces drawn as pills, the thumb riding the client's
+-- thumb texture (round-ended capsules, three pieces each), or nil where the material
+-- module draws neither (the band keeps the flat gutter then).
+function ctl.scrollMaterial(bar, thumb, width, token)
+    local rail = createFrame("Frame", bar)
+    if not rail then return nil end
+    call(rail, "SetPoint", "TOP", bar, "TOP", 0, 0)
+    call(rail, "SetPoint", "BOTTOM", bar, "BOTTOM", 0, 0)
+    call(rail, "SetWidth", width)
+    call(rail, "EnableMouse", false)
+    local track = ctl.surface(rail, "track", { pill = "v" })
+    -- The flat arm is the flat gutter, not a square stick.
+    if track == nil or track.flat then
+        call(rail, "Hide")
+        return nil
+    end
+    if token ~= nil and track.parts.fill ~= nil and track.parts.fill.token ~= token then
+        track.parts.fill:Paint(token)
+    end
+    local holder = createFrame("Frame", bar)
+    if not holder then
+        call(rail, "Hide")
+        return nil
+    end
+    call(holder, "SetAllPoints", thumb)
+    call(holder, "EnableMouse", false)
+    local okLevel, level = call(rail, "GetFrameLevel")
+    if okLevel and type(level) == "number" then call(holder, "SetFrameLevel", level + 1) end
+    local grip = ctl.surface(holder, "thumb", { pill = "v" })
+    if grip == nil or grip.flat then
+        call(rail, "Hide")
+        call(holder, "Hide")
+        return nil
+    end
+    call(thumb, "SetAlpha", 0)
+    bar.rail, bar.track, bar.grip, bar.gripFrame = rail, track, grip, holder
+    bar._railWidth = width
+    ctl.fitRail(bar)
+    return grip
+end
+
+-- The track and the thumb show only along a band at least as long as they are wide:
+-- their round ends would stand outside a shorter one. Each re-cuts its corners to its
+-- length as it shows. The band's length is the one OnSizeChanged handed over last, read
+-- off the client only where none (or none yet laid out) was: a hidden bar's GetHeight
+-- need not be current.
+function ctl.fitRail(bar, height)
+    local rail = bar.rail
+    if rail == nil then return end
+    local h = tonumber(height)
+    if h ~= nil and h == h and h >= 0 then
+        bar._railHeight = h
+    else
+        h = bar._railHeight
+        if h == nil or h <= 0 then
+            local ok, got = call(bar, "GetHeight")
+            h = ok and tonumber(got) or nil
+        end
+    end
+    local fits = h ~= nil and h >= (bar._railWidth or 0)
+    if fits then
+        bar.track:Recut()
+        bar.grip:Recut()
+    end
+    if bar._railFits == fits then return end
+    bar._railFits = fits
+    call(rail, fits and "Show" or "Hide")
+    call(bar.gripFrame, fits and "Show" or "Hide")
+end
 
 -- ── UI.ScrollBar ────────────────────────────────────────────────────────────
 --
 -- A themed Slider with a real thumb (a bare Slider has none); the client's own thumb
 -- drag drives OnValueChanged. UNITS ARE THE CALLER'S (rows for a list, pixels for a
--- stack). Every setter LATCHES: a list calls SetRange on every refresh.
+-- stack). Every setter LATCHES: a list calls SetRange on every refresh. The band is the
+-- hit area; what it draws is a rounded track and a rounded thumb (`grip`) riding the
+-- client's own thumb texture, which stays the drag handle and draws nothing itself;
+-- the thumb lifts under the pointer and holds while pressed, and a press on it plays the
+-- client's scroll click. The wheel step and the absence of smoothing are the client's
+-- own default. Where the material module draws no pill, the band is the flat panel
+-- gutter with the client's thumb texture painted in the thumb tokens, as before.
+-- opts: width (UI.SCROLLBAR_WIDTH), height, point, onChange(offset), track (the track's
+-- token; the theme's `track` ground).
 function UI.ScrollBar(parent, opts)
     opts = options(opts) or {}
     local width = tonumber(opts.width) or UI.SCROLLBAR_WIDTH
@@ -6941,10 +8406,6 @@ function UI.ScrollBar(parent, opts)
     frame._onChange = type(opts.onChange) == "function" and opts.onChange or nil
     call(frame, "SetOrientation", "VERTICAL")
     call(frame, "SetWidth", width)
-    -- THE GUTTER: the panel ground over the band, and nothing drawn round it: a
-    -- table's scrollbar is a lane beside the rows, the thumb its only mark, and the
-    -- whole band goes while there is nothing to scroll.
-    frame.track = fillBackground(frame, "bg.panel")
     call(frame, "SetValueStep", 1)
     call(frame, "SetObeyStepOnDrag", true)
     call(frame, "SetMinMaxValues", 0, 0)
@@ -6958,18 +8419,27 @@ function UI.ScrollBar(parent, opts)
         if ok and type(thumb) == "table" then
             frame.thumb = thumb
             call(thumb, "SetDrawLayer", "ARTWORK")
-            ctl.paintThumb(frame)
             local thumbWidth = UI.SCROLLBAR_THUMB_WIDTH
             if thumbWidth > width - 2 then thumbWidth = width - 2 end
             -- A whole number of pixels, so its two edges draw alike.
             ctl.cutToPixels(thumb, thumbWidth, "w")
             call(thumb, "SetHeight", UI.SCROLLBAR_MIN_THUMB)
+            local recipe = themeTable() and themeTable().material
+                and themeTable().material("track") or nil
+            local trackWidth = UI.SCROLLBAR_TRACK_WIDTH
+            if trackWidth > width then trackWidth = width end
+            ctl.scrollMaterial(frame, thumb, ctl.wholePixels(frame, trackWidth),
+                opts.track or (recipe and recipe.ground) or "bg.well")
+            ctl.paintThumb(frame)
             ctl.hookScript(frame, "OnEnter", ctl.thumbEnter)
             ctl.hookScript(frame, "OnLeave", ctl.thumbLeave)
             ctl.hookScript(frame, "OnMouseDown", ctl.thumbDown)
             ctl.hookScript(frame, "OnMouseUp", ctl.thumbUp)
         end
     end
+    -- THE GUTTER where no rounded track draws: the panel ground over the band, and
+    -- nothing round it.
+    if frame.grip == nil then frame.track = fillBackground(frame, "bg.panel") end
 
     local function sizeThumb(self)
         local thumb = self.thumb
@@ -7021,6 +8491,7 @@ function UI.ScrollBar(parent, opts)
         if self._needed ~= needed then
             self._needed = needed
             call(self, needed and "Show" or "Hide")
+            if needed then ctl.fitRail(self) end
         end
         sizeThumb(self)
         return needed
@@ -7060,9 +8531,11 @@ function UI.ScrollBar(parent, opts)
             self._track = track
             sizeThumb(self)
         end
+        ctl.fitRail(self, h)
     end)
     if type(opts.height) == "number" then call(frame, "SetHeight", opts.height) end
     anchor(frame, opts.point)
+    ctl.fitRail(frame)
     -- Nothing to scroll until a range says otherwise.
     frame._needed = false
     call(frame, "Hide")
@@ -7107,7 +8580,11 @@ end
 -- (laid out at full width first, then again inside the band) and gives it back only
 -- when the content fits BESIDE it, so a folding last line cannot flip it every reflow.
 -- `stack:ScrollBand()` answers this pass's band; `onBandChanged(stack, band)` runs once
--- at the end of a reflow that took or gave it back.
+-- at the end of a reflow that took or gave it back. `gapsYield = true` on a scrolling stack:
+-- where laying every wider gap at the stack's own gap (or `yieldGap`) ends a scroll, the
+-- gaps take it (`stack:GapsYielded()`), so a page holds its words before its spacing;
+-- `gapsYield = "always"`: wherever the page runs past its frame, scroll or not, so a
+-- page that scrolls shows as much of itself as it can.
 UI.STACK_WHEEL_ROWS = 3
 
 local function spaceValue(token, fallback)
@@ -7150,6 +8627,9 @@ function UI.Stack(parent, opts)
     frame._band = (frame._scroll and not frame._autoBand) and UI.SCROLLBAR_WIDTH or 0
     frame._onBand = frame._autoBand and type(opts.onBandChanged) == "function"
         and opts.onBandChanged or nil
+    frame._gapsYield = frame._scroll and (opts.gapsYield == true or opts.gapsYield == "always")
+        and opts.gapsYield or nil
+    frame._yieldGap = spaceValue(opts.yieldGap or frame._gap, frame._gap)
 
     if frame._scroll then
         frame.scrollFrame = createFrame("ScrollFrame", frame)
@@ -7245,8 +8725,11 @@ function UI.Stack(parent, opts)
     end
 
     local function gapBefore(self, spec)
-        if spec.gap ~= nil then return spaceValue(spec.gap, self._gap) end
-        return self._gap
+        local gap = self._gap
+        if spec.gap ~= nil then gap = spaceValue(spec.gap, self._gap) end
+        -- A yielding pass (`gapsYield`) lays every wider gap at the yielded one.
+        if self._tight and gap > self._yieldGap then return self._yieldGap end
+        return gap
     end
 
     -- Anchor a child at a stacked offset, LATCHED: a reflow that lands every child
@@ -7317,9 +8800,10 @@ function UI.Stack(parent, opts)
                 entry.h = nil
                 -- A `_stackAnchorEmpty` child measuring zero (an action bar holding
                 -- nothing) is anchored where it would start, at no height and no gap, so
-                -- whatever hangs on it has a place. Every other zero child stays unplaced.
-                entry.anchorOnly = h == 0 and child._stackAnchorEmpty == true
-                    and child._stackTop == nil or nil
+                -- whatever hangs on it has a place, on every pass: left where it last
+                -- stood with something in it, it lies past a host that has since shrunk.
+                -- Every other zero child stays unplaced.
+                entry.anchorOnly = h == 0 and child._stackAnchorEmpty == true or nil
             end
         end
         local spare = 0
@@ -7415,6 +8899,8 @@ function UI.Stack(parent, opts)
     -- The band reserved for the pass in hand: 0, or the scrollbar's width.
     function frame:ScrollBand() return self._band end
 
+    function frame:GapsYielded() return self._tight == true end
+
     -- How far the content runs past the frame, in whole units, BOTH ENDS ROUNDED THE
     -- SAME WAY, so content that exactly fits a fractional frame draws no one-unit
     -- scrollbar. The bar's range, the band and the scroll's reach all read this figure.
@@ -7424,23 +8910,48 @@ function UI.Stack(parent, opts)
         return past
     end
 
+    -- One layout at the band in hand. GAPS YIELD BEFORE THE PAGE SCROLLS (`gapsYield`):
+    -- where the content runs past the frame and laying every wider gap at the stack's own
+    -- ends that, the gaps take it; where it scrolls either way, they keep their width.
+    local function settle(self, height)
+        self._tight = false
+        local content = pass(self)
+        if not self._gapsYield or overrun(content, height) <= 0 then return content end
+        self._tight = true
+        local tight = pass(self)
+        if overrun(tight, height) <= 0 or self._gapsYield == "always" then return tight end
+        self._tight = false
+        return pass(self)
+    end
+
     function frame:Reflow()
         local bandBefore = self._band
-        local content = pass(self)
         local height = self:Height()
+        local content = settle(self, height)
         if self._autoBand then
             local over = overrun(content, height) > 0
+            -- The band folds sentences too: a page its gaps hold without the band gives it back.
+            if over and self._band > 0 and self._gapsYield then
+                setBand(self, 0)
+                local bare = settle(self, height)
+                if overrun(bare, height) <= 0 then
+                    content, over = bare, false
+                else
+                    setBand(self, UI.SCROLLBAR_WIDTH)
+                    content = settle(self, height)
+                end
+            end
             if over and self._band == 0 then
                 setBand(self, UI.SCROLLBAR_WIDTH)
-                content = pass(self)
+                content = settle(self, height)
             elseif not over and self._band > 0 then
                 setBand(self, 0)
-                content = pass(self)
+                content = settle(self, height)
                 -- Wider is never taller for a sentence, but a child may size itself
                 -- otherwise: a page that only fits beside the band keeps it.
                 if overrun(content, height) > 0 then
                     setBand(self, UI.SCROLLBAR_WIDTH)
-                    content = pass(self)
+                    content = settle(self, height)
                 end
             end
         end
@@ -7476,16 +8987,46 @@ function UI.Stack(parent, opts)
         self._scrollOffset = value
         if self.scrollFrame then call(self.scrollFrame, "SetVerticalScroll", value) end
         if self.scrollBar then self.scrollBar:SetOffset(value) end
+        ctl.fadeStackEdges(self, value, limit)
         return true
     end
 
     function frame:ScrollOffset() return self._scrollOffset end
 
     -- One reflow per frame however many size events arrive, through a closure
-    -- hoisted once per stack. No timer means the reflow happens in the call.
+    -- hoisted once per stack. No timer means the reflow happens in the call. A Flush
+    -- that ran the reflow early leaves the timer already in flight nothing to do.
+    frame._reflowSkips = 0
     frame._reflowFn = function()
+        if frame._reflowSkips > 0 then
+            frame._reflowSkips = frame._reflowSkips - 1
+            return
+        end
         frame._reflowArmed = false
         frame:Reflow()
+    end
+
+    -- Laid now at the size its parent handed it in this call (a stack anchored to fill a
+    -- frame its parent just sized), not on the client's size notice, which reaches a
+    -- two-point child on its next layout pass and then lays nothing new.
+    function frame:LayAt(width, height)
+        local w, h = tonumber(width), tonumber(height)
+        if w ~= nil then
+            self._boxW = w
+            self:SizeCanvas(w)
+        end
+        if h ~= nil then self._boxH = h end
+        return self:Reflow()
+    end
+
+    -- The reflow a size notice armed for the next frame, run now (a dock's tab switch
+    -- shows its surface laid out in the frame it switched). Answers whether one was owed.
+    function frame:Flush()
+        if not self._reflowArmed then return false end
+        self._reflowArmed = false
+        self._reflowSkips = self._reflowSkips + 1
+        self:Reflow()
+        return true
     end
     function frame:ScheduleReflow()
         if self._reflowArmed then return true end
@@ -7527,6 +9068,44 @@ function UI.Stack(parent, opts)
     return frame
 end
 
+-- A SCROLLED PAGE FADES AT THE EDGE THAT HAS MORE, as the client's ScrollBox does
+-- (SetEdgeFadeLength): an alpha gradient UI.STACK_EDGE_FADE long over the scroll frame's
+-- top while it is scrolled down and over its foot while more lies below, each growing
+-- with the distance left to scroll, so a line cut by the edge melts into it. Where the
+-- client has no SetAlphaGradient or CreateVector2D the edge stays a cut. Two vectors per
+-- stack, made at the first scroll and re-set in place after.
+UI.STACK_EDGE_FADE = 16
+
+function ctl.fadeStackEdges(stack, offset, limit)
+    local scroller = stack.scrollFrame
+    if scroller == nil or stack._edgeFade == false then return end
+    if stack._edgeFade == nil then
+        local make = _G.CreateVector2D
+        if type(scroller.SetAlphaGradient) ~= "function" or type(make) ~= "function" then
+            stack._edgeFade = false
+            return
+        end
+        local okTop, top = pcall(make, 0, 0)
+        local okFoot, foot = pcall(make, 0, 0)
+        if not okTop or not okFoot or type(top) ~= "table" or type(foot) ~= "table"
+            or type(top.SetXY) ~= "function" then
+            stack._edgeFade = false
+            return
+        end
+        stack._edgeFade = { top, foot }
+    end
+    local length = UI.STACK_EDGE_FADE
+    local above = math.min(1, math.max(0, offset / length))
+    local below = math.min(1, math.max(0, (limit - offset) / length))
+    if stack._fadeAbove == above and stack._fadeBelow == below then return end
+    stack._fadeAbove, stack._fadeBelow = above, below
+    local vectors = stack._edgeFade
+    pcall(vectors[1].SetXY, vectors[1], 0, length * above)
+    pcall(vectors[2].SetXY, vectors[2], 0, length * below)
+    call(scroller, "SetAlphaGradient", 0, vectors[1])
+    call(scroller, "SetAlphaGradient", 1, vectors[2])
+end
+
 -- Its own scope: Lua 5.1 allows 200 active locals in one chunk and this file's main
 -- chunk sits near that limit, so a section whose locals nothing after it reads keeps
 -- them inside a do-block. Its UI.* functions stay public.
@@ -7535,7 +9114,8 @@ do
 --
 -- A bounded label: two horizontal anchors, wrapping to at most `maxLines` (default 2;
 -- 1 truncates), and when the client cuts it short the block takes the HOVER (motion
--- only, so a click still reaches what is beneath) and shows the whole string.
+-- only, so a click still reaches what is beneath) and shows the whole string. A wrapping
+-- block leads its lines (`opts.spacing`, the theme's xs step), and measures them so.
 -- `ContentHeight()` is what a UI.Stack measures; cleared, it measures zero. The same
 -- trust claims as UI.Label: SetKey / SetResolver, or SetUntrusted (sanitized or nothing).
 function UI.TextBlock(parent, opts)
@@ -7553,6 +9133,13 @@ function UI.TextBlock(parent, opts)
             { "TOPRIGHT", frame, "TOPRIGHT", 0, 0 } },
     })
     if not frame.text then return nil end
+    frame._lineSpacing = 0
+    if maxLines > 1 then
+        local spacing = tonumber(opts.spacing) or themeSpace("xs", 2)
+        if spacing > 0 and call(frame.text, "SetSpacing", spacing) then
+            frame._lineSpacing = spacing
+        end
+    end
 
     -- The text's own width follows the block's, so a client (and the harness) that
     -- folds at the region's width folds at the block's.
@@ -7570,6 +9157,7 @@ function UI.TextBlock(parent, opts)
         local h = UI.TextHeight(self.text, 0)
         if h <= 0 then return 0 end
         local cap = self._maxLines * lineHeightOf(self.text, token)
+            + (self._maxLines - 1) * self._lineSpacing
         if h > cap then return cap end
         return h
     end
@@ -7651,8 +9239,7 @@ function UI.TextBlock(parent, opts)
         local text = self:GetText()
         if type(text) ~= "string" or text == "" then return end
         pcall(tip.SetOwner, tip, self, "ANCHOR_TOP")
-        local r, g, b = ctl.tipColor("tip.body", ctl.TIP_BODY)
-        pcall(tip.AddLine, tip, text, r, g, b, true)
+        UI.TooltipLine(tip, "title", text)
         if type(tip.Show) == "function" then pcall(tip.Show, tip) end
     end)
     call(frame, "SetScript", "OnLeave", hideOurTooltip)
@@ -8083,19 +9670,177 @@ end
 end
 -- ── UI.Stepper — a whole number with a minus and a plus ─────────────────────
 --
--- A numeric box between two presses, ALWAYS inside [min, max]: a typed value is clamped
--- when committed (Enter, or leaving the box), and a press past either end is NOT
--- OFFERED (it greys and says why on hover). The minus and plus are the atlas's glyphs
--- in the caption's ink (ctl.glyphMark; the palette's bars where the atlas draws
--- nothing), so they match on every locale and grey with the press.
+-- ONE SEGMENTED CONTROL ON ONE PLATE (the secondary plate): the minus end, the value,
+-- the plus end. The value is ALWAYS inside [min, max]: a typed value is clamped when
+-- committed (Enter, or leaving the box), and an end that cannot step is NOT OFFERED (it
+-- steps down to the greyed ground and says why on hover). An end lights under the
+-- pointer and darkens held in the plate's own shape on its side. The minus and plus are
+-- the atlas's glyphs in the caption's ink (ctl.glyphMark; the palette's bars where the
+-- atlas draws nothing), so they match on every locale and grey with the end.
+--
+-- A HELD END REPEATS, as the client's own spinner does: one step on the press, the next
+-- after ctl.STEPPER_HOLD.delay, then one an interval that closes to STEPPER_HOLD.floor
+-- over STEPPER_HOLD.ramp seconds. The per-frame script stands on the end only between
+-- its mouse-down and its mouse-up (or its hide, or the limit). It moves an input and
+-- commits nothing.
 --
 -- opts: min (1), max, step (1), value, width (96), height (Theme.control "md"), point,
 -- onChange(value), format(value) -> string (the read-out's words, for a value that is
 -- not a bare count, such as "100%"; an editable box always shows the bare number it
 -- parses back), editable (true; false shows the read-out as a label between the
--- presses, for a value the player only steps).
+-- ends, for a value the player only steps).
 ctl.STEPPER_MARK_LONG, ctl.STEPPER_MARK_THICK = 8, 2
 ctl.STEPPER_GLYPH = 12
+ctl.STEPPER_HOLD = { delay = 0.5, floor = 0.075, ramp = 3 }
+
+-- An end for its state: its side of the plate lit, darkened or greyed, and its mark.
+function ctl.paintStepEnd(button)
+    local shape = button._shape
+    local off = button._uiEnabled == false
+    if shape ~= nil then
+        local token = nil
+        if off then
+            token = ctl.OFF_FILL
+        elseif button._held then
+            token = button._pressGround
+        elseif button._hovered then
+            token = button._hoverGround
+        end
+        if token ~= nil then
+            if shape.token ~= token then shape:Paint(token) end
+            shape:Show()
+        else
+            shape:Hide()
+        end
+    end
+    if off then
+        -- The greyed ground and mark say it; the end does not also fade into the plate.
+        call(button, "SetAlpha", 1)
+        -- A greyed end gets no click to end its press in.
+        button._stepped = nil
+    end
+    ctl.inkPress(button)
+end
+
+function ctl.stepperRelease(button)
+    if button._holdWait == nil then return end
+    button._holdWait, button._holdFor = nil, nil
+    call(button, "SetScript", "OnUpdate", nil)
+end
+
+-- The held end's frame: counts down to the next step and takes it.
+function ctl.stepperHold(button, elapsed)
+    elapsed = tonumber(elapsed) or 0
+    local held = (button._holdFor or 0) + elapsed
+    local wait = (button._holdWait or 0) - elapsed
+    button._holdFor = held
+    if wait <= 0 then
+        local stepper = button._stepper
+        if stepper == nil or not button:IsUIEnabled() then return ctl.stepperRelease(button) end
+        stepper:Nudge(button._stepBy)
+        if not button:IsUIEnabled() then return ctl.stepperRelease(button) end
+        local hold = ctl.STEPPER_HOLD
+        local along = math.min(1, held / hold.ramp)
+        wait = wait + hold.delay + (hold.floor - hold.delay) * along
+    end
+    button._holdWait = wait
+end
+
+-- A figure typed into the box is the value a press steps from: the box lets go of the
+-- keyboard first, and its focus loss commits what it holds.
+function ctl.stepperTyped(stepper)
+    local box = stepper and stepper.box
+    local _, focused = call(box, "HasFocus")
+    if focused then call(box, "ClearFocus") end
+end
+
+-- The mouse going down on an end: the step, its sound, and the repeat armed.
+function ctl.stepperPress(button, mouse)
+    if mouse ~= nil and mouse ~= "LeftButton" then return end
+    local stepper = button._stepper
+    if stepper == nil or not button:IsUIEnabled() then return end
+    ctl.stepperTyped(stepper)
+    if not button:IsUIEnabled() then return end
+    -- The click this press ends in has had its step.
+    button._stepped = true
+    ctl.sound("press")
+    stepper:Nudge(button._stepBy)
+    if button:IsUIEnabled() then
+        button._holdFor, button._holdWait = 0, ctl.STEPPER_HOLD.delay
+        call(button, "SetScript", "OnUpdate", ctl.stepperHold)
+    end
+end
+
+-- One end of a stepper: a bare press on the stepper's plate with that side's shape.
+function ctl.stepperEnd(stepper, side, size, by)
+    local button = UI.Button(stepper, {
+        kind = "flat", material = false, textColor = "text.hi",
+        width = size, height = size,
+        point = { side, stepper, side, 0, 0 },
+        -- The end sounds once per press, on the mouse going down.
+        sound = false,
+        onClick = function(self)
+            if self._stepped then
+                self._stepped = nil
+                return
+            end
+            ctl.stepperTyped(stepper)
+            if not self:IsUIEnabled() then return end
+            ctl.sound("press")
+            stepper:Nudge(by)
+        end,
+    })
+    if not button then return nil end
+    button._stepper, button._stepBy = stepper, by
+    local recipe = ctl.recipe(ctl.PLATE.secondary)
+    if recipe ~= nil then
+        local states = recipe.states or {}
+        button._hoverGround = states.hover and states.hover.ground or recipe.ground
+        button._pressGround = states.press and states.press.ground or recipe.ground
+        button._shape = ctl.piece("fill", button, { token = button._hoverGround,
+            radius = recipe.radius, corners = side == "LEFT" and "left" or "right",
+            lit = recipe.lit })
+        if button._shape ~= nil then button._shape:Hide() end
+    end
+    button._painter = ctl.paintStepEnd
+    ctl.hookScript(button, "OnMouseDown", ctl.stepperPress)
+    ctl.hookScript(button, "OnMouseUp", ctl.stepperRelease)
+    ctl.hookScript(button, "OnHide", ctl.stepperRelease)
+    return button
+end
+
+-- A stepper whose height moves (a bar re-heights the slot it is mounted across) keeps its
+-- ends square at that height and the value between them, as built.
+function ctl.stepperFit(frame)
+    local _, height = call(frame, "GetHeight")
+    local h = tonumber(height)
+    if h == nil or h <= 0 or h == frame._press then return end
+    frame._press = h
+    for _, button in ipairs({ frame.minus or false, frame.plus or false }) do
+        if button then call(button, "SetSize", h, h) end
+    end
+    local xs, inset = themeSpace("xs", 2), themeSpace("sm", 4)
+    local box, readout = frame.box, frame.readout
+    if box then
+        call(box, "ClearAllPoints")
+        call(box, "SetPoint", "TOPLEFT", frame, "TOPLEFT", h, 0)
+        call(box, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -h, 0)
+        call(box, "SetHeight", h)
+    end
+    if readout then
+        call(readout, "ClearAllPoints")
+        call(readout, "SetPoint", "LEFT", frame, "LEFT", h + xs, 0)
+        call(readout, "SetPoint", "RIGHT", frame, "RIGHT", -(h + xs), 0)
+    end
+    for side, rule in pairs({ LEFT = frame.ruleLeft or false, RIGHT = frame.ruleRight or false }) do
+        if rule then
+            local x = side == "LEFT" and h or -h
+            call(rule, "ClearAllPoints")
+            call(rule, "SetPoint", "TOP", frame, "TOP" .. side, x, -inset)
+            call(rule, "SetPoint", "BOTTOM", frame, "BOTTOM" .. side, x, inset)
+        end
+    end
+end
 
 function UI.Stepper(parent, opts)
     opts = options(opts) or {}
@@ -8106,18 +9851,12 @@ function UI.Stepper(parent, opts)
     local press = tonumber(opts.height) or ctl.control("md", 22)
     local frame = UI.Frame(parent, {
         width = (opts.width or 96), height = press, point = opts.point,
+        material = ctl.PLATE.secondary,
     })
     if not frame then return nil end
-    frame.minus = UI.Button(frame, {
-        kind = "secondary", width = press, height = press,
-        point = { "LEFT", frame, "LEFT", 0, 0 },
-        onClick = function() frame:Nudge(-step) end,
-    })
-    frame.plus = UI.Button(frame, {
-        kind = "secondary", width = press, height = press,
-        point = { "RIGHT", frame, "RIGHT", 0, 0 },
-        onClick = function() frame:Nudge(step) end,
-    })
+    frame._press = press
+    frame.minus = ctl.stepperEnd(frame, "LEFT", press, -step)
+    frame.plus = ctl.stepperEnd(frame, "RIGHT", press, step)
     local function bar(button, width, height)
         if not button then return nil end
         local mark = ctl.pressMark(button, "ARTWORK")
@@ -8144,18 +9883,30 @@ function UI.Stepper(parent, opts)
             frame.plus.markV = bar(frame.plus, ctl.STEPPER_MARK_THICK, ctl.STEPPER_MARK_LONG)
         end
     end
-    -- The value between them: a box the player may type into, or a read-out.
-    local between = { { "LEFT", frame, "LEFT", press + 2, 0 },
-        { "RIGHT", frame, "RIGHT", -(press + 2), 0 } }
+    -- The value between the ends: a box the player may type into, the plate's middle
+    -- segment sunk the plate's whole height, or a read-out standing on the plate between
+    -- two short rules.
+    local xs = themeSpace("xs", 2)
     if opts.editable ~= false then
         frame.box = UI.EditBox(frame, {
-            numeric = true, maxLetters = 7, height = press, point = between,
+            numeric = true, maxLetters = 7, height = press,
+            point = { { "TOPLEFT", frame, "TOPLEFT", press, 0 },
+                { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -press, 0 } },
         })
         if frame.box then call(frame.box, "SetJustifyH", "CENTER") end
     else
         frame.readout = UI.Label(frame, {
-            font = "num", color = "text.hi", justify = "CENTER", point = between,
+            font = "num", color = "text.hi", justify = "CENTER",
+            point = { { "LEFT", frame, "LEFT", press + xs, 0 },
+                { "RIGHT", frame, "RIGHT", -(press + xs), 0 } },
         })
+        local inset = themeSpace("sm", 4)
+        frame.ruleLeft = UI.Divider(frame, { orientation = "V", color = "shade",
+            layer = "ARTWORK", point = { { "TOP", frame, "TOPLEFT", press, -inset },
+                { "BOTTOM", frame, "BOTTOMLEFT", press, inset } } })
+        frame.ruleRight = UI.Divider(frame, { orientation = "V", color = "shade",
+            layer = "ARTWORK", point = { { "TOP", frame, "TOPRIGHT", -press, -inset },
+                { "BOTTOM", frame, "BOTTOMRIGHT", -press, inset } } })
     end
 
     local function clamp(value)
@@ -8175,7 +9926,7 @@ function UI.Stepper(parent, opts)
         return tostring(value)
     end
 
-    -- Each end's press is offered while a step that way would move the value.
+    -- Each end is offered while a step that way would move the value.
     local function offerEnds(self)
         local value = self._value or low
         local atLow = value <= low
@@ -8238,6 +9989,7 @@ function UI.Stepper(parent, opts)
         ctl.hookScript(frame.box, "OnEditFocusLost", commit)
     end
 
+    ctl.hookScript(frame, "OnSizeChanged", ctl.stepperFit)
     frame:SetValue(opts.value or low, true)
     return frame
 end
@@ -8546,12 +10298,13 @@ end
 -- BUILT TO SIT OUTSIDE A SCROLL FRAME, so the title and controls stay put while the
 -- content scrolls. It publishes `ContentHeight()` and `SetTextWidth(w)` for a UI.Stack
 -- `measure` slot and re-flows the stack it sits in. The title is font.title, one step
--- above every heading under it (`titleFont` for a nested band). `keepRow = true` (or
+-- above every heading under it (`titleFont` for a nested band, whose title is a group
+-- heading in text.head). `keepRow = true` (or
 -- header:SetKeepRow) holds row 1's height while its title and meta are empty, so the
 -- list below does not jump.
 --
 -- opts: point, titleKey + titleFallback | titleResolver, titleFont, metaResolver,
--- hintResolver | hintKey + hintFallback, compact, keepRow, rule (a line.soft rule
+-- hintResolver | hintKey + hintFallback, compact, keepRow, rule (the kit's divider
 -- under the band), search = { width, onChange, onEnter, placeholderKey,
 -- placeholderFallback } (builds a UI.SearchBox into slots.search).
 UI.SECTION_TITLE_ROW = 24
@@ -8574,9 +10327,12 @@ function UI.SectionHeader(parent, opts)
     local sm = themeSpace("sm", 4)
     frame._compact = opts.compact == true
     frame._keepRow = opts.keepRow == true
+    -- The page's title is the loudest text in the window; a nested band's title (a
+    -- group heading under it, `titleFont`) is told from it by the heading register.
+    local nested = type(opts.titleFont) == "string" and opts.titleFont ~= "title"
     frame.title = UI.Label(frame, {
-        font = type(opts.titleFont) == "string" and opts.titleFont or "title",
-        color = "text.hi" })
+        font = nested and opts.titleFont or "title",
+        color = nested and "text.head" or "text.hi" })
     if frame.title then call(frame.title, "SetWordWrap", false) end
     frame.meta = UI.Label(frame, { font = "small", color = "text.mid", justify = "RIGHT" })
     if frame.meta then call(frame.meta, "SetWordWrap", false) end
@@ -8589,11 +10345,9 @@ function UI.SectionHeader(parent, opts)
     }
     frame._mounted = {}
     if opts.rule then
-        frame.rule = ctl.rule(frame, "BORDER", "line.soft", "h")
-        if frame.rule then
-            call(frame.rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
-            call(frame.rule, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-        end
+        frame.rule = UI.Divider(frame, { layer = "BORDER", point = {
+            { "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0 },
+            { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 } } })
     end
 
     local function hasText(region)
@@ -8918,7 +10672,8 @@ end
 -- host with a fixed height under the grid must give it up.
 --
 -- opts: point, labelMin, labelMax, valueWidth, gap (a spacing token), density,
--- foldSource, still (every chip the grid builds is a still UI.SourceAgeChip).
+-- foldSource, still (every chip the grid builds is a still UI.SourceAgeChip), tight (the
+-- compact money form, for a mount under 480 units; grid:SetTight(tight) switches it).
 -- grid:AddRow(id, { labelKey + labelFallback | labelResolver, kind = "money" | "text"
 --   | "control", control = <widget>, controlWidth, chip = true, figure, still }) -> row
 --   (a row's own `still` wins over the grid's)
@@ -8926,6 +10681,7 @@ end
 -- grid:SetQuote(id, quote, figure) · grid:SetLegend(id, name, asOf)
 -- grid:ShowRow(id, shown) · grid:Layout() -> height · grid:ContentHeight()
 -- grid:SetLabelMin(n) · grid:SetLabelWidth(n | nil) · grid:IsFolded(id)
+-- grid:SetTight(tight) · grid:IsTight()
 UI.FIELD_LABEL_MIN = 110
 UI.FIELD_LABEL_MAX = 180
 
@@ -8940,6 +10696,11 @@ function UI.FieldRows(parent, opts)
     frame._gap = spaceValue(opts.gap or "xs", 2)
     frame._fold = opts.foldSource == true
     frame._still = opts.still == true
+    -- `tight` forces the compact form; without it the grid spaces its coins wherever the
+    -- spaced column fits and sets them compact only where it does not (`_tight`, the form
+    -- drawn).
+    frame._forceTight = opts.tight == true or nil
+    frame._tight = frame._forceTight
     local md = themeSpace("md", 8)
     local sm = themeSpace("sm", 4)
 
@@ -8956,7 +10717,7 @@ function UI.FieldRows(parent, opts)
     local function valueWidth()
         if type(opts.valueWidth) == "number" then return opts.valueWidth end
         if type(UI.MoneyColumnWidth) == "function" then
-            local ok, w = pcall(UI.MoneyColumnWidth)
+            local ok, w = pcall(UI.MoneyColumnWidth, frame._tight == true)
             if ok and type(w) == "number" then return w end
         end
         return UI.MONEY_COLUMN_FLOOR or 96
@@ -8981,7 +10742,8 @@ function UI.FieldRows(parent, opts)
             end
         end
         if kind == "money" then
-            row.value = UI.MoneyText(self, { mode = "table", justify = "RIGHT" })
+            row.value = UI.MoneyText(self, { mode = "table", justify = "RIGHT",
+                tight = self._tight })
         elseif kind == "text" then
             row.value = UI.Label(self, { font = "body", color = "text.hi" })
             if row.value then call(row.value, "SetWordWrap", false) end
@@ -9102,6 +10864,44 @@ function UI.FieldRows(parent, opts)
         return true
     end
 
+    -- The compact money form forced (true) or left to need (false or nil): the column and
+    -- every money figure follow, in place.
+    function frame:SetTight(tight)
+        tight = tight == true or nil
+        if self._forceTight == tight then return false end
+        self._forceTight = tight
+        self:Layout()
+        return true
+    end
+
+    -- The form drawn: compact where forced or where the spaced column does not fit.
+    function frame:IsTight() return self._tight == true end
+
+    -- BY NEED: compact only where the spaced column overruns the money column's room (a
+    -- stated valueWidth, else the grid's width past the labels); a grid whose width is not
+    -- known yet spaces its coins.
+    local function needsTight(self, valueX)
+        if self._forceTight then return true end
+        local room = tonumber(opts.valueWidth)
+        if room == nil then
+            local gridW = gridWidth(self)
+            if gridW == nil then return nil end
+            room = gridW - valueX
+        end
+        local ok, spaced = pcall(UI.MoneyColumnWidth, false)
+        if not ok or type(spaced) ~= "number" then return nil end
+        return spaced > room + 0.5 or nil
+    end
+
+    local function applyForm(self, tight)
+        if self._tight == tight then return end
+        self._tight = tight
+        for i = 1, #self._order do
+            local row = self._order[i]
+            if row.kind == "money" and row.value ~= nil then row.value:SetTight(tight) end
+        end
+    end
+
     -- Whether a row's source is drawn on its own line under the figure.
     function frame:IsFolded(id)
         local row = self._rows[id]
@@ -9111,8 +10911,9 @@ function UI.FieldRows(parent, opts)
     function frame:Layout()
         local rowH = themeRow(opts.density, 20)
         local labelW = self._labelWidth or self:LabelWidth()
-        local moneyW = valueWidth()
         local valueX = labelW + md
+        applyForm(self, needsTight(self, valueX))
+        local moneyW = valueWidth()
         local gridW = self._fold and gridWidth(self) or nil
         local subH = themeRow("compact", 16)
         local y = 0
@@ -9212,7 +11013,8 @@ function UI.FieldRows(parent, opts)
         if w == nil or w ~= w or w <= 0 then return false end
         if self._textWidth == w then return true end
         self._textWidth = w
-        if self._fold then
+        local valueX = (self._labelWidth or self:LabelWidth()) + md
+        if self._fold or needsTight(self, valueX) ~= self._tight then
             self._inStackPass = true
             self:Layout()
             self._inStackPass = nil
@@ -9225,16 +11027,14 @@ function UI.FieldRows(parent, opts)
         self:Layout()
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(frame) end
-    -- A folding grid follows its own width: the client says what two anchors gave it
-    -- only after the first layout ran.
-    if frame._fold then
-        call(frame, "SetScript", "OnSizeChanged", function(self, w)
-            local width = tonumber(w)
-            if width == nil or self._seenWidth == width then return end
-            self._seenWidth = width
-            self:Layout()
-        end)
-    end
+    -- A grid follows its own width (its sources fold by it, its money form goes by it):
+    -- the client says what two anchors gave it only after the first layout ran.
+    call(frame, "SetScript", "OnSizeChanged", function(self, w)
+        local width = tonumber(w)
+        if width == nil or self._seenWidth == width then return end
+        self._seenWidth = width
+        self:Layout()
+    end)
 
     frame:Layout()
     return frame

@@ -220,7 +220,18 @@ local REASON_TEXT = {
         return label("MAIL_SEND_BLOCK_RECIPIENT_INCOMPATIBLE",
             "you cannot mail that character from here.")
     end,
-    recipient_unverified = function()
+    recipient_unverified = function(diff)
+        -- A bare allow entry reaches the sender's own realm alone (allowlisted), so a
+        -- recipient not known to be there is allowed by the command with its realm.
+        local recipient = type(diff) == "table" and diff.recipient or nil
+        if type(recipient) == "table" and recipient.ownRealm == false
+            and type(recipient.name) == "string" and type(recipient.realm) == "string"
+        then
+            return BBB.FormatLabel("MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED_REALM",
+                "a name alone allows a character on this realm only; allow this one with its"
+                    .. " realm: /bbb logistics allow %s.",
+                BBB.SafeEcho(recipient.name .. "-" .. recipient.realm, MAX_RECIPIENT_BYTES))
+        end
         return label("MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED",
             "this addon has never seen that character; allow the name with /bbb logistics allow <name>.")
     end,
@@ -284,11 +295,12 @@ local REASON_TEXT = {
 
 --- The player-facing sentence for a refusal, or nil for a token outside the closed
 --- set. Nil rather than the token itself: a surface that rendered `qty_short` is a
---- surface nobody proof-read, and one that renders nothing is a test failure.
-function BBB:MailSendRefusalText(reason)
+--- surface nobody proof-read, and one that renders nothing is a test failure. `diff` is
+--- the refusal's own detail where it has one (a recipient refusal's `{ recipient }`).
+function BBB:MailSendRefusalText(reason, diff)
     local entry = type(reason) == "string" and REASON_TEXT[reason] or nil
     if not entry then return nil end
-    return entry()
+    return entry(diff)
 end
 
 --- The sentence the guided-manual arm renders once the attachments are staged and
@@ -348,7 +360,7 @@ end
 local function refuse(reason, extra)
     local record = { reason = REFUSAL_SET[reason] and reason or "validation_failed" }
     record.wireReason = BBB.MAIL_SEND_WIRE_REASONS[record.reason]
-    record.sentence = BBB:MailSendRefusalText(record.reason)
+    record.sentence = BBB:MailSendRefusalText(record.reason, extra)
     -- `sentence` is overridable and `reason` is not: a caller may say the same
     -- refusal more precisely, and none of them may say a word the wire cannot store.
     for key, value in pairs(extra or {}) do
@@ -538,9 +550,10 @@ local function foldRealm(realm)
 end
 
 -- The store key for one entry. A BARE entry is the folded name and matches that
--- name on any realm, which is the reading it always had; a REALM-QUALIFIED entry
--- (`Averys-Atiesh`, the form the reserved-word note sends a player named Ed or
--- List to) is split exactly as a recipient is and matches that realm alone.
+-- name on the sender's own realm alone; a REALM-QUALIFIED entry (`Averys-Atiesh`,
+-- the form the reserved-word note sends a player named Ed or List to, and the only
+-- one that reaches another realm) is split exactly as a recipient is and matches
+-- that realm alone.
 local function allowKey(name, realm)
     local folded = foldName(name)
     if not folded then return nil end
@@ -635,14 +648,15 @@ end
 -- Whether the player allowed this recipient here. `realm` is the realm the plan
 -- named, or nil for a bare recipient — which is a character on the SENDER's own
 -- realm, so a qualified entry for either spelling of that realm matches it.
-local function allowlisted(self, name, realm, sender)
+-- `ownRealm` says the recipient is on that realm, the only place a bare entry reaches.
+local function allowlisted(self, name, realm, sender, ownRealm)
     local scope = allowScope(self)
     local store = allowStore(self)
     local rows = scope and store and store[scope]
     if type(rows) ~= "table" then return false end
     local bare = allowKey(name, nil)
     if bare == nil then return false end
-    if rows[bare] ~= nil then return true end
+    if ownRealm and rows[bare] ~= nil then return true end
     local realms = { realm }
     if realm == nil and type(sender) == "table" then
         realms = { sender.realm, sender.displayRealm }
@@ -687,9 +701,20 @@ local function senderIdentity(self)
     return row
 end
 
+-- Whether a recipient's realm half is the sender's own realm: a bare recipient is, and
+-- a qualified one only where it folds to a spelling of that realm this client read, so
+-- an unreadable realm confirms nothing.
+local function onSenderRealm(realm, sender)
+    if realm == nil then return true end
+    local folded = foldRealm(realm)
+    return folded ~= nil
+        and (folded == foldRealm(sender.realm) or folded == foldRealm(sender.displayRealm))
+end
+
 -- Is this name a character THIS account has actually observed, on this realm and
 -- faction? Read from `db.global.characters`, which every capture writes, and never
--- from the chunk's own `recipientIsOwnCharacter` boolean.
+-- from the chunk's own `recipientIsOwnCharacter` boolean. A realm this client cannot
+-- read matches no record that names one.
 local function registryVerified(self, name, sender)
     if type(name) ~= "string" or name == "" then return false end
     if not callable(self.GlobalTable) then return false end
@@ -699,9 +724,8 @@ local function registryVerified(self, name, sender)
     for _, entry in pairs(chars) do
         if type(entry) == "table" and type(entry.name) == "string"
             and entry.name:lower() == folded then
-            local realmOk = sender.realm == nil
-                or entry.normalizedRealm == nil
-                or entry.normalizedRealm == sender.realm
+            local realmOk = entry.normalizedRealm == nil
+                or onSenderRealm(entry.normalizedRealm, sender)
             local factionOk = sender.faction == nil
                 or entry.faction == nil
                 or entry.faction == sender.faction
@@ -716,7 +740,7 @@ end
 --
 -- The verdict is one of `own_character`, `allowlisted`, `unverified` or
 -- `incompatible`, and it comes with the detail it was reached on:
--- `{ name, realm, registryVerified, assumed }`.
+-- `{ name, realm, registryVerified, assumed, ownRealm }`.
 function BBB:MailRecipientVerdict(action)
     local detail = { registryVerified = false, assumed = false }
     if type(action) ~= "table" then return "unverified", detail end
@@ -732,10 +756,12 @@ function BBB:MailRecipientVerdict(action)
     -- A resolved recipient must share this character's realm, faction and game version
     -- (v1 permits same-realm-faction transfers only; the failure is an unrecoverable
     -- delivery to a stranger). An assumed recipient skips the comparison: its compiled
-    -- triple is the sender's own, so it would pass for exactly that stranger.
+    -- triple is the sender's own, so it would pass for exactly that stranger. Either
+    -- way a recipient off the sender's realm is never verified by its name alone.
+    local ownRealm = onSenderRealm(realm, sender)
+    detail.ownRealm = ownRealm
     if not detail.assumed then
-        if realm ~= nil and sender.realm ~= nil and sender.displayRealm ~= nil
-            and realm ~= sender.realm and realm ~= sender.displayRealm then
+        if not ownRealm and sender.realm ~= nil and sender.displayRealm ~= nil then
             return "incompatible", detail
         end
         if type(action.recipientFaction) == "string" and sender.faction ~= nil
@@ -746,11 +772,11 @@ function BBB:MailRecipientVerdict(action)
             and action.recipientGameVersion ~= sender.gameVersion then
             return "incompatible", detail
         end
-        detail.registryVerified = registryVerified(self, name, sender)
+        detail.registryVerified = ownRealm and registryVerified(self, name, sender)
         if detail.registryVerified then return "own_character", detail end
     end
 
-    if allowlisted(self, name, realm, sender) then return "allowlisted", detail end
+    if allowlisted(self, name, realm, sender, ownRealm) then return "allowlisted", detail end
     return "unverified", detail
 end
 
@@ -1192,7 +1218,11 @@ function BBB:MailSendPrepare(request)
         return refuse("recipient_incompatible", { recipient = detail })
     end
     if verdict ~= "own_character" and verdict ~= "allowlisted" then
-        return refuse("recipient_unverified", { recipient = detail })
+        -- The detail is handed on beside the record, as a refusal's diff, so the bar's
+        -- sentence names the command that allows this recipient.
+        local extra = { recipient = detail }
+        local _, record = refuse("recipient_unverified", extra)
+        return nil, record, extra
     end
 
     -- The bags, per item and variant, in the order the staging chain uses. The entries

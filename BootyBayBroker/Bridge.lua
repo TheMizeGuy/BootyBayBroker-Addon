@@ -1421,7 +1421,9 @@ local function peerSource(self, itemId)
     return map[itemId], at, endsAt, true, from
 end
 
--- The arbitrated buyout with the peer source folded in: `buyout, fromScan, fromPeer`.
+-- The arbitrated buyout with the peer source folded in: `buyout, fromScan, fromPeer`,
+-- then the delivered/scan winner the peer source had no part in and whether that is the
+-- sweep's, which is what a money decision reads where a peer figure leads.
 -- A peer figure leads only when STRICTLY newer than the delivered/scan winner's stamp,
 -- and never displaces a winner with no provable stamp. An item only the peer holds is
 -- drawn from the peer, unless a newer delivered verdict withholds its buyout.
@@ -1429,10 +1431,12 @@ local function arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt, peerB
     local buyout, fromScan, verdictAt = arbitrateBuyout(self, bucket, itemId, scanBuyout,
         scanAt)
     local peer = drawableCopper(peerBuyout)
-    if not peer or peer <= 0 or not validExpiry(peerAt) then return buyout, fromScan, false end
+    if not peer or peer <= 0 or not validExpiry(peerAt) then
+        return buyout, fromScan, false, buyout, fromScan
+    end
     if buyout == nil then
-        if verdictAt and peerAt <= verdictAt then return nil, false, false end
-        return peer, false, true
+        if verdictAt and peerAt <= verdictAt then return nil, false, false, nil, false end
+        return peer, false, true, nil, false
     end
     local standing
     if fromScan then
@@ -1441,8 +1445,10 @@ local function arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt, peerB
         local _, deliveredAt = deliveredReading(self, bucket, itemId)
         standing = deliveredAt
     end
-    if not validExpiry(standing) or peerAt <= standing then return buyout, fromScan, false end
-    return peer, false, true
+    if not validExpiry(standing) or peerAt <= standing then
+        return buyout, fromScan, false, buyout, fromScan
+    end
+    return peer, false, true, buyout, fromScan
 end
 
 -- The price bucket for the current realm, or nil, decoding the pending chunk on first
@@ -1787,7 +1793,9 @@ end
 --                                deadline to use as a proxy);
 --   itemObservedAt               a continuous delivery's validated per-item stamp;
 --   deliveredContinuous, scanContinuous   the open-ended provenance bits;
---   fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom   the peer source's half.
+--   fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom   the peer source's half;
+--   ownBuyout, ownFromScan       the min buyout arbitrated with the peer source left
+--                                out, and whether it is the player's own sweep.
 -- The window returns come back even when this item has no row ("no window" differs
 -- from "not in the data"). A scan- or peer-only draw has no delivered half. An item no
 -- figure can describe (UNPRICEABLE_ITEM_IDS) answers like an unlisted one.
@@ -1800,16 +1808,17 @@ function BBB:GetPriceRow(itemId)
     if unpriceable then scanBuyout, peerBuyout = nil, nil end
     if not bucket then
         if not scanOpen and not peerOpen then return nil end
-        local buyout, fromScan, fromPeer = arbitrateWithPeer(self, nil, itemId, scanBuyout,
-            scanAt, peerBuyout, peerAt)
+        local buyout, fromScan, fromPeer, ownBuyout, ownFromScan = arbitrateWithPeer(self, nil,
+            itemId, scanBuyout, scanAt, peerBuyout, peerAt)
         return nil, nil, nil, nil, nil, buyout, fromScan, scanAt, scanEndsAt,
             false, scanOpen and true or false, nil, false, scanContinuous and true or false,
-            fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom
+            fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, ownBuyout, ownFromScan
     end
     local buyout, fromScan, fromPeer, row = nil, false, false, nil
+    local ownBuyout, ownFromScan = nil, false
     if not unpriceable then
-        buyout, fromScan, fromPeer = arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt,
-            peerBuyout, peerAt)
+        buyout, fromScan, fromPeer, ownBuyout, ownFromScan = arbitrateWithPeer(self, bucket,
+            itemId, scanBuyout, scanAt, peerBuyout, peerAt)
         row = bucket.rows[itemId]
     end
     local deliveredContinuous = continuousDelivery(self, bucket)
@@ -1820,7 +1829,8 @@ function BBB:GetPriceRow(itemId)
     return row, bucket.fields, expiresAt, bucket.downloadTime,
         bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
-        scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom
+        scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
+        ownBuyout, ownFromScan
 end
 
 -- When the current realm's delivered prices were observed, or nil: the stamp a peer ask
@@ -2009,6 +2019,11 @@ end
 ---   total can refuse when one closes mid-walk (Bags.lua's rule);
 --- * `fromPeer`, `peerFrom` — the buyout is a guildmate's or groupmate's scan, and
 ---   whose;
+--- * `ownBuyout`, `ownFromScan`, `ownSource`, `ownAsOf` — the same four answers with
+---   the peer source left out: the min buyout the delivery and the player's own sweep
+---   arbitrate, and the provenance of the figure that leads without a peer's. Another
+---   player's figure is shown and named, never acted on, so a caller that moves money
+---   reads these wherever `fromPeer` is true;
 --- * `rowSource` / `rowAsOf` — the delivered row's own provenance ("continuous" or
 ---   "delivered", and its stamp) whenever the bucket holds the row, whichever figure
 ---   leads: what `auctions` and `lastSeen` are dated by;
@@ -2029,7 +2044,7 @@ function BBB:ItemPriceQuote(itemId, into)
     if type(self.GetPriceRow) ~= "function" then return nil end
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
-        fromPeer, peerAt, _, peerOpen, peerFrom = self:GetPriceRow(itemId)
+        fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan = self:GetPriceRow(itemId)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     local quote = into
     if type(quote) == "table" then
@@ -2041,6 +2056,7 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.fetchedAt, quote.source, quote.asOf, quote.peerFrom = nil, nil, nil, nil
         quote.auctions, quote.rowSource, quote.rowAsOf, quote.lastSeen = nil, nil, nil, nil
         quote.notListed = false
+        quote.ownBuyout, quote.ownFromScan, quote.ownSource, quote.ownAsOf = nil, false, nil, nil
     else
         quote = {
             deliveredOpen = deliveredOpen and true or false,
@@ -2049,6 +2065,7 @@ function BBB:ItemPriceQuote(itemId, into)
             fromScan = false,
             fromPeer = false,
             notListed = false,
+            ownFromScan = false,
         }
     end
     if type(buyout) == "number" and buyout > 0 then quote.buyout = buyout end
@@ -2081,14 +2098,28 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.source = "peer"
         quote.asOf = quoteStamp(peerAt)
         quote.peerFrom = peerFrom
-    elseif quote.buyout and fromScan then
-        quote.fromScan = true
-        quote.source = scanContinuous and "continuous" or "scan"
-        quote.asOf = quoteStamp(scanAt)
-    elseif quote.buyout or quote.market then
-        quote.source = deliveredContinuous and "continuous" or "delivered"
-        quote.asOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
-            observedAt)
+        if type(ownBuyout) == "number" and ownBuyout > 0 then quote.ownBuyout = ownBuyout end
+        if quote.ownBuyout and ownFromScan then
+            quote.ownFromScan = true
+            quote.ownSource = scanContinuous and "continuous" or "scan"
+            quote.ownAsOf = quoteStamp(scanAt)
+        elseif quote.ownBuyout or quote.market then
+            quote.ownSource = deliveredContinuous and "continuous" or "delivered"
+            quote.ownAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
+                observedAt)
+        end
+    else
+        if quote.buyout and fromScan then
+            quote.fromScan = true
+            quote.source = scanContinuous and "continuous" or "scan"
+            quote.asOf = quoteStamp(scanAt)
+        elseif quote.buyout or quote.market then
+            quote.source = deliveredContinuous and "continuous" or "delivered"
+            quote.asOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
+                observedAt)
+        end
+        quote.ownBuyout, quote.ownFromScan = quote.buyout, quote.fromScan
+        quote.ownSource, quote.ownAsOf = quote.source, quote.asOf
     end
     -- Tooltip.lua's addLastSeenLine rule, arm for arm (a seeded case holds the two
     -- equal): only under a promoted market value, since a buyout that leads is itself

@@ -698,19 +698,66 @@ local function statusSample()
     return widest
 end
 
--- The Details column is measured from the longest string the rows carry and gives way
+-- The widest State word the rows say now (`view.writtenStates`, set by the fill): the
+-- column's floor, so it shrinks to them before Details or Kind drops.
+local function writtenStateSample(measure)
+    local best, widest = nil, -1
+    for _, word in ipairs(view.writtenStates or {}) do
+        local width = type(measure) == "function" and measure(word) or #word
+        if width > widest then best, widest = word, width end
+    end
+    return best
+end
+
+-- The Details column is measured from the widest string the rows carry and gives way
 -- (dropOrder) rather than cut (the selected row's state line says it whole). The title's
--- floor is the longest title up to a typical length, so a narrow well drops Details
+-- floor is the widest title up to a typical length, so a narrow well drops Details
 -- before it cuts ordinary titles; a longer title is cut with its whole string on hover.
 local TITLE_SAMPLE_BYTES = 34
 
-local function detailsSample()
-    return view.detailsSample or OPEN_TEXT.auction()
+-- The widest of `texts` as the column draws them (`measure`), or nil for none.
+function view.widestOf(texts, measure)
+    local best, widest = nil, -1
+    for _, text in ipairs(texts or {}) do
+        local width = type(measure) == "function" and measure(text) or #text
+        if width > widest then best, widest = text, width end
+    end
+    return best
 end
+
+local function detailsSample(measure)
+    return view.widestOf(view.detailsSamples, measure) or OPEN_TEXT.auction()
+end
+
+-- The longest of `texts` by its bytes: the floor the title and Details columns keep
+-- (`floorSample`), so each gives way at the width it always gave way at.
+function view.longestOf(texts)
+    local best = nil
+    for _, text in ipairs(texts or {}) do
+        if best == nil or #text > #best then best = text end
+    end
+    return best
+end
+
+local function detailsFloor()
+    return view.longestOf(view.detailsSamples) or OPEN_TEXT.auction()
+end
+
+-- The widest Details the rows draw: the room those words keep (UI.List `want`).
+local function detailsWant(measure) return view.widestOf(view.detailsSamples, measure) end
 
 -- The floor every title column keeps however short the list's titles are: a typical
 -- task title, so a narrow well gives the Details column up before the titles shrink.
 local TITLE_FLOOR_SAMPLE = "Craft 4 Bolt of Linen Cloth"
+
+local function titleFloor()
+    local sample = view.longestOf(view.titleSamples)
+    if sample == nil or #sample < #TITLE_FLOOR_SAMPLE then return TITLE_FLOOR_SAMPLE end
+    return sample
+end
+
+-- The widest whole title the rows draw: the room the titles keep (UI.List `want`).
+local function titleWant(measure) return view.widestOf(view.titleWants, measure) end
 
 -- The sections a task can send the player to, each named by its nav word in the Kind
 -- column; the column measures the widest of them so a translation longer than the
@@ -731,30 +778,45 @@ local function kindSample(measure)
     return widest
 end
 
-local function titleSample()
-    local sample = view.titleSample
-    if type(sample) ~= "string" or #sample < #TITLE_FLOOR_SAMPLE then
-        return TITLE_FLOOR_SAMPLE
-    end
+local function titleSample(measure)
+    local sample = view.widestOf(view.titleSamples, measure)
+    if sample == nil then return TITLE_FLOOR_SAMPLE end
+    local width = type(measure) == "function" and measure or string.len
+    if width(sample) < width(TITLE_FLOOR_SAMPLE) then return TITLE_FLOOR_SAMPLE end
     return sample
 end
 
-local function columns(withFor)
+-- The section's mark before the Kind word, in the room the column's inset keeps in front of
+-- it (paintKindMark): the mark, then the sm gap to the word.
+local KIND_MARK_UNITS = 12
+local KIND_MARK_GAP = 4
+
+-- The task leads its row in text.hi; the kind and the details are what the row is about,
+-- in text.mid (rule L1 holds it on both stripes and under the hover and selection).
+local function columns(withFor, unmarked)
     local set = {
         -- 44 rather than section 3.2's 32: a numeric head is right-justified clear of
         -- the 9-unit sort arrow, and "No." plus that reserve needs 33 units at the
-        -- shipped face and 41 at a translation's 1.4x width.
-        { key = "num", titleId = "NUM", cell = "num", width = 44 },
+        -- shipped face and 41 at a translation's 1.4x width. Quiet: the number is the
+        -- slash arm's handle for the row, and the title is what the row says.
+        { key = "num", titleId = "NUM", cell = "num", width = 44, color = "text.low" },
         -- The title takes twice the Details column's share of the room left over, and
         -- never less than the list's longest title up to a typical title's length
         -- (titleSample): in the minimum window's 528-unit well, or at a large text
         -- scale, the For and Details columns give way before an ordinary title is cut.
         { key = "task", titleId = "TASK", cell = "text", flex = 2,
-          sample = titleSample },
-        -- 96 rather than 80: the kind reads as a section's nav word, and "Cancel scan"
-        -- measures 87 units at a translation's 1.4x width.
-        { key = "kind", titleId = "KIND", cell = "text", width = 96, dropOrder = 1,
-          sample = kindSample },
+          sample = titleSample, floorSample = titleFloor, want = titleWant },
+        -- The kind reads as a section's nav word, measured (kindSample), so a longer
+        -- translation widens it; its mark stands in the inset, inside the 96 units the
+        -- column has always taken at the shipped face. A word that needs the mark's room
+        -- takes the column without it (`unmarked`, view.kindMarked).
+        -- It comes in only beside whole titles and Details (`yields`), as 0.55 brought it in.
+        unmarked and { key = "kind", titleId = "KIND", cell = "text", width = 96,
+          dropOrder = 1, yields = true, sample = kindSample, color = "text.mid" }
+        or { key = "kind", titleId = "KIND", cell = "text",
+          width = 96 - KIND_MARK_UNITS - KIND_MARK_GAP, dropOrder = 1, yields = true,
+          sample = kindSample, color = "text.mid",
+          inset = KIND_MARK_UNITS + KIND_MARK_GAP },
     }
     -- Where the width runs out, the Kind column gives way first (the Go to press names
     -- the section), then the For column (a task for another character says whose in its
@@ -764,16 +826,75 @@ local function columns(withFor)
         set[#set + 1] = { key = "for", titleId = "FOR", cell = "text", width = 90,
             dropOrder = 2 }
     end
+    -- Never under its 74: a translation's longer word gives way only to what the rows
+    -- say, before Details or Kind drops; the shipped face's columns stand where they did.
     set[#set + 1] = { key = "state", titleId = "STATE", cell = "badge", width = 74,
-        sample = statusSample }
+        minWidth = 74, sample = statusSample, floorSample = writtenStateSample }
     set[#set + 1] = { key = "details", titleKey = "UI_TASKS_COL_DETAILS",
         titleFallback = "Details", cell = "text", flex = 1, maxWidth = 300,
-        dropOrder = 3, sample = detailsSample }
+        dropOrder = 3, sample = detailsSample, floorSample = detailsFloor, want = detailsWant,
+        color = "text.mid" }
     return set
 end
 
 local COLUMNS_WITH_FOR = columns(true)
 local COLUMNS_PLAIN = columns(false)
+view.unmarked = { [COLUMNS_WITH_FOR] = columns(true, true), [COLUMNS_PLAIN] = columns(false, true) }
+
+-- Whether the Kind words fit beside their mark in the 96 units: the list's own measure of
+-- the column with no floor of its own, less an empty set's.
+function view.kindFitsMark()
+    if type(UI.ListDeclaredWidth) ~= "function" then return true end
+    local okBare, bare = pcall(UI.ListDeclaredWidth, {})
+    local okOne, one = pcall(UI.ListDeclaredWidth, { { key = "kind", titleId = "KIND",
+        cell = "text", width = 1, sample = kindSample } })
+    if not okBare or not okOne or type(bare) ~= "number" or type(one) ~= "number" then
+        return true
+    end
+    return one - bare <= 96 - KIND_MARK_UNITS - KIND_MARK_GAP
+end
+
+-- One palette ink on a text cell. Unlatched: the list dresses a pooled cell again for
+-- whichever column it serves next, in that column's ink.
+local function ink(cell, token)
+    local theme = UI.Theme
+    if type(theme) ~= "table" or type(theme.color) ~= "function" then return end
+    local ok, r, g, b, a = pcall(theme.color, token)
+    if not ok or type(r) ~= "number" then return end
+    call(cell, "SetTextColor", r, g, b, a)
+end
+
+-- THE SECTION'S MARK before the Kind word: the nav's own picture for the section that
+-- works the task (UI.SectionMark), none for a note. Made once per pooled row, on its first
+-- bind that shows one, and pointed again after; shown only while the Kind column is.
+local function paintKindMark(row, section)
+    local cell = row.cells and row.cells.kind
+    local list = row._list
+    local wanted = cell ~= nil and section ~= nil and type(list) == "table"
+        and view.kindMarked ~= false
+        and type(list.ColumnShown) == "function" and list:ColumnShown("kind")
+    local mark = row._kindMark
+    if mark == nil then
+        if not wanted or row._kindMarkTried or type(UI.SectionMark) ~= "function" then
+            return
+        end
+        row._kindMarkTried = true
+        mark = UI.SectionMark(row, nil, { size = KIND_MARK_UNITS, layer = "OVERLAY",
+            token = "text.mid" })
+        if mark == nil then return end
+        row._kindMark = mark
+    end
+    if wanted and mark._kindCell ~= cell then
+        mark._kindCell = cell
+        call(mark, "ClearAllPoints")
+        call(mark, "SetPoint", "RIGHT", cell, "LEFT", -KIND_MARK_GAP, 0)
+    end
+    local drawn = (wanted and UI.SetSectionMark(mark, section)) and true or false
+    if mark._kindShown ~= drawn then
+        mark._kindShown = drawn
+        call(mark, drawn and "Show" or "Hide")
+    end
+end
 
 -- One memoized cell. Hoisted to file scope rather than written as a closure inside
 -- the refill loop, for the reason Logistics.lua gives for its own.
@@ -809,17 +930,20 @@ local function makeProvider()
         if cells.task then
             cells.task:SetUntrusted(cache:Get(id, "task"), TITLE_BYTES)
         end
+        local record = self.rows[id]
         if cells.kind then
             cells.kind:SetUntrusted(cache:Get(id, "kind"))
+            paintKindMark(row, record and record.section)
         end
         if cells["for"] then
             cells["for"]:SetUntrusted(cache:Get(id, "for"), CHARACTER_BYTES)
+            -- A name is the cell's figure; the dash for nobody in particular is not.
+            ink(cells["for"], (record and record.assigned ~= nil) and "text.hi" or "text.low")
         end
         if cells.details then
             cells.details:SetUntrusted(cache:Get(id, "details"))
         end
         local badge = cells.state
-        local record = self.rows[id]
         if badge and record then
             local state = STATES[record.state]
             if state.word ~= nil then
@@ -856,35 +980,43 @@ local function makeProvider()
         local cache = self.cache
         cache:InvalidateAll()
         local assigned = false
+        local written, said = {}, {}
         for i = 1, #rows do
             local row = rows[i]
             memo(cache, i, "num", row.ordinal)
             memo(cache, i, "task", row.title)
             memo(cache, i, "kind", row.section and sectionWord(row.section) or TEXT.kindNote())
             memo(cache, i, "for", row.assigned or TEXT.forAnyone())
-            memo(cache, i, "state", stateWord(row.state))
+            local word = stateWord(row.state)
+            memo(cache, i, "state", word)
+            if type(word) == "string" and not said[word] then
+                said[word] = true
+                written[#written + 1] = word
+            end
             memo(cache, i, "details", detailText(row))
             if row.assigned ~= nil then assigned = true end
         end
+        view.writtenStates = written
         self.columns = assigned and COLUMNS_WITH_FOR or COLUMNS_PLAIN
-        -- The two measured columns' samples: the longest details and the longest title
-        -- (bounded), sanitized, since a title arrives off disk. A character's name off the
-        -- wire is not measured: the For column carries it too, and a long one is cut with
-        -- its whole string on the row's hover.
-        local longestDetail, longestTitle = "", ""
+        view.kindMarked = view.kindFitsMark()
+        if not view.kindMarked then self.columns = view.unmarked[self.columns] end
+        -- The two measured columns' samples, each the widest the list draws of: the
+        -- details, and the titles (each bounded), sanitized, since a title arrives off
+        -- disk. A character's name off the wire is not measured: the For column carries it
+        -- too, and a long one is cut with its whole string on the row's hover.
+        local details, titles, whole = {}, {}, {}
         for i = 1, #rows do
             local detail = rows[i].state ~= "elsewhere" and cache:Get(i, "details") or nil
-            if type(detail) == "string" and #detail > #longestDetail then
-                longestDetail = detail
-            end
+            if type(detail) == "string" and detail ~= "" then details[#details + 1] = detail end
             local title = rows[i].title
-            if type(title) == "string" and #title > #longestTitle then longestTitle = title end
+            if type(title) == "string" and title ~= "" and type(BBB.SafeEcho) == "function" then
+                local ok, safe = pcall(BBB.SafeEcho, title, TITLE_SAMPLE_BYTES)
+                if ok and type(safe) == "string" then titles[#titles + 1] = safe end
+                ok, safe = pcall(BBB.SafeEcho, title, UI.UNTRUSTED_DEFAULT_BYTES)
+                if ok and type(safe) == "string" then whole[#whole + 1] = safe end
+            end
         end
-        view.detailsSample = longestDetail ~= "" and longestDetail or nil
-        if type(BBB.SafeEcho) == "function" then
-            local ok, safe = pcall(BBB.SafeEcho, longestTitle, TITLE_SAMPLE_BYTES)
-            view.titleSample = ok and type(safe) == "string" and safe or nil
-        end
+        view.detailsSamples, view.titleSamples, view.titleWants = details, titles, whole
         self.index = {}
         for i = 1, #rows do self.index[i] = i end
         return #rows
@@ -1010,17 +1142,29 @@ end
 -- the context has made room for it.
 local function blank() return "" end
 
--- The Acknowledge press's width: its caption with the lg inset either side, never
--- under the width it is built at and never over the bar's secondary ceiling.
+-- The Acknowledge press's width: the kit's fit for its caption, never under the width
+-- it is built at and never over the bar's secondary ceiling.
 local ACK_WIDTH = 120
 
 local function ackWidth(ack)
-    local caption = ack.caption and UI.TextWidth(ack.caption, 0) or 0
-    local width = caption + 2 * themeSpace("lg", 12)
-    if width < ACK_WIDTH then width = ACK_WIDTH end
+    local width = ack:FitWidth()
     local ceiling = tonumber(UI.ACTION_BAR_SECONDARY_MAX)
     if ceiling ~= nil and width > ceiling then width = ceiling end
     return width
+end
+
+-- The bar's note in the face of what it says: the hint small and quiet, the selected
+-- task's own name at the body step in text.hi, the line the bar leads with. Through the
+-- theme's own door, so a scale broadcast re-dresses it at the step asked for.
+local function dressNote(bar, selected)
+    local region = bar.contextNote and bar.contextNote.text
+    if region == nil or view.noteSelected == selected then return end
+    view.noteSelected = selected
+    local theme = UI.Theme
+    if type(theme) == "table" and type(theme.applyFont) == "function" then
+        pcall(theme.applyFont, region, selected and "body" or "small")
+    end
+    ink(region, selected and "text.hi" or "text.mid")
 end
 
 local function paintBarNow()
@@ -1031,6 +1175,7 @@ local function paintBarNow()
     if row == nil then
         bar:SetPrimary(nil)
         bar:SetSecondary(nil)
+        dressNote(bar, false)
         bar:SetContext({ noteResolver = TEXT.pick })
         bar:SetState("idle")
         return
@@ -1080,6 +1225,7 @@ local function paintBarNow()
     else
         bar:SetSecondary(nil)
     end
+    dressNote(bar, true)
     bar:SetContext({ noteResolver = blank })
     if bar.contextNote then bar.contextNote:SetUntrusted(row.title, TITLE_BYTES) end
     bar:Layout()
@@ -1119,6 +1265,12 @@ local function keepSelectionInView()
     end
 end
 
+-- The words' card comes and goes with them.
+local function showDetail(shown)
+    call(view.detail, shown and "Show" or "Hide")
+    if view.detailStrip then call(view.detailStrip, shown and "Show" or "Hide") end
+end
+
 -- The selected task's body under the card, or nothing: WorkflowPlan.lua's own reading
 -- (`WorkflowTaskBodyText`, the one /bbb tasks prints), through the untrusted setter at
 -- the admission bound. The stack re-flows only when the block came, went or re-folded.
@@ -1130,10 +1282,10 @@ local function paintDetail()
     local before = call(detail, "IsShown") == true and detail:ContentHeight() or 0
     if type(body) == "string" then
         detail:SetUntrusted(body, BODY_BYTES)
-        call(detail, "Show")
+        showDetail(true)
     else
         detail:Clear()
-        call(detail, "Hide")
+        showDetail(false)
     end
     local after = call(detail, "IsShown") == true and detail:ContentHeight() or 0
     if after ~= before and view.stack then
@@ -1179,13 +1331,6 @@ local function overviewCounts(rows)
     return counts
 end
 
-local function badgeWidth(badge)
-    local w = (tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
-    if badge.text then w = w + UI.TextWidth(badge.text, 0) + themeSpace("xs", 2) end
-    if badge.count then w = w + UI.TextWidth(badge.count, 0) + themeSpace("xs", 2) end
-    return math.ceil(w)
-end
-
 local function paintOverview(rows)
     local header, strip = view.header, view.strip
     if header == nil or strip == nil then return end
@@ -1209,7 +1354,8 @@ local function paintOverview(rows)
                     badge:SetStatus(group.status)
                 end
                 badge:SetCount(counts[id])
-                local w = badgeWidth(badge)
+                -- The kit's padded width: the pill's ends clear of the mark and the figure.
+                local w = badge:PaddedWidth()
                 call(badge, "SetWidth", w)
                 call(badge, "ClearAllPoints")
                 call(badge, "SetPoint", "LEFT", strip, "LEFT", x, 0)
@@ -1413,7 +1559,7 @@ local function showEmpty(model)
     if view.bar then call(view.bar, model and "Hide" or "Show") end
     if model and view.detail then
         view.detail:Clear()
-        call(view.detail, "Hide")
+        showDetail(false)
     end
     if panel == nil then return false end
     if model == nil then
@@ -1685,7 +1831,9 @@ end
 -- on first selection.
 
 local function buildEmpty(parent)
+    -- The well the list would stand on: the state takes the list's place, not a card's.
     local panel = UI.Panel(parent, {
+        material = "well",
         point = { { "TOPLEFT", parent, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0 } },
     })
@@ -1704,8 +1852,9 @@ local function buildEmpty(parent)
     if routes.caption then routes.caption:SetResolver(TEXT.ownLists) end
     for i = 1, #ROUTES do
         local sectionId = ROUTES[i]
+        -- At the window's one press height, the shell's own state press's.
         local press = UI.Button(panel, {
-            kind = "secondary", fit = true, minWidth = 120,
+            kind = "secondary", fit = true, minWidth = 120, size = "lg",
             onClick = function() openSection(sectionId) end,
         })
         if press then
@@ -1782,8 +1931,6 @@ local function build(container, win)
     local body = UI.Frame(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
     container.body = body
     view.provider = makeProvider()
-    -- A list body wears the panel ground and a hard edge (spec section 1.3), so the
-    -- table reads as one surface down to the action bar however few rows it holds.
     view.list = body and UI.List(body, {
         sectionId = SECTION_ID, selectionMode = "single",
         point = { { "TOPLEFT", body, "TOPLEFT", 0, 0 },
@@ -1796,37 +1943,51 @@ local function build(container, win)
     view.empty = body and buildEmpty(body) or nil
     container.empty = view.empty
     if body then
-        -- FITTED: the body is as tall as the list's card, so the selected task's
-        -- words and the bar follow the card and the room left goes under them; the
-        -- section's own state, standing in the list's place, keeps the whole remainder.
-        function body:NeedHeight()
-            local list = view.list
-            if list == nil or type(list.NeedHeight) ~= "function"
-                or call(list, "IsShown") ~= true then
-                return nil
-            end
-            return list:NeedHeight()
-        end
-        -- THE STACK'S FILL: the list takes the body's height in the same pass, not a
-        -- frame later from its own size follow.
+        -- THE STACK'S FILL, whole: the list's well runs down to the selected task's
+        -- words and the bar however few rows it holds, and those hold the foot. The list
+        -- takes the body's height in the same pass, not a frame later from its own size
+        -- follow.
         function body:SetListSize(width, height)
             local h = tonumber(height)
             if h == nil then return end
             call(self, "SetHeight", h)
             if view.list ~= nil then call(view.list, "SetListSize", width, h) end
         end
-        stack:Add(body, { fill = true, fit = true, min = 60 })
+        stack:Add(body, { fill = true, min = 60 })
     end
 
     -- The selected task's own words, as the website wrote them: sanitized and bounded,
-    -- the whole of a long one on the block's hover.
-    view.detail = UI.TextBlock(host, { maxLines = DETAIL_LINES, font = "body",
-        color = "text.hi" })
+    -- the whole of a long one on the block's hover, in text.mid on a card of their own
+    -- inset from its sides as the rows and the bar are, so the title stays the line that
+    -- leads. The card stands a hair over and under its words and a step off the list:
+    -- every further unit there is a row of the list's.
+    local strip = UI.Panel(host, { material = "card" })
+    view.detailStrip, container.detailStrip = strip, strip
+    view.detail = UI.TextBlock(strip or host, { maxLines = DETAIL_LINES, font = "body",
+        color = "text.mid" })
     container.detail = view.detail
-    if view.detail then
-        call(view.detail, "Hide")
-        -- `md` off the card, so the words read as the selected row's, not as a row.
-        stack:Add(view.detail, { measure = true, gap = "md" })
+    if strip and view.detail then
+        local side = strip.padding or themeSpace("md", 8)
+        local pad = themeSpace("xs", 2)
+        call(view.detail, "SetPoint", "TOPLEFT", strip, "TOPLEFT", side, -pad)
+        call(view.detail, "SetPoint", "TOPRIGHT", strip, "TOPRIGHT", -side, -pad)
+        -- Measured by the stack as its words plus the card's padding, at the width the
+        -- words have inside it.
+        function strip:SetTextWidth(width)
+            local w = tonumber(width)
+            if w == nil then return false end
+            return view.detail:SetTextWidth(w - 2 * side)
+        end
+        function strip:ContentHeight()
+            local h = view.detail:ContentHeight()
+            if h <= 0 then return 0 end
+            return h + 2 * pad
+        end
+    end
+    local block = (strip and view.detail) and strip or view.detail
+    if block then
+        showDetail(false)
+        stack:Add(block, { measure = true })
     end
 
     view.bar = UI.ActionBar(host, {})
@@ -1836,35 +1997,66 @@ local function build(container, win)
         -- caption is a Label of ours fed a resolver, for the reason the shell's own
         -- steppers take one, and it tells the bar how wide it needs to be.
         view.go = UI.Button(view.bar.slots.primary, {
-            kind = "primary", onClick = function() goTo(selectedRow()) end,
+            kind = "primary", minWidth = 0, onClick = function() goTo(selectedRow()) end,
         })
         if view.go then
             -- The press's own caption, so its ink follows its kind (`SetKind`).
             view.go:SetWords(function() return goToText(view.goSection) end)
             view.go.label = view.go.caption
             function view.go:SetBarMode() end
-            function view.go:BarPressWidth()
-                local caption = self.caption and UI.TextWidth(self.caption, 0) or 0
-                return caption + 2 * themeSpace("lg", 12)
-            end
+            function view.go:BarPressWidth() return self:FitWidth() end
             call(view.go, "Hide")
+            -- One slot under every section the press can name.
+            local family = {}
+            for i = 1, #KIND_SECTIONS do
+                local sectionId = KIND_SECTIONS[i]
+                family[i] = function() return goToText(sectionId) end
+            end
+            call(view.bar, "SetPrimaryFamily", family)
         end
         view.ack = UI.Button(view.bar.slots.secondary, {
             kind = "secondary", caption = "ACKNOWLEDGE", width = ACK_WIDTH,
-            onClick = function() acknowledge(selectedRow()) end,
+            minWidth = ACK_WIDTH, onClick = function() acknowledge(selectedRow()) end,
         })
         if view.ack then call(view.ack, "Hide") end
         container.go, container.ack = view.go, view.ack
         stack:Add(view.bar, { measure = true })
+        -- A bar that tells its host its height (`bar:OnHeight`) has the list laid to its
+        -- top in the same call; one without it re-flows this stack itself.
+        local bar = view.bar
+        if type(bar.OnHeight) == "function" then
+            pcall(bar.OnHeight, bar, function()
+                if stack._barFlowing then return end
+                stack._barFlowing = true
+                pcall(stack.Reflow, stack)
+                stack._barFlowing = nil
+                -- The list just gave the bar its rows: the selected one stays on screen.
+                keepSelectionInView()
+            end)
+        end
+        -- The bar stands at its least, its press row on the section's own foot: the
+        -- band's room over, between and under its rows is a row of the list's.
+        call(bar, "SetSnug", true)
+        call(bar, "SetFixed", true)
     end
 
     -- A font that moved moves every measured width: the header re-lays itself, the
-    -- overview badges and the routes are sized again.
+    -- overview badges and the routes are sized again. The list re-lays its columns on
+    -- the same broadcast, in whichever order the listeners hear it and with no rebind,
+    -- so the rows are bound again on the next turn and each kind mark follows its column.
+    view.rebindMarks = function()
+        view.marksArmed = nil
+        if view.list ~= nil and call(view.list, "IsVisible") == true then view.list:Refresh() end
+    end
     function container:OnThemeChanged(kind)
         if kind ~= nil and kind ~= "scale" then return end
         paintOverview(view.rows)
         layoutEmpty()
         if view.stack then view.stack:Reflow() end
+        local timer = _G.C_Timer
+        if not view.marksArmed and type(timer) == "table" and type(timer.After) == "function" then
+            view.marksArmed = pcall(timer.After, 0, view.rebindMarks) or nil
+        end
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(container) end
 

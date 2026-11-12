@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.55.3"
+BBB.PACKAGE_VERSION = "0.56.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -331,13 +331,15 @@ end
 
 -- A string from outside this addon (a typed `/bbb` token, an AppData.lua field) made
 -- safe to render: every `|` is stripped, because it introduces WoW's colour, texture
--- and hyperlink escapes, and the length is capped (ECHO_MAX by default).
+-- and hyperlink escapes, every run of control bytes is one space, so the text cannot
+-- start a second chat line, and the length is capped (ECHO_MAX by default).
 BBB.ECHO_MAX = 20
 
 -- The cut backs off UTF-8 continuation bytes (0x80..0xBF), so the byte cap never
 -- splits a codepoint; it only ever shrinks the string.
 function BBB.SafeEcho(token, limit)
     token = tostring(token or ""):gsub("|", "")
+    token = token:gsub("[%z\1-\31\127]+", " ")
 -- Through StoredBound: AppData.lua can assign over ECHO_MAX.
     limit = tonumber(limit) or BBB.StoredBound(BBB.ECHO_MAX, 20)
 -- Clamped at zero: `sub`'s negative end index counts from the tail, so a negative

@@ -1603,6 +1603,13 @@ local function itemNameOf(id)
     return nil
 end
 
+-- The plan's spell name is file-borne text: escapes stripped and one line, at the plan's
+-- own `spellName` bound.
+local SPELL_NAME_BYTES = 192
+local function spellText(name)
+    return BBB.SafeEcho(name, SPELL_NAME_BYTES)
+end
+
 --- What to tell a player whose client will not perform the call. Guided manual is
 --- the shipped fallback rather than an error state: this addon identifies, values,
 --- orders and verifies, and the player performs the destroy in Blizzard's own UI.
@@ -1617,14 +1624,14 @@ function BBB:DestroyGuidedText(prepared)
     end
     return BBB.FormatLabel("DESTROY_GUIDED_SLOT",
         "cast %s yourself, then pick the %s in your bags; this list checks it happened.",
-        tostring(prepared.spellName), name)
+        spellText(prepared.spellName), name)
 end
 
 --- The instruction for a `no_pending_cast` refusal: the cast is the player's own
 --- hardware event and this addon never makes it.
 function BBB:DestroyCastFirstText(prepared)
     local name = type(prepared) == "table" and prepared.spellName or prepared
-    return BBB.FormatLabel("DESTROY_CAST_FIRST", "cast %s first", tostring(name))
+    return BBB.FormatLabel("DESTROY_CAST_FIRST", "cast %s first", spellText(name))
 end
 
 -- ── The registry entry ──────────────────────────────────────────────────────

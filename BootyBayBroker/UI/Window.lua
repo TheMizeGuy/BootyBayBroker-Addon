@@ -979,22 +979,12 @@ function grid.ink(region, token, tinted, alpha)
         and true or false
 end
 
--- A chrome press's ink lifts to text.hi under the pointer and rests in text.mid; its
--- ground is the flat kind's own hover.
-function grid.lift(press, regions, tinted)
-    local wire = type(press.HookScript) == "function" and "HookScript" or "SetScript"
-    local function paint(token)
-        for i = 1, #regions do grid.ink(regions[i], token, tinted) end
-    end
-    call(press, wire, "OnEnter", function() paint("text.hi") end)
-    call(press, wire, "OnLeave", function() paint("text.mid") end)
-end
-
--- One glyph of the theme's atlas centred on a press, tinted text.mid, or nil where the
--- theme names no such glyph or the texture is refused (the caller keeps its word).
+-- One glyph of the theme's atlas on a press, `units` square and centred unless `point`
+-- ({ point, relativePoint, x, y }) says where, tinted text.mid, or nil where the theme
+-- names no such glyph or the texture is refused (the caller keeps its word).
 grid.GLYPH_UNITS = 12
 
-function grid.glyph(press, name)
+function grid.glyph(press, name, units, point)
     local t = theme()
     if not (t and type(t.glyph) == "function") then return nil end
     local ok, spec = pcall(t.glyph, name)
@@ -1005,25 +995,397 @@ function grid.glyph(press, name)
     if not made or type(texture) ~= "table" then return nil end
     if call(texture, "SetTexture", spec.path) == false then return nil end
     call(texture, "SetTexCoord", spec.left, spec.right, spec.top, spec.bottom)
-    call(texture, "SetPoint", "CENTER", press, "CENTER", 0, 0)
-    local size = grid.snap(press, grid.GLYPH_UNITS)
+    if point ~= nil then
+        call(texture, "SetPoint", point[1], press, point[2], point[3], point[4])
+    else
+        call(texture, "SetPoint", "CENTER", press, "CENTER", 0, 0)
+    end
+    texture._units = units or grid.GLYPH_UNITS
+    local size = grid.snap(press, texture._units)
     call(texture, "SetSize", size, size)
     grid.ink(texture, "text.mid", true)
     return texture
+end
+
+-- ── The section marks ───────────────────────────────────────────────────────
+--
+-- A section's picture wherever the window names a section by one: the atlas's own nav
+-- glyph where the atlas has it, else the client's icon behind Theme.icon. One texture
+-- holds either arm, so a pooled row pointed at another section keeps its region.
+grid.MARK_ICONS, grid.MARK_GLYPHS = {}, {}
+for i = 1, #NAV do
+    local id = NAV[i].id
+    if id ~= nil then
+        grid.MARK_ICONS[id] = NAV[i].icon
+        grid.MARK_GLYPHS[id] = "nav" .. id:sub(1, 1):upper() .. id:sub(2)
+    end
+end
+
+-- The tint a mark was last given, again: a pointing that changed its arm re-inks it.
+function grid.retintMark(texture)
+    if not texture._markTintSet then return end
+    texture._markTintSet = nil
+    UI.TintSectionMark(texture, texture._markToken, texture._markNatural)
+end
+
+-- Point `texture` at section `id`'s mark, or hide it where neither arm draws one. Latched
+-- on the id. Answers whether a mark shows.
+function UI.SetSectionMark(texture, id)
+    if type(texture) ~= "table" then return false end
+    if texture._markSet and texture._markId == id then return texture._markShown == true end
+    texture._markSet, texture._markId = true, id
+    local t, spec = theme(), nil
+    local name = id ~= nil and grid.MARK_GLYPHS[id] or nil
+    if name ~= nil and t and type(t.glyph) == "function" then
+        local ok, found = pcall(t.glyph, name)
+        if ok and type(found) == "table" and type(found.path) == "string" then spec = found end
+    end
+    local shown, glyph = false, false
+    if spec ~= nil and call(texture, "SetTexture", spec.path) ~= false then
+        call(texture, "SetTexCoord", spec.left, spec.right, spec.top, spec.bottom)
+        shown, glyph = true, true
+    else
+        -- The client refused the atlas the theme named: the icon arm, recorded once.
+        if spec ~= nil and type(t.note) == "function" then pcall(t.note, "shell.sectionMark") end
+        local path = id ~= nil and themeIcon(grid.MARK_ICONS[id]) or nil
+        if path ~= nil and call(texture, "SetTexture", path) ~= false then
+            call(texture, "SetTexCoord", 0, 1, 0, 1)
+            shown = true
+        end
+    end
+    if texture._markGlyph ~= glyph then
+        texture._markGlyph = glyph
+        grid.retintMark(texture)
+    end
+    texture._markShown = shown
+    call(texture, shown and "Show" or "Hide")
+    return shown
+end
+
+-- A mark's ink, latched: the glyph tinted in `token`; the client's icon desaturated into
+-- it, or in its own colours where `natural`. A tint joins the kit's paint registry, so a
+-- live host theme repaints it.
+function UI.TintSectionMark(texture, token, natural)
+    if type(texture) ~= "table" then return false end
+    natural = natural == true
+    if texture._markTintSet and texture._markToken == token
+        and texture._markNatural == natural then
+        return true
+    end
+    texture._markTintSet, texture._markToken, texture._markNatural = true, token, natural
+    local plain = natural and not texture._markGlyph
+    if texture._markGlyph then
+        -- TintIcon's latch goes, so a return to the icon arm desaturates it again.
+        texture._tintToken = nil
+        call(texture, "SetDesaturated", false)
+        grid.ink(texture, token, true)
+    elseif type(UI.TintIcon) == "function" then
+        pcall(UI.TintIcon, texture, (not plain) and token or nil)
+    end
+    local paints = UI._paints
+    if type(paints) == "table" then
+        if plain or token == nil then
+            paints[texture] = nil
+        else
+            local entry = paints[texture] or {}
+            paints[texture] = entry
+            entry.token, entry.alpha, entry.vertex, entry.state = token, nil, true, nil
+        end
+    end
+    return true
+end
+
+-- A section's mark on `parent`, `opts.size` units square at whole pixels (kept so on a
+-- scale change where the kit cuts it), on `opts.layer`, at `opts.point`, tinted
+-- `opts.token`. Answers the texture and whether a mark shows (nil where no texture can be
+-- made); a nil `id` builds it hidden for a caller that points it later.
+function UI.SectionMark(parent, id, opts)
+    opts = type(opts) == "table" and opts or {}
+    local units = tonumber(opts.size) or grid.GLYPH_UNITS
+    local texture = nil
+    if type(UI.Glyph) == "function" then
+        local ok, made = pcall(UI.Glyph, parent, nil, { size = units, layer = opts.layer })
+        if ok and type(made) == "table" then texture = made end
+    end
+    if texture == nil then
+        if type(parent) ~= "table" or type(parent.CreateTexture) ~= "function" then return nil end
+        local ok, made = pcall(parent.CreateTexture, parent, nil, opts.layer or "ARTWORK")
+        if not ok or type(made) ~= "table" then return nil end
+        texture = made
+        local size = grid.snap(parent, units)
+        call(texture, "SetSize", size, size)
+    end
+    local point = opts.point
+    if type(point) == "table" then
+        call(texture, "SetPoint", point[1], point[2], point[3], point[4], point[5])
+    end
+    local shown = UI.SetSectionMark(texture, id)
+    if opts.token ~= nil then UI.TintSectionMark(texture, opts.token) end
+    return texture, shown
+end
+
+-- ── The window's material (UI/Material.lua, Theme.material) ────────────────
+
+-- The material module and `name`'s recipe, or nil: the caller then grounds its frame flat.
+function grid.material(name)
+    local material, t = UI.Material, theme()
+    if type(material) ~= "table" or type(material.surface) ~= "function" then return nil end
+    if not (t and type(t.material) == "function") then return nil end
+    local ok, recipe = pcall(t.material, name)
+    if not ok or type(recipe) ~= "table" then return nil end
+    return material, recipe
+end
+
+function grid.surface(frame, name, opts)
+    local material = grid.material(name)
+    if frame == nil or material == nil then return nil end
+    local ok, surface = pcall(material.surface, frame, name, opts)
+    if ok and type(surface) == "table" then return surface end
+    return nil
+end
+
+function grid.sound(key)
+    if type(UI.Sound) == "function" then pcall(UI.Sound, key) end
+end
+
+-- The one height of a press in the window's own pages and popups: the action bar's.
+function grid.controlHeight()
+    local t = theme()
+    if t and type(t.control) == "function" then
+        local ok, value = pcall(t.control, "lg")
+        if ok and type(value) == "number" then return value end
+    end
+    return 24
+end
+
+-- Above every band and press of the chrome, none of which reaches the window's own edge.
+grid.RIM_LEVEL = 10
+
+-- The window's recipe, every part Material.surface would draw from it: ground, grain,
+-- shade and shadow on the window; its edge, rim, bevel and lights on a scenery frame over
+-- the chrome bands, whose grounds would otherwise cover them.
+function grid.dress(win)
+    local material, recipe = grid.material("window")
+    if material == nil then return false end
+    local made = {}
+    if recipe.shadow then made.shadow = material.shadow(win, { token = recipe.shadow }) end
+    made.ground = material.fill(win, { token = recipe.ground, radius = recipe.radius,
+        lit = recipe.lit })
+    if recipe.grain then made.grain = material.grain(win, { token = recipe.grain }) end
+    if recipe.shade then
+        made.shade = material.shade(win, { token = recipe.shade, radius = recipe.radius })
+    end
+    local rim = UI.Frame(win, { point = { { "TOPLEFT", win, "TOPLEFT", 0, 0 },
+        { "BOTTOMRIGHT", win, "BOTTOMRIGHT", 0, 0 } } })
+    if rim ~= nil then
+        rim._decoration = true
+        call(rim, "EnableMouse", false)
+        local level = tonumber(call(win, "GetFrameLevel"))
+        if level ~= nil then call(rim, "SetFrameLevel", level + grid.RIM_LEVEL) end
+        if recipe.edge then made.edge = material.ring(rim, { token = recipe.edge }) end
+        local inset = made.edge and 1 or 0
+        if recipe.rim then
+            made.rim = material.lip(rim, { token = recipe.rim, blend = "BLEND", offset = inset })
+        end
+        if recipe.bevel and type(material.bevel) == "function" then
+            made.bevel = material.bevel(rim, { token = recipe.bevel, foot = recipe.bevelFoot,
+                units = recipe.bevelUnits, inset = inset })
+        end
+        if recipe.lip then
+            made.lip = material.lip(rim, { token = recipe.lip, radius = recipe.radius,
+                offset = inset + (made.rim and 1 or 0) })
+        end
+        if recipe.foot then
+            made.foot = material.lip(rim, { token = recipe.foot, radius = recipe.radius,
+                edge = "bottom", offset = inset })
+        end
+        made.frame = rim
+    end
+    win.material = made
+    return true
+end
+
+-- ── The chrome's own presses ────────────────────────────────────────────────
+--
+-- A plain Button on the quiet ghost plate, not a kit press, whose own hover ground would
+-- draw a second shape under the plate: a mark at rest, a plate under the pointer. Square,
+-- filling the title bar less an inset, as a window's close does.
+grid.CHROME_PRESS, grid.CHROME_INSET = 24, 2
+grid.LINK_GLYPH_UNITS = 10
+
+function grid.pressState(press, state)
+    if press._state == state and press._painted then return end
+    press._state, press._painted = state, true
+    local token = state and "text.hi" or "text.mid"
+    local plate = press.plate
+    if plate ~= nil then
+        plate:SetState(state)
+        token = plate:Ink() or token
+    end
+    local marks = press.marks
+    for i = 1, #marks do grid.ink(marks[i], token, press._tinted) end
+end
+
+function grid.pressEnter(press)
+    press._over = true
+    grid.pressState(press, press._held and "press" or "hover")
+end
+
+function grid.pressLeave(press)
+    press._over, press._held = nil, nil
+    grid.pressState(press, nil)
+end
+
+function grid.pressDown(press, button)
+    if button ~= nil and button ~= "LeftButton" then return end
+    press._held = true
+    grid.pressState(press, "press")
+end
+
+function grid.pressUp(press)
+    press._held = nil
+    grid.pressState(press, press._over and "hover" or nil)
+end
+
+-- opts: point, onClick, tinted (the marks are file textures: tinted, not repainted).
+function grid.press(parent, opts)
+    local size = grid.CHROME_PRESS
+    local press = UI.Frame(parent, { kind = "Button", width = size, height = size,
+        point = opts.point })
+    if press == nil then return nil end
+    call(press, "EnableMouse", true)
+    call(press, "RegisterForClicks", "LeftButtonUp")
+    press.plate = grid.surface(press, "plate.ghost", { quiet = true })
+    press.marks, press._tinted = {}, opts.tinted == true
+    call(press, "SetScript", "OnClick", opts.onClick)
+    local wire = type(press.HookScript) == "function" and "HookScript" or "SetScript"
+    call(press, wire, "OnEnter", grid.pressEnter)
+    call(press, wire, "OnLeave", grid.pressLeave)
+    call(press, wire, "OnMouseDown", grid.pressDown)
+    call(press, wire, "OnMouseUp", grid.pressUp)
+    return press
+end
+
+-- ── The nav row's ground ────────────────────────────────────────────────────
+
+-- One ground for hover and selection, so the selection's tone wins it under the pointer;
+-- square on its leading side, which is the selection bar's.
+grid.NAV_RADIUS = 3
+grid.BADGE_WIDTH, grid.KNOCK_UNITS = 14, 12
+
+function grid.navPlate(row)
+    local material = UI.Material
+    if type(material) == "table" and type(material.fill) == "function" then
+        local plate = material.fill(row, { token = "bg.hover", radius = grid.NAV_RADIUS,
+            corners = "right" })
+        plate:Hide()
+        return plate
+    end
+    return cueTexture(row, "bg.active", {
+        { "TOPLEFT", row, "TOPLEFT", 0, 0 },
+        { "BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0 },
+    })
+end
+
+function grid.navGround(row, active, hovered)
+    local fill = row.fill
+    if fill == nil then return end
+    local token = active and "bg.active" or "bg.hover"
+    local shown = (active or hovered) and true or false
+    if type(fill.Paint) == "function" then
+        if fill.token ~= token then fill:Paint(token) end
+        fill:SetShown(shown)
+    else
+        if fill._navToken ~= token then
+            fill._navToken = token
+            grid.ink(fill, token)
+        end
+        call(fill, shown and "Show" or "Hide")
+    end
+    -- A collapsed row's badge stands on a disc of the ground it is on, clear of the icon.
+    local knock = row.badge and row.badge.knock
+    if knock ~= nil then
+        local under = shown and token or "bg.chrome"
+        if knock.token ~= under then knock:Paint(under) end
+    end
+end
+
+-- ── The resize grip's mark ──────────────────────────────────────────────────
+
+-- Six dots stepping down to the corner, in the drag handle's tones; columns and rows
+-- count out from the corner.
+grid.GRIP_DOTS = { { 0, 0 }, { 1, 0 }, { 2, 0 }, { 0, 1 }, { 1, 1 }, { 0, 2 } }
+grid.GRIP_DOT, grid.GRIP_PITCH, grid.GRIP_INSET = 2, 4, 5
+
+function grid.gripMark(grip)
+    local material = UI.Material
+    if type(material) ~= "table" or type(material.dot) ~= "function" then return nil end
+    local dots = {}
+    for i = 1, #grid.GRIP_DOTS do
+        dots[i] = material.dot(grip, { token = "thumb", size = grid.GRIP_DOT })
+    end
+    return dots
+end
+
+function grid.gripTone(grip)
+    local dots = grip.dots
+    if dots == nil then return end
+    local token = grip._held and "thumb.drag" or (grip._over and "thumb.hover" or "thumb")
+    for i = 1, #dots do
+        if dots[i].token ~= token then dots[i]:Paint(token) end
+    end
+end
+
+-- Measured from the window's corner, which the grid keeps on a whole pixel.
+function grid.placeGrip(win)
+    local grip = win.grip
+    local dots = grip and grip.dots
+    local corner = win.statusBar or win
+    if dots == nil then return end
+    for i = 1, #dots do
+        local cell = grid.GRIP_DOTS[i]
+        local mark = dots[i].regions[1]
+        if mark ~= nil then
+            call(mark, "ClearAllPoints")
+            call(mark, "SetPoint", "CENTER", corner, "BOTTOMRIGHT",
+                -grid.snap(grip, grid.GRIP_INSET + cell[1] * grid.GRIP_PITCH),
+                grid.snap(grip, grid.GRIP_INSET + cell[2] * grid.GRIP_PITCH))
+        end
+    end
+end
+
+-- The move cursor while the window is dragged, as the client's own drag bars show it.
+function grid.beginMove(win)
+    win._dragCursor = true
+    local set = _G.SetCursor
+    if type(set) == "function" then pcall(set, "UI_MOVE_CURSOR") end
+end
+
+function grid.endMove(win)
+    if not win._dragCursor then return end
+    win._dragCursor = nil
+    local reset = _G.ResetCursor
+    if type(reset) == "function" then pcall(reset) end
 end
 
 -- The menu bars' length and pitch, in units, before the grid moves them to whole pixels.
 grid.BAR_LENGTH, grid.BAR_PITCH = 10, 4
 
 -- The chrome measured in whole pixels beyond a hairline's thickness (which
--- Theme.ResnapHairlines keeps): the close glyph's square, the menu bars' length and their
--- pitch, so the three bars share one phase and their gaps match.
+-- Theme.ResnapHairlines keeps): the close and link glyphs' squares, the grip's dots, the
+-- menu bars' length and their pitch, so the three bars share one phase and their gaps
+-- match.
+function grid.sizeGlyph(press)
+    local glyph = press and press.glyph
+    if glyph == nil then return end
+    local size = grid.snap(press, glyph._units or grid.GLYPH_UNITS)
+    call(glyph, "SetSize", size, size)
+end
+
 function grid.chrome(win)
-    local close = win.close
-    if close ~= nil and close.glyph ~= nil then
-        local size = grid.snap(close, grid.GLYPH_UNITS)
-        call(close.glyph, "SetSize", size, size)
-    end
+    grid.sizeGlyph(win.close)
+    grid.sizeGlyph(win.website)
+    grid.placeGrip(win)
     local toggle = win.sidebarToggle
     if toggle == nil or type(toggle.bars) ~= "table" then return end
     local pitch = grid.snap(toggle, grid.BAR_PITCH)
@@ -1038,23 +1400,30 @@ function grid.chrome(win)
     end
 end
 
+-- A dark groove, so a band reads as a surface of the window, not an outlined box.
+grid.RULE = "edge.window"
+
 -- The shell's own marks take the palette again on a colour broadcast (a colour-vision
 -- choice, a host theme's accent or ground): the kit's paint registry repaints the kit's
 -- grounds, and these are drawn here, outside it.
 function grid.repaint(win)
-    grid.ink(win.titleBar and win.titleBar.rule, "line.hard")
-    grid.ink(win.statusBar and win.statusBar.rule, "line.hard")
-    grid.ink(win.sidebar and win.sidebar.rule, "line.hard")
-    grid.ink(win.website and win.website.underline, "text.low")
-    grid.ink(win.close and win.close.glyph, "text.mid", true)
-    local toggle = win.sidebarToggle
-    if toggle ~= nil and type(toggle.bars) == "table" then
-        for i = 1, 3 do grid.ink(toggle.bars[i], "text.mid") end
+    grid.ink(win.titleBar and win.titleBar.rule, grid.RULE)
+    grid.ink(win.statusBar and win.statusBar.rule, grid.RULE)
+    grid.ink(win.sidebar and win.sidebar.rule, grid.RULE)
+    local link = win.website
+    if link ~= nil then grid.ink(link.glyph, link._over and "text.hi" or "text.low", true) end
+    for _, press in pairs({ win.close, win.sidebarToggle }) do
+        if press.marks ~= nil then
+            press._painted = false
+            grid.pressState(press, press._state)
+        end
     end
     if type(win.navRows) == "table" then
         for _, row in pairs(win.navRows) do
-            grid.ink(row.accent, "accent")
-            grid.ink(row.fill, "bg.active")
+            grid.ink(row.accent, "select.mark")
+            if row.fill ~= nil and row.fill._navToken ~= nil then
+                grid.ink(row.fill, row.fill._navToken)
+            end
         end
     end
 end
@@ -1176,14 +1545,17 @@ end
 
 -- ── Section selection ───────────────────────────────────────────────────────
 
--- One row's paint. The selected row carries four cues (the accent bar, the bg.active fill,
--- its word and icon at full strength); idle rows draw word and icon in text.mid; under the
--- pointer an idle row's word lifts to text.hi over the hover ground. Tasks on a standalone
--- install rests a step lower, in text.low: its lists come only with the desktop app, and
--- its hover says where the player's own are. It keeps its place and opens like any row.
+-- One row's paint. The selected row carries four cues (the gold leading bar, the gold wash
+-- fading from it over the lifted bg.active ground, its word in text.hi and its mark in the
+-- accent, or a client icon in its own colours); idle rows draw word and mark in text.mid;
+-- under the pointer an idle row lifts to the hover ground at once and its word and mark to
+-- text.hi. Tasks on a standalone install rests a step lower, in text.low: its lists come
+-- only with the desktop app, and its hover says where the player's own are. It keeps its
+-- place and opens like any row.
 local function paintNavRow(row, active)
     if row.accent then call(row.accent, active and "Show" or "Hide") end
-    if row.fill then call(row.fill, active and "Show" or "Hide") end
+    if row.wash then row.wash:SetShown(active) end
+    grid.navGround(row, active, row._navHovered)
     local rest = "text.mid"
     if row._navId == "tasks" then
         local ok, standalone = pcall(BBB.IsStandalone, BBB)
@@ -1191,8 +1563,8 @@ local function paintNavRow(row, active)
     end
     local token = (active or row._navHovered) and "text.hi" or rest
     if row.text then paintWord(row.text, token) end
-    if row.iconTexture and type(UI.TintIcon) == "function" then
-        pcall(UI.TintIcon, row.iconTexture, active and "text.hi" or rest)
+    if row.iconTexture then
+        UI.TintSectionMark(row.iconTexture, active and "accent" or token, active)
     end
 end
 
@@ -1630,11 +2002,11 @@ local function stateView(record)
             record.host.stateHeader = record.stateHeader
         end
     end
-    -- CENTRED: a section's state stands in for the whole section, so it sits across
-    -- the well about two fifths down rather than as one line in its top-left corner
-    -- over 600 units of nothing.
+    -- CENTRED ON THE WELL: a section's state stands in for the whole section, so it sits
+    -- on the sunk surface a list would fill, about two fifths down it, rather than as
+    -- one line in its top-left corner over 600 units of nothing.
     record.view = UI.StateView(record.host, {
-        placement = "center",
+        placement = "center", well = true, control = "lg",
         point = {
             { "TOPLEFT", record.host, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", record.host, "BOTTOMRIGHT", 0, 0 },
@@ -1835,10 +2207,12 @@ local function sidebarExpanded(win)
 end
 
 -- Where a row's badge sits (spec 2026-09-22 section 2.7): at the row's right edge beside
--- the label, or, collapsed, on the icon's top-right corner as a dot inside its row; the
--- count shows only while expanded. One badge, the mark first then the count ("! 2"), every
--- mark NAV_BADGE_SLOT in from the row's right edge so the marks form one column.
-local NAV_BADGE_SLOT = 32
+-- the label, or, collapsed, its mark alone in the row's top-right corner on a disc of the
+-- row's ground; the count shows only while expanded. One badge, the mark first then the
+-- count ("! 2"). A counted badge stands on its pill, NAV_BADGE_SLOT wide for three digits
+-- and the pill's padding, its edge that far in from the row's inset; every mark sits the
+-- pill's lead in from that edge, so counted and uncounted marks form one column.
+local NAV_BADGE_SLOT = 41
 local NAV_INSET = 4
 
 -- The label's right edge: before the badge's column while a badge is up beside it,
@@ -1862,17 +2236,28 @@ local function placeBadge(row)
     local badge = row.badge
     if badge == nil then return end
     local expanded = sidebarExpanded(row._window)
-    call(badge, "ClearAllPoints")
-    if expanded then
-        call(badge, "SetPoint", "LEFT", row, "RIGHT", -(NAV_INSET + NAV_BADGE_SLOT), 0)
-    else
-        call(badge, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", -2, -2)
-    end
-    boundNavLabel(row, expanded)
     local counted = expanded and row._badgeCount ~= nil
     if type(badge.SetCount) == "function" then
         badge:SetCount(counted and row._badgeCount or nil)
     end
+    -- On its pill the badge is as wide as the pill's padding needs, and the kit stands
+    -- the mark that padding in; a badge with no pill stands the same distance further in.
+    local pad = themeSpace("sm", 4)
+    local lead = 0
+    if counted and type(badge.PaddedWidth) == "function" then
+        call(badge, "SetWidth", badge:PaddedWidth())
+        if type(badge.MarkLead) == "function" then lead = badge:MarkLead() end
+    end
+    call(badge, "ClearAllPoints")
+    if expanded then
+        call(badge, "SetPoint", "LEFT", row, "RIGHT",
+            -(NAV_INSET + NAV_BADGE_SLOT) + pad - lead, 0)
+    else
+        -- The mark alone, as far from the centred icon as the rail allows.
+        call(badge, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
+    end
+    if badge.knock ~= nil then badge.knock:SetShown(not expanded) end
+    boundNavLabel(row, expanded)
     -- The badge's count region, published as the row's own handle (win:BadgeCount):
     -- hidden as well as emptied while it says nothing, so a reader of the region
     -- cannot mistake a collapsed row's count for one on screen.
@@ -1882,7 +2267,15 @@ end
 
 local function ensureBadge(row)
     if row.badge ~= nil then return row.badge end
-    row.badge = UI.Badge(row, { width = 14 })
+    row.badge = UI.Badge(row, { width = grid.BADGE_WIDTH })
+    local badge, material = row.badge, UI.Material
+    if badge ~= nil and type(material) == "table" and type(material.dot) == "function" then
+        badge.knock = material.dot(badge, { token = "bg.chrome", size = grid.KNOCK_UNITS,
+            layer = "BACKGROUND",
+            point = { "CENTER", badge.glyph or badge, "CENTER", 0, 0 } })
+        grid.navGround(row, row._window ~= nil and row._window._section == row._navId,
+            row._navHovered)
+    end
     placeBadge(row)
     return row.badge
 end
@@ -2075,21 +2468,25 @@ end
 
 local function buildTitleBar(win)
     local pad = themeSpace("md", 8)
+    local inset = grid.CHROME_INSET
     win.titleBar = UI.Frame(win, {
-        height = UI.WINDOW_TITLE_BAR_HEIGHT, bg = "bg.panel",
+        height = UI.WINDOW_TITLE_BAR_HEIGHT,
+        bg = grid.material("chrome") == nil and "bg.chrome" or nil,
         point = {
             { "TOPLEFT", win, "TOPLEFT", 0, 0 },
             { "TOPRIGHT", win, "TOPRIGHT", 0, 0 },
         },
     })
     if not win.titleBar then return end
-    -- The sidebar's own toggle in the title bar (no sidebar height): a flat press at the
-    -- hit-target floor with a palette-drawn mark, its hover naming what a press does now.
-    win.sidebarToggle = UI.Button(win.titleBar, {
-        kind = "flat", border = false,
-        width = UI.WINDOW_HIT_TARGET, height = UI.WINDOW_HIT_TARGET,
-        point = { "LEFT", win.titleBar, "LEFT", pad - 4, 0 },
-        onClick = function() win:SetSidebarExpanded(not sidebarExpanded(win)) end,
+    win.titleBar.surface = grid.surface(win.titleBar, "chrome")
+    -- The sidebar's own toggle in the title bar (no sidebar height): a chrome press with a
+    -- palette-drawn mark, its hover naming what a press does now.
+    win.sidebarToggle = grid.press(win.titleBar, {
+        point = { "LEFT", win.titleBar, "LEFT", inset, 0 },
+        onClick = function()
+            grid.sound("press")
+            win:SetSidebarExpanded(not sidebarExpanded(win))
+        end,
     })
     local toggle = win.sidebarToggle
     if toggle then
@@ -2099,7 +2496,7 @@ local function buildTitleBar(win)
             toggle.bars[i] = grid.rule(toggle, { layer = "ARTWORK", token = "text.mid",
                 pixels = 2, axis = "h", points = { { "CENTER", toggle, "CENTER", 0, 0 } } })
         end
-        grid.lift(toggle, toggle.bars, false)
+        toggle.marks = toggle.bars
         if type(UI.AttachTooltip) == "function" then
             UI.AttachTooltip(toggle, { captionFn = function()
                 if sidebarExpanded(win) then
@@ -2109,33 +2506,43 @@ local function buildTitleBar(win)
             end })
         end
     end
+    -- The window names itself quietly; each section's own title is the loud one.
     win.title = UI.Label(win.titleBar, {
-        font = "title", color = "text.hi",
+        font = "windowTitle", color = "text.mid",
         point = toggle and { "LEFT", toggle, "RIGHT", themeSpace("sm", 4), 0 }
             or { "LEFT", win.titleBar, "LEFT", pad, 0 },
     })
     if win.title then win.title:SetResolver(TEXT.title) end
-    -- The close press mirrors the toggle: the atlas's X at the hit-target floor, its word
-    -- on hover. Where no glyph can be drawn the press carries the word itself, fitted to
-    -- it (`fit` sizes nothing until there is a word), so a translated "Close" is not cut.
-    win.close = UI.Button(win.titleBar, {
-        kind = "flat", border = false, fit = true, minWidth = UI.WINDOW_HIT_TARGET,
-        width = UI.WINDOW_HIT_TARGET, height = UI.WINDOW_HIT_TARGET,
-        point = { "RIGHT", win.titleBar, "RIGHT", -(pad - 4), 0 },
-        onClick = function() BBB:HideUIWindow() end,
-    })
-    if win.close then
-        win.close.glyph = grid.glyph(win.close, "close")
-        if win.close.glyph ~= nil then
-            grid.lift(win.close, { win.close.glyph }, true)
+    -- No sound of its own: the window's hide plays the close.
+    local function close() BBB:HideUIWindow() end
+    local point = { "RIGHT", win.titleBar, "RIGHT", -inset, 0 }
+    local t = theme()
+    local drawn = t and type(t.glyph) == "function" and select(2, pcall(t.glyph, "close"))
+    if type(drawn) == "table" then
+        win.close = grid.press(win.titleBar, { point = point, onClick = close, tinted = true })
+        local press = win.close
+        press.glyph = press and grid.glyph(press, "close") or nil
+        if press ~= nil and press.glyph ~= nil then
+            press.marks[1] = press.glyph
             if type(UI.AttachTooltip) == "function" then
-                UI.AttachTooltip(win.close, { captionFn = TEXT.close })
+                UI.AttachTooltip(press, { captionFn = TEXT.close })
             end
-        else
-            win.close:SetCaption("CLOSE")
+        elseif press ~= nil then
+            call(press, "Hide")
+            win.close = nil
         end
     end
-    win.titleBar.rule = grid.rule(win.titleBar, { layer = "OVERLAY", token = "line.hard",
+    -- Where no glyph can be drawn the press carries the word itself, fitted to it (`fit`
+    -- sizes nothing until there is a word), so a translated "Close" is not cut.
+    if win.close == nil then
+        win.close = UI.Button(win.titleBar, {
+            kind = "flat", border = false, fit = true, minWidth = grid.CHROME_PRESS,
+            width = grid.CHROME_PRESS, height = grid.CHROME_PRESS,
+            point = point, onClick = close, sound = false,
+        })
+        if win.close then win.close:SetCaption("CLOSE") end
+    end
+    win.titleBar.rule = grid.rule(win.titleBar, { layer = "OVERLAY", token = grid.RULE,
         points = { { "BOTTOMLEFT" }, { "BOTTOMRIGHT" } } })
 end
 
@@ -2173,14 +2580,16 @@ end
 local function buildStatusBar(win)
     local pad = themeSpace("md", 8)
     win.statusBar = UI.Frame(win, {
-        height = UI.WINDOW_STATUS_BAR_HEIGHT, bg = "bg.panel",
+        height = UI.WINDOW_STATUS_BAR_HEIGHT,
+        bg = grid.material("chrome") == nil and "bg.chrome" or nil,
         point = {
             { "BOTTOMLEFT", win, "BOTTOMLEFT", 0, 0 },
             { "BOTTOMRIGHT", win, "BOTTOMRIGHT", 0, 0 },
         },
     })
     if not win.statusBar then return end
-    win.statusBar.rule = grid.rule(win.statusBar, { layer = "OVERLAY", token = "line.hard",
+    win.statusBar.surface = grid.surface(win.statusBar, "chrome")
+    win.statusBar.rule = grid.rule(win.statusBar, { layer = "OVERLAY", token = grid.RULE,
         points = { { "TOPLEFT" }, { "TOPRIGHT" } } })
     -- Short of the resize grip (UI.WINDOW_HIT_TARGET wide at the bar's right edge).
     win.version = UI.Label(win.statusBar, {
@@ -2188,31 +2597,40 @@ local function buildStatusBar(win)
         point = { "RIGHT", win.statusBar, "RIGHT", -(UI.WINDOW_HIT_TARGET + pad), 0 },
     })
     if win.version then win.version:SetResolver(TEXT.version) end
-    -- The site's address as a link: a click opens it ready to copy (UI.ShowWebsiteAddress),
-    -- because an addon cannot open a browser. It rests in text.mid like the bar's other
-    -- words under a quiet underline that says it is a link; under the pointer the word
-    -- lifts and the underline takes the accent.
+    -- An addon cannot open a browser, so the address opens ready to copy.
     local gap = themeSpace("sm", 4)
+    local t = theme()
+    local outward = t and type(t.glyph) == "function" and select(2, pcall(t.glyph, "external"))
     win.website = UI.Button(win.statusBar, {
-        kind = "flat", border = false, font = "small", fit = true,
+        kind = "ghost", border = false, font = "small", fit = true,
+        justify = "LEFT", captionLeft = pad,
+        captionRight = type(outward) == "table" and grid.LINK_GLYPH_UNITS or nil,
         height = UI.WINDOW_HIT_TARGET,
         point = { "RIGHT", win.version or win.statusBar, win.version and "LEFT" or "RIGHT",
                   -gap, 0 },
-        onClick = function() UI.ShowWebsiteAddress() end,
+        -- It sounds only when the address opens.
+        sound = false,
+        onClick = function()
+            if UI.ShowWebsiteAddress() then grid.sound("press") end
+        end,
     })
     local link = win.website
     if link then
         link:SetWords(TEXT.websiteHost)
-        local word = link.caption or link
-        link.underline = grid.rule(link, { layer = "ARTWORK", token = "text.low",
-            points = { { "TOPLEFT", word, "BOTTOMLEFT" }, { "TOPRIGHT", word, "BOTTOMRIGHT" } } })
+        if type(outward) == "table" then
+            link.glyph = grid.glyph(link, "external", grid.LINK_GLYPH_UNITS,
+                { "RIGHT", "RIGHT", -pad, 0 })
+            grid.ink(link.glyph, "text.low", true)
+        end
         local wire = type(link.HookScript) == "function" and "HookScript" or "SetScript"
         call(link, wire, "OnEnter", function(self)
-            grid.ink(self.underline, "accent")
+            self._over = true
+            grid.ink(self.glyph, "text.hi", true)
             if self.caption then paintWord(self.caption, "text.hi") end
         end)
         call(link, wire, "OnLeave", function(self)
-            grid.ink(self.underline, "text.low")
+            self._over = nil
+            grid.ink(self.glyph, "text.low", true)
             if self.caption then paintWord(self.caption, "text.mid") end
         end)
     end
@@ -2268,18 +2686,21 @@ function website.build()
     if not widgets() or type(UI.EditBox) ~= "function" then return nil end
     if type(_G.CreateFrame) ~= "function" then return nil end
     local pad = themeSpace("lg", 12)
+    local flat = grid.material("overlay") == nil
     local frame = UI.Frame(_G.UIParent, {
         name = UI.WEBSITE_FRAME_NAME, width = 380, height = 130,
-        bg = "bg.window", border = "line.hard", strata = "DIALOG",
+        bg = flat and "bg.window" or nil, border = flat and "line.hard" or nil,
+        strata = "DIALOG",
         point = { "CENTER", _G.UIParent, "CENTER", 0, 0 },
     })
     if not frame then return nil end
+    frame.surface = grid.surface(frame, "overlay")
     call(frame, "Hide")
     call(frame, "EnableMouse", true)
     call(frame, "SetClampedToScreen", true)
     call(frame, "SetToplevel", true)
     frame.title = UI.Label(frame, {
-        font = "head", color = "text.hi",
+        font = "head", color = "text.head",
         point = { { "TOPLEFT", frame, "TOPLEFT", pad, -pad },
                   { "TOPRIGHT", frame, "TOPRIGHT", -pad, -pad } },
     })
@@ -2320,9 +2741,10 @@ function website.build()
                     frame.box and 0 or -pad, -gap } },
     })
     if frame.hint then frame.hint:SetResolver(TEXT.websiteHint) end
+    -- A dialog's one press, on its plate at the window's press height.
     frame.close = UI.Button(frame, {
-        kind = "ghost", caption = "CLOSE", fit = true, minWidth = 60,
-        height = UI.WINDOW_HIT_TARGET,
+        kind = "secondary", caption = "CLOSE", fit = true, minWidth = 60,
+        height = grid.controlHeight(),
         point = { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, pad },
         onClick = function() call(frame, "Hide") end,
     })
@@ -2353,14 +2775,12 @@ end
 -- the badges move with the width in both directions, so nothing of the sidebar draws over
 -- a widened content well, and a /reload restores the stored state.
 
--- A tooltip register's colour, from the theme's own tooltip tokens.
-local function tipColor(token, r, g, b)
-    local t = theme()
-    if t and type(t.color) == "function" then
-        local fine, cr, cg, cb = pcall(t.color, token)
-        if fine and type(cr) == "number" then return cr, cg, cb end
-    end
-    return r, g, b
+-- A line of our own on the shared tooltip, by role, through the kit's one writer
+-- (UI.TooltipLine: the client's white title, gold line, warn reason); plain where a build
+-- has no kit.
+function grid.tipLine(tip, role, text)
+    if type(UI.TooltipLine) == "function" then return UI.TooltipLine(tip, role, text) end
+    return (pcall(tip.AddLine, tip, text, nil, nil, nil, role ~= "title"))
 end
 
 -- The row's hover, in both sidebar states: the section's word, under a badge what the
@@ -2390,17 +2810,13 @@ local function navHoverEnter(row)
     if not ok or type(word) ~= "string" or word == "" then return end
     pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT")
     if type(tip.ClearLines) == "function" then pcall(tip.ClearLines, tip) end
-    pcall(tip.AddLine, tip, word, tipColor("tip.head", 1, 0.82, 0))
+    grid.tipLine(tip, "title", word)
     if warning then
-        local r, g, b = tipColor("tip.reason", 0.878, 0.639, 0.243)
-        pcall(tip.AddLine, tip, meaning, r, g, b, true)
+        grid.tipLine(tip, "reason", meaning)
     elseif meaning ~= nil then
-        pcall(tip.AddLine, tip, meaning, tipColor("tip.body", 1, 1, 1))
+        grid.tipLine(tip, "line", meaning)
     end
-    if hintText ~= nil then
-        local r, g, b = tipColor("tip.body", 1, 1, 1)
-        pcall(tip.AddLine, tip, hintText, r, g, b, true)
-    end
+    if hintText ~= nil then grid.tipLine(tip, "line", hintText) end
     pcall(tip.Show, tip)
     row._navTipShown = true
 end
@@ -2533,13 +2949,15 @@ end
 local function buildSidebar(win)
     local pad = themeSpace("sm", 4)
     win.sidebar = UI.Frame(win, {
-        width = UI.WINDOW_SIDEBAR_WIDTH, bg = "bg.panel",
+        width = UI.WINDOW_SIDEBAR_WIDTH,
+        bg = grid.material("chrome") == nil and "bg.chrome" or nil,
         point = {
             { "TOPLEFT", win, "TOPLEFT", 0, -UI.WINDOW_TITLE_BAR_HEIGHT },
             { "BOTTOMLEFT", win, "BOTTOMLEFT", 0, UI.WINDOW_STATUS_BAR_HEIGHT },
         },
     })
     if not win.sidebar then return end
+    win.sidebar.surface = grid.surface(win.sidebar, "chrome")
     win.navRows, win.navGroups, win._navFlow = {}, {}, {}
     local rowHeight = themeRow("nav", 24)
     -- Where a row's icon sits, and so where a group header's word starts: the header
@@ -2566,37 +2984,32 @@ local function buildSidebar(win)
             end
             offset = offset + rowHeight
         else
-            -- FLAT, with no edge: a nav row is a row, not a form button. Each row wore
-            -- a four-sided line.hard box, and two neighbours' edges met as a doubled
-            -- rule, so the sidebar read as a stack of buttons. The hover ground and
-            -- the selection's two cues are the whole of a row's chrome now.
-            local row = UI.Button(win.sidebar, {
-                kind = "flat", border = false, height = rowHeight,
-                width = UI.WINDOW_NAV_ROW_WIDTH,
+            -- Not a kit press, whose own hover ground would draw a second shape.
+            local row = UI.Frame(win.sidebar, {
+                kind = "Button", height = rowHeight, width = UI.WINDOW_NAV_ROW_WIDTH,
                 point = { "TOPLEFT", win.sidebar, "TOPLEFT", pad, -offset },
-                onClick = function() win:Select(entry.id, true) end,
             })
             if row then
                 row._window, row._navText, row._navId = win, entry.text, entry.id
-                -- Hooked rather than set where the client can hook, so a script the
-                -- button's own template carries is kept rather than replaced.
+                call(row, "EnableMouse", true)
+                call(row, "RegisterForClicks", "LeftButtonUp")
+                call(row, "SetScript", "OnClick", function()
+                    if win._section ~= entry.id then grid.sound("tab") end
+                    win:Select(entry.id, true)
+                end)
                 local hook = type(row.HookScript) == "function" and "HookScript"
                     or "SetScript"
                 call(row, hook, "OnEnter", navHoverEnter)
                 call(row, hook, "OnLeave", navHoverLeave)
-                -- TWO cues on the active row, never colour alone: a 3-px accent bar
-                -- on the leading edge AND a fill, because the state colours in this
-                -- toolkit are held to exactly that rule. Both are textures on the
-                -- row itself — see cueTexture for why a child frame is the wrong
-                -- shape here, and what it cost in game. The fill spans the row and
-                -- the bar is a hairline one sublevel over it, so no rounding of the
-                -- bar's edge can open a seam between the two.
-                row.fill = cueTexture(row, "bg.active", {
-                    { "TOPLEFT", row, "TOPLEFT", 0, 0 },
-                    { "BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0 },
-                })
+                -- On the row itself, not a child frame (see cueTexture), in one layer.
+                row.fill = grid.navPlate(row)
+                local material = UI.Material
+                if type(material) == "table" and type(material.wash) == "function" then
+                    row.wash = material.wash(row, { token = "wash.select", fade = true,
+                        layer = "BACKGROUND", sublevel = 0, shown = false })
+                end
                 row.accent = grid.rule(row, { layer = "BACKGROUND", sublevel = 1,
-                    token = "accent", pixels = 3, axis = "w",
+                    token = "select.mark", pixels = 3, axis = "w",
                     points = { { "TOPLEFT" }, { "BOTTOMLEFT" } } })
                 if row.accent then call(row.accent, "Hide") end
                 -- text.mid at rest; the selected row's word is text.hi (paintNavRow).
@@ -2606,21 +3019,12 @@ local function buildSidebar(win)
                         { "RIGHT", row, "RIGHT", -NAV_INSET, 0 } },
                 })
                 if row.text then row.text:SetResolver(entry.text) end
-                -- The icon is the CLIENT'S own atlas path behind a theme token, and
-                -- a client whose path does not resolve loses the picture and keeps
-                -- the row: the label is what carries the meaning, so nothing here
-                -- depends on the texture landing.
-                local path = themeIcon(entry.icon)
-                if path and type(row.CreateTexture) == "function" then
-                    local ok, texture = pcall(row.CreateTexture, row, nil, "ARTWORK")
-                    if ok and type(texture) == "table" then
-                        call(texture, "SetTexture", path)
-                        call(texture, "SetPoint", "LEFT", row, "LEFT", 4, 0)
-                        call(texture, "SetWidth", rowHeight - 8)
-                        call(texture, "SetHeight", rowHeight - 8)
-                        row.iconTexture = texture
-                    end
-                end
+                -- The section's mark (UI.SectionMark). A row whose mark draws on
+                -- neither arm loses the picture and keeps the row: the label is what
+                -- carries the meaning, so nothing here depends on the texture landing.
+                local mark, drawn = UI.SectionMark(row, entry.id, { size = rowHeight - 8,
+                    point = { "LEFT", row, "LEFT", 4, 0 } })
+                if drawn then row.iconTexture = mark end
                 -- NO BADGE IS BUILT HERE. A row's badge is a count or a state its
                 -- SECTION owns, and a badge built now would render the muted glyph
                 -- on all thirteen rows for the whole time no section has anything to
@@ -2638,7 +3042,7 @@ local function buildSidebar(win)
     call(win.sidebar, hook, "OnSizeChanged", function(_, _, height)
         placeNavFoot(win, height)
     end)
-    win.sidebar.rule = grid.rule(win.sidebar, { layer = "OVERLAY", token = "line.hard",
+    win.sidebar.rule = grid.rule(win.sidebar, { layer = "OVERLAY", token = grid.RULE,
         axis = "w", points = { { "TOPRIGHT" }, { "BOTTOMRIGHT" } } })
     -- The stored state, applied at build, so a /reload restores it.
     applySidebar(win, UI.WindowState().sidebar)
@@ -2720,11 +3124,24 @@ local function buildGrip(win)
     if not win.grip then return end
     local grip = win.grip
     call(grip, "EnableMouse", true)
-    grip.art = gripTexture(grip, "ARTWORK", GRIP_ART.up)
-    grip.hover = gripTexture(grip, "HIGHLIGHT", GRIP_ART.highlight)
+    grip.dots = grid.gripMark(grip)
+    if grip.dots == nil then
+        grip.art = gripTexture(grip, "ARTWORK", GRIP_ART.up)
+        grip.hover = gripTexture(grip, "HIGHLIGHT", GRIP_ART.highlight)
+    end
     local function pressed(down)
+        grip._held = down or nil
+        grid.gripTone(grip)
         if grip.art then call(grip.art, "SetTexture", down and GRIP_ART.down or GRIP_ART.up) end
     end
+    call(grip, "SetScript", "OnEnter", function()
+        grip._over = true
+        grid.gripTone(grip)
+    end)
+    call(grip, "SetScript", "OnLeave", function()
+        grip._over = nil
+        grid.gripTone(grip)
+    end)
     call(grip, "SetScript", "OnMouseDown", function() pressed(true) end)
     call(grip, "SetScript", "OnMouseUp", function() pressed(false) end)
     call(grip, "RegisterForDrag", "LeftButton")
@@ -2745,20 +3162,32 @@ end
 --
 -- Built lazily on first selection. NO PRICE CONTROL EVER APPEARS HERE: in-game price
 -- display is an ENTITLEMENT, and its two player-facing toggles are `/bbb tooltip` and
--- `/bbb bags`. The section header, then four measured panels in a scrolling UI.Stack:
--- Window (scale, size reset, sidebar, minimap button, the auction-house row), Display (row
--- height, colour vision), Auctioning (the door to the posting rules) and Help. Labelled
--- rows share one label column so the controls line up; a one-of choice is a UI.ChipGroup,
--- a switch a check row. Every position is MEASURED.
+-- `/bbb bags`. The section header, then ONE CARD holding the page: headed groups in a
+-- scrolling UI.Stack, each after the first under a rule. Window (scale, size reset,
+-- sidebar, minimap button, the auction-house row), Display (row height, colour vision),
+-- Auctioning (the door to the posting rules), Vendor and Help. Labelled rows share one
+-- label column and every control one height, so the controls line up down the page; a
+-- one-of choice is a UI.ChipGroup, a switch a check row. Every position is MEASURED.
 
--- A titled panel: UI.Panel's own title takes a (key, fallback) pair the locale scanner
--- cannot read, so the heading is a Label of ours fed a resolver, in text.hi like every
--- panel heading. Unanchored: the stack and the panel's layout place it.
-local function titledPanel(parent, resolver)
-    local panel = UI.Panel(parent, {})
+-- The page's measures: every control the window's press height (grid.controlHeight), an
+-- sm gap between rows, and the width the first control of a row is at least, so what
+-- follows it lines up.
+grid.FORM_CONTROL = 110
+
+-- A headed group: UI.Panel's own title takes a (key, fallback) pair the locale scanner
+-- cannot read, so the heading is a Label of ours fed a resolver, in the heading
+-- register. `ruled` opens the group with a rule across its top. Unanchored: the stack
+-- and the group's layout place it.
+local function titledPanel(parent, resolver, ruled)
+    local panel = UI.Frame(parent, {})
     if not panel then return nil end
-    panel.heading = UI.Label(panel, { font = "head", color = "text.hi" })
+    panel.heading = UI.Label(panel, { font = "head", color = "text.head" })
     if panel.heading then panel.heading:SetResolver(resolver) end
+    if ruled and type(UI.Divider) == "function" then
+        panel.rule = UI.Divider(panel, { color = "line.hard", layer = "BORDER",
+            point = { { "TOPLEFT", panel, "TOPLEFT", 0, 0 },
+                      { "TOPRIGHT", panel, "TOPRIGHT", 0, 0 } } })
+    end
     return panel
 end
 
@@ -2769,18 +3198,18 @@ local function rowLabel(panel, resolver)
     return region
 end
 
--- ONE SWITCH: the kit's check row, the box and its words as one press at the
--- hit-target floor, so a click anywhere on the words ticks it.
+-- ONE SWITCH: the kit's check row, the box and its words as one press as tall as the
+-- page's other controls, so a click anywhere on the words ticks it.
 local function checkRow(parent, resolver, checked, onToggle)
     return UI.CheckBox(parent, {
         row = true, text = resolver, checked = checked,
-        height = UI.WINDOW_HIT_TARGET + 2,
+        height = grid.controlHeight(),
         onToggle = function(on) if type(onToggle) == "function" then onToggle(on) end end,
     })
 end
 
--- ONE CHOICE OUT OF A CLOSED SET, as the kit's segmented group (the chosen member on
--- bg.active, text.hi and the gold underline). Every member is also a HANDLE on the panel
+-- ONE CHOICE OUT OF A CLOSED SET, as the kit's segmented group (the chosen member under
+-- the track's raised thumb, in text.hi). Every member is also a HANDLE on the panel
 -- under a non-method key, so frame walks reach it; each answers GetChecked.
 local function choiceRow(panel, name, labelResolver, options, current, onChoose)
     local row = { boxes = {} }
@@ -2788,7 +3217,7 @@ local function choiceRow(panel, name, labelResolver, options, current, onChoose)
     local chips = {}
     for i = 1, #options do chips[i] = { id = options[i].id, text = options[i].text } end
     row.group = UI.ChipGroup(panel, {
-        chips = chips, selected = current,
+        chips = chips, selected = current, height = grid.controlHeight(),
         onSelect = function(id)
             row._chosen = id
             if type(onChoose) == "function" then onChoose(id) end
@@ -2874,14 +3303,14 @@ local function placeAt(region, point, panel, x, y)
     call(region, "SetPoint", point, panel, "TOPLEFT", x, -y)
 end
 
--- A sentence block pinned across a panel from `x` to the panel's padding, folded at
--- that width; answers the height it takes (0 when it says nothing).
-local function placeBlock(block, panel, x, y, width, pad)
+-- A sentence block pinned across a group from `x` to its right edge, folded at that
+-- width; answers the height it takes (0 when it says nothing).
+local function placeBlock(block, panel, x, y, width)
     if block == nil then return 0 end
-    block:SetTextWidth(math.max(width - x - pad, 1))
+    block:SetTextWidth(math.max(width - x, 1))
     call(block, "ClearAllPoints")
     call(block, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, -y)
-    call(block, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
+    call(block, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, -y)
     return block:ContentHeight()
 end
 
@@ -2890,44 +3319,37 @@ end
 -- stands a line then changes the row, never where the sentence goes. Else on lines of its
 -- own under the row, from `under`. Answers the foot of what it took and the row's middle,
 -- where the caller centres the control.
-local function placeBeside(block, panel, x, under, y, width, pad)
-    local rowH = themeRow("nav", 24)
-    local h = placeBlock(block, panel, x, y, width, pad)
+local function placeBeside(block, panel, x, under, y, width)
+    local rowH = grid.controlHeight()
+    local h = placeBlock(block, panel, x, y, width)
     if h <= 0 then return y + rowH, y + rowH / 2 end
     if not block:IsTruncated() then
         local row = math.max(rowH, h)
-        placeBlock(block, panel, x, y + (row - h) / 2, width, pad)
+        placeBlock(block, panel, x, y + (row - h) / 2, width)
         return y + row, y + row / 2
     end
-    h = placeBlock(block, panel, under, y + rowH, width, pad)
-    return y + rowH + h + themeSpace("sm", 4), y + rowH / 2
+    local gapY = themeSpace("sm", 4)
+    h = placeBlock(block, panel, under, y + rowH + gapY, width)
+    return y + rowH + gapY + h, y + rowH / 2
 end
 
--- The band the Settings stack holds beside its canvas for the pass in hand: nothing
--- while the page fits the well, and the scrollbar's band with an md gutter before it
--- while it scrolls (the Dashboard's own gutter), so a panel's edge never runs into
--- the bar's rule. The stack keeps the band only while it scrolls (`scrollBand =
--- "auto"`), and its canvas gives up the gutter with it (buildSettings).
-local function settingsBand(section)
-    local band = type(section.ScrollBand) == "function" and tonumber(section:ScrollBand())
-        or (UI.SCROLLBAR_WIDTH or 12)
-    if band == nil or band <= 0 then return 0 end
-    return band + themeSpace("md", 8)
-end
-
--- The width every panel is laid out at: the section's own, less that band. Taken from
--- the SECTION rather than from a panel, because the stack asks a panel for its height
--- before it has placed it.
+-- The width every group is laid out at: the stack's own, less its padding on each side
+-- and the scrollbar's band for the pass in hand (held only while the page scrolls:
+-- `scrollBand = "auto"`), so a group's rule ends the padding short of the bar. Taken
+-- from the SECTION rather than from a group, because the stack asks a group for its
+-- height before it has placed it.
 local function settingsWidth(section)
     local width = type(section.Width) == "function" and section:Width() or nil
-    width = (tonumber(width) or 0) - settingsBand(section)
+    local band = type(section.ScrollBand) == "function" and tonumber(section:ScrollBand())
+        or (UI.SCROLLBAR_WIDTH or 12)
+    width = (tonumber(width) or 0) - band - 2 * themeSpace("md", 8)
     if width < 0 then width = 0 end
     return width
 end
 
--- THE LABEL COLUMN, shared by the Window and Display panels: every labelled row
--- starts its control at the same x, the longest label's measured end plus a gutter,
--- so the controls line up down the page across both panels.
+-- THE LABEL COLUMN, shared by every group: every labelled row starts its control at
+-- the same x, the longest label's measured end plus a gutter, so the controls line up
+-- down the page.
 local function labelColumn(section)
     local regions = {
         section.scaleLabel, section.sidebarLabel, section.minimapLabel,
@@ -2944,35 +3366,57 @@ local function labelColumn(section)
             if w > widest then widest = w end
         end
     end
-    return themeSpace("md", 8) + math.ceil(widest) + themeSpace("lg", 12)
+    return math.ceil(widest) + themeSpace("lg", 12)
 end
 
--- One labelled row at `y` (a row is a nav row tall): the label in the column, the
+-- THE SENTENCE COLUMN: where the words beside a row's first control start, one x for
+-- the scale's reset and the two sentences, after the widest of those controls.
+function grid.besideColumn(section, column)
+    local widest = grid.FORM_CONTROL
+    -- The press is fitted to its words as they measure now, whichever group asks first.
+    local rules = section.auctioning and section.auctioning.rules
+    if rules ~= nil then widest = math.max(widest, rules:FitWidth()) end
+    local boxes = { section.scale, section.vendor and section.vendor.gain }
+    for i = 1, 2 do
+        local w = boxes[i] ~= nil and tonumber(call(boxes[i], "GetWidth")) or nil
+        if w ~= nil and w > widest then widest = w end
+    end
+    return column + widest + themeSpace("lg", 12)
+end
+
+-- A group's rule and heading row; answers where its first row starts. The heading row
+-- is a header row tall, a step under the controls it names.
+function grid.groupHead(panel)
+    local y = panel.rule ~= nil and themeSpace("md", 8) or 0
+    local rowH = themeRow("header", 22)
+    placeAt(panel.heading, "LEFT", panel, 0, y + rowH / 2)
+    return y + rowH
+end
+
+-- One labelled row at `y`, as tall as its control: the label in the column, the
 -- control centred on the row at `column`. Answers the row's foot.
 local function layoutRow(panel, labelRegion, control, column, y)
-    local pad = themeSpace("md", 8)
-    local rowH = themeRow("nav", 24)
-    placeAt(labelRegion, "LEFT", panel, pad, y + rowH / 2)
+    local rowH = grid.controlHeight()
+    placeAt(labelRegion, "LEFT", panel, 0, y + rowH / 2)
     placeAt(control, "LEFT", panel, column, y + rowH / 2)
     return y + rowH
 end
 
--- A choice group beside its label, or — where the panel cannot hold the label column
--- and the whole group on one line — on a line of its own under its label, from the
--- panel's padding. A segmented group does not break between its members: a group cut
--- in two would read as two choices.
+-- A choice group beside its label, or — where the group cannot hold the label column
+-- and the whole track on one line — on a line of its own under its label, from the
+-- group's edge. A segmented track does not break between its members: one cut in two
+-- would read as two choices.
 local function layoutChoices(panel, row, column, right, y)
     if row == nil then return y end
-    local pad = themeSpace("md", 8)
-    local rowH = themeRow("nav", 24)
-    placeAt(row.label, "LEFT", panel, pad, y + rowH / 2)
+    local rowH = grid.controlHeight()
+    placeAt(row.label, "LEFT", panel, 0, y + rowH / 2)
     local group = row.group
     if group == nil then return y + rowH end
     local w = group:Layout()
     local x = column
     if x + w > right then
         y = y + rowH
-        x = pad
+        x = 0
     end
     placeAt(group, "LEFT", panel, x, y + rowH / 2)
     -- Where the group landed, for a note that belongs to it (the colour row's).
@@ -2980,7 +3424,7 @@ local function layoutChoices(panel, row, column, right, y)
     return y + rowH
 end
 
--- A check row beside its label, as wide as its words, and never past the panel.
+-- A check row beside its label, as wide as its words, and never past the group.
 local function layoutCheck(panel, labelRegion, press, column, right, y)
     if press == nil then return y end
     local w = press:Measure()
@@ -3003,96 +3447,93 @@ local function layoutDockRow(section, column, right, y)
     end
     y = layoutChoices(panel, choice, column, right, y)
     if press == nil then return y end
-    local rowH = themeRow("nav", 24)
+    local rowH = grid.controlHeight()
     local line = y - rowH
     local start = choice._x or column
     local x = start + (choice.group and choice.group:Width() or 0) + themeSpace("lg", 12)
     if x + press:FitWidth() > right then
         x = start
         if call(press, "IsShown") == true then
-            line = y
-            y = y + rowH
+            line = y + themeSpace("sm", 4)
+            y = line + rowH
         end
     end
     placeAt(press, "LEFT", panel, x, line + rowH / 2)
     return y
 end
 
--- The Window panel: the scale with its reset on the same row, the sidebar, the
+-- The Window group: the scale with its reset on the same row, the sidebar, the
 -- minimap button and the auction house row. Answers its height.
 local function layoutWindowPanel(section, width)
     local panel = section.window
-    local pad = themeSpace("md", 8)
-    local gapX = themeSpace("lg", 12)
-    local rowH = themeRow("nav", 24)
-    local right = width - pad
+    local gapY = themeSpace("sm", 4)
+    local rowH = grid.controlHeight()
     local column = labelColumn(section)
 
-    local y = pad
-    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
-    y = y + rowH
-
-    placeAt(section.scaleLabel, "LEFT", panel, pad, y + rowH / 2)
-    local stepW = 0
-    if section.scale then
-        placeAt(section.scale, "LEFT", panel, column, y + rowH / 2)
-        stepW = tonumber(call(section.scale, "GetWidth")) or 0
-    end
+    local y = grid.groupHead(panel)
+    placeAt(section.scaleLabel, "LEFT", panel, 0, y + rowH / 2)
+    placeAt(section.scale, "LEFT", panel, column, y + rowH / 2)
     if section.reset then
         -- After the stepper it resets, on the same row; under it where the row has
         -- no room.
         local resetW = section.reset:FitWidth()
-        local x = column + stepW + gapX
-        if x + resetW > right then
-            y = y + rowH
+        local x = grid.besideColumn(section, column)
+        if x + resetW > width then
+            y = y + rowH + gapY
             x = column
         end
         placeAt(section.reset, "LEFT", panel, x, y + rowH / 2)
     end
     y = y + rowH
 
-    y = layoutCheck(panel, section.sidebarLabel, section.sidebar, column, right, y)
-    y = layoutCheck(panel, section.minimapLabel, section.minimap, column, right, y)
-    y = layoutDockRow(section, column, right, y)
-    return y + pad
+    if section.sidebar then
+        y = layoutCheck(panel, section.sidebarLabel, section.sidebar, column, width, y + gapY)
+    end
+    if section.minimap then
+        y = layoutCheck(panel, section.minimapLabel, section.minimap, column, width, y + gapY)
+    end
+    if section.dock or section.dockReset then
+        y = layoutDockRow(section, column, width, y + gapY)
+    end
+    return y
 end
 
--- The Display panel: the row height, the colour vision and the note under it.
+-- The Display group: the row height, the colour vision and the note under it.
 local function layoutDisplayPanel(section, width)
     local panel = section.display
-    local pad = themeSpace("md", 8)
     local gapY = themeSpace("sm", 4)
-    local rowH = themeRow("nav", 24)
-    local right = width - pad
     local column = labelColumn(section)
 
-    local y = pad
-    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
-    y = y + rowH
-    y = layoutChoices(panel, section.density, column, right, y)
-    y = layoutChoices(panel, section.colour, column, right, y)
-    -- The note belongs to the colour row: it starts where the group does, in the
-    -- control column or, with the group on a line of its own, under it.
+    local y = grid.groupHead(panel)
+    y = layoutChoices(panel, section.density, column, width, y)
+    if section.colour then
+        y = layoutChoices(panel, section.colour, column, width, y + gapY)
+    end
+    -- The note belongs to the colour row: it starts where the track does, in the
+    -- control column or, with the track on a line of its own, under it.
     local noteX = section.colour and section.colour._x or column
-    local h = placeBlock(section.access, panel, noteX, y, width, pad)
-    if h > 0 then y = y + h + gapY end
-    return y + pad
+    local h = placeBlock(section.access, panel, noteX, y + gapY, width)
+    if h > 0 then y = y + gapY + h end
+    return y
 end
 
--- The Auctioning panel: its heading, then the press that opens the posting rules where
--- they are edited, with what the rules cover beside it.
+-- The Auctioning group: its heading, then the press that opens the posting rules where
+-- they are edited, in the control column, with what the rules cover beside it.
 local function layoutAuctioningPanel(section, width)
     local panel = section.auctioning
-    local pad = themeSpace("md", 8)
-    local rowH = themeRow("nav", 24)
-    local y = pad
-    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
-    y = y + rowH
-    local x = pad
-    if panel.rules then x = x + panel.rules:FitWidth() + themeSpace("lg", 12) end
-    local foot, middle = placeBeside(panel.note, panel, x, pad, y, width, pad)
-    placeAt(panel.rules, "LEFT", panel, pad, middle)
-    return foot + pad
+    local column = labelColumn(section)
+    local y = grid.groupHead(panel)
+    -- The press stands in the page's control column where its sentence stands beside it
+    -- there; else at the group's edge where that keeps the sentence beside it.
+    if panel.note ~= nil and placeBlock(panel.note, panel, grid.besideColumn(section, column),
+        y, width) > 0 and panel.note:IsTruncated() then
+        placeBlock(panel.note, panel, grid.besideColumn(section, 0), y, width)
+        if not panel.note:IsTruncated() then column = 0 end
+    end
+    local foot, middle = placeBeside(panel.note, panel, grid.besideColumn(section, column),
+        0, y, width)
+    placeAt(panel.rules, "LEFT", panel, column, middle)
+    return foot
 end
 
 -- THE VENDOR PANEL, built only where VendorHistory.lua publishes the setting
@@ -3118,13 +3559,16 @@ end
 function vendorGain.say(win, panel, text)
     local status = panel and panel.gainStatus
     if status == nil then return end
-    if type(text) == "string" and text ~= "" then
+    local said = type(text) == "string" and text ~= ""
+    if said then
         status:SetUntrusted(text)
         call(status, "Show")
     else
         status:Clear()
         call(status, "Hide")
     end
+    -- The refusal's mark goes with its sentence.
+    if panel.gainMark ~= nil then call(panel.gainMark, said and "Show" or "Hide") end
     local settings = win and win._sections and win._sections.settings
     if type(settings) == "table" and type(settings.Reflow) == "function" then
         pcall(settings.Reflow, settings)
@@ -3188,26 +3632,32 @@ end
 
 local function layoutVendorPanel(section, width)
     local panel = section.vendor
-    local pad = themeSpace("md", 8)
     local gapY = themeSpace("sm", 4)
-    local rowH = themeRow("nav", 24)
-    local y = pad
-    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
-    y = y + rowH
+    local column = labelColumn(section)
+    local y = grid.groupHead(panel)
     if panel.gain then
-        local column = labelColumn(section)
-        local beside = column + (tonumber(call(panel.gain, "GetWidth")) or 0)
-            + themeSpace("lg", 12)
         local middle
-        y, middle = placeBeside(panel.note, panel, beside, pad, y, width, pad)
-        placeAt(panel.gainLabel, "LEFT", panel, pad, middle)
+        y, middle = placeBeside(panel.note, panel, grid.besideColumn(section, column), 0, y,
+            width)
+        placeAt(panel.gainLabel, "LEFT", panel, 0, middle)
         placeAt(panel.gain, "LEFT", panel, column, middle)
     end
     if panel.gainStatus and call(panel.gainStatus, "IsShown") == true then
-        local said = placeBlock(panel.gainStatus, panel, labelColumn(section), y, width, pad)
-        if said > 0 then y = y + said + gapY end
+        -- Under the box, in the box's own column: the mark, then the sentence.
+        local mark = panel.gainMark
+        local lead = mark ~= nil and (grid.BADGE_WIDTH + gapY) or 0
+        local said = placeBlock(panel.gainStatus, panel, column + lead, y + gapY, width)
+        if said > 0 then
+            if mark ~= nil then
+                -- Centred on the sentence's first line.
+                local line = tonumber(call(panel.gainStatus.text, "GetLineHeight"))
+                if line == nil or line <= 0 or line > said then line = said end
+                placeAt(mark, "LEFT", panel, column, y + gapY + line / 2)
+            end
+            y = y + gapY + said
+        end
     end
-    return y + pad
+    return y
 end
 
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
@@ -3221,16 +3671,98 @@ local HELP_ROWS = { "slash", "slashHelp", "status", "autoscan", "tooltip", "bags
 -- "does without" heading that shows only while one of them does.
 local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
 
+-- A row's meaning from `x` to `pad` short of the group's right edge, folded there;
+-- answers the height it takes.
+function grid.placeRowText(block, panel, x, y, width, pad)
+    if block == nil then return 0 end
+    block:SetTextWidth(math.max(width - x - pad, 1))
+    call(block, "ClearAllPoints")
+    call(block, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, -y)
+    call(block, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
+    return block:ContentHeight()
+end
+
+-- A row's stripe across the group from `y`, `h` tall, `inset` in from each side, shown or
+-- put away.
+function grid.placeBand(band, panel, y, h, shown, inset)
+    if band == nil then return end
+    local region = band.regions and band.regions[1]
+    inset = inset or 0
+    if region ~= nil and h > 0 then
+        call(region, "ClearAllPoints")
+        call(region, "SetPoint", "TOPLEFT", panel, "TOPLEFT", inset, -y)
+        call(region, "SetPoint", "BOTTOMRIGHT", panel, "TOPRIGHT", -inset, -(y + h))
+    end
+    band:SetShown(shown and h > 0)
+end
+
+-- How far a stripe stands in from a well's sides, as the list kit's row grounds do: the
+-- well's corner as cut, so no square stripe crosses a rounded corner; a pixel on the flat arm.
+function grid.wellInset(well)
+    local surface = well and well.surface
+    if type(surface) ~= "table" then return 0 end
+    local fill = not surface.flat and type(surface.parts) == "table" and surface.parts.fill or nil
+    local corner = fill and tonumber(fill.corner) or nil
+    if corner ~= nil and corner > 0 then return corner end
+    return 1 / grid.ratio(well)
+end
+
+-- THE COMMAND ROWS ON THE LIST KIT'S ROWS: a well under them, each row its words and the
+-- gap the list always kept between rows (so the page is as tall as it was), the words
+-- centred in it, and every other row striped, as a list on its own floor stripes its rows;
+-- a row with no key goes on the row above (the bindings' second line). A row its command
+-- does not answer here takes no room and no stripe. Answers the well's foot.
+function grid.layoutHelpRows(panel, valueX, width, y, pad)
+    local gap = themeSpace("sm", 4)
+    local top, ordinal = y, 0
+    for _, name in ipairs(HELP_ROWS) do
+        local key, meaning = panel[name .. "Key"], panel[name]
+        local keyH = key and call(key, "IsShown") ~= false and UI.TextHeight(key, 0) or 0
+        local tall = math.max(keyH,
+            grid.placeRowText(meaning, panel, valueX, y + gap / 2, width, pad))
+        placeAt(key, "TOPLEFT", panel, pad, y + gap / 2)
+        local h = tall > 0 and (tall + gap) or 0
+        if h > 0 and (keyH > 0 or ordinal == 0) then ordinal = ordinal + 1 end
+        local band = panel[name .. "Band"]
+        if band ~= nil then band.helpY, band.helpH, band.helpOn = y, h, ordinal % 2 == 1 end
+        y = y + h
+    end
+    local well = panel.commands
+    if well ~= nil then
+        call(well, "ClearAllPoints")
+        call(well, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -top)
+        call(well, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, -top)
+        call(well, "SetHeight", math.max(y - top, 1))
+        if well.surface ~= nil then pcall(well.surface.Recut, well.surface) end
+    end
+    -- The stripes after the well's cut, at the corner it now has.
+    local inset = grid.wellInset(well)
+    for _, name in ipairs(HELP_ROWS) do
+        local band = panel[name .. "Band"]
+        if band ~= nil then grid.placeBand(band, panel, band.helpY, band.helpH, band.helpOn, inset) end
+    end
+    return y
+end
+
+-- Whether a shown meaning is wider than `room` on one line.
+function grid.helpFolds(panel, room)
+    for _, name in ipairs(HELP_ROWS) do
+        local block = panel[name]
+        if block ~= nil and block.text ~= nil and call(block, "IsShown") ~= false
+            and UI.TextWidth(block.text, 0) > room + 0.5 then
+            return true
+        end
+    end
+    return false
+end
+
 local function layoutHelpPanel(section, width)
     local panel = section.help
-    local pad = themeSpace("md", 8)
     local gapX = themeSpace("lg", 12)
     local gapY = themeSpace("sm", 4)
-    local rowH = themeRow("nav", 24)
-    local y = pad
-    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
-    y = y + rowH
-    local h = placeBlock(panel.ah, panel, pad, y, width, pad)
+    local rowH = themeRow("header", 22)
+    local y = grid.groupHead(panel)
+    local h = placeBlock(panel.ah, panel, 0, y, width)
     if h > 0 then y = y + h + gapY * 2 end
 
     -- A row its command does not answer here is hidden and empty (refreshHelp): still
@@ -3243,29 +3775,29 @@ local function layoutHelpPanel(section, width)
             if w > keyWidth then keyWidth = w end
         end
     end
-    local valueX = pad + math.ceil(keyWidth) + gapX
-    for _, name in ipairs(HELP_ROWS) do
-        local key, meaning = panel[name .. "Key"], panel[name]
-        placeAt(key, "TOPLEFT", panel, pad, y)
-        local tall = key and call(key, "IsShown") ~= false and UI.TextHeight(key, 0) or 0
-        local folded = placeBlock(meaning, panel, valueX, y, width, pad)
-        if folded > tall then tall = folded end
-        if tall > 0 then y = y + tall + gapY end
+    -- The meanings start in the page's control column where the keys, in from the rows'
+    -- edge, leave it room, and where every meaning stands whole on its line there; else
+    -- just after the keys, so the alignment never folds a meaning onto a second line.
+    local pad = themeSpace("md", 8)
+    local valueX = math.max(pad + math.ceil(keyWidth) + gapX, labelColumn(section))
+    if grid.helpFolds(panel, width - valueX - pad) then
+        valueX = pad + math.ceil(keyWidth) + pad
     end
+    y = grid.layoutHelpRows(panel, valueX, width, y, pad)
 
     if panel.without and call(panel.without, "IsShown") == true then
         y = y + gapY
-        placeAt(panel.without, "LEFT", panel, pad, y + rowH / 2)
+        placeAt(panel.without, "LEFT", panel, 0, y + rowH / 2)
         y = y + rowH
         for _, name in ipairs(WITHOUT_LINES) do
             local block = panel[name]
             if block and call(block, "IsShown") == true then
-                local lineH = placeBlock(block, panel, pad, y, width, pad)
+                local lineH = placeBlock(block, panel, 0, y, width)
                 if lineH > 0 then y = y + lineH + gapY end
             end
         end
     end
-    return y + pad
+    return y
 end
 
 -- The three conditional help lines, re-decided on every refresh rather than frozen
@@ -3336,15 +3868,28 @@ local function refreshHelp(section)
     toggle(help.without, noEscape or noMinimap or themeText ~= nil, TEXT.diagnostics)
 end
 
--- The help list's rows, built in HELP_ROWS order: the command or the bindings' label
--- in the key column, what it does in the meaning column.
+-- The help list's rows, built in HELP_ROWS order on their well: the command or the
+-- bindings' label in the key column, what it does in the meaning column, and the row's
+-- stripe (grid.layoutHelpRows shows every other one).
 local function buildHelpRows(help)
+    local rows = UI.Frame(help, {}) or help
+    if rows ~= help then
+        help.commands = rows
+        -- Its stripes stand in by the corner (grid.wellInset), its left shade no deeper.
+        rows.surface = grid.surface(rows, "well", { sideDepth = "corner" })
+    end
+    local material = UI.Material
     for _, name in ipairs(HELP_ROWS) do
-        local key = UI.Label(help, { font = "body", color = "text.hi" })
+        local key = UI.Label(rows, { font = "body", color = "text.hi" })
         local keyText = HELP_COMMANDS[name] or (name == "binding" and TEXT.keybindingLabel)
         if key and keyText then key:SetResolver(keyText) end
         help[name .. "Key"] = key
-        help[name] = sentence(help, TEXT[name], "text.mid", "body")
+        help[name] = sentence(rows, TEXT[name], "text.mid", "body")
+        if rows.surface ~= nil and type(material) == "table" and type(material.wash) == "function" then
+            local ok, band = pcall(material.wash, rows, { token = "bg.row", blend = "BLEND",
+                shown = false })
+            if ok and type(band) == "table" then help[name .. "Band"] = band end
+        end
     end
 end
 
@@ -3360,35 +3905,41 @@ local function buildSettings(win, host)
                       { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
         })
     end
-    -- The scrollbar's band only while the page scrolls. The kit's small gap between
-    -- panels, as its other scrolling stacks keep, so the page fits the shipped window.
-    local section = UI.Stack(host, {
-        scroll = true, gap = "sm", scrollBand = "auto",
+    -- THE PAGE'S ONE SURFACE: a card filling the well under the title, the groups stacked
+    -- on it, so the page is one raised sheet and no group draws a box of its own.
+    local page = UI.Panel(host, {
         point = { { "TOPLEFT", header or host, header and "BOTTOMLEFT" or "TOPLEFT", 0,
                     header and -md or 0 },
                   { "BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0 } },
     })
+    if not page then return nil end
+    -- The scrollbar's band only while the page scrolls; the stack's padding is the
+    -- card's inset and the gutter before the bar. In from the card's edge, clear of its
+    -- lip and its round corners.
+    local inset = themeSpace("sm", 4)
+    -- A page taller than its window lays its groups at the sm gap: the spacing never
+    -- pushes a line out of view (UI.Stack `gapsYield`).
+    local section = UI.Stack(page, {
+        scroll = true, gap = "md", padding = "md", scrollBand = "auto",
+        gapsYield = "always", yieldGap = "sm",
+        point = { { "TOPLEFT", page, "TOPLEFT", inset, -inset / 2 },
+                  { "BOTTOMRIGHT", page, "BOTTOMRIGHT", -inset, inset / 2 } },
+    })
     if not section then return nil end
-    section.header = header
-    -- The gutter beside the bar: while the band is taken, the canvas also gives up the md
-    -- gutter (SizeCanvas, settingsBand), so the panels end a gutter short of the bar.
-    local sizeCanvas = section.SizeCanvas
-    if type(sizeCanvas) == "function" then
-        function section:SizeCanvas(width)
-            local w = tonumber(width)
-            if w ~= nil and (tonumber(self:ScrollBand()) or 0) > 0 then
-                w = w - themeSpace("md", 8)
-            end
-            return sizeCanvas(self, w)
-        end
-    end
-    -- The scroll frame shows its canvas through a window the size of the section;
-    -- asked to clip, so a canvas taller than the well is cut at the well's edge on
-    -- every client rather than on the ones that clip scroll children by default.
+    section.header, section.page = header, page
+    -- The scroll frame shows its canvas through a window the size of the stack; asked
+    -- to clip, so a canvas taller than the card is cut inside the card's edge on every
+    -- client rather than on the ones that clip scroll children by default.
     if section.scrollFrame then call(section.scrollFrame, "SetClipsChildren", true) end
+    -- The card's inset around the stack is the page too: a wheel there scrolls it.
+    call(page, "EnableMouseWheel", true)
+    call(page, "SetScript", "OnMouseWheel", function(_, delta)
+        local wheel = section.GetScript and section:GetScript("OnMouseWheel")
+        if type(wheel) == "function" then wheel(section, delta) end
+    end)
     local canvas = section:Host()
 
-    -- ── The Window panel ─────────────────────────────────────────────────
+    -- ── The Window group ─────────────────────────────────────────────────
     local panel = titledPanel(canvas, TEXT.settingsWindow)
     if not panel then return nil end
     section.window = panel
@@ -3403,7 +3954,7 @@ local function buildSettings(win, host)
         editable = false, min = lowest, max = highest,
         step = math.floor(UI.WINDOW_SCALE_STEP * 100 + 0.5),
         value = math.floor(state.scale * 100 + 0.5),
-        width = 96, height = UI.WINDOW_HIT_TARGET,
+        width = grid.FORM_CONTROL, height = grid.controlHeight(),
         format = TEXT.scaleValue,
         onChange = function(value)
             local st = UI.WindowState()
@@ -3421,7 +3972,7 @@ local function buildSettings(win, host)
     -- Sized to its own words, and named for all it does: it puts back the shipped
     -- size as well as the position.
     section.reset = UI.Button(panel, {
-        kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
+        kind = "secondary", fit = true, height = grid.controlHeight(),
         onClick = function() win:ResetPosition() end,
     })
     if section.reset then section.reset:SetWords(TEXT.reset) end
@@ -3445,7 +3996,7 @@ local function buildSettings(win, host)
     -- (RefreshSettings).
     if type(UI.DockById) == "function" then
         section.dockReset = UI.Button(panel, {
-            kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
+            kind = "secondary", fit = true, height = grid.controlHeight(),
             onClick = function() win:ResetDockPosition() end,
         })
         if section.dockReset then
@@ -3455,8 +4006,8 @@ local function buildSettings(win, host)
         end
     end
 
-    -- ── The Display panel: how the window draws, apart from where it sits.
-    local display = titledPanel(canvas, TEXT.settingsDisplay)
+    -- ── The Display group: how the window draws, apart from where it sits.
+    local display = titledPanel(canvas, TEXT.settingsDisplay, true)
     if display then
         section.density = choiceRow(display, "density", TEXT.density, {
             { id = "regular", text = TEXT.densityRegular },
@@ -3472,14 +4023,15 @@ local function buildSettings(win, host)
     end
     section.display = display
 
-    -- ── The Auctioning panel: the door to the posting rules. The rules are
+    -- ── The Auctioning group: the door to the posting rules. The rules are
     -- edited in ONE place, the Auctioning section's own panel, which reads and
     -- writes them through the lane; this press opens the section with them open,
     -- rather than a second copy of eight controls that could disagree with it.
-    local auctioning = titledPanel(canvas, TEXT.auctioning)
+    local auctioning = titledPanel(canvas, TEXT.auctioning, true)
     if auctioning then
         auctioning.rules = UI.Button(auctioning, {
-            kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
+            kind = "secondary", fit = true, minWidth = grid.FORM_CONTROL,
+            height = grid.controlHeight(),
             tooltipKey = "AUC_SETTINGS_NOTE", tooltipFallback = TEXT.auctioningNote(),
             onClick = function()
                 -- Both calls guarded alike: a raise in the section switch must not
@@ -3503,12 +4055,12 @@ local function buildSettings(win, host)
     end
     section.auctioning = auctioning
 
-    -- ── The Vendor panel: the least profit before the vendor's panel names an item.
-    local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor) or nil
+    -- ── The Vendor group: the least profit before the vendor's panel names an item.
+    local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor, true) or nil
     if vendor then
         vendor.gainLabel = rowLabel(vendor, TEXT.vendorGain)
         vendor.gain = UI.MoneyInput(vendor, {
-            width = 110, height = UI.WINDOW_HIT_TARGET,
+            width = grid.FORM_CONTROL, height = grid.controlHeight(),
             onEnter = function() vendorGain.commit(win, vendor) end,
         })
         if vendor.gain then
@@ -3526,21 +4078,32 @@ local function buildSettings(win, host)
             end
             vendor.note = sentence(vendor, TEXT.vendorNote, "text.mid")
         end
-        vendor.gainStatus = sentence(vendor, nil, "text.mid")
-        if vendor.gainStatus then call(vendor.gainStatus, "Hide") end
+        -- What the last entry could not do, in the refusal's register: the kit's
+        -- danger mark, then the sentence at full strength.
+        vendor.gainStatus = sentence(vendor, nil, "text.hi")
+        if vendor.gainStatus then
+            call(vendor.gainStatus, "Hide")
+            if type(UI.Badge) == "function" then
+                vendor.gainMark = UI.Badge(vendor, { width = grid.BADGE_WIDTH })
+            end
+            if vendor.gainMark then
+                vendor.gainMark:SetState("danger")
+                call(vendor.gainMark, "Hide")
+            end
+        end
         vendorGain.paint(win, vendor)
     end
     section.vendor = vendor
 
-    -- ── The help panel: how to reach this window, and what this client does
+    -- ── The help group: how to reach this window, and what this client does
     -- without. Titled as help, because that is what its standing lines are; the
     -- does-without heading is its own, over the client's differences, and shows only
     -- while there is one.
-    local help = titledPanel(canvas, TEXT.help)
+    local help = titledPanel(canvas, TEXT.help, true)
     if help then
         help.ah = sentence(help, TEXT.auctionHouse, "text.mid", "body")
         buildHelpRows(help)
-        help.without = UI.Label(help, { font = "body", color = "text.mid" })
+        help.without = UI.Label(help, { font = "body", color = "text.head" })
         -- STATED, NOT SILENT. A client with no UISpecialFrames closes this window by
         -- its button alone, a client with no `Minimap` has no minimap button, and a
         -- difference the player cannot see is a difference they will report as a bug.
@@ -3550,7 +4113,7 @@ local function buildSettings(win, host)
     end
     section.help = help
 
-    -- Each panel is MEASURED by the stack: its height is whatever its rows take at the
+    -- Each group is MEASURED by the stack: its height is whatever its rows take at the
     -- width the section is laid out at.
     function panel:ContentHeight() return layoutWindowPanel(section, settingsWidth(section)) end
     section:Add(panel, { measure = true })
@@ -3732,12 +4295,15 @@ local function buildWindow()
     if not widgets() then return nil end
     if type(_G.CreateFrame) ~= "function" then return nil end
     local state = UI.WindowState()
+    local flat = grid.material("window") == nil
     local win = UI.Frame(_G.UIParent, {
         name = UI.WINDOW_FRAME_NAME,
         width = state.width, height = state.height,
-        bg = "bg.window", border = "line.hard", strata = "MEDIUM",
+        bg = flat and "bg.window" or nil, border = flat and "line.hard" or nil,
+        strata = "MEDIUM",
     })
     if not win then return nil end
+    grid.dress(win)
     -- The ratio the chrome's hairlines are about to be drawn at; ApplyGeometry re-snaps
     -- them only when the stored scale moves it.
     win._gridRatio = grid.ratio(win)
@@ -3751,10 +4317,12 @@ local function buildWindow()
     call(win, "RegisterForDrag", "LeftButton")
     call(win, "SetScript", "OnDragStart", function(self)
         pcall(self.StartMoving, self)
+        grid.beginMove(self)
     end)
     -- The client leaves a drag at whatever fraction the pointer stopped on: the stored
     -- place is re-applied on the grid, where a /reload will put it.
     call(win, "SetScript", "OnDragStop", function(self)
+        grid.endMove(self)
         pcall(self.StopMovingOrSizing, self)
         self._slidDx = nil
         self:PersistGeometry(true)
@@ -4089,13 +4657,24 @@ local function buildWindow()
     -- WINDOW'S OWN HIDE IS A CLOSE: OnHide reaches every shown descendant when UIParent
     -- hides (Alt+Z, a cinematic), with the window's own flag still set, and standing the
     -- section down there would cost it its selection.
+    -- `_open` is the player's open, so UIParent hiding and showing again is silent.
     local hook = type(win.HookScript) == "function" and "HookScript" or "SetScript"
     call(win, hook, "OnHide", function(self)
         if self:IsShown() then return end
+        grid.endMove(self)
+        if self._open then
+            self._open = nil
+            grid.sound("windowClose")
+        end
         local record = sectionRecord(self, self._section, false)
         if record ~= nil then deactivateSection(record) end
+        if type(UI.MarketCool) == "function" then pcall(UI.MarketCool) end
     end)
     call(win, hook, "OnShow", function(self)
+        if not self._open then
+            self._open = true
+            grid.sound("windowOpen")
+        end
         local record = sectionRecord(self, self._section, false)
         if record ~= nil then activateSection(record) end
         self:RefreshBadges()
@@ -4104,6 +4683,7 @@ local function buildWindow()
         if type(BBB.OnLiveSlotWindowShown) == "function" then
             pcall(BBB.OnLiveSlotWindowShown, BBB)
         end
+        if type(UI.MarketWarm) == "function" then pcall(UI.MarketWarm) end
     end)
 
     buildTitleBar(win)
@@ -4213,6 +4793,10 @@ function BBB:OnUIWindowCombatEnd()
     local held = combatHeld
     combatHeld = nil
     syncReloadPresses()
+    -- The Market's warm-up stood down for the fight behind the open window.
+    if window and call(window, "IsShown") == true and type(UI.MarketWarm) == "function" then
+        pcall(UI.MarketWarm)
+    end
     if not window or not held then return false end
     for button, was in pairs(held) do
         -- A press its surface armed during the fight is the surface's now: its own
@@ -4677,11 +5261,10 @@ end
 -- The drag hint only on our own minimap button, since a broker bar's drag is its own.
 function broker.tooltip(tip)
     if type(tip) ~= "table" or type(tip.AddLine) ~= "function" then return end
-    pcall(tip.AddLine, tip, TEXT.title(), tipColor("tip.head", 1, 0.82, 0))
+    grid.tipLine(tip, "title", TEXT.title())
     local onRing = launcher ~= nil and call(tip, "GetOwner") == launcher
         and broker.canDrag(launcher)
-    local r, g, b = tipColor("tip.body", 1, 1, 1)
-    pcall(tip.AddLine, tip, launcherHints(not onRing), r, g, b, true)
+    grid.tipLine(tip, "line", launcherHints(not onRing))
 end
 
 -- NewDataObject answers nil for a name already taken.

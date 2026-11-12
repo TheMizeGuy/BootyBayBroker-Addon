@@ -4,8 +4,8 @@
 -- Forever and Retail ship only the modern house; MoP Classic 5.5.4 ships both and the
 -- realm decides (replicateLaneSupported). Per-edition behaviour (row cap, price window,
 -- keys, upload) is read through accessors that already answer per edition.
--- Not a second record writer: rows reach disk only through BBB.ScanRecords.store (the
--- seam over ScanStore.lua's StoreExport) and its packer, so the export has the one shape
+-- Not a second record writer: rows reach disk only through `records.store` (the seam
+-- over ScanStore.lua's StoreExport) and its packer, so the export has the one shape
 -- savedvars.rs and the strict ingest schema admit. Not a second consent surface:
 -- ScanSweepAllowed is asked when a visit opens and again at the write.
 -- A Retail visit is price-only (`priceOnly`, the price-only read below): it keeps one
@@ -18,6 +18,14 @@
 -- since AceEvent binds one handler per event and other modules hold two of these.
 
 local _, BBB = ...
+
+-- What this file takes from ScanStore.lua (the record writer and the export-stored
+-- registry) and Scanner.lua (the open house's kind). The last scan file to read the
+-- table, so it takes it off BBB: no other addon finds the writers. Loaded without those
+-- files it is handed nothing, and nothing wires the lane (InitScanner is Scanner.lua's).
+local shared = BBB._scanShared or {}
+BBB._scanShared = nil
+local records = shared.records
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────
 
@@ -98,13 +106,16 @@ local unsavedKeys = {}
 -- ReplicateItems tells another addon's request from ours (noteForeignRequest).
 local sendingOwn = false
 
--- The server-clock instant another addon's whole-market request was seen, or nil: its
--- answer spends the account's allowance as ours does (OnReplicateListUpdate).
-local foreignAskedAt = nil
-
--- The server-clock instant this lane's own request last went out unanswered, or nil: an
--- answer that lands after its visit gave up spends the allowance all the same.
-local ownAskedAt = nil
+-- A whole-market request still owed its answer, or nil (noteAsked's shape: when it went
+-- out and the market it asked). foreignAsked is another addon's, whose answer spends the
+-- account's allowance as ours does (OnReplicateListUpdate). ownAsked is this lane's last,
+-- kept past its visit: an answer that lands after the visit gave up spends the allowance
+-- all the same. Either one's answer is its own market's listing, whichever house is open
+-- when it lands (otherMarketWait). Both are saved in the scanner section (saveAsked), since
+-- a request and its answer outlive a /reload; askedRestored says they were read back.
+local foreignAsked = nil
+local ownAsked = nil
+local askedRestored = false
 
 -- Whether that post-hook is installed (InitReplicateScan, once a session).
 local replicateHooked = false
@@ -196,6 +207,16 @@ end
 local function houseTag()
     if neutralHouseKeyed() then return "Neutral" end
     return nil
+end
+
+-- Scanner.lua's reading of the open house ("faction", "neutral", or nil for none open or
+-- one that cannot be told). With the tag it names the house a visit's request went to: a
+-- house that cannot be told shares the faction house's tag.
+local function houseKind()
+    local read = shared.houseKind
+    if type(read) ~= "function" then return nil end
+    local ok, kind = pcall(read)
+    return ok and kind or nil
 end
 
 -- The market key the visit in flight banks under, or nil; pcall'd, since the realm and
@@ -427,7 +448,7 @@ local function extractRow(index, info, timeLeftAt)
         timeLeft = read and band or nil
     end
     -- The protocol's 1..4 band through ScanStore.lua's clamp: a 0 would fail the upload.
-    local band = BBB.ScanRecords and BBB.ScanRecords.timeLeftBand
+    local band = records.timeLeftBand
     return {
         itemID,
         count,
@@ -504,7 +525,7 @@ end
 
 -- The export ceiling through the seam (ScanStore.lua's scanMaxRows), so both lanes cap alike.
 local function maxRows()
-    return BBB.ScanRecords.maxRows()
+    return records.maxRows()
 end
 
 -- An incomplete visit's export where the sweep is the edition's feed (WoW Forever),
@@ -603,7 +624,8 @@ end
 --   "ah-closed"             a request parked on the throttle met the gate's reopening
 --                           after the house was seen to close, so it was never sent
 --   "allowance-spent"       an answer spent the allowance before the visit's first
---                           request went out (requestMarket), so it was never sent
+--                           request went out, or a request to another market was still
+--                           owed its answer (requestMarket), so it was never sent
 --   "ruleset"               the WoW Forever ruleset reading moved under the visit
 -- and, for a price-only visit (settlePrices), which publishes only a whole read:
 --   "replicate-list-gone"   the client stopped answering the list it advertised before
@@ -677,7 +699,7 @@ settle = function(stopReason, complete)
         if not complete and visit.wholeItems then chosen, vouched = keepWholeItems(visit) end
         visit.choice = { chosen, vouched }
         if chosen and visit.packer then
-            visit.packer = BBB.ScanRecords.newPacker()
+            visit.packer = records.newPacker()
             visit.packLater = visit.packer and true or nil
         end
     end
@@ -734,7 +756,7 @@ settle = function(stopReason, complete)
                         .. " could not be confirmed, so nothing was saved.", captured))
             end
         end
-        BBB.ScanRecords.settleEmpty(current.manual, "ruleset")
+        records.settleEmpty(current.manual, "ruleset")
         return "ruleset"
     end
     if #rows == 0 then
@@ -749,7 +771,7 @@ settle = function(stopReason, complete)
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
                 "Scan finished: no listings captured (auction house empty or not ready)."))
         end
-        BBB.ScanRecords.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
+        records.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
             current.listingsSeen)
         return stopReason
     end
@@ -758,11 +780,11 @@ settle = function(stopReason, complete)
     if not BBB:ScanSweepAllowed(region) then
         if record then record.stopReason = "no-consent" end
         -- What was read is counted, so the verdict says "read, not stored".
-        BBB.ScanRecords.settleEmpty(current.manual, nil, current.listingsSeen)
+        records.settleEmpty(current.manual, nil, current.listingsSeen)
         return "no-consent"
     end
     local storeStartedAt = profileNow()
-    local stored, refused = BBB.ScanRecords.store(rows, {
+    local stored, refused = records.store(rows, {
         region = region,
         -- The visit's own tag, never re-read here: the house may have closed long since.
         house = current.house,
@@ -802,7 +824,7 @@ settle = function(stopReason, complete)
     if storedAt then
         local spent = storedAt - storeStartedAt
         local turn = current.turnStartedAt and (storedAt - current.turnStartedAt) or 0
-        BBB.ScanRecords.noteTiming(math.max(current.worstTurnMs or 0, spent, turn),
+        records.noteTiming(math.max(current.worstTurnMs or 0, spent, turn),
             (current.packMs or 0) + spent)
     end
     -- The store's own ruleset refusal is this visit's ending too.
@@ -849,7 +871,7 @@ end
 -- its unit price the buyout over the count: a row is one posting and its buyout the
 -- row's total, commodities included. Skipped: a count below 1, a bid-only row (an
 -- opening bid and no buyout), an item the client says does not exist. Each item's verdict
--- is read once, at its first such row, under ScanRecords.ownScanPriceable's truth rule.
+-- is read once, at its first such row, under records.ownScanPriceable's truth rule.
 -- Only a whole read is published, since the cheapest of half a list is no item's
 -- cheapest: a listing naming no item withholds every price, one whose cells are out of
 -- contract (a real listing has a buyout or an opening bid) its own item's, and a read
@@ -922,7 +944,7 @@ settlePrices = function(stopReason, complete)
     if complete and visit.listingsSeen == 0 then stopReason, complete = "replicate-empty", false end
     if complete then
         for itemID in pairs(visit.withheld) do visit.priceMap[itemID] = nil end
-        visit.packing = BBB.ScanRecords.newSummaryPacker(visit.priceMap)
+        visit.packing = records.newSummaryPacker(visit.priceMap)
         visit.priceStop = stopReason
         local forGeneration = visit.generation
         if not (BBB.ClientAfter and BBB.ClientAfter(0, function() packPriceTurn(forGeneration) end))
@@ -955,7 +977,7 @@ settlePrices = function(stopReason, complete)
             "The scan could not read every listing, so nothing was priced."))
     end
     -- A read that kept nothing it read failed as a sweep does: nothing was saved.
-    BBB.ScanRecords.settleEmpty(current.manual, read > 0 and "sweep-failed" or nil, read)
+    records.settleEmpty(current.manual, read > 0 and "sweep-failed" or nil, read)
     return stopReason
 end
 
@@ -974,11 +996,11 @@ storePrices = function()
     -- The gate is asked again at the write, as settle asks it.
     if not current.region or not BBB:ScanSweepAllowed(current.region) then
         if record then record.stopReason = "no-consent" end
-        BBB.ScanRecords.settleEmpty(current.manual, nil, current.listingsSeen)
+        records.settleEmpty(current.manual, nil, current.listingsSeen)
         return "no-consent"
     end
     local storeStartedAt = profileNow()
-    local stored = BBB.ScanRecords.store({}, {
+    local stored = records.store({}, {
         region = current.region,
         scanType = "getAll",
         startedAt = current.startedAt,
@@ -1005,7 +1027,7 @@ storePrices = function()
     local storedAt = storeStartedAt and profileNow()
     if storedAt then
         local spent = storedAt - storeStartedAt
-        BBB.ScanRecords.noteTiming(math.max(current.worstTurnMs or 0, spent),
+        records.noteTiming(math.max(current.worstTurnMs or 0, spent),
             (current.packMs or 0) + spent)
     end
     return stopReason
@@ -1046,8 +1068,8 @@ local function readPriceRows()
     local info = houseCall("GetReplicateItemInfo")
     if not info or not listStillAnswers() then return "gone" end
     local rowBudget, budgetMs, clock = priceTurnBounds()
-    local exists, classes = existenceReader(), BBB.ScanRecords.itemClassReader()
-    local priceable = BBB.ScanRecords.ownScanPriceable
+    local exists, classes = existenceReader(), records.itemClassReader()
+    local priceable = records.ownScanPriceable
     local prices, verdicts, withheld = visit.priceMap, visit.verdicts, visit.withheld
     local cursor, last = visit.readCursor, visit.readLast
     local unnamed, unique = visit.unnamed, visit.uniqueCount
@@ -1262,7 +1284,21 @@ end
 -- An unreadable row stays queued, and completeness is refused if it never resolves.
 local function retryEntry(entry, info, timeLeftAt)
     if entry.done then return true end
-    local row, _, _, _, loading = extractRow(entry.index, info, timeLeftAt)
+    local row, _, itemID, _, loading = extractRow(entry.index, info, timeLeftAt)
+    -- The entry holds a position, and the list under it can be replaced by a second
+    -- answer. A position that now names another item is not the queued listing: the row
+    -- is dropped unbanked and its item counted with the refused ones, so the visit ends
+    -- short of that listing and neither exports the item whole nor prices it.
+    if entry.itemID and itemID and itemID ~= entry.itemID then
+        entry.done = true
+        visit.pendingCount = visit.pendingCount - 1
+        if entry.tail then visit.tailPendingCount = visit.tailPendingCount - 1 end
+        if not visit.replaced[entry.itemID] then
+            visit.replaced[entry.itemID] = true
+            visit.refusedItems[#visit.refusedItems + 1] = entry.itemID
+        end
+        return true
+    end
     if not row then return false, loading end
     entry.done = true
     visit.pendingCount = visit.pendingCount - 1
@@ -1694,12 +1730,124 @@ local function wireEvents()
     end
 end
 
+-- A request going out now to the market (`region`, `house`), in the shape ownAsked and
+-- foreignAsked hold.
+local function noteAsked(region, house)
+    return { at = BBB:ServerNow(), frame = frameNow(), region = region, house = house }
+end
+
+-- An owed request in the scanner section, as scalars under `prefix` (ownAsked,
+-- foreignAsked). The frame clock is not saved: it does not describe the next session.
+local function saveAsked(prefix, asked)
+    local scanner = scannerSection()
+    if not scanner then return end
+    scanner[prefix .. "At"] = asked and asked.at or nil
+    scanner[prefix .. "Region"] = asked and asked.region or nil
+    scanner[prefix .. "House"] = asked and asked.house or nil
+    scanner[prefix .. "Unread"] = asked and asked.unread or nil
+end
+
+local function savedAsked(scanner, prefix)
+    local at = tonumber(scanner[prefix .. "At"])
+    local age = stampAge(at, BBB:ServerNow())
+    if not at or (age and age >= REPLICATE_ALLOWANCE_SECONDS) then
+        saveAsked(prefix, nil)
+        return nil
+    end
+    local region, house = scanner[prefix .. "Region"], scanner[prefix .. "House"]
+    -- An unread one stays unread: the opening its readings belonged to is over.
+    local unread = scanner[prefix .. "Unread"] == true or nil
+    return { at = at, region = type(region) == "string" and region or nil,
+        house = house == "Neutral" and house or nil, unread = unread, closed = unread }
+end
+
+-- The owed requests an earlier session saved, read back once: one whose window has run out
+-- is dropped. A request this session already made supersedes the saved one. The events are
+-- wired for one that comes back, so its answer is heard (OnReplicateListUpdate).
+local function restoreAsked()
+    if askedRestored then return end
+    local scanner = scannerSection()
+    if not scanner then return end
+    askedRestored = true
+    ownAsked = ownAsked or savedAsked(scanner, "ownAsked")
+    foreignAsked = foreignAsked or savedAsked(scanner, "foreignAsked")
+    if ownAsked or foreignAsked then wireEvents() end
+end
+
+local function setOwnAsked(asked)
+    ownAsked = asked
+    saveAsked("ownAsked", asked)
+end
+
+local function setForeignAsked(asked)
+    foreignAsked = asked
+    saveAsked("foreignAsked", asked)
+end
+
+-- Another addon's request whose market was not read when it went out (`unread`) takes
+-- this opening's: at this opening's show when it came in the same frame, before
+-- Scanner.lua read the house (another addon's AUCTION_HOUSE_SHOW handler can run first),
+-- and at the gate when it came at this house, open and read, before the region read. A
+-- close ends the opening it could still be read from (`closed`).
+local function readForeignAsked()
+    local asked = foreignAsked
+    if not asked or not asked.unread or asked.closed then return end
+    if not answersTrue("IsAuctionHouseOpen") then return end
+    if not asked.atOpen and (asked.frame == nil or asked.frame ~= frameNow()) then return end
+    local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
+    if type(region) ~= "string" then return end
+    asked.region, asked.house, asked.unread, asked.atOpen = region, houseTag(), nil, nil
+    saveAsked("foreignAsked", asked)
+end
+
+-- Seconds until a request may go out to the market (`region`, `house`), or nil when one
+-- may go now. REPLICATE_ITEM_LIST_UPDATE names no request, so while a request to another
+-- market is owed its answer the next list may be that market's, and a visit that read it
+-- would bank one house's listing under another's key. Nothing is asked of a second
+-- market until the allowance window that request opened has run out; inside it the
+-- server answers no second request anyway. The age is the server clock's, else the frame
+-- clock's, and one neither can read keeps the gate shut. A request to the same market
+-- passes: whichever is answered, the list is that market's. An unread request's missing
+-- region or tag is the market being asked, never another one.
+local function otherMarketWait(region, house)
+    restoreAsked()
+    readForeignAsked()
+    local longest = nil
+    local function owed(asked)
+        if not asked then return end
+        local unread = asked.unread
+        if (asked.region == region or (unread and asked.region == nil))
+            and (asked.house == house or (unread and asked.house == nil))
+        then
+            return
+        end
+        local age = stampAge(asked.at, BBB:ServerNow())
+        if not age then
+            local frame = frameNow()
+            age = asked.frame and frame and frame >= asked.frame and frame - asked.frame or 0
+        end
+        local wait = REPLICATE_ALLOWANCE_SECONDS - age
+        if wait > 0 and (not longest or wait > longest) then longest = wait end
+    end
+    owed(ownAsked)
+    owed(foreignAsked)
+    return longest
+end
+
 -- The post-hook on ReplicateItems: a request this lane did not send is another addon's.
 -- One sent inside the spent window is ignored by the server, so only one past it is
--- noted, and the events are wired so its answer is heard.
+-- noted, with the market of the house open now, and the events are wired so its answer
+-- is heard. With no house read for this opening, or no region, its market is not known
+-- yet: it is noted unread (readForeignAsked).
 local function noteForeignRequest()
     if sendingOwn or not replicateLaneSupported() or allowanceWait() then return end
-    foreignAskedAt = BBB:ServerNow()
+    local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
+    local atOpen = answersTrue("IsAuctionHouseOpen")
+    local asked = noteAsked(region, houseTag())
+    if type(region) ~= "string" or not atOpen then
+        asked.house, asked.unread, asked.atOpen = nil, true, atOpen or nil
+    end
+    setForeignAsked(asked)
     wireEvents()
 end
 
@@ -1741,10 +1889,11 @@ local function requestMarket(announce)
     end
     -- Before a first send, never the resend a drop owes (`resent`): an answer heard while
     -- the visit waited (a late one to our last request, or another addon's) may have spent
-    -- the allowance, and a request inside it is ignored. Ended unsent, as beginVisit
-    -- refuses a press inside it.
+    -- the allowance, and a request inside it is ignored; and a request to another market
+    -- may still be owed its answer (otherMarketWait). Ended unsent, as beginVisit refuses
+    -- a press on either.
     if not visit.resent then
-        local wait = allowanceWait()
+        local wait = allowanceWait() or otherMarketWait(visit.region, visit.house)
         if wait then
             local manual = visit.manual
             settle("allowance-spent", false)
@@ -1784,7 +1933,7 @@ local function requestMarket(announce)
         settle("replicate-refused", false)
         return false
     end
-    ownAskedAt = BBB:ServerNow()
+    setOwnAsked(noteAsked(visit.region, visit.house))
     -- The request is on the wire and the server owes an answer: re-armed over the
     -- park's deadline, so the visit gets its own two minutes.
     armAnswerDeadline()
@@ -1857,8 +2006,10 @@ local function beginVisit(manual)
         return nil
     end
     -- Inside the allowance window nothing is asked or written: the last answer is still
-    -- the freshest reading. Said only to a player who asked, with the wait.
-    local wait = allowanceWait()
+    -- the freshest reading. Nor while a request to another market is owed its answer
+    -- (otherMarketWait): a visit still waiting on that answer stands, and banks it under
+    -- its own key. Said only to a player who asked, with the wait.
+    local wait = allowanceWait() or otherMarketWait(region, house)
     if wait then
         if manual then sayAllowanceWait(wait) end
         return nil
@@ -1874,7 +2025,7 @@ local function beginVisit(manual)
     -- Where the sweep is the edition's price feed, an incomplete export is whole items
     -- (keepWholeItems); elsewhere it is a quarantined observation that keeps the prefix
     -- and still earns the delivery window.
-    local wholeItems = BBB.ScanRecords.sweepIsFeed()
+    local wholeItems = records.sweepIsFeed()
     -- A Retail market's visit keeps prices alone (the price-only read).
     local priceOnly = answersTrue("RetailOwnScanMarket", region)
     visit = {
@@ -1889,6 +2040,9 @@ local function beginVisit(manual)
         -- "Neutral" for a goblin house keyed as its own market, else nil; carried to the
         -- record's key and the store, and re-read only while the request is unsent.
         house = house,
+        -- Which house that is (houseKind), re-read with the tag: an opening or a re-send
+        -- is this visit's only at the house its request went to.
+        houseKind = houseKind(),
         manual = manual and true or false,
         startedAt = BBB:ServerNow(),
         requested = false,
@@ -1909,13 +2063,15 @@ local function beginVisit(manual)
         pendingCount = 0,
         -- How many of `pendingCount` were read past the cap (queuePending).
         tailPendingCount = 0,
-        -- Items the client refused to load, in order (refuseItem).
+        -- Items the client refused to load, in order (refuseItem), and after them those
+        -- with a queued listing the list no longer holds (retryEntry), each once.
         refusedItems = {},
+        replaced = {},
         wanted = {},
         priceMap = {},
         -- The seam's packer when the helper reads the packed export, else nil; constant
         -- within a session. A price-only visit packs no row.
-        packer = not priceOnly and BBB.ScanRecords.newPacker() or nil,
+        packer = not priceOnly and records.newPacker() or nil,
         -- Held rows per item, the items in the order first held, and the items with a
         -- listing the export cannot carry: what keepWholeItems chooses from.
         itemRows = {},
@@ -1951,22 +2107,23 @@ function BBB:OnReplicateAuctionHouseShow()
     -- Before every gate: a manual visit sent before this opening stands when autoscan is
     -- off or nothing new may be asked, and from here it is at an auctioneer.
     houseOpen = true
-    local tag = houseTag()
+    readForeignAsked()
+    local tag, kind = houseTag(), houseKind()
     -- A visit whose request has not gone out will ask THIS house, so it takes this
-    -- house's tag (and its record the matching key) before the record opens.
+    -- house's tag and kind (and its record the matching key) before the record opens.
     if visit and not visit.requested then
-        visit.house = tag
+        visit.house, visit.houseKind = tag, kind
         if visit.record then visit.record.key = recordKey() end
     end
     noteHouseSeen()
-    -- At a house of the same tag, a visit the server is answering, or still owes an
-    -- answer inside its deadline, is this opening's too: a second request then could
-    -- replace the list part-way through the read, and an answered visit settles on its
-    -- own. Its record is open again. A house of another tag is another market's visit,
-    -- whatever the earlier one is doing (beginVisit).
-    if visit and tag == visit.house
-        and (visit.read or (visit.requested and not answerOverdue()))
-    then
+    -- At the house its request went to (the same tag and kind), a visit the server is
+    -- answering, or still owes an answer inside its deadline, is this opening's too: a
+    -- second request then could replace the list part-way through the read, and an
+    -- answered visit settles on its own. Its record is open again. Any other house is
+    -- another visit's (beginVisit): one that cannot be told never takes over a faction
+    -- house's visit, nor the reverse.
+    local owed = visit and visit.requested and not visit.read and not answerOverdue()
+    if visit and tag == visit.house and kind == visit.houseKind and (visit.read or owed) then
         if visit.record then visit.record.ahClosedAt = nil end
         -- A re-send parked at the close goes out at this opening, as the ready edge would
         -- send it: nothing at an opening is sure to raise that edge. A shut gate keeps it
@@ -1976,6 +2133,9 @@ function BBB:OnReplicateAuctionHouseShow()
         end
         return
     end
+    -- A visit still owed its answer stands at any other house: the list that comes is its
+    -- own house's, and this one is asked nothing over it.
+    if owed then return end
     -- The automatic scan's rule (Bridge.lua AutoscanEnabled), read here because
     -- Scanner.lua's reader sits behind the legacy-client stand-down; unreadable is not
     -- consent. The manual StartReplicateScan stays ungated.
@@ -2021,6 +2181,11 @@ local function houseSeenClosed()
     return ok and open == false
 end
 
+-- Whether the house now read is the one the visit's request went to, by tag and kind.
+local function atVisitsHouse()
+    return houseTag() == visit.house and houseKind() == visit.houseKind
+end
+
 -- The throttled message window reopened (the edge, or the park's re-read finding it
 -- open): the parked request goes out; a second ready edge asks for nothing (`requested`
 -- is set).
@@ -2042,6 +2207,8 @@ function BBB:OnReplicateThrottleReady()
         end
         return
     end
+    -- A re-send asks the house now open, so it waits for the visit's own.
+    if visit.requested and not atVisitsHouse() then return end
     sendParkedRequest()
 end
 
@@ -2049,9 +2216,9 @@ end
 -- the ready edge on a shut gate.
 local function resendAfterDrop()
     if not visit or not visit.requested or visit.read then return end
-    -- A shut gate and a closed house park alike, and the ready edge sends only at an
-    -- auctioneer.
-    if throttleReady() == false or houseSeenClosed() then
+    -- A shut gate, a closed house and another house park alike: the ready edge sends
+    -- only at the auctioneer the first request went to.
+    if throttleReady() == false or houseSeenClosed() or not atVisitsHouse() then
         -- `requested` stays set: the first request may still be answered while parked.
         visit.waitingForThrottle = true
     else
@@ -2086,6 +2253,7 @@ end
 function BBB:OnReplicateAuctionHouseClosed()
     if not replicateLaneSupported() then return end
     houseOpen = false
+    if foreignAsked and foreignAsked.unread then foreignAsked.closed = true end
     -- A read still in progress finishes first, while the answer is still readable; a
     -- price-only read reads on in its turns while the list still answers.
     completeReadNow(true)
@@ -2109,27 +2277,31 @@ end
 -- (noteForeignRequest) is never read, but spends the account's allowance all the same,
 -- so the window is stamped: only for an answer such a request preceded inside the answer
 -- bound, since the client may fire an old list again. So does an answer to our own
--- request that came after its visit gave up (ownAskedAt), inside the allowance window
+-- request that came after its visit gave up (ownAsked), inside the allowance window
 -- of that request, stamped at the request: the server's window began there, so an old
 -- list fired again cannot hold the next scan past it. The list is not read, since its
--- visit has ended.
+-- visit has ended. A request this update cannot be laid to stays owed (otherMarketWait).
 function BBB:OnReplicateListUpdate()
+    restoreAsked()
     if not visit or not visit.requested then
-        local now, askedAt = BBB:ServerNow(), ownAskedAt
-        local age = foreignAskedAt and stampAge(foreignAskedAt, now)
-        local ownAge = askedAt and stampAge(askedAt, now)
-        foreignAskedAt, ownAskedAt = nil, nil
+        local now, own = BBB:ServerNow(), ownAsked
+        local age = foreignAsked and stampAge(foreignAsked.at, now)
+        local ownAge = own and stampAge(own.at, now)
         if age and age <= ANSWER_DEADLINE_SECONDS then
+            setForeignAsked(nil)
+            setOwnAsked(nil)
             stampAllowance(true)
             notifyScanState()
         elseif ownAge and ownAge < REPLICATE_ALLOWANCE_SECONDS then
-            stampAllowance(nil, askedAt)
+            setOwnAsked(nil)
+            stampAllowance(nil, own.at)
             notifyScanState()
         end
         return
     end
     if visit.read then return end
-    foreignAskedAt, ownAskedAt = nil, nil
+    setForeignAsked(nil)
+    setOwnAsked(nil)
     visit.read = true
     local forGeneration = visit.generation
     -- Contained like a read turn: once `read` is set the answer deadline no longer
@@ -2195,13 +2367,12 @@ function BBB:InitReplicateScan()
         replicateHooked = pcall(hook, rawget(_G, "C_AuctionHouse"), "ReplicateItems",
             function() pcall(noteForeignRequest) end)
     end
+    restoreAsked()
     -- Called with no key when this session's exports are withdrawn: none is left for a
     -- reload to write.
-    if type(self.RegisterExportStoredListener) == "function" then
-        self:RegisterExportStoredListener(function(key)
-            if key == nil then unsavedKeys = {} end
-        end)
-    end
+    shared.registerExportStoredListener(function(key)
+        if key == nil then unsavedKeys = {} end
+    end)
 end
 
 -- Whether this client's scan lane is this one, for Scanner.lua's routing.

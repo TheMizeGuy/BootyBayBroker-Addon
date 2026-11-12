@@ -22,6 +22,7 @@ HostSkin.NAME = "BootyBayBroker"
 -- and the shipped gold stays rather than the host's ground and face being refused.
 local ACCENT_TOKENS = {
     accent = true, ["select.mark"] = true, ["line.focus"] = true, ["accent.text"] = true,
+    ["text.head"] = true,
 }
 
 -- status: "matching" | "declined" | nil; facade: the suite's S while matching.

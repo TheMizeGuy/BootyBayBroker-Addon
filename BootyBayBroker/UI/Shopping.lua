@@ -129,6 +129,8 @@ local LAYOUT = {
     BAND_TITLE_HEIGHT = 16,
     BAND_HEAD_HEIGHT = 18,
     BAND_ROW_HEIGHT = 20,
+    -- The room the band's well keeps under its last row.
+    BAND_FOOT = 4,
     STATE_HEIGHT = 72,
     -- The run strip. Wide: two rows level with the action bar's two (the press and
     -- the run's progress bar beside it, then the run's sentence), so the two press
@@ -3038,7 +3040,10 @@ local LIST_COLUMNS = {
       minWidth = UI.SHOPPING_LIST_ITEM_MIN_WIDTH, sortable = false },
     { key = "qty", cell = "text", titleId = "QTY", dropOrder = 2,
       width = UI.SHOPPING_LIST_QTY_MIN_WIDTH, maxWidth = UI.SHOPPING_LIST_QTY_WIDTH,
-      sample = function() return COLS.widestQty() end, sortable = false, justify = "RIGHT" },
+      sample = function(measure) return COLS.qtyFloor(measure) or COLS.widestQty() end,
+      -- Its spare room keeps it beside the status, never the Max price over a cut status.
+      floorSample = function(measure) return COLS.qtyFloor(measure) end,
+      shrinksAfterDrops = true, sortable = false, justify = "RIGHT" },
     { key = "cap", cell = "money", titleKey = "SHOP_COL_MAX_PRICE",
       titleFallback = "Max price", dropOrder = 1, sortable = false, justify = "RIGHT" },
     -- Set off from the right-justified figure before it: at the list's shared gap
@@ -3047,7 +3052,10 @@ local LIST_COLUMNS = {
       width = UI.SHOPPING_LIST_STATUS_WIDTH, minWidth = UI.SHOPPING_LIST_STATUS_KEEP,
       maxWidth = UI.SHOPPING_LIST_STATUS_MAX_WIDTH,
       sample = function(measure) return COLS.widestStatus(measure) end, sortable = false,
-      inset = UI.SHOPPING_LIST_STATUS_INSET },
+      -- Max price is kept over a narrower status, never over a status word cut; the
+      -- quantity is kept over one cut.
+      floorSample = function(measure) return COLS.statusFloor(measure) end,
+      shrinksAfterDrops = 1, inset = UI.SHOPPING_LIST_STATUS_INSET },
 }
 
 function TEXT.syncedMark() return label("SHOP_ROW_SYNCED", "Synced") end
@@ -3111,6 +3119,36 @@ end
 
 function provider:indexOfId(id)
     return self.indexOf[id]
+end
+
+-- The widest quantity the rows say now (UI.List sample and floorSample), nil before any
+-- row says one: the room "999/999" would keep is the item name's.
+function COLS.qtyFloor(measure)
+    local cache = provider.cache
+    if cache == nil then return nil end
+    local best, widest, seen = nil, -1, {}
+    for index = 1, #provider.rows do
+        local text = cache:Get(index, "qty")
+        if type(text) == "string" and not seen[text] then
+            seen[text] = true
+            local width = type(measure) == "function" and measure(text) or #text
+            if width > widest then best, widest = text, width end
+        end
+    end
+    return best
+end
+
+-- The widest status word the rows draw now (UI.List floorSample), nil before any row.
+function COLS.statusFloor(measure)
+    local cache = provider.cache
+    if cache == nil then return nil end
+    local best, widest = nil, -1
+    for index = 1, #provider.rows do
+        local word = (COLS.status[cache:Get(index, "status") or ""] or COLS.status.waiting)()
+        local width = type(measure) == "function" and measure(word) or #word
+        if width > widest then best, widest = word, width end
+    end
+    return best
 end
 
 -- THE ROW'S OWN NAME WHILE ITS ITEM CANNOT BE READ: with the house shut the choke hands
@@ -3882,6 +3920,11 @@ mountBuyConfirm = function(view)
     -- Neither is on screen until the paint puts one of them in the bar's slot.
     call(detail.buy, "Hide")
     call(detail.buyCommodity, "Hide")
+    -- Both lanes' presses share the slot, at one width whichever stands in it.
+    local family = {}
+    if detail.buy ~= nil then family[#family + 1] = detail.buy end
+    if detail.buyCommodity ~= nil then family[#family + 1] = detail.buyCommodity end
+    call(bar, "SetPrimaryFamily", family)
     return detail.buy ~= nil and detail.buyCommodity ~= nil
 end
 
@@ -3893,12 +3936,15 @@ end
 -- only for a local line. Every region hangs off the detail pane by a plain handle, so the
 -- price fences' frame walks read it.
 
-function own.buildEditor(detail)
+function own.buildEditor(detail, block)
+    -- The rows' own stack: the window's card, else the pane's.
+    block = block or detail
     -- ONE GRID: label | value | source, every label in one column as wide as the widest,
     -- every value at one x.
-    local editRow = UI.FieldRows(detail, { density = "header" })
+    local editRow = UI.FieldRows(block, { density = "header" })
     detail.editRow = editRow
-    detail:Add(editRow, { measure = true })
+    detail._editSpec = { measure = true }
+    block:Add(editRow, detail._editSpec)
     editRow.qty = UI.Stepper(editRow, {
         min = 1, max = tonumber(BBB.SHOPPING_LOCAL_MAX_QTY) or 99999, width = 96,
         -- A press of - or +, or a typed figure committed: saved onto the line it was
@@ -3996,8 +4042,8 @@ function own.buildEditor(detail)
     end
 
     -- Why the box's amount was not saved, under the grid: the warn mark and the words.
-    detail.capHint = UI.TextBlock(detail, { maxLines = 2, font = "small", color = "text.hi" })
-    detail:Add(detail.capHint, { measure = true })
+    detail.capHint = UI.TextBlock(block, { maxLines = 2, font = "small", color = "text.hi" })
+    block:Add(detail.capHint, { measure = true })
     local hint = detail.capHint
     if hint ~= nil then
         -- The mark is a word-less badge in the warn state: the state's own glyph in
@@ -4023,10 +4069,15 @@ function own.buildEditor(detail)
     -- beside a 104-wide box in the 356-wide dock the slot held 122 units and a German
     -- or a "from market value" source needed 165. Cleared, not merely moved, while the
     -- box holds a draft it does not describe (`own.echo`).
-    local sourceRow = lineRow(detail, 0)
+    local sourceRow = lineRow(block, 0)
     detail.capSourceRow = sourceRow
-    detail:Add(sourceRow, { measure = true })
+    block:Add(sourceRow, { measure = true })
     editRow.capSource = UI.Label(sourceRow, { font = "small", color = "text.low" })
+    -- The echo's second place, on this line under the box: where the line's presses stand
+    -- beside the box (own.standLinePresses), `capEcho` names this one.
+    sourceRow.echo = UI.MoneyText(sourceRow, { mode = "table", justify = "LEFT", pad = false })
+    call(sourceRow.echo, "Hide")
+    editRow._echoBeside, editRow._echoUnder = editRow.capEcho, sourceRow.echo
 
     -- THE MARKET LINE: the market value and the min buyout, each a one-row grid whose
     -- label column the layout holds as wide as the editor's (`own.layoutEditor`). Each
@@ -4036,30 +4087,30 @@ function own.buildEditor(detail)
     -- box is a layout fault), and each grid keeps the handle (`ageChip`). The rows follow
     -- at `xs`, so the two figures read as one block.
     for _, spec in ipairs(own.FIGURES) do
-        local grid = UI.FieldRows(detail, { density = "header" })
+        local grid = UI.FieldRows(block, { density = "header" })
         detail[spec.grid] = grid
-        detail:Add(grid, { measure = true, gap = spec.gap })
+        block:Add(grid, { measure = true, gap = spec.gap })
         grid:AddRow(spec.id, { labelResolver = spec.label, kind = "money" })
         grid:ShowRow(spec.id, false)
-        grid.ageChip = UI.SourceAgeChip(detail, { figure = spec.figure })
+        grid.ageChip = UI.SourceAgeChip(block, { figure = spec.figure })
         call(grid.ageChip, "Hide")
         own.hoverAge(grid, spec)
-        local ageRow = lineRow(detail, 0)
+        local ageRow = lineRow(block, 0)
         detail[spec.ageRow] = ageRow
-        detail:Add(ageRow, { measure = true, gap = "xs" })
+        block:Add(ageRow, { measure = true, gap = "xs" })
         call(ageRow, "Hide")
     end
     -- The row under them carries how the line's max price compares. Its handles name
     -- the grids' own regions, so a frame walk and a test read the market line where it
     -- has always been read.
     local marketGrid, buyoutGrid = detail.marketGrid, detail.buyoutGrid
-    local marketRow = lineRow(detail, 0)
+    local marketRow = lineRow(block, 0)
     detail.marketRow = marketRow
     -- Shown with no comparison it measures zero; anchored at no height all the same, so
     -- a row the paint showed always has a place (a paint the hand-off from Crafting runs
     -- before any comparison left it unplaced).
     marketRow._stackAnchorEmpty = true
-    detail:Add(marketRow, { measure = true })
+    block:Add(marketRow, { measure = true })
     local marketField, buyoutField = marketGrid[field.market], buyoutGrid[field.buyout]
     marketRow.name = marketField and marketField.label
     marketRow.money = marketField and marketField.value
@@ -4070,38 +4121,50 @@ function own.buildEditor(detail)
     marketRow.ratio = UI.Label(marketRow, { font = "small", color = "text.mid" })
     call(marketRow.ratio, "SetPoint", "TOPLEFT", marketRow, "TOPLEFT", 0, -2)
 
-    detail.noMarket = UI.TextBlock(detail, { maxLines = 2, font = "small", color = "text.mid" })
-    detail:Add(detail.noMarket, { measure = true })
+    detail.noMarket = UI.TextBlock(block, { maxLines = 2, font = "small", color = "text.mid" })
+    block:Add(detail.noMarket, { measure = true })
 
     -- The line's presses: the two that save a market figure as its max price, then the
     -- line's own two on a row of their own at the right, apart from the figures.
-    local pressRow = lineRow(detail, LAYOUT.PRESS_HEIGHT)
+    local press = detail._press or LAYOUT.PRESS_HEIGHT
+    local pressRow = lineRow(block, press)
     detail.pressRow = pressRow
-    detail:Add(pressRow, { measure = true })
+    block:Add(pressRow, { measure = true })
     pressRow.useMarket = UI.Button(pressRow, {
-        kind = "secondary", width = 140, height = LAYOUT.PRESS_HEIGHT,
+        kind = "secondary", width = 140, height = press,
         key = "SHOP_USE_MARKET", fallback = "Use market value",
         onClick = function() BBB:ShoppingFillCap(selected, "market") end,
     })
     fitPress(pressRow.useMarket, 100, 260)
     pressRow.useBuyout = UI.Button(pressRow, {
-        kind = "secondary", width = 140, height = LAYOUT.PRESS_HEIGHT,
+        kind = "secondary", width = 140, height = press,
         key = "SHOP_USE_BUYOUT", fallback = "Use min buyout",
         onClick = function() BBB:ShoppingFillCap(selected, "buyout") end,
     })
     fitPress(pressRow.useBuyout, 100, 260)
-    pressRow.resetBought = UI.Button(pressRow, {
-        kind = "ghost", width = 120, height = LAYOUT.PRESS_HEIGHT,
-        key = "SHOP_RESET_BOUGHT", fallback = "Reset bought",
-        onClick = function() BBB:ShoppingResetBought(selected) end,
-    })
-    fitPress(pressRow.resetBought, 90, 260)
-    pressRow.remove = UI.Button(pressRow, {
-        kind = "ghost", width = 140, height = LAYOUT.PRESS_HEIGHT,
-        key = "SHOP_REMOVE_LINE", fallback = "Remove from list",
-        onClick = function() BBB:ShoppingRemoveLine(selected) end,
-    })
-    fitPress(pressRow.remove, 100, 260)
+    -- The line's own two are built twice, on their row and on the edit lines, since a
+    -- press stands inside its parent: `pressRow` names the pair in use, the other is down
+    -- (own.standLinePresses).
+    local function linePresses(parent)
+        local pair = {}
+        pair.resetBought = UI.Button(parent, {
+            kind = "ghost", width = 120, height = press,
+            key = "SHOP_RESET_BOUGHT", fallback = "Reset bought",
+            onClick = function() BBB:ShoppingResetBought(selected) end,
+        })
+        fitPress(pair.resetBought, 90, 260)
+        pair.remove = UI.Button(parent, {
+            kind = "ghost", width = 140, height = press,
+            key = "SHOP_REMOVE_LINE", fallback = "Remove from list",
+            onClick = function() BBB:ShoppingRemoveLine(selected) end,
+        })
+        fitPress(pair.remove, 100, 260)
+        return pair
+    end
+    pressRow._onRow, pressRow._onLines = linePresses(pressRow), linePresses(editRow)
+    pressRow.resetBought, pressRow.remove = pressRow._onRow.resetBought, pressRow._onRow.remove
+    call(pressRow._onLines.resetBought, "Hide")
+    call(pressRow._onLines.remove, "Hide")
 
     return { editRow, detail.capHint, sourceRow, marketGrid, detail.marketAgeRow,
         buyoutGrid, detail.buyoutAgeRow, marketRow, detail.noMarket, pressRow }
@@ -4128,7 +4191,8 @@ local function setBandRows(detail, rows)
     local title = (rows > 0 and own.bandTitle() ~= nil) and LAYOUT.BAND_TITLE_HEIGHT or 0
     detail._bandTitleHeight = title
     detail.bandFrame._shopHeight = rows > 0
-        and (title + LAYOUT.BAND_HEAD_HEIGHT + rows * LAYOUT.BAND_ROW_HEIGHT) or 0
+        and (title + LAYOUT.BAND_HEAD_HEIGHT + rows * LAYOUT.BAND_ROW_HEIGHT
+            + LAYOUT.BAND_FOOT) or 0
 end
 
 -- A listing row's unit price, FLOORED, and stated: a stack's unit price is a
@@ -4190,6 +4254,30 @@ local function releaseBuy(button)
 end
 
 -- ── The editor and the header, painted ──────────────────────────────────────
+
+-- The line's own two presses, on the pair in use. While the line's own purchase waits on
+-- the game, the presses that change or take the line away wait with it: its outcome books
+-- onto this line.
+function own.paintLinePresses(detail, task)
+    local presses = detail.pressRow
+    local waiting = watch ~= nil and watch.taskUid == task.taskUid
+    for _, press in ipairs({ presses.resetBought, presses.remove }) do
+        if type(press) == "table" and type(press.SetReason) == "function" then
+            if waiting then
+                press:SetReason("SHOP_LINE_WAITING",
+                    "not while this line's purchase waits for the game.")
+            else
+                press:SetReason(nil)
+            end
+        end
+    end
+    if (tonumber(task.progress and task.progress.qty) or 0) > 0 then
+        call(presses.resetBought, "Refresh")
+        call(presses.resetBought, "Show")
+    end
+    call(presses.remove, "Refresh")
+    call(presses.remove, "Show")
+end
 
 -- A local line's editor (states (b) and (c)). Answers whether a market figure is on
 -- the pane, so the caller arms the retraction for exactly that.
@@ -4283,25 +4371,7 @@ function own.paintEditor(detail, task)
         end
     end
 
-    -- While the line's own purchase waits on the game, the presses that change or take
-    -- the line away wait with it: its outcome books onto this line.
-    local waiting = watch ~= nil and watch.taskUid == task.taskUid
-    for _, press in ipairs({ presses.resetBought, presses.remove }) do
-        if type(press) == "table" and type(press.SetReason) == "function" then
-            if waiting then
-                press:SetReason("SHOP_LINE_WAITING",
-                    "not while this line's purchase waits for the game.")
-            else
-                press:SetReason(nil)
-            end
-        end
-    end
-    if (tonumber(task.progress and task.progress.qty) or 0) > 0 then
-        call(presses.resetBought, "Refresh")
-        call(presses.resetBought, "Show")
-    end
-    call(presses.remove, "Refresh")
-    call(presses.remove, "Show")
+    own.paintLinePresses(detail, task)
     editRow._inStackPass = nil
     for _, spec in ipairs(own.FIGURES) do
         if detail[spec.grid] ~= nil then detail[spec.grid]._inStackPass = nil end
@@ -4315,24 +4385,7 @@ end
 function own.paintHeader(view)
     local header = view.header
     if type(header) ~= "table" then return end
-    local word = header.picker and header.picker.word
-    if word ~= nil then
-        local listId = own.filterListId(own.filter)
-        local list = listId and own.listById(listId) or nil
-        local choice = nil
-        for _, entry in ipairs(BBB:ShoppingListChoices()) do
-            if entry.id == own.filter then choice = entry end
-        end
-        if choice ~= nil then
-            word:SetResolver(nil)
-            word:SetUntrusted(TEXT.pickEntry(choice.label, choice.count))
-        elseif list ~= nil then
-            word:SetResolver(nil)
-            word:SetUntrusted(list.name)
-        else
-            setResolver(word, TEXT.allLists)
-        end
-    end
+    own.paintPicker(view)
     for _, name in ipairs({ "picker", "newList", "drop" }) do
         call(header[name], "Show")
     end
@@ -4901,7 +4954,9 @@ local function paintNoticeOn(view, task)
         state, text = "disarmed", ask("AHBuyRefusalText", code)
     end
     text = type(text) == "string" and text or ""
-    bar:SetState(state, { becauseResolver = function() return text end })
+    -- A purchase the house did not complete wears the bar's refusal register.
+    bar:SetState(state, { becauseResolver = function() return text end,
+        failed = kind == "failure" or nil })
     return true
 end
 
@@ -5316,7 +5371,11 @@ local function paintView(view)
     -- run here, and "not searched yet" would read as a second state.
     local refusedSearch = block == nil and type(snapshot) == "table"
         and snapshot.taskUid == task.taskUid and snapshot.refusal ~= nil
-    if gone == nil and not refusedSearch then
+    if gone == nil and not refusedSearch and detail.prompt ~= nil then
+        call(detail.prompt, "Set", "empty", { becauseResolver = outcomeText })
+        own.standPrompt(detail)
+        setShown(detail.prompt, true)
+    elseif gone == nil and not refusedSearch then
         detail.outcome:SetResolver(outcomeText)
         setShown(detail.outcome, true)
     elseif refusedSearch then
@@ -5393,7 +5452,7 @@ local function paintView(view)
 end
 
 -- The title row's figure: how many of the list's tasks have been searched, in the
--- run's own words.
+-- run's own words. The layout that follows every paint lays the header out again.
 local function paintTitle(view)
     local row = view.titleRow
     if type(row) ~= "table" then return end

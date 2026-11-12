@@ -13,10 +13,10 @@
 local _, BBB = ...
 
 -- What this file takes from ScanStore.lua (the store, its writer and the verdict of the
--- sweep that ended) and ScanPrices.lua (the scan-fresh source's bookkeeping). The last of
--- the three to read it takes it off BBB, so no other addon can adopt a forged sweep.
+-- sweep that ended) and ScanPrices.lua (the scan-fresh source's bookkeeping). It stays on
+-- BBB for the files that load next and is gone by the end of the load (ScanStore.lua says
+-- who takes it off), so no other addon can bank or adopt a forged sweep.
 local shared = BBB._scanShared
-BBB._scanShared = nil
 local scanMaxRows, clampTimeLeft = shared.scanMaxRows, shared.clampTimeLeft
 local notifyScanState, reportStoreOutcome = shared.notifyScanState, shared.reportStoreOutcome
 local setLastOutcome, getLastOutcome = shared.setLastOutcome, shared.getLastOutcome
@@ -1003,6 +1003,9 @@ local function saveResumePoint(crawl, startedAt)
     if not generation then return false end
     resumePoint = {
         key = key,
+        -- Which house the pages came from ("faction", or nil for one that could not be
+        -- told): the key alone does not say, and a goblin house reads under it too.
+        houseKind = crawl.houseKind,
         gameVersion = BBB:GetGameVersion(),
         collectionGeneration = generation,
         -- The page not yet banked: the first to ask for on the way back in.
@@ -1051,6 +1054,9 @@ local function restoreResumePoint(crawl)
     resumePoint = nil -- taken or dropped; either way it is not offered twice
     local key = resumeIdentity()
     if not key or point.key ~= key then return false end
+    -- The same house kind on both sides, so a house that cannot be told never continues
+    -- a faction house's pages, nor a faction house an untold one's.
+    if point.houseKind ~= crawl.houseKind then return false end
     if point.gameVersion ~= BBB:GetGameVersion() then return false end
     local generation = resumeEpoch()
     if not generation or point.collectionGeneration ~= generation then return false end
@@ -1474,6 +1480,12 @@ end
 -- faction house, an unreadable one, or none. For the surfaces that explain the stand-down.
 function BBB:IsNeutralAuctionHouse()
     return visitState.ahOpen == true and visitState.houseKind == "neutral"
+end
+
+-- The open house's kind ("faction", "neutral", or nil for none open or one that cannot
+-- be told), for ReplicateScan.lua, which holds a visit to the house its request went to.
+function shared.houseKind()
+    return visitState.ahOpen == true and visitState.houseKind or nil
 end
 
 -- The client's AUCTION_HOUSE_SCRIPT_DEPRECATED answer alone, without legacyAuctionClient's
@@ -2186,6 +2198,8 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
         sweep.crawl.restartRequested = (sweep.crawl.pagesSeen or 0) == 0
         -- Wake at the deadline actually set, which stops moving at the episode ceiling.
         schedulePagedTick(scanGeneration, math.max(0, sweep.crawl.yieldUntil - now))
+        -- A download wait dropped above makes the crawl pausable again.
+        notifyScanState()
         return
     end
     -- A download's traversal in flight (the crawl is retired): discard it and free the
@@ -2293,6 +2307,8 @@ function BBB:StartScan(manual)
             scanIsManual = true
             self:Print(BBB.LocaleLabel("SCANMSG_ALREADY_RUNNING",
                 "A scan is already running. It will report when it finishes."))
+            -- A pending pause was lifted above.
+            notifyScanState()
         end
         return
     end
@@ -2366,6 +2382,9 @@ function BBB:StartScan(manual)
         readinessRecheckScheduled = false,
         crawl = {
             region = region,
+            -- The house this crawl reads, for its checkpoint: the close clears the
+            -- visit's own reading before the crawl settles.
+            houseKind = visitState.houseKind,
             page = 0,
             seen = 0,
             rows = {},
@@ -2513,7 +2532,7 @@ finishGetAllScan = function(work)
             priceMap = (retiredCrawl and retiredCrawl.priceMap) or {}
         end
         packStartedAt = type(_G.debugprofilestop) == "function" and _G.debugprofilestop() or nil
-        stored, reason = BBB:StoreExport(rows, region, {
+        stored, reason = shared.StoreExport(rows, region, {
             scanType = ended.scanType,
             startedAt = ended.startedAt,
             pagesSeen = 1,
@@ -2720,7 +2739,7 @@ local function finishScan(work)
             -- finished chunks instead of packing the whole crawl in one frame. Only a
             -- crawl that starts empty gets one: its packer must mirror every banked row.
             if crawl.packer == nil then
-                crawl.packer = (banked == 0 and BBB.ScanRecords.newPacker()) or false
+                crawl.packer = (banked == 0 and shared.records.newPacker()) or false
             end
             local packer = crawl.packer
             for i = 1, #work.rows do
@@ -2875,7 +2894,7 @@ finishPagedSweep = function(stopReason)
     if #crawl.rows > 0 and bankedThisVisit then
         packStartedAt = type(_G.debugprofilestop) == "function" and _G.debugprofilestop() or nil
         -- A stored capture is announced on both triggers, a refusal manual-only.
-        stored, reason = BBB:StoreExport(crawl.rows, crawl.region, {
+        stored, reason = shared.StoreExport(crawl.rows, crawl.region, {
             scanType = ended.scanType,
             startedAt = ended.startedAt,
             pagesSeen = crawl.pagesSeen,
@@ -3870,7 +3889,7 @@ function BBB:OnAuctionListUpdate()
         if #sweep.crawl.rows > 0
             and (sweep.crawl.pagesSeen or 0) > (sweep.crawl.resumedPagesSeen or 0)
         then
-            committed, why = BBB:StoreExport(sweep.crawl.rows, sweep.crawl.region, {
+            committed, why = shared.StoreExport(sweep.crawl.rows, sweep.crawl.region, {
                 scanType = sweep.scanType,
                 startedAt = sweep.startedAt,
                 pagesSeen = sweep.crawl.pagesSeen,
@@ -3970,7 +3989,7 @@ function BBB:OnAuctionListUpdate()
         rows = {},
         -- Fed as rows are emitted, so the store takes finished chunks (a getAll's rows
         -- are its export).
-        packer = BBB.ScanRecords.newPacker(),
+        packer = shared.records.newPacker(),
     }
     scheduleScanWork(scanGeneration)
 end

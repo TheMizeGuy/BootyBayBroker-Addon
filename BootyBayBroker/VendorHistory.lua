@@ -1622,6 +1622,30 @@ local function themeRow(token, fallback)
     return fallback
 end
 
+-- One line of `token` in `region`, as the kit's text block caps its lines.
+local function lineHeight(region, token)
+    local height = tonumber((call(region, "GetLineHeight")))
+    if height ~= nil and height > 0 then return height end
+    local size = 12
+    local theme = UI.Theme
+    if type(theme) == "table" and callable(theme.font) then
+        local ok, descriptor = pcall(theme.font, token)
+        if ok and type(descriptor) == "table" and type(descriptor.size) == "number" then
+            size = descriptor.size
+        end
+    end
+    return size * 1.2
+end
+
+local function themeSpace(token, fallback)
+    local theme = UI.Theme
+    if type(theme) == "table" and callable(theme.space) then
+        local ok, value = pcall(theme.space, token)
+        if ok and type(value) == "number" then return value end
+    end
+    return fallback
+end
+
 local function widgetsReady()
     return callable(UI.Stack) and callable(UI.List) and callable(UI.Frame)
         and callable(UI.Label) and callable(UI.Button) and callable(UI.RowCache)
@@ -1876,11 +1900,30 @@ local function widestWhen(measure)
     return widest ~= "" and widest or "Sep 28 23:59"
 end
 
+-- The rows the history list last filled from, and the widest name their item cells draw
+-- (the client's for the id, else the sale's own): the Item column's `want`, so the names
+-- keep their room from the decoration (UI/List.lua).
+local filled = { rows = {} }
+local function widestSold(measure)
+    local best, widest, seen = nil, -1, {}
+    for _, row in ipairs(filled.rows) do
+        local name = callable(UI.ItemName) and UI.ItemName(row.itemId) or nil
+        name = name or row.name
+        if type(name) == "string" and not seen[name] then
+            seen[name] = true
+            local width = measure(name)
+            if width > widest then best, widest = name, width end
+        end
+    end
+    return best
+end
+
 local HISTORY_COLUMNS = {
     { key = "when", titleKey = "VENDOR_COL_WHEN", titleFallback = "When", width = 76,
         sample = widestWhen, cell = "text", sortable = true },
     -- The item gives the date its room (its icon and hover name it).
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 96, sortable = true },
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 96, sortable = true,
+        want = widestSold },
     -- The merchant drops first as the window narrows; the bought-back note outlives it.
     { key = "merchant", titleKey = "VENDOR_COL_MERCHANT", titleFallback = "Merchant",
         width = 136, cell = "text", priority = 3, dropOrder = 1 },
@@ -1962,6 +2005,7 @@ local function makeHistoryProvider()
     end
     function provider:Fill(rows)
         self.rows = rows or {}
+        filled.rows = self.rows
         self.cache:InvalidateAll()
         for i, row in ipairs(self.rows) do
             memo(self.cache, i, "when", row.whenText)
@@ -2062,29 +2106,65 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
     end
     pane:Add(chipRow, { height = rowHeight })
 
-    -- Where the chips sit. `lone` is the host's word that History is the section's
-    -- only tab: the tab row is then free on its left, and the chips take it, which
-    -- gives the table a row back.
+    -- Where the chips sit: on the section's tab row, so they and the table under them
+    -- keep one place whether or not a task list stands beside History. `lone` is the
+    -- host's word that History is the only tab: the row is free on its left and the
+    -- chips take it. Beside a second tab they follow the tabs, a group's gap after them,
+    -- while the row holds tabs, chips and the search box; where it cannot, they take a
+    -- row of their own under the tabs.
+    local function besideTabs()
+        local row, tabs, chips = opts.tabRow, opts.tabs, pane.chips
+        if row == nil or tabs == nil or chips == nil then return false end
+        local rowWidth = tonumber((call(row, "GetWidth")))
+        local tabsWidth = tonumber((call(tabs, "GetWidth")))
+        local chipsWidth = callable(chips.Width) and chips:Width() or nil
+        if rowWidth == nil or rowWidth <= 0 or tabsWidth == nil or chipsWidth == nil then
+            return false
+        end
+        local search = pane:SearchBox()
+        local searchWidth = search ~= nil and tonumber((call(search, "GetWidth"))) or 0
+        return tabsWidth + themeSpace("xl", 16) + chipsWidth + themeSpace("md", 8)
+            + searchWidth <= rowWidth
+    end
     function pane:SetLoneTab(lone)
         lone = lone and opts.tabRow ~= nil
-        if pane._lone == lone then return end
         pane._lone = lone
+        local place = lone and "lone" or (besideTabs() and "beside" or "row")
+        if pane._chipPlace == place then return end
+        pane._chipPlace = place
         local chips = pane.chips
         if chips ~= nil then
             call(chips, "ClearAllPoints")
-            if lone then
+            if place == "lone" then
                 call(chips, "SetPoint", "LEFT", opts.tabRow, "LEFT", 0, 0)
+            elseif place == "beside" then
+                call(chips, "SetPoint", "LEFT", opts.tabs, "RIGHT", themeSpace("xl", 16), 0)
             else
                 call(chips, "SetPoint", "TOPLEFT", chipRow, "TOPLEFT", 0, 0)
             end
         end
-        call(chipRow, lone and "Hide" or "Show")
+        call(chipRow, place == "row" and "Show" or "Hide")
         call(pane, "Reflow")
     end
+    -- The row's room moves with the window: the chips are placed again for it.
+    hook(opts.tabRow, "OnSizeChanged", function()
+        if pane._lone ~= nil then pane:SetLoneTab(pane._lone) end
+    end)
 
     -- The source line: the one reading every Auction now figure came from, or each
-    -- source's oldest, on screen above the figures it qualifies; two lines at most.
+    -- source's oldest, on screen above the figures it qualifies; two lines at most. Its
+    -- first line is kept while it says nothing, so the table under it never moves.
     pane.source = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
+    if pane.source ~= nil then
+        local measure = pane.source.ContentHeight
+        -- Held at one line of its face, as tall as one line it says, not the taller leading.
+        function pane.source.ContentHeight(block)
+            local h = measure(block)
+            local _, size = call(block.text, "GetFont")
+            local line = tonumber(size) or lineHeight(block.text, "small")
+            return h > line and h or line
+        end
+    end
     pane:Add(pane.source, { measure = true })
 
     pane.list = UI.List(host, {
@@ -2094,7 +2174,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         searchPoint = opts.tabRow and { "RIGHT", opts.tabRow, "RIGHT", 0, 0 } or nil,
         -- A search that matched no sale says so and offers Clear search: "Nothing sold
         -- yet" over a history the search hid was untrue.
-        noMatchState = true,
+        noMatchState = true, stateFill = true,
         -- A history with sales outside the range is not "nothing sold yet": the empty
         -- list says which of the two it is (`pane.rangeEmpty`, set by the repaint).
         emptyState = {
@@ -2128,11 +2208,12 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         if pane.built and callable(pane.PaintTotals) then pane:PaintTotals() end
         return answer
     end
-    if pane.list then pane:Add(pane.list, { fill = true, fit = true, min = 22 + 3 * 20 }) end
+    if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
 
     -- The totals as figures under their columns (Sold for, Auction now; full gold, silver
     -- and copper), with the count and the bought-back sales they leave out on the left.
-    local totals = UI.Frame(host, { height = rowHeight })
+    -- On a card of its own: the table's foot band, raised off the well above it.
+    local totals = UI.Frame(host, { height = rowHeight, material = "card" })
     pane.totals = totals
     totals.sold = UI.MoneyText(totals, { mode = "table", justify = "RIGHT", width = 80 })
     totals.auction = UI.MoneyText(totals, { mode = "table", justify = "RIGHT", width = 80 })
@@ -2145,7 +2226,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         if type(self.IsShown) == "function" and not self:IsShown() then return 0 end
         local words = self.label and callable(self.label.ContentHeight)
             and self.label:ContentHeight() or 0
-        return math.max(rowHeight, words + 4)
+        return math.max(rowHeight, words + 2)
     end
     pane:Add(totals, { measure = true })
 
@@ -2161,8 +2242,14 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
     end
     function pane:PlaceTotals()
         local first = nil
+        -- Spelled as the list above spells its money columns (`MoneyTight`).
+        local ok, tight = false, nil
+        if pane.list ~= nil and callable(pane.list.MoneyTight) then
+            ok, tight = pcall(pane.list.MoneyTight, pane.list)
+        end
         for _, key in ipairs({ "sold", "auction" }) do
             local figure, column = totals[key], columnOf(key)
+            if ok then call(figure, "SetTight", tight == true) end
             if figure ~= nil then
                 local shown = column ~= nil and column.shown ~= false and column.x ~= nil
                     and totals[key .. "Copper"] ~= nil
@@ -2202,24 +2289,47 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
     end
     hook(list, "OnSizeChanged", function() pane:PlaceTotals() end)
 
-    -- The selected sale, in a sentence with its own figures' source and age.
-    pane.detail = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.mid" })
-    pane:Add(pane.detail, { measure = true })
+    -- The selected sale, in a sentence with its own figures' source and age, on a card of
+    -- its own whose words start at the totals band's inset. Shown only while it says one.
+    local inset, pad = UI.LIST_LEFT_GUTTER or 8, themeSpace("md", 8)
+    local card = UI.Frame(host, { material = "card" })
+    pane.detailCard = card
+    pane.detail = UI.TextBlock(card or host, { maxLines = 3, font = "small", color = "text.mid",
+        point = card and { { "TOPLEFT", card, "TOPLEFT", inset, -pad },
+            { "TOPRIGHT", card, "TOPRIGHT", -inset, -pad } } or nil })
+    if card ~= nil then
+        function card.ContentHeight()
+            local h = pane.detail and pane.detail:ContentHeight() or 0
+            if h <= 0 then return 0 end
+            return h + 2 * pad
+        end
+        -- The stack tells a measured child its width before it measures it: the
+        -- sentence folds at the card's inside.
+        function card.SetTextWidth(_, width)
+            if pane.detail == nil or tonumber(width) == nil then return false end
+            return pane.detail:SetTextWidth(width - 2 * inset)
+        end
+        call(card, "Hide")
+        pane:Add(card, { measure = true, gap = "md" })
+    elseif pane.detail ~= nil then
+        pane:Add(pane.detail, { measure = true, gap = "md" })
+    end
 
     -- A full history's sentence: how many sales it could not keep, and what to do. Its
     -- own block above the foot, where it has two lines' room.
     pane.full = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
-    pane:Add(pane.full, { measure = true })
+    pane:Add(pane.full, { measure = true, gap = "md" })
 
     -- The foot: how much of the store is used, and the clear press. It clears what the
     -- range does not show (older than 24 hours, 7 or 30 days; all under Everything),
     -- naming scope and count. It rests as a secondary press and steps to the danger kind
     -- while armed, since the next press deletes history.
     local paintClear
-    local foot = UI.Frame(host, { height = rowHeight })
+    local pressHeight = themeRow("bar", 24)
+    local foot = UI.Frame(host, { height = pressHeight })
     pane.foot = foot
     pane.clear = UI.Button(foot, {
-        kind = "secondary", width = CLEAR_MIN_WIDTH, height = rowHeight,
+        kind = "secondary", width = CLEAR_MIN_WIDTH, height = pressHeight,
         tooltipKey = "VENDOR_CLEAR_TIP", tooltipFallback = TEXT.clearTip(),
         point = { "RIGHT", foot, "RIGHT", 0, 0 },
         onClick = function()
@@ -2275,7 +2385,8 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         point = { { "LEFT", foot, "LEFT", 0, 0 }, { "RIGHT", pane.clear or foot,
             pane.clear and "LEFT" or "RIGHT", -8, 0 } },
     })
-    pane:Add(foot, { height = rowHeight })
+    -- The stack's own gap: a wider one takes a whole row from the list at the default window.
+    pane:Add(foot, { height = pressHeight })
 
     -- The press's words, from the store as it stands and the range on screen: its
     -- scope and its count, or — where the range already shows every sale kept — a
@@ -2362,6 +2473,8 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
             end
         end
         say(pane.source, sourceText)
+        -- Shown while empty too: it keeps its line (its ContentHeight above).
+        call(pane.source, "Show")
         return ticking
     end
 
@@ -2385,6 +2498,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         local row = pane.selected
         if row == nil then
             say(pane.detail, nil)
+            call(pane.detailCard, "Hide")
             call(pane, "Reflow")
             return false
         end
@@ -2414,6 +2528,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
             parts[#parts + 1] = TEXT.buybackPointer()
         end
         say(pane.detail, table.concat(parts, " "))
+        call(pane.detailCard, "Show")
         call(pane, "Reflow")
         return ticking
     end
@@ -2720,6 +2835,32 @@ local function makeWorthProvider(host)
     -- A scale change re-lays the list without binding it again: the words are fitted
     -- afresh in the new face at the next bind.
     function provider:Refit() self.fitRoom = nil end
+    -- The coins held compact where their spaces would cut a row's words: the shown columns,
+    -- the item's at the widest row's words, spaced, past the list's width (the Market's rule).
+    function provider:HoldWords()
+        local list = self.list
+        if list == nil or not callable(list.HoldMoneyTight) then return end
+        local widest, most = nil, -1
+        for i = 1, #self.index do
+            local words = self.cache:Get(i, "item")
+            local width = type(words) == "string" and self.probe and self:measure(words) or -1
+            if width > most then widest, most = words, width end
+        end
+        local room, need = tonumber((call(list, "GetWidth"))), nil
+        if widest ~= nil and room ~= nil and room > 0 and callable(UI.ListDeclaredWidth) then
+            local set = {}
+            for _, column in ipairs(self.columns) do
+                if column.key == "item" then
+                    set[#set + 1] = { key = "item", titleId = column.titleId, cell = "item",
+                        sample = widest }
+                elseif call(list, "ColumnShown", column.key) ~= false then
+                    set[#set + 1] = column
+                end
+            end
+            need = tonumber((select(2, pcall(UI.ListDeclaredWidth, set))))
+        end
+        list:HoldMoneyTight(need ~= nil and need > room)
+    end
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -2852,7 +2993,7 @@ local function buildDock(owner, container)
     end
     local headRow = UI.Frame(host, { height = 16 })
     container.headRow = headRow
-    container.heading = UI.Label(headRow, { font = "small", color = "text.mid",
+    container.heading = UI.Label(headRow, { font = "body", color = "text.head",
         point = { "LEFT", headRow, "LEFT", 0, 0 } })
     if container.heading then container.heading:SetResolver(TEXT.dockWorthMore) end
     stack:Add(headRow, { height = 16 })
@@ -2862,13 +3003,19 @@ local function buildDock(owner, container)
     })
     container.provider = makeWorthProvider(host)
     container.provider.list = container.list
-    -- Fitted: the source line and the press follow the card, not the dock's foot.
+    -- The list's well fills the dock, so the source line and the press stand at its foot.
     if container.list then
-        stack:Add(container.list, { fill = true, fit = true, min = 22 + 2 * 20 })
+        stack:Add(container.list, { fill = true, min = 22 + 2 * 20 })
+        if callable(container.list.HookScript) then
+            pcall(container.list.HookScript, container.list, "OnSizeChanged", function()
+                container.provider:HoldWords()
+            end)
+        end
     end
     function container:OnThemeChanged(kind)
         if kind ~= nil and kind ~= "scale" then return end
         self.provider:Refit()
+        self.provider:HoldWords()
         call(self.list, "Invalidate")
     end
     if callable(UI.OnThemeChange) then UI.OnThemeChange(container) end
@@ -2881,11 +3028,12 @@ local function buildDock(owner, container)
     local foot = UI.Frame(host, { height = rowHeight })
     container.foot = foot
     -- The press goes where the dock points: the task list while it has a vendor task to
-    -- work, the history otherwise. As wide as its words ask.
+    -- work, the history otherwise. As wide as its words ask, at the foot's right as every
+    -- dock's presses stand.
     container.open = UI.Button(foot, {
         kind = "secondary", width = 120, height = rowHeight, fit = true, minWidth = 120,
         key = "VENDOR_OPEN_HISTORY", fallback = TEXT.openHistory(),
-        point = { "LEFT", foot, "LEFT", 0, 0 },
+        point = { "RIGHT", foot, "RIGHT", 0, 0 },
         onClick = function() openVendorTab(container.openTab or "history") end,
     })
     stack:Add(foot, { height = rowHeight })
@@ -3037,6 +3185,7 @@ local function buildDock(owner, container)
         call(container.list, poolless and "Hide" or "Show")
         container.provider:Fill(list)
         if container.list then container.list:SetProvider(container.provider) end
+        container.provider:HoldWords()
         -- Only figures on screen now: the carried list and the warnings valued now.
         local figures = {}
         for _, warning in ipairs(list) do figures[#figures + 1] = warning end

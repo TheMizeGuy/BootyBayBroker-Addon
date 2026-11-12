@@ -343,14 +343,23 @@ end
 -- ceiling or overshoot the undercut), and the floor check runs AFTER the grain, so
 -- a grain that pushes a price under the floor skips rather than posts.
 --
--- The reason beside a nil price is `BBB.AH_SKIP_REASON_BELOW_MIN` (a skip) or
--- `validation_failed` (a shape the compiler should never have emitted).
+-- A ceiling clamps only where it was measured off a figure that can hold one: a plan's,
+-- or a bag row's delivered market value. One measured off a single listing or the
+-- player's last post ASKS instead (`action.maxAsks`, localAction): one cheap listing
+-- would otherwise set the price of every post after it.
+--
+-- The reason beside a nil price is `BBB.AH_SKIP_REASON_BELOW_MIN` (a skip),
+-- `needs_price` (the ceiling asks) or `validation_failed` (a shape the compiler should
+-- never have emitted).
 function BBB:AHPostUnitPrice(action, unitCopper)
     if type(action) ~= "table" then return nil, "validation_failed" end
     local price = positiveInt(unitCopper)
     if not price then return nil, "validation_failed" end
     local ceiling = action.maxUnitCopper
-    if type(ceiling) == "number" and price > ceiling then price = ceiling end
+    if type(ceiling) == "number" and price > ceiling then
+        if action.maxAsks then return nil, "needs_price" end
+        price = ceiling
+    end
     local grain = self:AHPostPriceGrain()
     if grain > 1 then price = math.floor(price / grain) * grain end
     local floor = action.minUnitCopper
@@ -1603,7 +1612,8 @@ BBB.AH_POST_DEFER_REASONS = {
     -- its posting cap is measured against that read, never against nothing.
     "owned_unread",
     -- A row the bags made that nothing prices — no price source, no price posted
-    -- before and nobody else selling it — waits for the player to type one.
+    -- before and nobody else selling it — waits for the player to type one. So does one
+    -- whose live listing stands over a max price that asks (AHPostUnitPrice).
     "needs_price",
 }
 
@@ -1991,8 +2001,9 @@ end
 --   * and then the adapter's own ceiling clamp, money grain and floor refusal.
 --
 -- `action` is the normalized block (numbers, not wire leaves) and `snapshot` is
--- `{ state, lowest, scope }`. The word beside a nil price is a wire word, or
--- `BBB.AH_SKIP_REASON_BELOW_MIN`.
+-- `{ state, lowest, scope }`. The word beside a nil price is a wire word,
+-- `BBB.AH_SKIP_REASON_BELOW_MIN`, or `needs_price` where a bag row's ceiling asks
+-- (AHPostUnitPrice).
 function BBB:AHPostPrice(action, snapshot)
     if type(action) ~= "table" then return nil, "validation_failed" end
     snapshot = type(snapshot) == "table" and snapshot or {}
@@ -2285,6 +2296,30 @@ function steps.versioned(row)
         and BBB:AHSearchVariantNamed(block) == true
 end
 
+-- One item's price quote as this lane reads it, contained: nil for no open source, and
+-- nil on a raise. Another player's scan prices what the player reads and never a post,
+-- so where a peer figure leads the quote this answers a copy whose min buyout, source and
+-- age are the ones the delivery and the player's own sweep give without it.
+function steps.quoteFor(self, itemId)
+    if not callable(self.ItemPriceQuote) then return nil end
+    local ok, quote = pcall(self.ItemPriceQuote, self, itemId)
+    if not ok or type(quote) ~= "table" then return nil end
+    if not quote.fromPeer then return quote end
+    local own = {}
+    for key, value in pairs(quote) do own[key] = value end
+    own.buyout = positiveInt(quote.ownBuyout)
+    own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
+    own.source, own.asOf = quote.ownSource, quote.ownAsOf
+    own.fromPeer, own.peerFrom = false, nil
+    return own
+end
+
+-- The quote a row's figures may be measured off: none for a version of its item.
+function steps.rowQuote(self, row)
+    if steps.versioned(row) then return nil end
+    return steps.quoteFor(self, row.itemId)
+end
+
 function steps.quoted(self, row, estimate)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or steps.versioned(row) then
@@ -2294,10 +2329,8 @@ function steps.quoted(self, row, estimate)
     if type(estimate) ~= "table" then return nil end
     -- A price the player typed over an item the quote prices keeps the row ready.
     if estimate.basis == "fixed" then
-        local ok, quote = guarded(self.ItemPriceQuote, self, row.itemId)
-        if not ok or type(quote) ~= "table" or not (quote.buyout or quote.market) then
-            return nil
-        end
+        local quote = steps.quoteFor(self, row.itemId)
+        if not quote or not (quote.buyout or quote.market) then return nil end
         return estimate
     end
     if not steps.QUOTE_BASES[estimate.basis] then return nil end
@@ -2388,9 +2421,9 @@ local function rowModel(row)
             diff.totalCopper = live.unitCopper * diff.now
         end
     end
-    -- A row nothing prices, over a reading that found a competing listing: the price
-    -- that listing less the undercut would be, OFFERED for the player to take or
-    -- replace (the row posts nothing until they do).
+    -- A row nothing prices, or one whose max price asks, over a reading that found a
+    -- competing listing: the price that listing less the undercut would be, OFFERED for
+    -- the player to take or replace (the row posts nothing until they do).
     if type(row.suggest) == "table" and positiveInt(row.suggest.unitCopper) then
         model.suggest = {
             unitCopper = row.suggest.unitCopper,
@@ -2487,6 +2520,7 @@ setState = function(self, row, state, reason)
     row.state = state
     row.reason = reason
     row.unread = nil
+    row.overMax = nil
     -- The figure a press over the price quote agreed to lives only until the re-check it
     -- asked for lands (priceRow); any other move voids that press.
     if state ~= "armed_stale" then row.recheck = nil end
@@ -2808,8 +2842,8 @@ end
 --     and the same freshness, price, bag and cap steps, prepare, arm and commit as a
 --     plan row.
 --   * The posted price is the live one (the own-excluded competing lowest less the
---     undercut, clamped); a row's estimate is display only, re-read through
---     `BBB:ItemPriceQuote` at every call.
+--     undercut, inside the operation's floor and ceiling); a row's estimate is display
+--     only, re-read through `BBB:ItemPriceQuote` at every call.
 --   * A price the player types is posted exactly; their last price, stack and duration
 --     are remembered per market (`db.global.auctioningTerms`, a re-creatable cache).
 
@@ -3100,14 +3134,6 @@ local function legacyStackLimit(self, itemId, anchor)
     return limit
 end
 
--- One item's price quote, contained: nil for no open source, and nil on a raise.
-local function quoteFor(self, itemId)
-    if not callable(self.ItemPriceQuote) then return nil end
-    local ok, quote = pcall(self.ItemPriceQuote, self, itemId)
-    if ok and type(quote) == "table" then return quote end
-    return nil
-end
-
 -- ── The bag walk ────────────────────────────────────────────────────────────
 
 -- Every auctionable stack in the carried bags, grouped by item identity (the item and
@@ -3280,7 +3306,8 @@ end
 -- the delivered market value, else the quote's min buyout, else the player's last posted
 -- price; nil asks the player for a price. Never the listing the row undercuts (a floor
 -- measured off it would follow a mispriced listing down); with nothing else, that listing
--- is only a suggestion (`suggestionFor`).
+-- is only a suggestion (`suggestionFor`). `quote` is the row's own (steps.rowQuote): no
+-- peer's figure, and none at all for a version of the item.
 local function localReference(quote, remembered)
     if quote and quote.market then return quote.market, "market", quote.marketAsOf end
     if quote and quote.buyout then
@@ -3299,7 +3326,7 @@ end
 referenceKeyOf = function(self, row)
     local terms = localTerms[row.identity]
     if terms and positiveInt(terms.unitCopper) then return "fixed" end
-    local reference, kind = localReference(quoteFor(self, row.itemId), rememberedPrice(self, row))
+    local reference, kind = localReference(steps.rowQuote(self, row), rememberedPrice(self, row))
     if not reference then return "none" end
     return kind .. ":" .. tostring(reference)
 end
@@ -3424,6 +3451,9 @@ local function localAction(self, row, quote)
     action.itemKey.variant, action.itemKey.bagRow = row.variant, true
     action.fixed = basis == "fixed"
     action.basis = basis
+    -- A max price measured off one listing (a sweep's or a delivery's min buyout) or off
+    -- the last post never cuts a live price short: the row asks (AHPostUnitPrice).
+    action.maxAsks = basis ~= "fixed" and basis ~= "market"
     return action, basis, block
 end
 
@@ -3459,7 +3489,12 @@ estimateFor = function(self, row)
     if type(row) ~= "table" or row.state == "blocked" or row.state == "done" then
         return nil
     end
-    local quote = quoteFor(self, row.itemId)
+    -- A row whose live reading stands over a max price that asks shows the price on
+    -- offer, never a figure no press posts (applySnapshot).
+    if row.overMax then return nil end
+    -- A version's figure is never the item's quote (steps.rowQuote): its estimate is the
+    -- player's price, their last one, or the plan's, and otherwise its own search.
+    local quote = steps.rowQuote(self, row)
     local action, basis
     if isLocalUid(row.taskUid) then
         action, basis = localAction(self, row, quote)
@@ -3467,15 +3502,10 @@ estimateFor = function(self, row)
         action, basis = row.action, "plan"
     end
     if type(action) ~= "table" or action.needsPrice then return nil end
-    -- A version's figure is never the item's quote (steps.versioned): its estimate is the
-    -- player's price, their last one, or the plan's, and otherwise its own search.
-    local versioned = steps.versioned(row)
     local unit
     if action.fixed then
         unit = self:AHPostUnitPrice(action, action.normalUnitCopper)
-    elseif versioned and basis ~= "last" and basis ~= "plan" then
-        return nil
-    elseif quote and quote.buyout and not versioned then
+    elseif quote and quote.buyout then
         unit = self:AHPostPrice(action, { state = "answered", lowest = quote.buyout,
             scope = "market" })
         -- The min buyout LESS the undercut, which is what the figure is and what its
@@ -3637,7 +3667,7 @@ local function syncLocalRows(self)
                     and (row.reason == "qty_short" or row.reason == "item_absent") then
                     setState(self, row, "deferred", "not_priced")
                 end
-                row.action = localAction(self, row, quoteFor(self, row.itemId))
+                row.action = localAction(self, row, steps.rowQuote(self, row))
                     or shapeOnly(row)
                 -- A standing reading re-prices under whatever moved — the bags, the
                 -- defaults, the price sources — with no second search and at the
@@ -3748,7 +3778,7 @@ function BBB:AHPostSetTerms(taskUid, terms)
     row.fixedCopper = nextTerms.unitCopper
     resolveLocalShape(self, row)
     row.diff = nil
-    row.action = localAction(self, row, quoteFor(self, row.itemId)) or shapeOnly(row)
+    row.action = localAction(self, row, steps.rowQuote(self, row)) or shapeOnly(row)
     -- A standing reading prices the new terms at once, with no second search: the
     -- reading's own age is kept (`applySnapshot`), so the arming window still bounds
     -- the figure the player now sees.
@@ -3878,7 +3908,7 @@ applySnapshot = function(self, row, snap, fromSearch)
         -- undercuts (localReference) — and the reference it was measured off is kept,
         -- so a read after that reference moved re-prices it (settleRow).
         row.refKey = referenceKeyOf(self, row)
-        local action = localAction(self, row, quoteFor(self, row.itemId))
+        local action = localAction(self, row, steps.rowQuote(self, row))
         local unread = snap.state == "unavailable"
         if not action or (unread and not action.fixed) then
             row.action = action or shapeOnly(row)
@@ -3898,6 +3928,15 @@ applySnapshot = function(self, row, snap, fromSearch)
     end
     local price, priceReason = snapshotPrice(self, row, snap)
     if not price then
+        if priceReason == "needs_price" then
+            -- The listing less the undercut stands over a max price that asks: that
+            -- figure is OFFERED, as it is to a row nothing prices, and the row posts only
+            -- what the player takes or types.
+            setState(self, row, "deferred", "needs_price")
+            row.overMax = true
+            row.suggest = suggestionFor(self, row, snap)
+            return
+        end
         if priceReason == BBB.AH_SKIP_REASON_BELOW_MIN then
             setState(self, row, "skipped", priceReason)
             -- A bag row keeps what it measured — the listing it would have undercut
@@ -5682,12 +5721,15 @@ end
 -- the reading the row was priced from — so a window that closed or a default
 -- that moved since the paint re-prices here and stops in `steps.checkPrice`.
 function steps.checkLocalChoke(self, row, opts, press)
-    local built, _, block = localAction(self, row, quoteFor(self, row.itemId))
+    local built, _, block = localAction(self, row, steps.rowQuote(self, row))
     if not built then
         row.action = shapeOnly(row)
         setState(self, row, "deferred", "needs_price")
         return false, "needs_price"
     end
+    -- A row still asking over its max price keeps asking: only the player's own price,
+    -- or a reading that prices it, moves it.
+    if row.overMax and not built.fixed then return false, "needs_price" end
     local validated, blocked = self:LocalActionTask("post", block)
     if not validated then
         setState(self, row, "blocked", blocked or "validation_failed")
@@ -5779,6 +5821,12 @@ function steps.checkPrice(self, row, opts, press)
         scope = row.live and row.live.lowestScope or "empty",
     })
     if not price then
+        if priceReason == "needs_price" then
+            -- The row's own reading, priced under the operation as it stands now, asks.
+            setState(self, row, "deferred", "needs_price")
+            applySnapshot(self, row, row.snap)
+            return false, priceReason
+        end
         if priceReason == BBB.AH_SKIP_REASON_BELOW_MIN then
             setState(self, row, "skipped", priceReason)
             receipt(self, "task_skipped", taskUid, { reasonCode = priceReason })

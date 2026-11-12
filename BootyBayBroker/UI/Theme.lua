@@ -1,5 +1,5 @@
--- UI/Theme.lua — the in-game design system (palette, state register, typography,
--- spacing, row metrics, the pixel grid, borders, icons, glyphs), published as
+-- UI/Theme.lua — the in-game design system (palette, named surfaces, state register,
+-- typography, spacing, row metrics, the pixel grid, borders, icons, glyphs), published as
 -- BBB.UI.Theme. It creates no frame, registers no event, reads no price, and touches
 -- SavedVariables only through BBB:ProfileTable. State is never carried by hue alone
 -- (glyph + colour, ASCII-safe glyphs). The face is the one the addon ships, loaded from
@@ -46,6 +46,13 @@ local function note(key)
     notes[#notes + 1] = key
 end
 
+-- A degraded arm another kit file took (UI/Material.lua's flat ones). Such a key has no
+-- sentence: a surface drawn flat is the look every earlier release had, which is no
+-- difference worth a line in Settings.
+function Theme.note(key)
+    if type(key) == "string" and key ~= "" then note(key) end
+end
+
 -- One arm per key, each handing its LITERAL key and its inline fallback straight to
 -- the resolver, which is the shape the locale guards read: a key passed as a
 -- variable is invisible to test_locales' scanner, so a table lookup here would
@@ -59,9 +66,9 @@ local function diagnosticText(key)
     return nil
 end
 
--- The recorded notes, each resolved to the string a player reads AT READ TIME. A
--- translation installed after this file loaded — which is every translation, since
--- the locale files load after it — must still be seen.
+-- The recorded notes, each resolved to the string a player reads AT READ TIME (nil for a
+-- note with no sentence). A translation installed after this file loaded — which is
+-- every translation, since the locale files load after it — must still be seen.
 function Theme.diagnostics()
     local out = {}
     for i = 1, #notes do
@@ -91,56 +98,109 @@ end
 
 -- ── Palette ─────────────────────────────────────────────────────────────────
 --
--- Flat dark, every value stated once as #RRGGBB and converted to WoW's 0..1 triples: a
--- near-black, nearly neutral ladder (window, panel, rowAlt, row, hover, active) in
--- luminance steps a player reads as layers rather than as colours. bg.row and bg.rowAlt
--- are a 1.03:1 step, banding without stripes. CONTRAST IS MEASURED (spec 2026-09-22
--- section 1.1, WCAG 2.1, pinned in test_ui_theme), and two rules follow:
+-- Dark and nearly neutral, every value stated once as #RRGGBB and converted to WoW's 0..1
+-- triples. SURFACES SEPARATE BY TONE AND BY LIGHT, so the grounds are a ladder a player
+-- reads as depth:
 --
---   L1. `text.low` sits at >= 4.5:1 on the four resting grounds only (window, panel,
---       row, rowAlt: 5.87 / 5.52 / 5.19 / 5.37). On bg.hover (4.48) and bg.active
---       (3.50) it is under the floor, so a hovered or selected list row repaints its
---       low cells to `text.mid`, which UI.List does and nothing else needs to.
---   L2. A state WORD takes the state's hue on a panel or window ground only; inside a
---       list row the word is `text.hi` and the glyph alone carries the hue, because a
---       row can be hovered or selected: `danger` is 4.12:1 on bg.hover and 3.22:1 on
---       bg.active — enough for a glyph (3:1), not for small text.
+--   bg.well < bg.field < bg.row < bg.window < bg.chrome = bg.panel < bg.card < bg.hover
+--   < bg.active
+--
+-- (the field a step over the well and a step under the window it is set in)
+--
+-- A well is sunk under the window and a card stands over the panel; a list's rows are the
+-- well's own floor (bg.rowAlt) and its stripe (bg.row); a field is an inset of the well's
+-- family a step lighter than it, so a slot to type in beside a press reads as sunk next
+-- to raised and never as a hole. The tonal steps are as wide as the range allows: above
+-- it bg.card is held where the danger word still reads on it and bg.active where a state
+-- glyph does, so the rest of the depth is light (UI/Material.lua: lips, shades, a dark
+-- brow over a sunk edge, a lit foot under it, the shadow a card drops). A press plate
+-- (plate.*) stands outside the ladder, about twice the luminance of the ground it is on.
+-- CONTRAST IS MEASURED (WCAG 2.1, pinned in test_ui_theme), and two rules follow:
+--
+--   L1. `text.low` clears the text floor on the resting grounds only (well, window,
+--       chrome, panel, card, the two row grounds, a tab). On bg.hover and bg.active it is
+--       under it, so a hovered or selected list row repaints its low cells to `text.mid`,
+--       which UI.List does and nothing else needs to.
+--   L2. A state WORD takes the state's hue on a resting surface (window, chrome, panel,
+--       card) only; inside a list row the word is `text.hi` and the glyph alone carries
+--       the hue, because a row can be hovered or selected and the hue clears only the
+--       graphic floor there.
 --
 -- EVERY GROUND IS OPAQUE, the window's included: the contrast figures assume it, and a
--- translucent window showed the Blizzard frame behind it through every section.
+-- translucent window showed the Blizzard frame behind it through every section. The
+-- translucent tokens are light and shade laid OVER a ground (lip, foot, shade, sheen,
+-- wash, grain, the shadows, a press's edge); nothing is ever drawn on one.
 local PALETTE = {
-    ["bg.window"]   = { hex = "#101114" },            -- window ground
-    ["bg.panel"]    = { hex = "#16181C" },            -- section panels, sidebar
-    ["bg.row"]      = { hex = "#1B1E23" },            -- list row, even
-    ["bg.rowAlt"]   = { hex = "#181B20" },            -- list row, odd
-    -- One step lighter than the row it lifts, and still dark enough that `text.low` on
-    -- it stays under 4.5:1, which is what rule L1's repaint is measured against.
-    ["bg.hover"]    = { hex = "#262A30" },            -- row hover, nav hover
-    ["bg.active"]   = { hex = "#353B45" },            -- selected row, active nav
-    ["line.hard"]   = { hex = "#2E333B" },            -- dividers, panel borders
-    ["line.soft"]   = { hex = "#22262C" },            -- inner rules, column separators
+    ["bg.well"]     = { hex = "#111216" },            -- lists, tables, state views: sunk
+    ["bg.field"]    = { hex = "#16171B" },            -- fields, troughs: a lighter inset
+    ["bg.window"]   = { hex = "#1C1D20" },            -- window ground
+    ["bg.chrome"]   = { hex = "#24252A" },            -- title bar, sidebar, footer
+    ["bg.panel"]    = { hex = "#24252A" },            -- section panels
+    -- THE GROUND INSIDE A CLIENT'S FRAME (a dock's): the panel's step, a shade under it, in
+    -- the hue of the frame's own art, so the body reads as that frame's: the stone the
+    -- client lays under its bronze and gold frames, and the panel's own cool hue inside
+    -- grey steel. The shade is what keeps every ink at the text floor under the grain's
+    -- brightest speck.
+    ["bg.stone"]    = { hex = "#26221E" },
+    ["bg.slate"]    = { hex = "#222328" },
+    ["bg.card"]     = { hex = "#2A2D32" },            -- tiles, cards, floating layers: raised
+    ["bg.rowAlt"]   = { hex = "#111216" },            -- list row, odd: the well's floor
+    ["bg.row"]      = { hex = "#18191E" },            -- list row, even: the stripe
+    -- Still dark enough that `text.low` on it stays under the text floor, which is what
+    -- rule L1's repaint is measured against.
+    ["bg.hover"]    = { hex = "#313439" },            -- row hover, nav hover
+    ["bg.active"]   = { hex = "#3A3D44" },            -- selected row, active nav
+    ["line.hard"]   = { hex = "#42464D" },            -- dividers, a floating layer's edge
+    ["line.soft"]   = { hex = "#34373D" },            -- inner rules, column separators
     -- A CHECK BOX'S EDGE: the box is the control and its edge is all an unticked one
-    -- shows, so it is a graphic held to 3:1 (WCAG 1.4.11) on every ground a box stands
-    -- on, its own bg.row fill and a hovered row's included; line.hard is 1.32:1 there.
+    -- shows, so it is a graphic held to the graphic floor on every ground a box stands
+    -- on, a hovered row's included.
     ["line.control"] = { hex = "#7A7F89" },
-    -- THE EDGE OF A SECONDARY OR GHOST PRESS: line.control's hue, translucent. Its
-    -- caption is what names it a press; the edge draws its extent, so it is quieter than
-    -- a check box's, whose edge is the control.
+    -- THE EDGE OF A SECONDARY OR GHOST PRESS drawn flat: line.control's hue, translucent.
+    -- Its caption is what names it a press; the edge draws its extent.
     ["edge.press"]  = { hex = "#7A7F89", a = 0.6 },
-    -- THE EDGE OF A PRIMARY PRESS: the pressed accent.
+    -- THE EDGE OF A PRIMARY PRESS drawn flat: the pressed accent.
     ["edge.primary"] = { hex = "#A87C2E" },
-    ["text.hi"]     = { hex = "#F2F0EA" },            -- primary text
-    ["text.mid"]    = { hex = "#B9B4A8" },            -- secondary text, column headers
-    ["text.low"]    = { hex = "#948F85" },            -- metadata, hints (rule L1)
-    -- A SCROLLBAR'S THUMB at rest and under the pointer: graphics, held to the graphic
-    -- floor on the panel a list stands on (test_ui_theme measures them).
-    ["thumb"]       = { hex = "#948F85" },
+    -- The window's outline against the game world, and the dim gold line inside its top.
+    ["edge.window"] = { hex = "#050506" },
+    ["rim"]         = { hex = "#84642B" },
+    ["text.hi"]     = { hex = "#F2F0EA" },            -- values, primary text
+    ["text.mid"]    = { hex = "#B9B4A8" },            -- secondary text, column captions
+    ["text.low"]    = { hex = "#9B968C" },            -- metadata, hints (rule L1)
+    -- THE HEADING REGISTER: card and pane titles, group headings, the sorted column's
+    -- caption, an empty state's title. A warm gold quieter than the accent, so a heading
+    -- is told from a value by hue and never mistaken for a press.
+    ["text.head"]   = { hex = "#D9B872" },
+    -- The shadow every dressed string casts (Theme.applyFont), as each client font has.
+    ["text.shadow"] = { hex = "#000000" },
+    -- A SCROLLBAR'S THUMB at rest, under the pointer and held: graphics, held to the
+    -- graphic floor on every ground a list stands on.
+    ["thumb"]       = { hex = "#9B968C" },
     ["thumb.hover"] = { hex = "#B9B4A8" },
-    ["accent"]      = { hex = "#E8B04B" },            -- BootyBay gold
+    ["thumb.drag"]  = { hex = "#DAD6CC" },
+    ["accent"]      = { hex = "#E8B04B" },            -- BootyBay gold: marks and words
     ["accent.dim"]  = { hex = "#A87C2E" },            -- pressed accent, accent borders
     ["accent.text"] = { hex = "#1A1509" },            -- text on an accent fill
-    -- The danger BUTTON's fill, not the `danger` state hue (a glyph's): text.hi on it is
-    -- 5.55:1.
+    -- THE PRESS PLATES. A plate is named by its tone, not by an outline: the primary a
+    -- gold a shade deeper than the accent mark, which it rises to under the pointer; the
+    -- secondary a neutral; each darker held. A ghost rests on a faint plate, far quieter
+    -- than the secondary's, and takes a full one under the pointer. The danger plate is
+    -- danger.fill, .hover and .press below; a greyed one is fill.disabled.
+    ["plate.primary"]         = { hex = "#D9A23E" },
+    ["plate.primary.hover"]   = { hex = "#E8B04B" },
+    ["plate.primary.press"]   = { hex = "#A87C2E" },
+    ["plate.secondary"]       = { hex = "#4C4F55" },
+    ["plate.secondary.hover"] = { hex = "#585B62" },
+    ["plate.secondary.press"] = { hex = "#3E4146" },
+    ["plate.ghost"]           = { hex = "#36393E" },
+    ["plate.ghost.hover"]     = { hex = "#40434A" },
+    ["plate.ghost.press"]     = { hex = "#2D3035" },
+    -- A TAB that is not the chosen one: sunk a step under the window at rest, lifted a
+    -- step over it under the pointer. The chosen tab takes the tone of the surface it
+    -- opens into.
+    ["tab"]         = { hex = "#141519" },
+    ["tab.hover"]   = { hex = "#212327" },
+    -- The danger BUTTON's fill, not the `danger` state hue (a glyph's).
     ["danger.fill"] = { hex = "#A83A34" },
     -- The danger press under the pointer and held down: opaque steps of the same hue, so
     -- the caption keeps the floor in every state where a white veil over the fill did
@@ -150,37 +210,74 @@ local PALETTE = {
     ["danger.press"] = { hex = "#8E302B" },
     -- THE GREYED PRESS, a token pair of its own (rule L1 holds on it). A disabled
     -- primary that kept the accent fill under a text.low caption read as the one
-    -- button to press at 1.65:1, the most prominent dead thing on the surface. Every
-    -- filled kind steps down to this ground while greyed: text.disabled on it is
-    -- 5.01:1, and the ground sits 1.17:1 off the window, a box that recedes.
-    ["fill.disabled"] = { hex = "#1E2128" },
-    ["text.disabled"] = { hex = "#948F85" },
+    -- button to press, the most prominent dead thing on the surface. Every filled kind
+    -- steps down to this ground while greyed: still a plate, a step over a card and the
+    -- panel, because one darker than what it stands on reads as an empty field.
+    ["fill.disabled"] = { hex = "#33363B" },
+    ["text.disabled"] = { hex = "#A39E94" },
     -- The greyed primary's edge: the accent slot is still recognisable as the place
-    -- the next action lands, at 2.69:1 on the window, without reading as pressable.
+    -- the next action lands, without reading as pressable.
     ["accent.muted"] = { hex = "#6E5526" },
-    -- WHERE THE PLAYER IS. The selection mark (a tab's underline, a chip's underline,
-    -- the current row's leading bar in a dropdown or a list) and the focused input's
-    -- edge are both the accent, never the bg.active block a plain secondary button
-    -- also wears: 9.66:1 on the window and 5.77:1 on bg.active, a graphic everywhere.
+    -- WHERE THE PLAYER IS. The selection mark (a tab's line, the current row's leading
+    -- bar in a dropdown or a list) and the focused input's edge are both the accent: a
+    -- graphic on every ground, the selected one included.
     ["select.mark"] = { hex = "#E8B04B" },
     ["line.focus"]  = { hex = "#E8B04B" },
-    -- THE PROGRESS BAR'S TRACK, the share still to read: a graphic at 3.22:1 on the panel
-    -- and 3.43:1 on the window; the accent fill stays a 3.5x luminance step off it. The
-    -- figure the bar draws is always written beside it.
-    ["bar.track"]   = { hex = "#646973" },
-    -- The three registers of a tooltip the addon writes itself, drawn on the client's
-    -- own tooltip ground: the head in the client's gold, the body in white, and the
-    -- reason a control is greyed in the warn state's hue, the same "!" a state line
-    -- uses, rather than a hard-coded orange no other surface carried.
+    -- THE PROGRESS BAR'S TRACK, the share still to read: a quiet groove a step off every
+    -- ground a bar stands on, dark enough that the accent fill is a graphic against it
+    -- and a bar with nothing read looks empty. The figure the bar draws is always
+    -- written beside it.
+    ["bar.track"]   = { hex = "#383B41" },
+    -- The track's rim, the one-pixel line round it: what shows a bar with nothing read is
+    -- there, so a graphic on every ground a bar stands on.
+    ["bar.rim"]     = { hex = "#757A83" },
+    -- The registers of a tooltip the addon writes itself, drawn on the client's own
+    -- tooltip ground: the head in the client's gold, the body in white, a warning on a
+    -- live control in the warn state's hue (the same "!" a state line uses), and the
+    -- reason a control is greyed or refused in the client's own red, as its error line.
     ["tip.head"]    = { hex = "#FFD100" },
     ["tip.body"]    = { hex = "#FFFFFF" },
     ["tip.reason"]  = { hex = "#E0A33E" },
-    -- THE SHADOW UNDER A LAYER THAT OPENS OVER THE PAGE (the Dashboard's picker; a
-    -- dropdown's list lifts by its ground instead): black at 45 %, drawn right and down
-    -- of the layer.
-    -- The one ground that is not opaque, because it is not a ground: nothing is ever
-    -- drawn on it, so no contrast is measured against it.
+    ["tip.refusal"] = { hex = "#FF2020" },
+    -- LIGHT AND SHADE (UI/Material.lua draws them), from above. The lip is the light a
+    -- raised surface catches along its top, added to whatever it lies on, stronger on the
+    -- gold plate where a faint one would not show, and the base the shade along its foot;
+    -- the brow is the dark line over a sunk surface's top edge and the foot the light on
+    -- the rim under it. The shade falls inside a sunk surface from its top (shade.side from
+    -- its left), and shadow.drop under a raised one onto what it stands on. The sheen and
+    -- the wash are added light, the wash under the pointer and, in the accent, on the
+    -- chosen row. A LIST'S ROW HAS A PAIR OF ITS OWN: wash.row is stronger than the plain
+    -- wash, which on a well lifts a floor row only as far as the stripe beside it, and
+    -- wash.row.select is quieter than the plain selection; the ink a row carries is lifted
+    -- against the lightest ground the two make together (Theme.rowLightest).
+    ["lip"]         = { hex = "#FFFFFF", a = 0.14 },
+    ["lip.accent"]  = { hex = "#FFFFFF", a = 0.40 },
+    ["lip.chrome"]  = { hex = "#FFFFFF", a = 0.06 },
+    ["base"]        = { hex = "#000000", a = 0.35 },
+    ["brow"]        = { hex = "#000000", a = 0.70 },
+    ["foot"]        = { hex = "#FFFFFF", a = 0.12 },
+    ["shade"]       = { hex = "#000000", a = 0.55 },
+    ["shade.side"]  = { hex = "#000000", a = 0.40 },
+    ["shade.field"] = { hex = "#000000", a = 0.35 },
+    ["shadow.drop"] = { hex = "#000000", a = 0.40 },
+    -- THE HOST'S BEVEL: what the client's own inset bevel is darkened by round the ground
+    -- a dock stands on inside a client's frame, so its lit edge stays quieter than that
+    -- frame's own.
+    ["tint.host"]   = { hex = "#B3B3B3" },
+    -- The window's frame, lit from above: its top band catches the light, its foot does not.
+    ["bevel.lit"]   = { hex = "#41444B" },
+    ["bevel.shade"] = { hex = "#141518" },
+    ["sheen"]       = { hex = "#FFFFFF", a = 0.04 },
+    ["wash"]        = { hex = "#FFFFFF", a = 0.07 },
+    ["wash.row"]    = { hex = "#FFFFFF", a = 0.105 },
+    ["wash.select"] = { hex = "#E8B04B", a = 0.18 },
+    ["wash.row.select"] = { hex = "#E8B04B", a = 0.10 },
+    ["grain"]      = { hex = "#FFFFFF", a = 0.055 },
+    ["grain.well"] = { hex = "#FFFFFF", a = 0.045 },
+    -- THE FLAT SHADOW under a layer that opens over the page, drawn right and down of
+    -- it, and the tint of the soft one a floating surface casts all round.
     ["shadow"]      = { hex = "#000000", a = 0.45 },
+    ["shadow.cast"] = { hex = "#000000", a = 0.70 },
 }
 
 -- One converter, used by the palette and by the state register, so there is exactly
@@ -195,6 +292,18 @@ end
 for _, entry in pairs(PALETTE) do
     entry.r, entry.g, entry.b = fromHex(entry.hex)
     entry.a = entry.a or 1
+end
+
+-- The refusal is the client's own red (RED_FONT_COLOR, from its colour table) where the
+-- client publishes one; its hex is restated so the triple and the hex still agree.
+do
+    local red, entry = _G.RED_FONT_COLOR, PALETTE["tip.refusal"]
+    if type(red) == "table" and type(red.r) == "number" and type(red.g) == "number"
+        and type(red.b) == "number" then
+        local function byte(c) return math.floor(math.max(0, math.min(1, c)) * 255 + 0.5) end
+        entry.hex = ("#%02X%02X%02X"):format(byte(red.r), byte(red.g), byte(red.b))
+        entry.r, entry.g, entry.b = fromHex(entry.hex)
+    end
 end
 
 -- The host theme in force (Theme.SetHostTheme): its spec, its face and flags, and the
@@ -219,25 +328,153 @@ function Theme.hex(token)
     return entry and entry.hex or nil
 end
 
+-- ── Named surfaces ──────────────────────────────────────────────────────────
+--
+-- THE LOOK IS TUNED HERE: one recipe per surface, read by UI.Material.surface, each field
+-- a token or a measure and never a colour.
+--   ground    the fill's token
+--   radius    corner radius in units: 0 (square), 2, 3 or 4
+--   corners   which corners are round ("top" for a tab); all of them when absent
+--   lit       how far the fill darkens from its top to its foot (0..1), light from above;
+--             a greyed plate is unlit, so its whole face holds its step over the ground
+--   lift      how far its top is lifted toward white (0..1), the other half of that light
+--   lip       the light along the top edge of a raised surface
+--   base      the shade along its foot, inside the bottom edge
+--   drop      the shadow it drops on what it stands on, under its bottom edge
+--             (dropDepth units deep, 4)
+--   brow      the dark line just over a sunk surface's top edge
+--   foot      the light a sunk surface throws on the rim just under its bottom edge
+--   shade     the shade falling inside a sunk surface from its top (shadeDepth units, 6)
+--   side      the shade falling inside it from its left (sideDepth units, 4)
+--   edge      a visible outline: a floating layer's, the window's
+--   bevel     a square frame's thickness inside its edge, its top band in this token,
+--             its foot in bevelFoot, bevelUnits deep (2): the window's
+--   rim       the line inside the window's top edge
+--   shadow    the soft shadow a floating surface casts
+--   grain     the faint texture over a large ground
+--   ring      a ring a state lights (a focused field's)
+--   hidden    the fill and its light put away (a quiet press at rest)
+--   ink       the token a caption on this surface wears
+--   inkPlain  that caption casts no shadow: dark ink on a light plate
+--   flatEdge  the outline the surface wears where the shipped art cannot draw, as every
+--             surface did before it had a material
+--   states    per state, the fields that differ; a field set false is put away
+--   quiet     the fields that differ at rest on a surface built quiet
+local MATERIALS = {
+    window = { ground = "bg.window", radius = 0, edge = "edge.window", rim = "rim",
+        bevel = "bevel.lit", bevelFoot = "bevel.shade", bevelUnits = 2,
+        shadow = "shadow.cast", grain = "grain" },
+    chrome = { ground = "bg.chrome", radius = 0, lit = 0.16, lip = "lip.chrome" },
+    -- The chrome in the host frame's hue: the ground of a dock inside a client's frame.
+    stone = { ground = "bg.stone", radius = 0, lit = 0.16, lip = "lip.chrome" },
+    slate = { ground = "bg.slate", radius = 0, lit = 0.16, lip = "lip.chrome" },
+    well = { ground = "bg.well", radius = 4, shade = "shade", shadeDepth = 12,
+        side = "shade.side", sideDepth = 6, brow = "brow", foot = "foot", grain = "grain.well",
+        flatEdge = "line.hard" },
+    -- Its depth is its foot's: a top lifted further puts text.low under 4.5:1 there.
+    card = { ground = "bg.card", radius = 4, lit = 0.14, lift = 0.01, lip = "lip",
+        base = "base", drop = "shadow.drop", dropDepth = 5, flatEdge = "line.hard" },
+    -- A card's band flush with a pane's foot (an action bar): the card's light, and no
+    -- shadow to fall past the pane.
+    band = { ground = "bg.card", radius = 4, lit = 0.14, lift = 0.01, lip = "lip",
+        base = "base", flatEdge = "line.hard" },
+    overlay = { ground = "bg.card", radius = 4, lit = 0.08, lip = "lip", edge = "line.hard",
+        shadow = "shadow.cast", flatEdge = "line.hard" },
+    field = { ground = "bg.field", radius = 3, shade = "shade.field", shadeDepth = 5,
+        brow = "brow", foot = "foot", flatEdge = "line.hard", ink = "text.hi", states = {
+            focus = { ring = "line.focus", flatEdge = "line.focus" },
+            -- Level with a panel: a field that takes no typing is no slot.
+            disabled = { ground = "bg.panel", foot = false, brow = false, shade = false,
+                flatEdge = "line.soft", ink = "text.disabled" },
+        } },
+    -- A press's bevel is all inside it, light along its top and shade along its foot, so
+    -- a press set against a pane's edge never throws light or shade past it; held, it
+    -- loses its lit top.
+    ["plate.primary"] = { ground = "plate.primary", radius = 3, lit = 0.22, lift = 0.10,
+        lip = "lip.accent", base = "base", flatEdge = "edge.primary", ink = "accent.text",
+        inkPlain = true, states = {
+            hover = { ground = "plate.primary.hover" },
+            -- Held, level: its gradient would take the dark caption under 4.5:1.
+            press = { ground = "plate.primary.press", lip = false, lift = 0, lit = 0 },
+            disabled = { ground = "fill.disabled", lit = 0, lift = 0, lip = "lip",
+                flatEdge = "accent.muted", ink = "text.disabled", inkPlain = false },
+        } },
+    ["plate.secondary"] = { ground = "plate.secondary", radius = 3, lit = 0.22, lift = 0.08,
+        lip = "lip", base = "base", flatEdge = "edge.press", ink = "text.hi", states = {
+            hover = { ground = "plate.secondary.hover" },
+            press = { ground = "plate.secondary.press", lip = false, lift = 0 },
+            disabled = { ground = "fill.disabled", lit = 0, lift = 0, flatEdge = "line.hard",
+                ink = "text.disabled" },
+        } },
+    ["plate.danger"] = { ground = "danger.fill", radius = 3, lit = 0.22, lift = 0.08,
+        lip = "lip", base = "base", flatEdge = "line.hard", ink = "text.hi", states = {
+            hover = { ground = "danger.hover" },
+            press = { ground = "danger.press", lip = false, lift = 0 },
+            disabled = { ground = "fill.disabled", lit = 0, lift = 0, ink = "text.disabled" },
+        } },
+    -- Quiet, a glyph-only chrome press: no plate until the pointer finds it.
+    ["plate.ghost"] = { ground = "plate.ghost", radius = 3, flatEdge = "edge.press",
+        ink = "text.hi", quiet = { hidden = true, ink = "text.mid" }, states = {
+            hover = { ground = "plate.ghost.hover", lip = "lip", base = "base" },
+            press = { ground = "plate.ghost.press" },
+            disabled = { ground = "fill.disabled", flatEdge = "line.soft",
+                ink = "text.disabled" },
+        } },
+    tab = { ground = "tab", radius = 3, corners = "top", lit = 0.12, ink = "text.low",
+        states = {
+            hover = { ground = "tab.hover", ink = "text.mid" },
+            -- Unlit, so its foot is the panel it opens into.
+            selected = { ground = "bg.panel", lit = 0, lip = "lip", ink = "text.hi" },
+        } },
+    track = { ground = "bg.field", radius = 4, shade = "shade.field", shadeDepth = 5,
+        brow = "brow", foot = "foot" },
+    thumb = { ground = "thumb", radius = 3, lit = 0.18, states = {
+        hover = { ground = "thumb.hover" },
+        drag = { ground = "thumb.drag" },
+    } },
+}
+
+-- The names, as a copy: a caller that edits it cannot remove a surface.
+Theme.MATERIAL_NAMES = {}
+for name in pairs(MATERIALS) do Theme.MATERIAL_NAMES[#Theme.MATERIAL_NAMES + 1] = name end
+table.sort(Theme.MATERIAL_NAMES)
+
+-- The recipe for a named surface, shared and read, never written; nil for a name this
+-- build does not ship.
+function Theme.material(name)
+    if type(name) ~= "string" then return nil end
+    return MATERIALS[name]
+end
+
 -- ── The host theme ──────────────────────────────────────────────────────────
 --
 -- Another UI suite's look, taken as token overrides so every surface keeps drawing
 -- through the tokens it already reads (UI/HostSkin.lua reads the suite and hands the
 -- spec here, then broadcasts). spec = { font = path, fontFlag = "" or "OUTLINE",
 -- accent = { r, g, b }, ground = { r, g, b, a } }, each part optional, channels 0..1.
---   accent  becomes accent, select.mark and line.focus; accent.dim, edge.primary and
---           accent.muted are it darkened by the shipped palette's own factors; the
---           text on it is whichever of accent.text and text.hi reads better there.
---   ground  becomes bg.window (its alpha included), and the panel, row, hover,
---           selection and rule tokens climb from it by the shipped ladder's own steps
---           in linear luminance, so the order a player reads as layers is kept.
+--   accent  becomes accent, select.mark, line.focus and the primary plate; accent.dim,
+--           edge.primary, the held plate, accent.muted and the rim are it darkened by the
+--           shipped palette's own factors; the text on it is whichever of accent.text
+--           and text.hi reads better there, and the plate under the pointer steps away
+--           from that text; text.head is it mixed toward text.hi, and wash.select and
+--           wash.row.select are it at their shipped alphas.
+--   ground  becomes bg.window (its alpha included), and every other ground, the neutral
+--           plates, the greyed one, the tabs, the bar's track and the rules are placed
+--           from it by the shipped ladder's own steps in linear luminance, so the order a
+--           player reads as depth is kept. A ground too dark to sink a well under lifts
+--           the rest of the ladder until the well is black.
 --   font    replaces the face of every token, its flags following fontFlag.
 
--- The shipped accent.dim and accent.muted over the shipped accent, per channel.
-local ACCENT_DIM, ACCENT_MUTED = 0.72, 0.48
+-- The shipped accent.dim, accent.muted and rim over the shipped accent, per channel; how
+-- far the hovered plate steps toward white or black; how far text.head leans to text.hi.
+local ACCENT_DIM, ACCENT_MUTED, ACCENT_RIM = 0.72, 0.48, 0.57
+local ACCENT_HOVER, HEAD_MIX = 0.15, 0.4
 local ACCENT_TEXT_DARK = "#1A1509"
-local DERIVED_GROUNDS = { "bg.panel", "bg.row", "bg.rowAlt", "bg.hover", "bg.active",
-    "line.hard", "line.soft" }
+local DERIVED_GROUNDS = { "bg.field", "bg.well", "bg.chrome", "bg.panel", "bg.stone", "bg.slate",
+    "bg.card", "bg.row", "bg.rowAlt", "bg.hover", "bg.active", "line.hard", "line.soft",
+    "plate.secondary", "plate.secondary.hover", "plate.secondary.press", "plate.ghost",
+    "plate.ghost.hover", "plate.ghost.press", "tab", "tab.hover", "fill.disabled",
+    "bar.track", "bevel.lit", "bevel.shade" }
 
 local function toLinear(c)
     if c <= 0.04045 then return c / 12.92 end
@@ -258,7 +495,9 @@ local function contrastOf(l1, l2)
     return (l1 + 0.05) / (l2 + 0.05)
 end
 
--- Each derived token's luminance over the shipped window's, computed once.
+-- Each derived token's luminance over the shipped window's (under it for the field, the
+-- well and the rows), computed once, and how far the well sinks: the well's room decides
+-- the lift, and under a ground that dark a field is black with it.
 local GROUND_STEPS = {}
 do
     local window = PALETTE["bg.window"]
@@ -268,6 +507,7 @@ do
         GROUND_STEPS[DERIVED_GROUNDS[i]] = luminanceOf(entry.r, entry.g, entry.b) - base
     end
 end
+local GROUND_SINK = math.max(0, -GROUND_STEPS["bg.well"])
 
 local function channel(value)
     local v = tonumber(value)
@@ -301,19 +541,39 @@ end
 -- The text pairs the host's tokens stand in (4.5:1) and the marks (3:1), measured on the
 -- palette as it now reads.
 local HOST_TEXT_PAIRS = {}
-for _, ground in ipairs({ "bg.window", "bg.panel", "bg.row", "bg.rowAlt", "bg.hover",
-    "bg.active" }) do
-    HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "text.hi", ground, 4.5 }
-    HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "text.mid", ground, 4.5 }
-    HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "select.mark", ground, 3 }
-    HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "line.focus", ground, 3 }
+do
+    local function pair(fg, ground, floor)
+        HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { fg, ground, floor }
+    end
+    -- The grounds a surface rests on, where every ink stands (rule L1), then the two a
+    -- row is lifted to.
+    local resting = { "bg.field", "bg.well", "bg.window", "bg.chrome", "bg.panel", "bg.card",
+        "bg.row", "bg.rowAlt" }
+    for _, ground in ipairs(resting) do pair("text.low", ground, 4.5) end
+    resting[#resting + 1], resting[#resting + 2] = "bg.hover", "bg.active"
+    for _, ground in ipairs(resting) do
+        pair("text.hi", ground, 4.5)
+        pair("text.mid", ground, 4.5)
+        pair("text.head", ground, 4.5)
+        pair("select.mark", ground, 3)
+        pair("line.focus", ground, 3)
+    end
+    for _, ground in ipairs({ "bg.window", "bg.chrome", "bg.panel" }) do
+        pair("accent", ground, 4.5)
+    end
+    pair("accent.text", "accent", 4.5)
+    -- A caption on its plate, at rest, under the pointer and held; a tab's caption.
+    for _, plate in ipairs({ "plate.secondary", "plate.secondary.hover",
+        "plate.secondary.press" }) do
+        pair("text.hi", plate, 4.5)
+    end
+    for _, plate in ipairs({ "plate.ghost", "plate.ghost.hover", "plate.ghost.press" }) do
+        pair("text.hi", plate, 4.5)
+    end
+    pair("text.disabled", "fill.disabled", 4.5)
+    pair("text.low", "tab", 4.5)
+    pair("text.mid", "tab.hover", 4.5)
 end
-for _, ground in ipairs({ "bg.window", "bg.panel", "bg.row", "bg.rowAlt" }) do
-    HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "text.low", ground, 4.5 }
-end
-HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "accent", "bg.window", 4.5 }
-HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "accent", "bg.panel", 4.5 }
-HOST_TEXT_PAIRS[#HOST_TEXT_PAIRS + 1] = { "accent.text", "accent", 4.5 }
 
 local function tokenLuminance(token)
     local r, g, b = Theme.color(token)
@@ -349,29 +609,43 @@ function Theme.SetHostTheme(spec)
     local overrides = host.overrides
     if accent then
         local r, g, b = accent[1], accent[2], accent[3]
-        for _, token in ipairs({ "accent", "select.mark", "line.focus" }) do
+        for _, token in ipairs({ "accent", "select.mark", "line.focus", "plate.primary" }) do
             overrides[token] = overrideEntry(r, g, b)
         end
         local dim = overrideEntry(r * ACCENT_DIM, g * ACCENT_DIM, b * ACCENT_DIM)
         overrides["accent.dim"], overrides["edge.primary"] = dim, dim
+        overrides["plate.primary.press"] = dim
         overrides["accent.muted"] = overrideEntry(r * ACCENT_MUTED, g * ACCENT_MUTED,
             b * ACCENT_MUTED)
+        overrides["rim"] = overrideEntry(r * ACCENT_RIM, g * ACCENT_RIM, b * ACCENT_RIM)
         local lit = luminanceOf(overrides.accent.r, overrides.accent.g, overrides.accent.b)
         local dr, dg, db = fromHex(ACCENT_TEXT_DARK)
         local light = PALETTE["text.hi"]
         local darkRatio = contrastOf(lit, luminanceOf(dr, dg, db))
         local lightRatio = contrastOf(lit, luminanceOf(light.r, light.g, light.b))
-        overrides["accent.text"] = darkRatio >= lightRatio
+        local darkText = darkRatio >= lightRatio
+        overrides["accent.text"] = darkText
             and overrideEntry(dr, dg, db) or overrideEntry(light.r, light.g, light.b)
+        local away = darkText and 1 or 0
+        overrides["plate.primary.hover"] = overrideEntry(r + (away - r) * ACCENT_HOVER,
+            g + (away - g) * ACCENT_HOVER, b + (away - b) * ACCENT_HOVER)
+        overrides["text.head"] = overrideEntry(r + (light.r - r) * HEAD_MIX,
+            g + (light.g - g) * HEAD_MIX, b + (light.b - b) * HEAD_MIX)
+        overrides["wash.select"] = overrideEntry(r, g, b, PALETTE["wash.select"].a)
+        overrides["wash.row.select"] = overrideEntry(r, g, b, PALETTE["wash.row.select"].a)
     end
     if ground then
         overrides["bg.window"] = overrideEntry(ground[1], ground[2], ground[3], ground[4])
         local lr, lg, lb = toLinear(ground[1]), toLinear(ground[2]), toLinear(ground[3])
+        local lift = math.max(0, GROUND_SINK - math.min(lr, lg, lb))
+        local function placed(l, step)
+            return toEncoded(math.max(0, math.min(1, l + step)))
+        end
         for i = 1, #DERIVED_GROUNDS do
             local token = DERIVED_GROUNDS[i]
-            local step = GROUND_STEPS[token]
-            overrides[token] = overrideEntry(toEncoded(math.min(1, lr + step)),
-                toEncoded(math.min(1, lg + step)), toEncoded(math.min(1, lb + step)))
+            local step = GROUND_STEPS[token] + lift
+            overrides[token] = overrideEntry(placed(lr, step), placed(lg, step),
+                placed(lb, step))
         end
     end
     host.font, host.flags = font, flags
@@ -402,8 +676,15 @@ end
 -- reads: a colour already there comes back as it was, and one no mix lifts that far
 -- comes back white. The hue stays the client's; only its lightness moves. nil for a
 -- ground this build does not ship or a channel that is not a number.
+-- `ground` is a palette token or an { r, g, b } triple (Theme.rowLightest's, for one).
 function Theme.liftInk(r, g, b, ground, floor)
-    local gr, gg, gb = Theme.color(ground)
+    local gr, gg, gb
+    if type(ground) == "table" then
+        gr, gg, gb = channel(ground[1]), channel(ground[2]), channel(ground[3])
+        if gg == nil or gb == nil then gr = nil end
+    else
+        gr, gg, gb = Theme.color(ground)
+    end
     if gr == nil or type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
         return nil
     end
@@ -417,6 +698,24 @@ function Theme.liftInk(r, g, b, ground, floor)
     return 1, 1, 1
 end
 
+-- The lightest ground a list row takes, r, g, b: the stripe (bg.row, the lighter row
+-- ground) under the selection's wash at its leading edge and the pointer's wash at once,
+-- each added in encoded space as the client adds light. Read from the palette as it now
+-- reads, so a host theme moves it.
+local ROW_LIGHTS = { "wash.row.select", "wash.row" }
+
+function Theme.rowLightest()
+    local r, g, b = Theme.color("bg.row")
+    if r == nil then return nil end
+    for i = 1, #ROW_LIGHTS do
+        local lr, lg, lb, la = Theme.color(ROW_LIGHTS[i])
+        if lr ~= nil then
+            r, g, b = math.min(1, r + lr * la), math.min(1, g + lg * la), math.min(1, b + lb * la)
+        end
+    end
+    return r, g, b
+end
+
 -- ── The state register ──────────────────────────────────────────────────────
 --
 -- No U+2713 / U+2715: the Dingbats block is outside the Latin UI faces, and WoW swaps the
@@ -425,9 +724,10 @@ end
 -- ships in any state glyph.
 --
 -- THE DICHROMAT COLUMN is blue/orange (the pair that survives protanopia, deuteranopia
--- and tritanopia) with its own luminance step; `tritan` swaps `info` only. The ok/danger
--- step is 1.65x in the default palette and 1.69x in the dichromat one (above the 1.4x
--- that survives greyscale); `muted` follows `text.low`.
+-- and tritanopia) with its own luminance step; `tritan` swaps `info` only. In both
+-- palettes ok is far enough above danger in luminance to survive greyscale, and danger
+-- is as light as that step allows, so its word reads on a card; `muted` follows
+-- `text.low`.
 local STATES = {
     ok = {
         hex = "#5CBF83", dichromat = "#7FC4FF",
@@ -439,7 +739,7 @@ local STATES = {
         glyphTexture = "!", glyphText = "!",
     },
     danger = {
-        hex = "#E0605C", dichromat = "#E07B39",
+        hex = "#E96D69", dichromat = "#E07B39",
         glyphTexture = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:12|t",
         glyphText = "x",
     },
@@ -448,7 +748,7 @@ local STATES = {
         glyphTexture = "i", glyphText = "i",
     },
     muted = {
-        hex = "#948F85", dichromat = "#948F85",
+        hex = "#9B968C", dichromat = "#9B968C",
         glyphTexture = "-", glyphText = "-",
     },
 }
@@ -507,12 +807,15 @@ end
 --
 -- Sizes are the type steps. The FACE is the shipped one where the client's script is one
 -- it draws, else it is probed off the client's own font objects in order, the object
--- itself the fallback. Two weights of the shipped face: Medium for the title, head and
--- display steps, Regular for body, small and the numeric columns. On the probe ladder
--- the numeric columns read the client's number face. `display` is the headline-figure
--- step (the Dashboard's KPI strip, `numLarge`). head sits two points over body and two
--- under title, so every step is visible; 14 points still fits a 20-unit row.
-local SIZES = { title = 16, head = 14, body = 12, small = 11, display = 18 }
+-- itself the fallback; the headings (title, head, the window's own title) always take the
+-- client's heading face. Two weights of the shipped face: Medium for the display step,
+-- Regular for body, small and the numeric columns. On the probe ladder the numeric
+-- columns read the client's number face.
+-- `title` is the page's title and the loudest text in the window; the window names itself
+-- in `windowTitle`, a body-sized Medium, so the two are never one size. `display` is the
+-- headline-figure step (the Dashboard's KPI strip, `numLarge`). head sits two points over
+-- body, so every step is visible; 14 points still fits a 20-unit row.
+local SIZES = { title = 20, head = 14, body = 12, small = 11, display = 18 }
 
 -- The step ladder the legible-size floor climbs. head is the ceiling: raising past
 -- it would start rewriting the layout rather than rescuing the text, and title and
@@ -531,19 +834,29 @@ local REFERENCE_HEIGHT = 768
 local SHIPPED_SCALE, MIN_SCALE, MAX_SCALE = 1.0, 0.70, 1.40
 
 local TEXT_FACE = { "GameFontNormal" }
-local NUM_FACE = { "NumberFontNormal", "GameFontNormal" }
+-- The client's table and money fonts lead: NumberFontNormal is its outlined item-count
+-- font, the last number face to ask.
+local NUM_FACE = { "Number14FontWhite", "PriceFontWhite", "NumberFontNormal",
+    "GameFontNormal" }
+
+-- THE HEADING FACE: the face the client's own panels title themselves in, read off its
+-- heading font objects, so every locale gets its own file (Friz Quadrata on the Latin
+-- clients). The page title, a card's or a group's heading and the window's title wear it;
+-- data, labels and body text keep the shipped face.
+local HEAD_FACE = { "GameFontNormalLarge", "GameFontNormal" }
 
 local FONTS = {
-    title = { step = "title", face = TEXT_FACE, weight = "medium",
+    title = { step = "title", face = HEAD_FACE, weight = "medium", heading = true,
         objects = { "GameFontNormalLarge", "GameFontNormal" } },
-    head  = { step = "head",  face = TEXT_FACE, weight = "medium",
+    head  = { step = "head",  face = HEAD_FACE, weight = "medium", heading = true,
         objects = { "GameFontNormal" } },
     body  = { step = "body",  face = TEXT_FACE, weight = "regular",
         objects = { "GameFontHighlight", "GameFontNormal" } },
     small = { step = "small", face = TEXT_FACE, weight = "regular",
         objects = { "GameFontHighlightSmall", "GameFontHighlight", "GameFontNormal" } },
-    num   = { step = "body",  face = NUM_FACE, weight = "regular",
-        objects = { "NumberFontNormal", "GameFontNormal" } },
+    num   = { step = "body",  face = NUM_FACE, weight = "regular", objects = NUM_FACE },
+    windowTitle = { step = "body", face = HEAD_FACE, weight = "medium", heading = true,
+        objects = { "GameFontNormal" } },
     -- The headline figure at the display step: the same tabular figures as every money
     -- column under it (on the probe ladder the client's number face), one weight
     -- heavier in the shipped face.
@@ -692,7 +1005,7 @@ function Theme.font(token, clientFace)
         if host.font ~= nil and not refusedFaces[host.font] then
             path, face = host.font, "host"
         end
-        if path == nil then
+        if path == nil and not entry.heading then
             path = shippedFace(entry.weight)
             face = path and "shipped" or nil
         end
@@ -727,8 +1040,10 @@ end
 local dressed = setmetatable({}, { __mode = "k" })
 -- The regions set in the client's own face for the script of their text, weak-keyed too.
 local clientFaced = setmetatable({}, { __mode = "k" })
+-- The regions whose ink is dark on a light plate, which cast no shadow, weak-keyed too.
+local unshadowed = setmetatable({}, { __mode = "k" })
 
-local applyFont
+local applyFont, castShadow
 local reapplying = false
 
 -- Re-run applyFont over every recorded region. Answers how many regions it reached.
@@ -745,7 +1060,8 @@ end
 
 -- Two arms, in falling order of fidelity: a face path at our size (the shipped face, else
 -- the client's own), then the shipped Blizzard object at its own size. Returns which arm
--- was taken ("path" / "object"), or nil when the region has neither setter.
+-- was taken ("path" / "object"), or nil when the region has neither setter. A dressed
+-- region casts the text shadow unless Theme.SetTextShadow turned it off.
 function Theme.applyFont(region, token, clientFace)
     if type(region) ~= "table" then return nil end
     return applyFont(region, token, clientFace == true)
@@ -789,6 +1105,7 @@ applyFont = function(region, token, clientFace)
         end
     end
     if arm ~= nil then
+        castShadow(region)
         -- A refusal stands a whole face down, so every region dressed in it before this
         -- one is re-dressed now rather than at the next scale broadcast.
         if refusedNow and not reapplying then Theme.Reapply() end
@@ -799,6 +1116,7 @@ applyFont = function(region, token, clientFace)
         if ok then
             note(FALLBACK_FONT)
             arm = "object"
+            castShadow(region)
         end
     end
     if refusedNow and not reapplying then Theme.Reapply() end
@@ -935,6 +1253,36 @@ local function unsnapped(texture)
     end
 end
 
+-- Turn the client's pixel snapping off on a texture sized elsewhere in whole pixels (a
+-- piece of a material), so pieces that share an edge keep sharing it.
+function Theme.unsnap(texture)
+    if type(texture) == "table" then unsnapped(texture) end
+end
+
+-- THE FOLLOWERS: what another kit file drew in whole pixels and tinted from tokens (a
+-- material's handle), reached by the same two passes that reach the hairlines. A
+-- follower carries Recut (the scale moved) and Repaint (the palette moved). Held
+-- WEAKLY: whoever owns the drawing keeps the follower alive.
+local followers = setmetatable({}, { __mode = "k" })
+
+function Theme.Follow(follower)
+    if type(follower) ~= "table" then return false end
+    followers[follower] = true
+    return true
+end
+
+local function reachFollowers(method)
+    local count = 0
+    for follower in pairs(followers) do
+        local fn = follower[method]
+        if type(fn) == "function" then
+            pcall(fn, follower)
+            count = count + 1
+        end
+    end
+    return count
+end
+
 -- The object whose scale a texture renders at: its own where it reports one, else its
 -- frame's.
 local function scaleHost(texture)
@@ -944,6 +1292,33 @@ local function scaleHost(texture)
         if ok then return parent end
     end
     return nil
+end
+
+-- THE TEXT SHADOW: `text.shadow` one PHYSICAL pixel right and down of the glyphs, the
+-- depth every client font object gives its text; an offset in units would be one row
+-- or two by position. Re-cut with the font on a scale broadcast.
+castShadow = function(region)
+    if type(region.SetShadowOffset) ~= "function" then return end
+    if unshadowed[region] then
+        pcall(region.SetShadowOffset, region, 0, 0)
+        return
+    end
+    local r, g, b, a = Theme.color("text.shadow")
+    if r ~= nil and type(region.SetShadowColor) == "function" then
+        pcall(region.SetShadowColor, region, r, g, b, a)
+    end
+    local offset = Theme.px(scaleHost(region), 1)
+    pcall(region.SetShadowOffset, region, offset, -offset)
+end
+
+-- Turn a dressed region's shadow off (`on` false: dark ink on an accent plate, where a
+-- black shadow only smears the glyphs) or back on. Answers whether the region is one
+-- Theme.applyFont dressed.
+function Theme.SetTextShadow(region, on)
+    if type(region) ~= "table" or dressed[region] == nil then return false end
+    unshadowed[region] = (on == false) or nil
+    castShadow(region)
+    return true
 end
 
 local function sizeHairline(texture, entry)
@@ -1005,19 +1380,20 @@ function Theme.hairline(parent, opts)
     return texture
 end
 
--- Re-size every live hairline to the grid it renders on now. Answers how many it reached.
+-- Re-size every live hairline to the grid it renders on now, then re-cut every follower.
+-- Answers how many it reached.
 function Theme.ResnapHairlines()
     local count = 0
     for texture, entry in pairs(hairlines) do
         sizeHairline(texture, entry)
         count = count + 1
     end
-    return count
+    return count + reachFollowers("Recut")
 end
 
 -- Re-read every painted hairline's token (a host theme installed or changed while the
--- window is up): the alpha it was last painted with rides along, so an edge put away at
--- zero stays away. Answers how many it repainted.
+-- window is up), then repaint every follower: the alpha a hairline was last painted with
+-- rides along, so an edge put away at zero stays away. Answers how many it repainted.
 function Theme.RepaintHairlines()
     local count = 0
     for texture, entry in pairs(hairlines) do
@@ -1026,7 +1402,7 @@ function Theme.RepaintHairlines()
             count = count + 1
         end
     end
-    return count
+    return count + reachFollowers("Repaint")
 end
 
 -- ── Borders ─────────────────────────────────────────────────────────────────
@@ -1127,23 +1503,29 @@ end
 
 -- ── Glyphs ──────────────────────────────────────────────────────────────────
 --
--- One shipped 128x128 atlas, Media\Glyphs.tga, drawn by scripts/make-glyph-atlas.mjs:
--- sixteen white glyphs on transparent in a 4x4 grid of 32-texel cells (a mark is scaled
--- down to its size, never up), tinted by the caller with
--- SetVertexColor. The order is the generator's (test_ui_theme reads it there). The path
--- is built from the addon's own folder like the shipped face's, and a caller keeps its
--- text fallback wherever this answers nil or the texture fails.
+-- One shipped 512x256 atlas, Media\Glyphs8x4.tga, drawn by scripts/make-glyph-atlas.mjs:
+-- white glyphs on transparent in a grid of 64-texel cells, eight columns by four rows,
+-- each mark clear of its cell's edge by a gutter so a neighbour never bleeds into it (a
+-- mark is scaled down to its size, never up), tinted by the caller with SetVertexColor.
+-- The file is named for its grid, so texcoords for one grid never sample an image of
+-- another a client still holds under an older name. The order is the generator's
+-- (test_ui_theme reads it there). The path is built from the addon's own folder like the
+-- shipped face's, and a caller keeps its text fallback wherever this answers nil or the
+-- texture fails.
 local GLYPH_ORDER = {
     "close", "menu", "chevronDown", "chevronUp",
     "chevronLeft", "chevronRight", "plus", "minus",
     "check", "search", "info", "warn",
     "external", "sortDown", "sortUp", "grip",
+    "spinner", "ok", "navDashboard", "navMarket", "navTasks", "navShopping", "navAuctioning",
+    "navCancel", "navCrafting", "navMail", "navVendor", "navWarehouse", "navDestroy",
+    "navLedger", "navSettings",
 }
-local GLYPH_COLUMNS = 4
+local GLYPH_COLUMNS, GLYPH_ROWS = 8, 4
 local GLYPH_INDEX = {}
 for i = 1, #GLYPH_ORDER do GLYPH_INDEX[GLYPH_ORDER[i]] = i - 1 end
 local GLYPH_PATH = (type(ADDON_NAME) == "string" and ADDON_NAME ~= "")
-    and ("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Glyphs") or nil
+    and ("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Glyphs8x4") or nil
 
 -- The names, as a copy: a caller that edits it cannot move a cell.
 Theme.GLYPH_NAMES = {}
@@ -1164,7 +1546,7 @@ function Theme.glyph(name)
     cached = {
         path = GLYPH_PATH,
         left = column / GLYPH_COLUMNS, right = (column + 1) / GLYPH_COLUMNS,
-        top = row / GLYPH_COLUMNS, bottom = (row + 1) / GLYPH_COLUMNS,
+        top = row / GLYPH_ROWS, bottom = (row + 1) / GLYPH_ROWS,
     }
     glyphCache[name] = cached
     return cached
@@ -1174,10 +1556,12 @@ end
 --
 -- ONE CALL, EVERY MOUNTED WIDGET: the Settings section persists a choice and broadcasts it,
 -- and every widget that registered here repaints without a /reload:
---   "scale"    fonts are re-dressed through Theme.Reapply and every hairline re-snapped
---              through Theme.ResnapHairlines, then every listener hears it;
+--   "scale"    fonts are re-dressed through Theme.Reapply, and every hairline re-snapped
+--              and every material re-cut through Theme.ResnapHairlines, then every
+--              listener hears it;
 --   "density"  lists following the player's density re-read it and re-pool;
---   "colour"   badges, state views and action bars repaint their state hues.
+--   "colour"   hairlines and materials re-read their tokens (Theme.RepaintHairlines),
+--              and badges, state views and action bars repaint their state hues.
 -- A nil kind is all three. Listeners are held WEAKLY; one that raises costs only its own
 -- repaint.
 local themeListeners = setmetatable({}, { __mode = "k" })

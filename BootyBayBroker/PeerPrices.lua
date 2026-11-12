@@ -2,8 +2,9 @@
 -- groupmate's own scan over addon messages (prefix "BBBPeer": want W, offer O, take T,
 -- busy B, data D as pack v1 kind 2), with no /reload, desktop app or website
 -- (docs/addon-design.md decision 23 has the protocol and its pacing).
--- Invariants: a message counts only from a guild, party or raid member at receipt, and
--- the receiver re-checks every claim (key, game version, stamp, bounds, trailer).
+-- Invariants: a message counts only from a guildmate or a member of the player's home
+-- party or raid at receipt, and the receiver re-checks every claim (key, game version,
+-- stamp, bounds, trailer).
 -- Received prices live in db.global.peerPrices alone: never an export, scan store, scan
 -- record or upload lane, never a collector signal, never offered onward.
 -- BBB:OpenPeerPrices is the fourth source in Bridge's arbitration, closed past
@@ -22,10 +23,20 @@ local PEER_PART_TIMEOUT_SECONDS = 20
 -- A taker abandons a transfer still incomplete this long past the pace its part count
 -- implies, so duplicates or a dribble cannot hold the one receiving slot forever.
 local PEER_DEADLINE_SLACK_SECONDS = 30
+-- A third of the offerer's pace: a transfer that falls more than the slack behind it can
+-- no longer finish by its deadline at the offerer's pace.
+local PEER_MIN_PARTS_PER_SECOND = 1
 -- After a throttled part the offerer sends one a second for this many parts.
 local PEER_SLOW_PARTS = 5
 local PEER_MAX_THROTTLES = 6
 local PEER_ROSTER_WAIT_SECONDS = 5
+local PEER_ROSTER_STALE_SECONDS = 60
+local PEER_COMBAT_POLL_SECONDS = 1
+local PEER_MAX_ROSTER = 2000
+local PEER_MAX_GROUP = 40
+-- TAKEs one ask may lead to, whoever offered: what a want can cost this client in
+-- whispers and chat lines, however many senders fail it.
+local PEER_MAX_TAKES_PER_ASK = 16
 -- A transfer the player asked for that will take at least this long at the pace above
 -- says so when its first part lands; a shorter one ends before the silence is noticed.
 local PEER_GETTING_MIN_SECONDS = 10
@@ -62,7 +73,10 @@ local lane = {
     prepared = nil,
     offeredTo = {},
     offeredStamp = {},
-    acceptedFrom = {},
+    -- When each sender was last taken from, whatever came of it: a failed or busy take
+    -- spends the sender's interval as a finished one does.
+    takenFrom = {},
+    takes = 0,
     pendingWants = {},
     recentSends = {},
     nextId = nil,
@@ -226,35 +240,136 @@ local function isSelf(self, sender)
     return realm ~= nil and sender == me .. "-" .. realm
 end
 
-local function inGuild(sender)
-    if not callTrue("IsInGuild") then return false end
+-- The guild's names as GetGuildRosterInfo spells them, so a whisper from outside the
+-- guild is refused without walking the roster. The first trust check after
+-- GUILD_ROSTER_UPDATE rebuilds it, as does one past PEER_ROSTER_STALE_SECONDS.
+local guildNames = { set = nil, builtAt = 0, dirty = true }
+local NO_NAMES = {}
+
+local function guildSet()
+    local now = frameNow()
+    if guildNames.set and not guildNames.dirty
+        and now - guildNames.builtAt < PEER_ROSTER_STALE_SECONDS then
+        return guildNames.set
+    end
     local count = tonumber(BBB.ClientCall(rawget(_G, "GetNumGuildMembers")))
     local roster = rawget(_G, "GetGuildRosterInfo")
-    if not count or count < 1 or type(roster) ~= "function" then return false end
-    if count > 2000 then count = 2000 end
-    local full, short = fullName(sender), shortName(sender)
+    -- An empty cache is a roster still on its way, so nothing is kept until it lands.
+    if not count or count < 1 or type(roster) ~= "function" then return NO_NAMES end
+    if count > PEER_MAX_ROSTER then count = PEER_MAX_ROSTER end
+    local set = {}
     for i = 1, count do
         local ok, name = pcall(roster, i)
-        if ok and type(name) == "string" and (name == sender or name == full or name == short) then
-            return true
-        end
+        if ok and type(name) == "string" and name ~= "" then set[name] = true end
     end
-    return false
+    guildNames.set, guildNames.builtAt, guildNames.dirty = set, now, false
+    return set
 end
 
-local GROUP_APIS = { "UnitInParty", "UnitInRaid" }
+local function inGuild(sender)
+    if not callTrue("IsInGuild") then return false end
+    local set = guildSet()
+    return set[sender] or set[fullName(sender)] or set[shortName(sender)] or false
+end
 
-local function inGroup(sender)
-    local short = shortName(sender)
-    for _, api in ipairs(GROUP_APIS) do
-        local fn = rawget(_G, api)
-        if type(fn) == "function" then
-            local ok, member = pcall(fn, short)
-            if ok and member then return true end
-            if short ~= sender then
-                ok, member = pcall(fn, sender)
-                if ok and member then return true end
+-- LE_PARTY_CATEGORY_HOME is a group the player made or joined; ..._INSTANCE is one the
+-- game formed for a Dungeon Finder, raid finder or battleground queue, and while it
+-- exists the party and raid unit tokens read it. A client that names neither has no
+-- instance group, so its one group is home.
+local HOME_GROUP, INSTANCE_GROUP = "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE"
+
+local function groupCategory(name)
+    local value = rawget(_G, name)
+    if type(value) == "number" then return value end
+    return nil
+end
+
+local function inGroupOf(name)
+    local category = groupCategory(name)
+    if category == nil then return name == HOME_GROUP and callTrue("IsInGroup") end
+    return BBB.ClientCall(rawget(_G, "IsInGroup"), category) and true or false
+end
+
+-- A spelling as the character's own name and its realm, nil when it names none. No
+-- character name holds a hyphen, a WoW Forever first and last name included.
+local function splitName(spelled)
+    local name, realm = spelled:match("^(.+)%-([^%-]+)$")
+    if name then return name, realm end
+    return spelled, nil
+end
+
+local function realmKey(realm)
+    if type(realm) ~= "string" or realm == "" then return nil end
+    return (realm:gsub("[%s%-]", ""))
+end
+
+local function surnameSeparator()
+    local constants = rawget(_G, "Constants")
+    local consts = type(constants) == "table"
+        and rawget(constants, "CharacterNameSeparatorConsts") or nil
+    local separator = type(consts) == "table"
+        and rawget(consts, "CHARACTERNAME_SURNAME_SEPARATOR") or nil
+    if type(separator) ~= "string" or separator == "" then return " " end
+    return separator
+end
+
+-- One group member as `name, realm`, read off its unit token. WoW Forever answers a
+-- first and a last name, in two returns or already joined, and no realm; every other
+-- client answers a name and its realm, nil or empty for the player's own.
+local function unitMember(unit, forever)
+    local ok, name, second = BBB.ClientCallAll(rawget(_G, "UnitName"), unit)
+    if not ok or type(name) ~= "string" or name == "" or name == rawget(_G, "UNKNOWNOBJECT") then
+        return nil
+    end
+    local named = type(second) == "string" and second ~= ""
+    if not forever then return name, named and second or nil end
+    if named then
+        local suffix = surnameSeparator() .. second
+        if #name < #suffix or name:sub(-#suffix) ~= suffix then name = name .. suffix end
+    end
+    return splitName(name)
+end
+
+-- A realm left unsaid is the player's own; on WoW Forever, whose unit reads carry a
+-- surname where other clients carry the realm, the name alone decides.
+local function sameCharacter(senderName, senderRealm, name, realm, forever)
+    if name ~= senderName then return false end
+    if forever and (realm == nil or senderRealm == nil) then return true end
+    local own = realmKey(playerRealm())
+    local theirs, listed = realmKey(senderRealm) or own, realmKey(realm) or own
+    return theirs ~= nil and theirs == listed
+end
+
+-- Whether the sender is in the player's HOME party or raid, matched against the names
+-- the roster reads. A member of an instance group was seated by a queue and is not
+-- trusted, and the sender's string never reaches a unit API, which would read a name
+-- such as "Target" as a unit token.
+local function inHomeGroup(self, sender)
+    if not inGroupOf(HOME_GROUP) then return false end
+    local senderName, senderRealm = splitName(sender)
+    local forever = liveVersion(self) == "forever"
+    if inGroupOf(INSTANCE_GROUP) then
+        local ok, names = BBB.ClientCallAll(rawget(_G, "GetHomePartyInfo"))
+        if not ok or type(names) ~= "table" then return false end
+        for i = 1, math.min(#names, PEER_MAX_GROUP) do
+            local entry = names[i]
+            if type(entry) == "string" and entry ~= "" then
+                local name, realm = splitName(entry)
+                if sameCharacter(senderName, senderRealm, name, realm, forever) then return true end
             end
+        end
+        return false
+    end
+    local prefix, count = "party", 4
+    if callTrue("IsInRaid") then
+        prefix = "raid"
+        count = tonumber(BBB.ClientCall(rawget(_G, "GetNumGroupMembers"))) or PEER_MAX_GROUP
+        if count > PEER_MAX_GROUP then count = PEER_MAX_GROUP end
+    end
+    for i = 1, count do
+        local name, realm = unitMember(prefix .. i, forever)
+        if name and sameCharacter(senderName, senderRealm, name, realm, forever) then
+            return true
         end
     end
     return false
@@ -263,7 +378,7 @@ end
 local function trusted(self, sender)
     if type(sender) ~= "string" or sender == "" or #sender > 96 then return false end
     if isSelf(self, sender) then return false end
-    return inGuild(sender) or inGroup(sender)
+    return inGuild(sender) or inHomeGroup(self, sender)
 end
 
 -- Ask the server for the guild roster (it throttles the request itself). True when a
@@ -333,13 +448,19 @@ local function send(text, channel, target)
     return nil
 end
 
+-- The guild and the home group only: an instance group's strangers are never asked.
 local function groupChannels()
     local out = {}
     if callTrue("IsInGuild") then out[#out + 1] = "GUILD" end
-    if callTrue("IsInRaid") then
-        out[#out + 1] = "RAID"
-    elseif callTrue("IsInGroup") then
-        out[#out + 1] = "PARTY"
+    if inGroupOf(HOME_GROUP) then
+        local home = groupCategory(HOME_GROUP)
+        local raid
+        if home then
+            raid = BBB.ClientCall(rawget(_G, "IsInRaid"), home)
+        else
+            raid = callTrue("IsInRaid")
+        end
+        out[#out + 1] = raid and "RAID" or "PARTY"
     end
     return out
 end
@@ -502,18 +623,28 @@ function BBB:PeerSourceStatus()
     return from, unit("hour", hours) .. " " .. unit("minute", rest)
 end
 
--- The newest stamp this client holds for `key` from any source: its own sweep, the
--- delivered chunk, a peer's scan. Zero when it holds none.
-local function heldStamp(self, key)
+-- What a want names: the newest of the player's own sweep and a held peer scan for
+-- `key`, or zero. The delivered chunk's stamp stays off the channel, since when it
+-- moves is the account's business and not the guild's; an offer no newer than it is
+-- still refused on arrival (heldStamp).
+local function askedStamp(self, key)
     local newest = 0
     local _, scanAt, scanKey = snapshotFor(self, true)
     if scanKey == key and validStamp(scanAt) then newest = scanAt end
+    local _, peerAt = self:OpenPeerPrices()
+    if validStamp(peerAt) and peerAt > newest then newest = peerAt end
+    return newest
+end
+
+-- The newest stamp this client holds for `key` from any source: its own sweep, the
+-- delivered chunk, a peer's scan. Zero when it holds none. Only a stored scan moves it,
+-- so an offer or a transfer that came to nothing never does.
+local function heldStamp(self, key)
+    local newest = askedStamp(self, key)
     if type(self.DeliveredObservedAt) == "function" then
         local ok, at = pcall(self.DeliveredObservedAt, self)
         if ok and validStamp(at) and at > newest then newest = at end
     end
-    local _, peerAt = self:OpenPeerPrices()
-    if validStamp(peerAt) and peerAt > newest then newest = peerAt end
     return newest
 end
 
@@ -619,12 +750,13 @@ end
 -- One part, never more than PEER_PARTS_PER_SECOND inside any one second. A throttled
 -- part is retried a second later and the next PEER_SLOW_PARTS go one a second; a
 -- clean send resets the count, so only PEER_MAX_THROTTLES in a row give up. Past the
--- taker's own deadline the transfer is over on its side, so it stops here too.
+-- taker's own deadline the transfer is over on its side, so it stops here too, and
+-- inside an instance, where whispers are throttled, as no offer starts there.
 stepSend = function(self)
     local job = lane.sending
     if not job then return end
     local now = frameNow()
-    if not laneOpen(self) or now >= job.deadline then
+    if not laneOpen(self) or now >= job.deadline or inInstance() then
         lane.sending = nil
         return
     end
@@ -698,6 +830,8 @@ end
 
 -- ── Taking (somebody else's snapshot) ───────────────────────────────────────
 
+local takeFrom
+
 local function abandon(self, job, reason)
     if lane.receiving ~= job then return end
     lane.receiving = nil
@@ -713,22 +847,39 @@ local function abandon(self, job, reason)
     end
 end
 
+-- Drop the transfer and take the next-best offer of its round at once, so a sender
+-- whose transfer came to nothing holds the round no longer than the failure took.
+local function giveUp(self, job, reason)
+    if lane.receiving ~= job then return end
+    abandon(self, job, reason)
+    takeFrom(self, job.round, job.offers, job.nextOffer, true)
+end
+
+-- When a transfer under way falls more than the slack behind PEER_MIN_PARTS_PER_SECOND.
+local function paceEdge(job)
+    return job.firstAt + PEER_DEADLINE_SLACK_SECONDS + job.got / PEER_MIN_PARTS_PER_SECOND
+end
+
 -- Why a transfer in flight is over at `now`, or nil: no NEW part for the part timeout,
--- or past the deadline its part count set.
+-- past the deadline its part count set, or too far behind to make that deadline, so a
+-- sender dribbling parts is let go then and not at the deadline.
 local function overdue(job, now)
+    if job.settling then return nil end
     if now - job.lastAt >= PEER_PART_TIMEOUT_SECONDS then return "timeout" end
     if job.deadline and now >= job.deadline then return "slow" end
+    if job.firstAt and now >= paceEdge(job) then return "slow" end
     return nil
 end
 
 local function armWatchdog(self, job, delay)
     BBB.ClientAfter(delay, function()
-        if lane.receiving ~= job then return end
+        if lane.receiving ~= job or job.settling then return end
         local now = frameNow()
         local reason = overdue(job, now)
-        if reason then return abandon(self, job, reason) end
+        if reason then return giveUp(self, job, reason) end
         local wait = PEER_PART_TIMEOUT_SECONDS - (now - job.lastAt)
         if job.deadline and job.deadline - now < wait then wait = job.deadline - now end
+        if job.firstAt and paceEdge(job) - now < wait then wait = paceEdge(job) - now end
         armWatchdog(self, job, wait)
     end)
 end
@@ -737,22 +888,30 @@ local function staleTransfer(self)
     local job = lane.receiving
     if not job then return end
     local reason = overdue(job, frameNow())
-    if reason then abandon(self, job, reason) end
+    if reason then giveUp(self, job, reason) end
 end
 
 -- Take the first offer at or after index `from` that this client may take: a TAKE goes
--- out and the transfer waits for its parts. A busy answer (`B`) comes back here with
--- the next index.
-local function takeFrom(self, round, offers, from)
+-- out and the transfer waits for its parts. A busy answer (`B`) or a failed transfer
+-- comes back here with the next index, so each offer is re-read against the clock and
+-- what this client holds now. `quiet` keeps a round that already said why it ended from
+-- also saying nobody had a scan.
+takeFrom = function(self, round, offers, from, quiet)
     if lane.receiving or not laneOpen(self) then return end
     local now = serverNow(self)
+    local current = round.key == marketKey(self)
     for i = from, #offers do
+        if lane.takes >= PEER_MAX_TAKES_PER_ASK then break end
         local offer = offers[i]
-        local accepted = lane.acceptedFrom[offer.sender]
-        if now and not (accepted and now - accepted < PEER_ASK_INTERVAL_SECONDS)
+        local taken = lane.takenFrom[offer.sender]
+        if now and current and not (taken and now - taken < PEER_ASK_INTERVAL_SECONDS)
+            and offer.stamp <= now and now - offer.stamp < peerWindow()
+            and offer.stamp > heldStamp(self, round.key)
             and trusted(self, offer.sender)
             and send(("T|%s|%.0f"):format(round.key, offer.stamp), "WHISPER", offer.sender) == "sent"
         then
+            lane.takes = lane.takes + 1
+            lane.takenFrom[offer.sender] = now
             local job = { sender = offer.sender, from = displayName(offer.sender),
                 key = round.key, stamp = offer.stamp, parts = {}, got = 0,
                 lastAt = frameNow(), round = round, offers = offers, nextOffer = i + 1 }
@@ -761,7 +920,7 @@ local function takeFrom(self, round, offers, from)
             return
         end
     end
-    if round.manual then
+    if round.manual and not quiet then
         say(self, BBB.LocaleLabel("PEER_NO_OFFERS",
             "Nobody in your guild or group has a newer scan of this auction house right now."))
     end
@@ -808,9 +967,9 @@ local function onOffer(self, text, channel, sender)
         or now - lane.lastAskAt >= PEER_ASK_INTERVAL_SECONDS then
         return
     end
-    local accepted = lane.acceptedFrom[sender]
-    if accepted and now - accepted < PEER_ASK_INTERVAL_SECONDS then return end
-    if stamp <= heldStamp(self, key) then return end
+    local taken = lane.takenFrom[sender]
+    if taken and now - taken < PEER_ASK_INTERVAL_SECONDS then return end
+    if lane.takes >= PEER_MAX_TAKES_PER_ASK or stamp <= heldStamp(self, key) then return end
     local round = lane.collecting
     if not round or round.key ~= key then round = openRound(self, key, false) end
     for _, offer in ipairs(round.offers) do
@@ -848,9 +1007,9 @@ local function finish(self, job)
         and now - record.scannedAt < peerWindow()
         and record.scannedAt > heldStamp(self, record.key)
     local count = fits and store(self, job, record) or nil
-    if not count then return abandon(self, job, "refused") end
+    if not count then return giveUp(self, job, "refused") end
     lane.receiving = nil
-    lane.acceptedFrom[job.sender] = now
+    lane.takenFrom[job.sender] = now
     if count == 1 then
         say(self, BBB.FormatLabel("PEER_RECEIVED_ONE",
             "Prices for this auction house arrived from %s's scan (1 item).", job.from))
@@ -862,16 +1021,32 @@ local function finish(self, job)
     notifySurfaces(self)
 end
 
+-- Decoding and storing a whole transfer stalls the frame it runs in, so one completed in
+-- combat waits for the player to leave combat, whenever the sender timed its last part.
+local function settle(self, job)
+    if lane.receiving ~= job then return end
+    if not laneOpen(self) then
+        lane.receiving = nil
+        return
+    end
+    if callTrue("InCombatLockdown") then
+        job.settling = true
+        BBB.ClientAfter(PEER_COMBAT_POLL_SECONDS, function() settle(self, job) end)
+        return
+    end
+    finish(self, job)
+end
+
 local function onData(self, text, channel, sender)
     local job = lane.receiving
-    if channel ~= "WHISPER" or not job or job.sender ~= sender then return end
+    if channel ~= "WHISPER" or not job or job.sender ~= sender or job.settling then return end
     local id, i, n, from = text:match("^D|(%d+)|(%d+)|(%d+)|()")
     id, i, n = tonumber(id), tonumber(i), tonumber(n)
-    if not id or not i or not n then return abandon(self, job, "refused") end
-    if n < 1 or n > PEER_MAX_PARTS then return abandon(self, job, "oversize") end
+    if not id or not i or not n then return giveUp(self, job, "refused") end
+    if n < 1 or n > PEER_MAX_PARTS then return giveUp(self, job, "oversize") end
     local now = frameNow()
     if job.n == nil then
-        job.n, job.id = n, id
+        job.n, job.id, job.firstAt = n, id, now
         job.deadline = now + n / PEER_PARTS_PER_SECOND + PEER_DEADLINE_SLACK_SECONDS
         -- The player asked and is waiting: a long transfer says whose scan is coming and
         -- about how long it takes, then nothing until it lands or fails.
@@ -883,20 +1058,20 @@ local function onData(self, text, channel, sender)
                 "Getting %s's scan of this auction house, about %s.", job.from, span))
         end
     elseif job.n ~= n or job.id ~= id then
-        return abandon(self, job, "refused")
+        return giveUp(self, job, "refused")
     end
     local payload = text:sub(from)
     if i < 1 or i > n or #payload == 0 or #payload > PEER_PART_BYTES then
-        return abandon(self, job, "oversize")
+        return giveUp(self, job, "oversize")
     end
-    if now >= job.deadline then return abandon(self, job, "slow") end
+    if now >= job.deadline then return giveUp(self, job, "slow") end
     -- Only a NEW part is progress: a repeated one neither counts nor keeps it alive.
     if job.parts[i] == nil then
         job.parts[i] = payload
         job.got = job.got + 1
         job.lastAt = now
     end
-    if job.got == job.n then finish(self, job) end
+    if job.got == job.n then settle(self, job) end
 end
 
 -- ── Asking ──────────────────────────────────────────────────────────────────
@@ -929,13 +1104,13 @@ local function ask(self, manual, afterRoster)
             return "asked"
         end
     end
-    local text = ("W|%s|%.0f"):format(key, heldStamp(self, key))
+    local text = ("W|%s|%.0f"):format(key, askedStamp(self, key))
     local sent = false
     for _, channel in ipairs(channels) do
         if send(text, channel) == "sent" then sent = true end
     end
     if not sent then return "unavailable" end
-    lane.lastAskAt, lane.askedKey = now, key
+    lane.lastAskAt, lane.askedKey, lane.takes = now, key, 0
     openRound(self, key, manual)
     return "asked"
 end
@@ -952,6 +1127,7 @@ end
 
 -- The roster arrived: guild trust can be read now, so a want held for it goes out.
 function BBB:OnPeerGuildRoster()
+    guildNames.dirty = true
     if lane.rosterAsk then askAfterRoster(self, lane.rosterAsk) end
 end
 
@@ -959,8 +1135,8 @@ function BBB:OnPeerAddonMessage(_, prefix, text, channel, sender)
     if prefix ~= PREFIX or type(text) ~= "string" or #text > PEER_MAX_MESSAGE_BYTES then return end
     if not laneOpen(self) or text:sub(2, 2) ~= "|" then return end
     local kind = text:sub(1, 1)
-    -- A part or a busy answer from the sender the take already trusted reads no roster:
-    -- a transfer runs to PEER_MAX_PARTS parts, each a guild-roster walk otherwise.
+    -- A part or a busy answer from the sender the take already trusted skips the trust
+    -- check: a transfer runs to PEER_MAX_PARTS parts, each a group walk otherwise.
     local job = lane.receiving
     local taken = (kind == "D" or kind == "B") and job ~= nil and job.sender == sender
     if not taken and not trusted(self, sender) then return end

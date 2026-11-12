@@ -64,12 +64,14 @@ local function createFrame(parent)
 end
 
 -- The game's own small fonts, which every flavor ships under these names, so the
--- figures read as part of the window they sit in rather than as the addon's panel.
+-- figures read as part of the window they sit in rather than as the addon's panel. The
+-- name over the block is at the size of the form's own headings ("Reagents:"), never
+-- above the figures it introduces.
 local FONT = {
     value = "GameFontHighlightSmall",
     label = "GameFontNormalSmall",
     source = "GameFontDisableSmall",
-    title = "GameFontNormal",
+    title = "GameFontNormalSmall",
 }
 
 local function createText(frame, template)
@@ -85,6 +87,8 @@ local TONES = {
     value = { 1.0, 1.0, 1.0 },
     muted = { 0.62, 0.62, 0.62 },
     source = { 0.73, 0.71, 0.66 },
+    -- The game's NORMAL_FONT_COLOR, which the item tooltip's branded row wears.
+    brand = { 1.0, 0.82, 0 },
 }
 
 -- The verdict's hues and the source line's follow the addon's palette at paint time, so
@@ -663,11 +667,13 @@ function BBB:CraftOverlayRowEnter(frame)
     if type(model.source) ~= "string" or model.source == "" then return end
     local okOwned, owned = call(tip, "IsOwned", frame)
     if not (okOwned and owned) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
-    local lr, lg, lb = toneRGB("muted")
+    -- The item tooltip's own register: the branded label in the game's gold, the figure
+    -- in its hue, the source and age in the source line's ink.
     local rr, rg, rb = toneRGB(model.tone)
+    local sr, sg, sb = toneRGB("source")
     call(tip, "AddDoubleLine", label("CRAFT_OVERLAY_TITLE", "BootyBayBroker"), model.text,
-        lr, lg, lb, rr, rg, rb)
-    call(tip, "AddLine", model.source, lr, lg, lb, true)
+        TONES.brand[1], TONES.brand[2], TONES.brand[3], rr, rg, rb)
+    call(tip, "AddLine", model.source, sr, sg, sb, true)
     call(tip, "Show")
 end
 
@@ -753,8 +759,8 @@ end
 
 -- Lay one figure line at `y` (negative, from the top): label left, money right, the source
 -- under the label unless `bare`. `row` is the headline form, laid beside the title; with
--- `row.aged`, the label carries the line's age where both fit, and no source line follows.
--- Answers the height it took, and whether the age rode in the label.
+-- `row.aged`, the label carries the source line's own words where both fit, and no source
+-- line follows. Answers the height it took, and whether the source rode in the label.
 local function layFigure(block, slot, line, y, bare, row)
     local width = block.width
     local left = row and row.left or 0
@@ -770,9 +776,11 @@ local function layFigure(block, slot, line, y, bare, row)
     local labelWidth = width - left - valueWidth - BLOCK.GAP
     if labelWidth < 1 then labelWidth = 1 end
     local aged = false
-    if row and row.aged and type(line.age) == "string" and line.age ~= "" then
+    -- The whole source words ("oldest price: …"), not the bare age: the fold says what
+    -- the line it replaces says.
+    if row and row.aged and type(line.source) == "string" and line.source ~= "" then
         call(slot.label, "SetText", BBB.FormatLabel("CRAFT_OVERLAY_HEADLINE_AGED", "%s · %s",
-            line.label or "", line.age))
+            line.label or "", line.source))
         aged = stringWidth(slot.label) <= labelWidth
     end
     if aged then
@@ -780,6 +788,9 @@ local function layFigure(block, slot, line, y, bare, row)
     else
         call(slot.label, "SetText", line.label or "")
     end
+    -- On the title's row the brand holds the label column, and the verdict's label stands
+    -- with its figure rather than trailing the brand's name.
+    call(slot.label, "SetJustifyH", row and "RIGHT" or "LEFT")
     put(slot.label, block.frame, left, y - drop, labelWidth)
     local lineHeight = row and row.height or BLOCK.LINE
     local height = lineHeight
@@ -820,12 +831,13 @@ function Block:SetDetail(detail)
     end
     -- The source and age of the source line last laid, and its stamp (see above).
     local lastAge, lastStamp = nil, nil
-    call(self.title, "SetText", detail.title or "")
-    paintTone(self.title, "muted")
-    put(self.title, self.frame, 0, 0, self.width)
     local first = detail.lines[1]
     local headline = type(first) == "table"
         and (first.kind == "profit" or first.kind == "loss") and first.copper ~= nil
+    call(self.title, "SetText", detail.title or "")
+    paintTone(self.title, "muted")
+    -- On the verdict's row the name shares the verdict's line.
+    put(self.title, self.frame, 0, headline and -(BLOCK.TITLE - BLOCK.LINE) or 0, self.width)
     local y = -BLOCK.TITLE
     local used = 0
     for index, line in ipairs(detail.lines) do

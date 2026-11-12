@@ -1756,6 +1756,7 @@ local function widgetsReady()
         and type(UI.Frame) == "function" and type(UI.RowCache) == "function"
         and type(UI.Stack) == "function" and type(UI.ActionBar) == "function"
         and type(UI.TextBlock) == "function" and type(UI.Panel) == "function"
+        and type(UI.SectionHeader) == "function"
 end
 
 local function call(object, method, ...)
@@ -1766,11 +1767,73 @@ local function call(object, method, ...)
 end
 
 -- A text block with nothing to say takes no room AND no place: it is hidden, so the
--- stack skips it and nothing on screen is left standing without an anchor.
+-- stack skips it and nothing on screen is left standing without an anchor. One that
+-- holds its line (`S.holdLine`) stays, empty, on the line it keeps.
 local function showIfSaid(block)
     if block == nil then return end
     local text = block:GetText()
-    call(block, (type(text) == "string" and text ~= "") and "Show" or "Hide")
+    local said = type(text) == "string" and text ~= ""
+    call(block, (said or block._holdsLine) and "Show" or "Hide")
+end
+
+-- One line of `token` in `region`, as the kit's text block caps its lines.
+function S.lineHeight(region, token)
+    local height = call(region, "GetLineHeight")
+    if type(height) == "number" and height > 0 then return height end
+    local size = 12
+    local theme = UI.Theme
+    if type(theme) == "table" and type(theme.font) == "function" then
+        local ok, descriptor = pcall(theme.font, token)
+        if ok and type(descriptor) == "table" and type(descriptor.size) == "number" then
+            size = descriptor.size
+        end
+    end
+    return size * 1.2
+end
+
+-- A text block that keeps its first line whether or not it says anything, so what
+-- stands under it never moves as its sentence comes and goes. `_holdYields` lets an
+-- empty one give the line back where its section has no room for it (`mailSplit`).
+function S.holdLine(block, token)
+    if block == nil or type(block.ContentHeight) ~= "function" then return end
+    block._holdsLine = true
+    local measure = block.ContentHeight
+    function block:ContentHeight()
+        local h = measure(self)
+        if self._holdYields then return h end
+        local line = S.lineHeight(self.text, token)
+        if h < line then return line end
+        return h
+    end
+    call(block, "Fit")
+end
+
+-- A bar that tells its host its height (`bar:OnHeight`) has the stack holding it lay the
+-- list above to its top in the same call (Mail's split included); a bar without it is
+-- laid out as before, by the stack it re-flows itself.
+function S.followBar(bar, stack)
+    if type(bar) ~= "table" or type(bar.OnHeight) ~= "function" or type(stack) ~= "table" then
+        return false
+    end
+    return (pcall(bar.OnHeight, bar, function()
+        if stack._barFlowing then return end
+        stack._barFlowing = true
+        call(stack, "Reflow")
+        stack._barFlowing = nil
+    end))
+end
+
+-- A pane's own stack laid at the size `stack` (the section's) just handed the pane, in
+-- the same call: the client tells a two-point child its size only on its next layout pass.
+function S.layPane(stack, pane)
+    local inner = type(pane) == "table" and pane.stack or nil
+    if type(inner) ~= "table" or type(inner.LayAt) ~= "function"
+        or call(pane, "IsShown") == false then
+        return
+    end
+    local height, width = tonumber(pane._stackHeight), tonumber(call(stack, "Width"))
+    if height == nil or width == nil then return end
+    pcall(inner.LayAt, inner, width - 2 * (tonumber(stack._padding) or 0), height)
 end
 
 -- Write a sentence into a text block (sanitized), or clear it, showing it only while it
@@ -1808,14 +1871,18 @@ end
 -- Geometry (spec section 1.3 and 3.7–3.10). Heights are the section stack's; every
 -- list is its stack's one fill child and follows the window from there.
 local TITLE_HEIGHT = 24
-local SECTION_GAP = 4
+-- The section stacks' `md` gap between the separate surfaces they hold (the list's well,
+-- the row's card, the inbox pane, the bar); the banner and the list keep `sm` to what
+-- they follow (`S.TEXT_GAP`), as a sentence keeps to the title or list it belongs with.
+local SECTION_GAP = 8
+S.TEXT_GAP = 4
 local LIST_MIN = 22 + 3 * 20
--- A list that keeps to its rows is never under its header and one row, so what follows
--- it starts under its card; the Mail section's inbox is never under one row either,
--- which is what fits the 720x440 minimum.
+-- A plan list is never under its header and one row; the Mail section's inbox is never
+-- under one row either, which is what fits the 720x440 minimum.
 local FIT_LIST_MIN = 22 + 1 * 20
 local INBOX_LIST_MIN = 22 + 1 * 20
-local COLLECT_PAD = 6
+-- The inbox list's header alone: what it keeps while a grown bar takes its rows.
+S.INBOX_HEAD = 22
 local SEARCH_WIDTH = 208
 -- The search box on a tabbed section's tab row: the width the local tabs build theirs.
 S.TABBED_SEARCH_WIDTH = 160
@@ -1824,12 +1891,14 @@ S.MAIL_DOCK_HEIGHT = 320
 -- The window inbox pane's heading row where it carries the Mailbox · Opened · Sent chips:
 -- the history pane's own head row (MailHistory.lua).
 S.MAIL_HEAD_HEIGHT = 22
-local META_GAP = 8
-local DETAIL_PAD = 4
-local DETAIL_TITLE = 20
-local DETAIL_ROW = 18
-local DETAIL_VALUE_WIDTH = 120
-local DETAIL_SOURCE_WIDTH = 150
+-- The selected row's figure block, in Crafting's pane geometry (Crafting.lua `PANE`): an
+-- inset, the title, figure lines at one pitch, a name column that grows to its widest
+-- name, the money column, and each figure's source and age one gap after it. The foot is
+-- shallower than Crafting's, so the Mail section still fits the window's least height.
+local DETAIL = {
+    INSET = 8, TOP = 8, FOOT = 4, TITLE = 20, LINE = 18, PITCH = 20, GAP = 8,
+    NAME = 190, NAME_MAX = 290, NAME_MIN = 80, VALUE = 120,
+}
 local PRESS_WIDTH = { skip = 164, undo = 172 }
 
 -- ── The two sections with a tab of their own ────────────────────────────────
@@ -2182,10 +2251,80 @@ function S.stateSample()
     consider(ROW_WORD.paused())
     return best
 end
-for _, columns in pairs(COLUMNS) do
+-- The words a badge draws for a row's state and reason, as `S.stateSample` spells them.
+function S.stateText(state, why)
+    local entry = ROW_STATE[state]
+    if entry == nil then return nil end
+    local word
+    if entry.status ~= nil then
+        word = type(UI.StatusWord) == "function" and UI.StatusWord(entry.status) or entry.status
+    else
+        word = entry.word()
+    end
+    local reason = S.rowReason[why]
+    reason = reason ~= nil and reason() or nil
+    if type(reason) == "string" and reason ~= "" then
+        return BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", word or "", reason)
+    end
+    return word
+end
+
+-- The (state, reason) pairs a section's last fill wrote, and the widest of their words: the
+-- State column's floor, so it shrinks to what its rows say before another column drops.
+S.written = {}
+function S.writtenState(sectionId, measure)
+    local best, widest = nil, -1
+    for _, pair in ipairs(S.written[sectionId] or {}) do
+        local text = S.stateText(pair[1], pair[2])
+        if type(text) == "string" and text ~= "" then
+            local width = type(measure) == "function" and measure(text) or #text
+            if width > widest then best, widest = text, width end
+        end
+    end
+    return best
+end
+-- A string off disk as a cell draws it (the kit's untrusted route), or nil where the
+-- cell draws nothing for it.
+function S.drawn(value)
+    local echo = BBB.SafeEcho
+    if type(echo) ~= "function" or type(value) ~= "string" then return nil end
+    local ok, text = pcall(echo, value, UI.UNTRUSTED_DEFAULT_BYTES)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
+end
+
+-- The recipients the Mail list's last fill wrote, as its cells draw them, and the widest:
+-- the For column's floor, so it shrinks to the names its rows say before it drops.
+S.writtenFor = {}
+function S.widestFor(measure)
+    local best, widest = nil, -1
+    for _, name in ipairs(S.writtenFor) do
+        local width = type(measure) == "function" and measure(name) or #name
+        if width > widest then best, widest = name, width end
+    end
+    return best
+end
+-- The names each section's last fill drew in its item cells (the item's, else the task
+-- list's words), and the widest: the Item column's floor, never over its `min`, so a list
+-- of short names keeps its other columns rather than dropping one for room no name uses.
+S.writtenItems = {}
+function S.widestItem(sectionId, measure)
+    local best, widest = nil, -1
+    for _, name in ipairs(S.writtenItems[sectionId] or {}) do
+        local width = type(measure) == "function" and measure(name) or #name
+        if width > widest then best, widest = name, width end
+    end
+    return best
+end
+for sectionId, columns in pairs(COLUMNS) do
     for _, column in ipairs(columns) do
         if column.key == "state" then
             column.sample, column.maxWidth = S.stateSample, 230
+            column.floorSample = function(measure) return S.writtenState(sectionId, measure) end
+        elseif column.key == "for" then
+            column.floorSample = S.widestFor
+        elseif column.key == "item" then
+            column.floorSample = function(measure) return S.widestItem(sectionId, measure) end
         end
     end
 end
@@ -2320,6 +2459,7 @@ local function makeProvider(sectionId)
         self.rows = rows or {}
         local cache = self.cache
         cache:InvalidateAll()
+        local written, seen, named, shown = {}, {}, {}, {}
         local itemIds = self.itemIds
         for i = #itemIds, #self.rows + 1, -1 do itemIds[i] = nil end
         for i = 1, #self.rows do
@@ -2334,6 +2474,7 @@ local function makeProvider(sectionId)
             local name = itemId and S.itemNameOf(itemId) or nil
             -- Sorted by what the cell shows: the item's name, else the row's words.
             memo(cache, i, "item", name or row.title)
+            shown[#shown + 1] = name or S.drawn(row.title)
             memo(cache, i, "title", row.title)
             local find = type(row.title) == "string" and row.title or ""
             if name ~= nil then find = find .. "\n" .. name end
@@ -2344,6 +2485,7 @@ local function makeProvider(sectionId)
                 memo(cache, i, "to", wordFor(PLACE_TEXT, row.to))
             elseif sectionId == "mail" then
                 memo(cache, i, "for", row.recipient)
+                named[#named + 1] = S.drawn(row.recipient)
             elseif sectionId == "vendor" then
                 memo(cache, i, "action", wordFor(DIRECTION_TEXT, row.direction))
             elseif sectionId == "destroy" then
@@ -2363,7 +2505,15 @@ local function makeProvider(sectionId)
             local state, why = stateOf(row)
             memo(cache, i, "state", state)
             memo(cache, i, "why", why)
+            local pair = tostring(state) .. "\0" .. tostring(why)
+            if not seen[pair] then
+                seen[pair] = true
+                written[#written + 1] = { state, why }
+            end
         end
+        S.written[sectionId] = written
+        S.writtenItems[sectionId] = shown
+        if sectionId == "mail" then S.writtenFor = named end
         self.index = {}
         for i = 1, #self.rows do self.index[i] = i end
         if self.filter ~= nil then self:setFilter(self.filter) end
@@ -2453,53 +2603,96 @@ end
 
 -- ── The detail pane ─────────────────────────────────────────────────────────
 
--- The figure column: the measured worst case (UI.MoneyColumnWidth), never under 120.
--- Read where used, since the legibility floor can raise the number face.
-function S.detailValueWidth()
-    local width = DETAIL_VALUE_WIDTH
+-- The money form a list draws (`list:MoneyTight()`), which every figure beside it
+-- spells; nil where the list cannot say, and the figure keeps the form it has.
+function S.listTight(list)
+    if type(list) ~= "table" or type(list.MoneyTight) ~= "function" then return nil end
+    local ok, tight = pcall(list.MoneyTight, list)
+    if not ok then return nil end
+    return tight == true
+end
+
+-- The figure column: the measured worst case in the form drawn (UI.MoneyColumnWidth)
+-- and a gap before the source, never under 120, as Crafting's pane holds its own. Read
+-- where used, since the legibility floor can raise the number face.
+function S.detailValueWidth(tight)
+    local width = DETAIL.VALUE
     if type(UI.MoneyColumnWidth) == "function" then
-        local ok, measured = pcall(UI.MoneyColumnWidth)
-        if ok and type(measured) == "number" and measured > width then width = measured end
+        local ok, measured = pcall(UI.MoneyColumnWidth, tight == true or nil)
+        if ok and type(measured) == "number" and measured + DETAIL.GAP > width then
+            width = measured + DETAIL.GAP
+        end
     end
     return width
 end
 
+-- Lay the figure lines: the name column as wide as the widest name shown (NAME to
+-- NAME_MAX), narrower only where a source would otherwise be cut; the money column one
+-- gap after it; each source and age one gap after its figure, to the panel's edge.
+function S.layDetail(panel)
+    if type(panel) ~= "table" or panel.rows == nil then return end
+    local tight = S.listTight(panel._list)
+    if tight ~= nil then
+        for i = 1, #panel.rows do call(panel.rows[i].value, "SetTight", tight) end
+    else
+        tight = panel._tight
+    end
+    panel._tight = tight
+    local valueWidth = S.detailValueWidth(tight)
+    local nameWidth, sourceNeed = DETAIL.NAME, 0
+    for i = 1, panel._shownRows do
+        local row = panel.rows[i]
+        nameWidth = math.max(nameWidth, math.ceil(UI.TextWidth(row.name, 0)) + 4)
+        sourceNeed = math.max(sourceNeed, math.ceil(UI.TextWidth(row.source, 0)) + 2)
+    end
+    if nameWidth > DETAIL.NAME_MAX then nameWidth = DETAIL.NAME_MAX end
+    local width = tonumber((call(panel, "GetWidth")))
+    if width ~= nil and width > 0 then
+        local room = width - 2 * DETAIL.INSET - 2 * DETAIL.GAP - valueWidth - sourceNeed
+        if room < nameWidth then nameWidth = math.max(DETAIL.NAME_MIN, math.floor(room)) end
+    end
+    if panel._nameWidth == nameWidth and panel._valueWidth == valueWidth then return end
+    panel._nameWidth, panel._valueWidth = nameWidth, valueWidth
+    local valueLeft = DETAIL.INSET + nameWidth + DETAIL.GAP
+    local sourceLeft = valueLeft + valueWidth + DETAIL.GAP
+    for i = 1, #panel.rows do
+        local row = panel.rows[i]
+        local y = -(DETAIL.TOP + DETAIL.TITLE + i * DETAIL.PITCH - DETAIL.LINE / 2)
+        call(row.name, "ClearAllPoints")
+        call(row.name, "SetPoint", "LEFT", panel, "TOPLEFT", DETAIL.INSET, y)
+        call(row.name, "SetWidth", nameWidth)
+        call(row.value, "ClearAllPoints")
+        call(row.value, "SetPoint", "LEFT", panel, "TOPLEFT", valueLeft, y)
+        call(row.value, "SetWidth", valueWidth)
+        call(row.source, "ClearAllPoints")
+        call(row.source, "SetPoint", "LEFT", panel, "TOPLEFT", sourceLeft, y)
+        call(row.source, "SetPoint", "RIGHT", panel, "TOPRIGHT", -DETAIL.INSET, y)
+    end
+end
+
 -- The one place this file builds a money region for a plan row (tier (ii)). Every row is
 -- cleared on deselection, since a stale figure under a new selection is a lie; its height
--- is the title plus the rows shown.
-local function buildDetail(parent)
+-- is the title plus the rows shown. `list` is the section's, whose money form it spells.
+local function buildDetail(parent, list)
     local panel = UI.Panel(parent, {})
     if panel == nil then return nil end
+    panel._list = list
     -- The website's own title, single-line and truncated with its whole self in a
-    -- tooltip, so a 480-byte title cannot run past the pane.
+    -- tooltip, so a 480-byte title cannot run past the pane. Centred on its line, as
+    -- Crafting's pane title stands in its own.
+    local middle = -(DETAIL.TOP + DETAIL.TITLE / 2)
     panel.title = UI.TextBlock(panel, {
-        maxLines = 1, font = "head", color = "text.hi",
-        point = { { "TOPLEFT", panel, "TOPLEFT", 8, -DETAIL_PAD },
-            { "TOPRIGHT", panel, "TOPRIGHT", -8, -DETAIL_PAD } },
+        maxLines = 1, font = "head", color = "text.head",
+        point = { { "LEFT", panel, "TOPLEFT", DETAIL.INSET, middle },
+            { "RIGHT", panel, "TOPRIGHT", -DETAIL.INSET, middle } },
     })
     panel.rows = {}
-    local valueWidth = S.detailValueWidth()
-    panel._valueWidth = valueWidth
     for i = 1, 3 do
         local row = {}
-        local top = -(DETAIL_PAD + DETAIL_TITLE + (i - 1) * DETAIL_ROW)
-        row.source = UI.Label(panel, {
-            font = "small", color = "text.low", justify = "RIGHT",
-            width = DETAIL_SOURCE_WIDTH,
-            point = { "TOPRIGHT", panel, "TOPRIGHT", -8, top - 2 },
-        })
+        row.name = UI.Label(panel, { font = "body", color = "text.mid" })
         -- Table money: the padded column form ("1g 00s 01c") so the coins line up.
-        row.value = UI.MoneyText(panel, {
-            mode = "table", width = valueWidth, justify = "RIGHT",
-            point = { "TOPRIGHT", panel, "TOPRIGHT",
-                -(8 + DETAIL_SOURCE_WIDTH + 8), top },
-        })
-        row.name = UI.Label(panel, {
-            font = "body", color = "text.mid",
-            point = { { "TOPLEFT", panel, "TOPLEFT", 8, top },
-                { "TOPRIGHT", panel, "TOPRIGHT",
-                    -(8 + DETAIL_SOURCE_WIDTH + 8 + valueWidth + 8), top } },
-        })
+        row.value = UI.MoneyText(panel, { mode = "table", justify = "RIGHT" })
+        row.source = UI.Label(panel, { font = "small", color = "text.low" })
         panel.rows[i] = row
         -- Handles on the panel too, so the derived frame walk reaches them: the
         -- fence follows non-underscore keys and an array under `rows` is one.
@@ -2508,11 +2701,14 @@ local function buildDetail(parent)
         panel["source" .. i] = row.source
     end
     panel._shownRows = 0
+    S.layDetail(panel)
+    -- A new width can narrow the name column or turn the list's money form.
+    call(panel, "HookScript", "OnSizeChanged", S.layDetail)
 
     -- What a UI.Stack measures: the title and the rows this paint filled.
     function panel:ContentHeight()
         if type(self.IsShown) == "function" and not self:IsShown() then return 0 end
-        return 2 * DETAIL_PAD + DETAIL_TITLE + self._shownRows * DETAIL_ROW
+        return DETAIL.TOP + DETAIL.TITLE + self._shownRows * DETAIL.PITCH + DETAIL.FOOT
     end
     return panel
 end
@@ -2583,34 +2779,10 @@ local function paintDetail(self, view, row)
             for _, key in ipairs(DETAIL_PARTS) do call(target[key], "Show") end
         end
     end
-    -- The source column as wide as its widest attribution in the language and text size
-    -- on screen (never under its built width); figures and labels move with it.
-    local sourceWidth = DETAIL_SOURCE_WIDTH
-    for i = 1, slot do
-        local region = panel.rows[i].source
-        if region ~= nil then
-            sourceWidth = math.max(sourceWidth, math.ceil(UI.TextWidth(region, 0)) + 2)
-        end
-    end
-    sourceWidth = math.min(sourceWidth, 2 * DETAIL_SOURCE_WIDTH)
-    -- The figure column follows the money face too (a scale broadcast can widen it).
-    local valueWidth = S.detailValueWidth()
-    if panel._sourceWidth ~= sourceWidth or panel._valueWidth ~= valueWidth then
-        panel._sourceWidth, panel._valueWidth = sourceWidth, valueWidth
-        for i = 1, #panel.rows do
-            local line = panel.rows[i]
-            local top = -(DETAIL_PAD + DETAIL_TITLE + (i - 1) * DETAIL_ROW)
-            call(line.source, "SetWidth", sourceWidth)
-            call(line.value, "SetWidth", valueWidth)
-            call(line.value, "ClearAllPoints")
-            call(line.value, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -(8 + sourceWidth + 8), top)
-            call(line.name, "ClearAllPoints")
-            call(line.name, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 8, top)
-            call(line.name, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT",
-                -(8 + sourceWidth + 8 + valueWidth + 8), top)
-        end
-    end
+    -- The columns follow the words and the money face on screen (a translation, a scale
+    -- broadcast), and the figures the list's money form.
     panel._shownRows = slot
+    S.layDetail(panel)
     call(panel, "Show")
     return true
 end
@@ -2640,11 +2812,12 @@ local function setCollectResult(pane, tone, sentence)
     call(line, "Show")
 end
 
--- `opts.dock`: the pane as the mailbox's companion dock hosts it (no card or heading, the
--- dock's width and columns, its pointer at the task list). The words are the window
--- pane's own.
+-- `opts.dock`: the pane as the mailbox's companion dock hosts it (no heading, the dock's
+-- width and columns, its pointer at the task list). The words are the window pane's own.
 local function buildCollect(self, parent, opts)
     local docked = type(opts) == "table" and opts.dock == true
+    -- No ground of its own in either mount: its heading stands on the section's ground and
+    -- its list's well is the group's one surface, as every other section's list is.
     local pane
     if docked then
         pane = UI.Frame(parent, {
@@ -2652,19 +2825,19 @@ local function buildCollect(self, parent, opts)
                 { "BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0 } },
         })
     else
-        pane = UI.Panel(parent, {})
+        pane = UI.Frame(parent, {})
     end
     if pane == nil then return nil end
     pane.docked = docked
     pane.stack = UI.Stack(pane, {
-        gap = docked and "sm" or "xs", padding = docked and 0 or COLLECT_PAD,
+        gap = docked and "sm" or "xs", padding = 0,
         point = { { "TOPLEFT", pane, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 } },
     })
     local host = pane.stack or pane
 
     if not docked then
-        pane.heading = UI.Label(host, { font = "head", color = "text.hi" })
+        pane.heading = UI.Label(host, { font = "head", color = "text.head" })
         if pane.heading then pane.heading:SetResolver(COLLECT_TEXT.heading) end
         -- The window's Mailbox · Opened · Sent chips (MailHistory.lua's lists), at the
         -- heading's end where the history pane carries its own.
@@ -2718,7 +2891,7 @@ local function buildCollect(self, parent, opts)
 
     -- The pane's stack fills with this list and hands it its size.
     pane.list = UI.List(host, {
-        height = INBOX_LIST_MIN,
+        height = INBOX_LIST_MIN, stateFill = true,
         -- An empty mailbox says why inside the list's body (shut, empty, still being
         -- read), from `pane.inboxState` set by `RefreshMailCollect`.
         emptyState = {
@@ -2760,27 +2933,37 @@ local function buildCollect(self, parent, opts)
         pane.stack:Add(pane.hint, { measure = true })
         pane.stack:Add(pane.result, { measure = true })
         if pane.taskLine then pane.stack:Add(pane.taskLine, { measure = true }) end
-        pane.stack:Add(pane.list, { fill = true,
-            min = docked and (22 + 2 * 20) or INBOX_LIST_MIN })
+        -- In the window the list's well stands a group's gap off the lines above it, as
+        -- the Opened and Sent pane's does.
+        pane.listSpec = { fill = true, min = docked and (22 + 2 * 20) or INBOX_LIST_MIN,
+            gap = (not docked) and "md" or nil }
+        pane.stack:Add(pane.list, pane.listSpec)
     end
 
-    -- What the pane needs besides its list, for the section's split.
+    -- What the pane needs besides its list, for the section's split: each part shown, the
+    -- stack's gap between two of them, and the gap the list stands off the last.
     function pane.FixedHeight(frame)
-        local h, parts = 2 * COLLECT_PAD, 0
-        for _, part in ipairs({ frame.heading, frame.headLine, frame.overCap, frame.result,
-            frame.hint }) do
+        local theme = UI.Theme
+        local function space(token, fallback)
+            local spaced = token ~= nil and theme and theme.space(token) or nil
+            return tonumber(spaced) or fallback
+        end
+        local spec = frame.listSpec
+        local h, first = space(spec and spec.gap, 2), true
+        for _, part in ipairs({ frame.heading, frame.headLine, frame.overCap, frame.hint,
+            frame.result }) do
             if part ~= nil and call(part, "IsShown") ~= false then
                 local height = 0
                 if part == frame.heading then height = frame.kinds and S.MAIL_HEAD_HEIGHT or 18
                 elseif type(part.ContentHeight) == "function" then height = part:ContentHeight()
                 end
                 if height > 0 then
-                    h = h + height
-                    parts = parts + 1
+                    h = h + height + (first and 0 or space("xs", 2))
+                    first = false
                 end
             end
         end
-        return h + parts * 2
+        return h
     end
     return pane
 end
@@ -3018,7 +3201,7 @@ function BBB:RefreshMailCollect()
                 meta = meta ~= nil
                     and BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", meta, inbox) or inbox
             end
-            view.meta:SetUntrusted(meta)
+            S.setMeta(view, meta)
         end
         if view.stack ~= nil then view.stack:Reflow() end
         if pane.stack then pane.stack:Reflow() end
@@ -3966,6 +4149,15 @@ function S.notVerifiedHover(self, primary, family)
     }))
 end
 
+-- Every caption a section's bar can put on its primary, as the confirm captions of the
+-- presses it builds per row and the Warehouse's run press: its slot is one width.
+S.PRIMARY_FAMILY = {
+    warehouse = { "MOVE_NEXT", function() return ask(BBB, "WarehouseRunCaption") end },
+    mail = { "SEND_NEXT" },
+    destroy = { "DESTROY_NEXT" },
+    vendor = { "BUY_NEXT", "MARK_SOLD" },
+}
+
 -- Build (once per family and mechanism) and mount the press this row needs.
 -- WoW frames cannot be destroyed, so each is kept and re-mounted rather than
 -- rebuilt; the one it replaces is disarmed and hidden by the bar.
@@ -4036,12 +4228,11 @@ end
 -- A tertiary press as wide as its own caption, re-measured on every paint: a fixed
 -- width either spends the context line's room on nothing or cuts a translated caption
 -- short. The bar reads the press's width when it lays row 1 out.
-local PRESS_PAD, PRESS_MIN = 12, 60
+local PRESS_MIN = 60
 
 local function fitPress(press)
     if press == nil or press.caption == nil then return press end
-    local width = math.ceil(UI.TextWidth(press.caption, 0)) + 2 * PRESS_PAD
-    if width < PRESS_MIN then width = PRESS_MIN end
+    local width = press:FitWidth()
     local ceiling = UI.ACTION_BAR_TERTIARY_MAX or 200
     if width > ceiling then width = ceiling end
     call(press, "SetWidth", width)
@@ -4096,15 +4287,29 @@ function S.noteRefusal(self, view, row, word, sequence)
     end
     local provider, list = view.provider, view.list
     if provider == nil or list == nil then return end
+    -- A state the last fill did not write joins the words the State column's floor is
+    -- measured from, and the list lays its columns again for it: the row says it whole.
+    local written, grew = S.written[view.sectionId], false
     for i = 1, #touched do
         local shown, ordinal = provider:RowFor(touched[i])
         if ordinal ~= nil then
             local state, why = rowStateOf(self, shown, sequence, view)
             provider.cache:Set(ordinal, "state", state)
             provider.cache:Set(ordinal, "why", why or "")
+            local known = written == nil
+            for j = 1, written and #written or 0 do
+                if written[j][1] == state and (written[j][2] or "") == (why or "") then
+                    known = true
+                    break
+                end
+            end
+            if not known then
+                written[#written + 1] = { state, why }
+                grew = true
+            end
         end
     end
-    call(list, "Refresh")
+    call(list, grew and "SetProvider" or "Refresh", grew and provider or nil)
     -- The sidebar counts the rows as this list reads them, so a row that just turned
     -- Blocked (or back) moves the section's badge with it: one more walk of the rows,
     -- only on the paint where a refusal came or went.
@@ -4116,6 +4321,28 @@ end
 -- with the game is not. `blocked` is `disarmed` as `S.stoppedKind` says it over a
 -- refusal word, and the same fault.
 S.faults = { disarmed = true, blocked = true, refused = true, stale = true }
+
+-- A ROW THE LIST MOVED ON TO (`view.handOn`, set where the paint advances), or the row a
+-- confirmed lot left part of its task on (set where that lot settles): its press stands
+-- where the click that made the last lot landed, so its first arm carries the instant it
+-- was shown (`ctx.shownAt`), which UI.ConfirmButton holds for UI.CONFIRM_SETTLE_SECONDS;
+-- no timer acts in its place. Kept while that arm stands; the player's own pick
+-- (BBB:SelectLogisticsRow) or another row ends it.
+function S.shownAt(view, row)
+    local handOn = view.handOn
+    if handOn == nil then return nil end
+    local now = frameNow()
+    if row == nil or handOn.key ~= row.key or now == nil then
+        view.handOn = nil
+        return nil
+    end
+    if handOn.at == nil then handOn.at = now end
+    if (now - handOn.at) >= (UI.CONFIRM_SETTLE_SECONDS or 0.4) then
+        view.handOn = nil
+        return nil
+    end
+    return handOn.at
+end
 
 -- Paint the bar for the selected row, from the lane as it reads right now. A press
 -- with the game or a stop the player has not read is left exactly as it stands.
@@ -4352,7 +4579,7 @@ function S.paintBarNow(self, view, row, sequence)
     end
 
     local ctx = { taskUid = row.taskUid, localKey = row.localKey, prepared = prepared,
-        asOf = frameNow() }
+        asOf = frameNow(), shownAt = S.shownAt(view, row) }
     call(primary, "SetContext", ctx)
     if view.mechanism == "player-executes" then
         -- The guided row names the generic instruction; the family's own is more
@@ -4591,9 +4818,7 @@ end
 -- The Mail section's split: the plan rows take what they need (never under one row,
 -- never past 45% while the inbox lists mail), the selected row's card under the last of
 -- them; the inbox pane takes the rest, its list never under one row (three while it
--- shows its empty state). An open mailbox with nothing in it is only as tall as that
--- state and follows the card, and the room left stands over the bar, which keeps the
--- foot.
+-- shows its empty state), down to the bar, which keeps the foot.
 S.INBOX_STATE_MIN = 22 + 3 * 20
 -- The inset a list keeps around its state view (UI/List.lua `placeStateView`).
 S.STATE_PAD = 8
@@ -4615,15 +4840,32 @@ function S.listNeed(view, floor)
     return need
 end
 
+-- The title row's height, as the kit's band laid it out (UI.SectionHeader's rule:
+-- UI.SECTION_TITLE_ROW, or the title's own line where that is taller).
+function S.titleRowHeight(view)
+    local row = view.container and view.container.titleRow or nil
+    local height = row ~= nil and tonumber(call(row, "Height")) or nil
+    if height == nil or height <= 1 then height = tonumber(UI.SECTION_TITLE_ROW) or TITLE_HEIGHT end
+    return height
+end
+
+-- A new count line: the band re-bounds it, so the title keeps its room and the counts
+-- stand at the row's right as wide as their words.
+function S.setMeta(view, text)
+    if view.meta == nil then return end
+    view.meta:SetUntrusted(text)
+    call(view.container and view.container.titleRow, "Layout")
+end
+
 -- The height the title, the banner, the card and the bar take, each with the gap before
 -- it, and whether a row's card is among them.
 function S.stackedAround(view)
-    local used, carded = TITLE_HEIGHT, false
+    local used, carded = S.titleRowHeight(view), false
     for _, child in ipairs({ view.banner, view.detail, view.bar }) do
         if child ~= nil and call(child, "IsShown") ~= false then
             local h = type(child.ContentHeight) == "function" and child:ContentHeight() or 0
             if h > 0 then
-                used = used + h + SECTION_GAP
+                used = used + h + (child == view.banner and S.TEXT_GAP or SECTION_GAP)
                 if child == view.detail then carded = true end
             end
         end
@@ -4639,30 +4881,52 @@ local function mailSplit(view, height)
     local pane = listing or view.collect
     local paneFixed = pane ~= nil and type(pane.FixedHeight) == "function"
         and pane:FixedHeight() or 0
-    local around = S.stackedAround(view)
-    local room = listing == nil and pane ~= nil and pane.inboxState == "empty"
-    -- The plan list and the pane, the gap before each, and the room's own while it stands.
-    local rest = height - around - (room and 3 or 2) * SECTION_GAP
-    local lists = rest - paneFixed
     local inboxEmpty = listing == nil and pane ~= nil and pane.inboxState ~= nil
     local inboxMin = inboxEmpty and S.INBOX_STATE_MIN or INBOX_LIST_MIN
+    -- The plan list and the pane, and the gap before each, with the bar as tall as it
+    -- stands at rest (`grown` is what a state it says adds): the split is the same in every
+    -- state of the bar, so neither list's rows move when it says or clears one.
+    local bar = view.bar
+    local barNow = bar ~= nil and call(bar, "IsShown") ~= false
+        and tonumber(call(bar, "ContentHeight")) or 0
+    local rest = UI.ActionBarRestHeight(tonumber(call(bar, "GetWidth")), 1)
+    local grown = barNow > rest and barNow - rest or 0
+    local function listRoom()
+        return height - S.stackedAround(view) - S.TEXT_GAP - SECTION_GAP - paneFixed + grown
+    end
+    -- An empty banner keeps its line wherever both lists still keep their one-row
+    -- floors; at the window's least height it gives the line back to them.
+    local banner = view.banner
+    if banner ~= nil then banner._holdYields = nil end
+    local lists = listRoom()
+    if banner ~= nil and lists < FIT_LIST_MIN + INBOX_LIST_MIN then
+        local said = banner:GetText()
+        if said == nil or said == "" then
+            banner._holdYields = true
+            lists = listRoom()
+        end
+    end
     local cap = inboxEmpty and (lists - inboxMin) or math.floor(lists * 0.45)
     local plan = math.min(S.listNeed(view, 1), cap)
     if plan < FIT_LIST_MIN then plan = FIT_LIST_MIN end
     if lists - plan < INBOX_LIST_MIN then plan = math.max(FIT_LIST_MIN, lists - INBOX_LIST_MIN) end
+    -- What the grown bar leaves the inbox's list: it gives up its rows from the foot (down
+    -- to its header) before anything over it moves; past that the plan list gives.
+    local left = lists - grown - plan
+    if left < S.INBOX_HEAD then plan = math.max(FIT_LIST_MIN, lists - grown - S.INBOX_HEAD) end
+    local rows = math.max(S.INBOX_HEAD, math.min(INBOX_LIST_MIN, lists - grown - plan))
     spec.height = plan
-    -- One fill child at a time: the pane, or the room between an empty mailbox and the bar.
+    -- One fill child at a time: the inbox pane, or the Opened or Sent list in its place.
     local inbox = view.inboxSpec
     if inbox ~= nil and listing == nil then
-        inbox.min = paneFixed + INBOX_LIST_MIN
-        inbox.fill = (not room) or nil
-        inbox.height = room and (paneFixed + inboxMin) or nil
+        inbox.min = paneFixed + rows
+        inbox.fill = true
+        if type(pane.listSpec) == "table" then pane.listSpec.min = rows end
     end
     if view.historySpec ~= nil then
         view.historySpec.min = paneFixed + INBOX_LIST_MIN
         view.historySpec.fill = listing ~= nil or nil
     end
-    S.standRoom(view, room)
 end
 
 -- The Opened or Sent list where it stands in the inbox pane's place, else nil.
@@ -4712,13 +4976,6 @@ function S.showMailList(view)
     if kinds ~= nil then kinds:Select(listing and view.mailList or "mailbox", true) end
 end
 
--- The room an empty mailbox leaves over the bar: the stack's fill child while it stands,
--- and out of the stack's walk otherwise (a shown frame the stack never anchors).
-function S.standRoom(view, on)
-    if view.roomSpec ~= nil then view.roomSpec.fill = on or nil end
-    call(view.room, on and "Show" or "Hide")
-end
-
 local function reflow(view)
     local stack = view.stack
     if stack == nil then return end
@@ -4751,26 +5008,19 @@ local function nextRow(self, view, fromKey, sequence)
 end
 
 -- The Mail section's search box goes with its task list: shown only while that list is on
--- screen and filterable (the inbox list has no search); the count line runs to the box
--- while it stands and to the row's end otherwise.
+-- screen and filterable (the inbox list has no search); the band holds it in its search
+-- slot while it stands, so the count line runs to the box then and to the row's end
+-- otherwise.
 function S.placeMailSearch(view, shown)
     local list = view.list
     local search = list and list.search or nil
     if search == nil then return end
     shown = shown and type(list.IsFilterable) == "function" and list:IsFilterable() or false
     call(search, shown and "Show" or "Hide")
-    local meta = view.meta
     local row = view.container and view.container.titleRow or nil
-    if meta == nil or row == nil or view.metaToSearch == shown then return end
+    if row == nil or view.metaToSearch == shown then return end
     view.metaToSearch = shown
-    local heading = view.heading
-    call(meta, "ClearAllPoints")
-    call(meta, "SetPoint", "LEFT", heading or row, heading and "RIGHT" or "LEFT", META_GAP, 0)
-    if shown then
-        call(meta, "SetPoint", "RIGHT", search, "LEFT", -META_GAP, 0)
-    else
-        call(meta, "SetPoint", "RIGHT", row, "RIGHT", 0, 0)
-    end
+    call(row, "Mount", "search", shown and search or nil, SEARCH_WIDTH)
 end
 
 -- The state a section's last paint drew, or nil where it has never been opened.
@@ -4888,7 +5138,7 @@ function BBB:RefreshLogisticsSection(sectionId)
             view.metaBase = STATE_VARIANT[state] == nil
                 and self:LogisticsFooterText(sectionId, pending) or nil
         end
-        view.meta:SetUntrusted(view.metaBase)
+        S.setMeta(view, view.metaBase)
     end
 
     if snapshot ~= nil then
@@ -4971,6 +5221,8 @@ function BBB:RefreshLogisticsSection(sectionId)
             S.setSelected(sectionId, nextOne.key, sequence)
             row, ordinal = view.provider:RowFor(nextOne.key)
             view.carrySaid = true
+            -- The list moved on, not the player: the next row's press is handed on.
+            view.handOn = { key = nextOne.key }
         end
     end
     if view.list ~= nil and type(view.list.SetSelection) == "function" then
@@ -5020,7 +5272,7 @@ function BBB:RefreshLogisticsSection(sectionId)
         -- The tab's own count, read after the repaint that counted it.
         if view.meta then
             view.metaBase = call(view.localPane, "MetaText")
-            view.meta:SetUntrusted(view.metaBase)
+            S.setMeta(view, view.metaBase)
         end
     end
     -- A list shows its search box again whenever it is handed its provider, so the
@@ -5044,6 +5296,8 @@ function BBB:SelectLogisticsRow(sectionId, key)
     if KIND_OF_SECTION[sectionId] == nil then return false end
     local sequence = self:LogisticsPlanSequence()
     S.setSelected(sectionId, key, sequence)
+    -- The player's own pick is a press they chose to see.
+    if views[sectionId] ~= nil then views[sectionId].handOn = nil end
     self:RefreshLogisticsSection(sectionId)
     return true
 end
@@ -5261,6 +5515,9 @@ local function settleFlight(self, view)
         if complete and flight.rowKey ~= nil and not ruled then
             self:SetLogisticsTick(flight.rowKey, true, self:LogisticsPlanSequence())
             view.advanceFrom = flight.rowKey
+        elseif flight.rowKey ~= nil then
+            -- The row's next lot arms where this press stood: handed on too.
+            view.handOn = { key = flight.rowKey }
         end
     end
     return true
@@ -5395,6 +5652,7 @@ function S.lookLate(self, view)
         if primaryPhase(view.primary) == "review" then call(view.primary, "Disarm") end
         remember(view, late.taskUid, complete and "done" or "guided",
             vendorBuySentence(late.prepared))
+        if not complete then view.handOn = { key = late.rowKey } end
     end
     if complete and late.rowKey ~= nil then
         self:SetLogisticsTick(late.rowKey, true, self:LogisticsPlanSequence())
@@ -5587,7 +5845,7 @@ local function buildSection(self, sectionId, container, win)
     if not widgetsReady() then return true end
 
     local stack = UI.Stack(container, {
-        gap = "sm",
+        gap = "md",
         point = { { "TOPLEFT", container, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0 } },
     })
@@ -5598,26 +5856,21 @@ local function buildSection(self, sectionId, container, win)
         if view.dirty then BBB:RefreshLogisticsSection(sectionId) end
     end)
 
-    -- The title row: the section's name (in the title face UI.SectionHeader uses), its
-    -- counts, and the list's search box.
-    local titleRow = UI.Frame(stack, { height = TITLE_HEIGHT })
+    -- The title row is the kit's section band (UI.SectionHeader), its first row alone:
+    -- the section's name, its counts at the right and, where it shares the row, the
+    -- list's search box at the far end.
+    local titleRow = UI.SectionHeader(stack, { titleResolver = TAB_TEXT[sectionId] })
+    if titleRow == nil then return true end
     container.titleRow = titleRow
-    container.heading = UI.Label(titleRow, {
-        font = "title", color = "text.hi",
-        point = { "LEFT", titleRow, "LEFT", 0, 0 },
-    })
-    if container.heading then
-        local text = TAB_TEXT[sectionId]
-        if text then container.heading:SetResolver(text) end
-    end
-    view.heading = container.heading
+    container.heading, view.heading = titleRow.title, titleRow.title
 
     -- A TABBED section (the Warehouse and the Vendor) puts a tab row under the title
     -- and a BODY that fills the rest; the plan's banner, list, detail and bar go in a
     -- pane of their own inside it, beside the local tab another file builds.
     local tabbed = TABBED[sectionId]
     local planParent = stack
-    local searchParent, searchPoint = titleRow, { "RIGHT", titleRow, "RIGHT", 0, 0 }
+    local searchSlot = titleRow.slots and titleRow.slots.search or titleRow
+    local searchParent, searchPoint = searchSlot, { "LEFT", searchSlot, "LEFT", 0, 0 }
     if tabbed then
         local tabRow = UI.Frame(stack, { height = TAB_ROW_HEIGHT })
         container.tabRow, view.tabRow = tabRow, tabRow
@@ -5649,7 +5902,7 @@ local function buildSection(self, sectionId, container, win)
         local body = UI.Frame(stack, {})
         container.body, view.body = body, body
         local plan = UI.Stack(body, {
-            gap = "sm",
+            gap = "md",
             point = { { "TOPLEFT", body, "TOPLEFT", 0, 0 },
                 { "BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0 } },
         })
@@ -5662,7 +5915,7 @@ local function buildSection(self, sectionId, container, win)
         -- is chosen and takes no slot from the rows it stands in for.
         if plan ~= nil and type(UI.StateView) == "function" then
             container.planState = UI.StateView(plan, {
-                placement = "center",
+                placement = "center", well = true,
                 point = { { "TOPLEFT", plan, "TOPLEFT", 0, 0 },
                     { "BOTTOMRIGHT", plan, "BOTTOMRIGHT", 0, 0 } },
             })
@@ -5671,16 +5924,18 @@ local function buildSection(self, sectionId, container, win)
         end
     end
 
-    -- The banner: one state sentence (two lines at most), empty and taking no room
-    -- while the section is ready. A block rather than a state view because five of
-    -- the nine states leave the list on screen, and a state view would have hid it.
+    -- The banner: one state sentence (two lines at most), its first line kept while the
+    -- section is ready, so the list never moves as the sentence comes and goes. A block
+    -- rather than a state view because five of the nine states leave the list on
+    -- screen, and a state view would have hid it.
     container.banner = UI.TextBlock(planParent, { maxLines = 2, font = "body",
         color = "text.mid" })
     view.banner = container.banner
+    S.holdLine(container.banner, "body")
 
-    -- Who sizes the list: in every section but Mail it is the stack's fitted fill child,
-    -- sized via UI.List's SetListSize seam to its rows, at most the room; Mail's is a
-    -- fixed-height child (`mailSplit`) that follows its frame.
+    -- Who sizes the list: in every section but Mail it is the stack's fill child, sized
+    -- via UI.List's SetListSize seam to the room; Mail's is a fixed-height child
+    -- (`mailSplit`) that follows its frame.
     container.list = UI.List(planParent, {
         height = 160, sectionId = sectionId,
         -- A tabbed section's box is the width its local tab's is (Warehouse.lua's
@@ -5724,20 +5979,14 @@ local function buildSection(self, sectionId, container, win)
         end
     end
 
-    -- The counts run to the search box where it shares the title row, and to the
-    -- row's own end where a tab row carries it.
-    local metaRight = (not tabbed) and container.list and container.list.search or nil
-    container.meta = UI.Label(titleRow, {
-        font = "small", color = "text.mid", justify = "RIGHT",
-        point = { { "LEFT", container.heading or titleRow,
-                container.heading and "RIGHT" or "LEFT", META_GAP, 0 },
-            { "RIGHT", metaRight or titleRow, metaRight and "LEFT" or "RIGHT",
-                metaRight and -META_GAP or 0, 0 } },
-    })
-    view.meta = container.meta
+    -- The counts are the band's meta: they run to the search box where it shares the
+    -- title row, and to the row's own end where a tab row carries it.
+    container.meta, view.meta = titleRow.meta, titleRow.meta
+    local search = (not tabbed) and container.list and container.list.search or nil
+    if search ~= nil then call(titleRow, "Mount", "search", search, SEARCH_WIDTH) end
 
     if sectionId ~= "warehouse" then
-        container.detail = buildDetail(planParent)
+        container.detail = buildDetail(planParent, container.list)
         view.detail = container.detail
         if view.detail then clearDetail(view) end
     else
@@ -5760,6 +6009,7 @@ local function buildSection(self, sectionId, container, win)
     container.bar = UI.ActionBar(planParent, { family = familyOf(sectionId, nil) })
     view.bar = container.bar
     if view.bar ~= nil then
+        call(view.bar, "SetPrimaryFamily", S.PRIMARY_FAMILY[sectionId])
         local slots = view.bar.slots
         -- A skip lets go of a review standing over the row it skips: the repaint leaves
         -- a standing review alone, and the click's re-check never reads a task skip, so
@@ -5778,17 +6028,17 @@ local function buildSection(self, sectionId, container, win)
             self:RefreshLogisticsSection(sectionId)
         end
         view.skipTask = UI.Button(slots.tertiary, {
-            kind = "ghost", width = PRESS_WIDTH.skip,
+            kind = "ghost", width = PRESS_WIDTH.skip, minWidth = PRESS_MIN,
             key = "LOGISTICS_SKIP_TASK", fallback = "Skip this task",
             onClick = function() pressTaskSkip(true) end,
         })
         view.unskipTask = UI.Button(slots.tertiary, {
-            kind = "ghost", width = PRESS_WIDTH.undo,
+            kind = "ghost", width = PRESS_WIDTH.undo, minWidth = PRESS_MIN,
             key = "LOGISTICS_SKIP_TASK_UNDO", fallback = "Stop skipping this task",
             onClick = function() pressTaskSkip(false) end,
         })
         view.skip = UI.Button(slots.tertiary, {
-            kind = "ghost", width = PRESS_WIDTH.skip,
+            kind = "ghost", width = PRESS_WIDTH.skip, minWidth = PRESS_MIN,
             key = "LOGISTICS_SKIP_ALWAYS", fallback = "Skip this item in every task",
             onClick = function()
                 local row = view.provider and view.armedKey
@@ -5808,7 +6058,7 @@ local function buildSection(self, sectionId, container, win)
             end,
         })
         view.unskip = UI.Button(slots.tertiary, {
-            kind = "ghost", width = PRESS_WIDTH.undo,
+            kind = "ghost", width = PRESS_WIDTH.undo, minWidth = PRESS_MIN,
             key = "LOGISTICS_SKIP_UNDO", fallback = "Stop skipping this item",
             onClick = function()
                 local row = view.provider and view.armedKey
@@ -5852,19 +6102,14 @@ local function buildSection(self, sectionId, container, win)
         end
     end
 
-    -- The stack, top to bottom. A list keeps to its rows (the kit's fitted fill
-    -- child), so the selected row's card, the note and the hint start under its card;
-    -- the bar, whose presses move money, is pinned at the foot, so it holds its place
-    -- while the list grows and shrinks. On Mail the inbox pane fills and the plan rows
-    -- take a share; an empty mailbox's pane follows the card and the room left
-    -- (`S.standRoom`) stands over the bar.
-    stack:Add(titleRow, { height = TITLE_HEIGHT })
-    stack:Add(container.banner, { measure = true })
+    -- The stack, top to bottom. A list's well fills what the title, the banner, the
+    -- selected row's card, the note and the bar leave, rows from its top, so no void
+    -- stands under a short list; the bar, whose presses move money, is pinned at the
+    -- foot. On Mail the inbox pane fills and the plan rows take a share.
+    stack:Add(titleRow, { measure = true })
+    stack:Add(container.banner, { measure = true, gap = "sm" })
     if sectionId == "mail" then
-        container.room, view.roomSpec = UI.Frame(stack, {}), { min = 0 }
-        view.room = container.room
-        call(view.room, "Hide")
-        view.planSpec = { height = FIT_LIST_MIN }
+        view.planSpec = { height = FIT_LIST_MIN, gap = "sm" }
         stack:Add(container.list, view.planSpec)
         stack:Add(container.detail, { measure = true })
         view.inboxSpec = { fill = true, min = INBOX_LIST_MIN }
@@ -5882,44 +6127,60 @@ local function buildSection(self, sectionId, container, win)
             S.deriveMailList(view)
             S.showMailList(view)
         end
-        stack:Add(container.room, view.roomSpec)
         local baseReflow = stack.Reflow
         -- The 45/55 split is recomputed on every reflow, whatever asked for it — a
         -- resize, a diff growing the bar, a paint — so the plan rows and the inbox
         -- pane always share the height the stack has now.
         stack.Reflow = function(frame)
             mailSplit(view, frame:Height())
-            return baseReflow(frame)
+            local answer = baseReflow(frame)
+            -- Each pane lays its own stack to the size it was just handed in this call:
+            -- left to the client's size notice, its list stands a frame over a bar that
+            -- grew.
+            S.layPane(frame, view.collect)
+            S.layPane(frame, view.mailHistory)
+            return answer
         end
     elseif tabbed then
         -- The title row and the tab row take their own heights; the body takes the
         -- rest, and inside it the plan pane stacks exactly as an untabbed section does.
         stack:Remove(container.banner)
-        stack:Add(container.tabRow, { height = TAB_ROW_HEIGHT })
-        stack:Add(container.body, { fill = true, min = LIST_MIN + 2 * TITLE_HEIGHT })
+        stack:Add(container.tabRow, { height = TAB_ROW_HEIGHT, gap = "sm" })
+        stack:Add(container.body, { fill = true, min = LIST_MIN + 2 * TITLE_HEIGHT, gap = "sm" })
         local plan = view.planStack
         if plan ~= nil then
             plan:Add(container.banner, { measure = true })
-            plan:Add(container.list, { fill = true, fit = true, min = FIT_LIST_MIN })
+            plan:Add(container.list, { fill = true, min = FIT_LIST_MIN, gap = "sm" })
             if container.detail then plan:Add(container.detail, { measure = true }) end
             if container.note then plan:Add(container.note, { measure = true }) end
-            if container.bar then plan:Add(container.bar, { measure = true, pin = "bottom" }) end
+            if container.bar then
+                plan:Add(container.bar, { measure = true, pin = "bottom" })
+                S.followBar(container.bar, plan)
+            end
         end
         -- The local tab, built by the file that owns it. It reads the player's own
         -- store; a build without that file simply has no second tab to show.
         local pane = ask(self, tabbed.builder, container.body, {
-            tabRow = container.tabRow,
+            tabRow = container.tabRow, tabs = container.tabs,
             onChange = function() BBB:RefreshLogisticsSection(sectionId) end,
         })
         container.localPane, view.localPane = pane, pane
     else
-        view.planSpec = { fill = true, fit = true, min = FIT_LIST_MIN }
+        view.planSpec = { fill = true, min = FIT_LIST_MIN, gap = "sm" }
         stack:Add(container.list, view.planSpec)
         if container.detail then stack:Add(container.detail, { measure = true }) end
         if container.note then stack:Add(container.note, { measure = true }) end
     end
     if container.bar and not tabbed then
         stack:Add(container.bar, { measure = true, pin = "bottom" })
+        S.followBar(container.bar, stack)
+    end
+    -- The title's line is measured again on every reflow, ahead of Mail's split: a new
+    -- text size can make it taller than the row.
+    local reflowStack = stack.Reflow
+    stack.Reflow = function(frame)
+        titleRow:Layout()
+        return reflowStack(frame)
     end
 
     view.provider = makeProvider(sectionId)

@@ -652,8 +652,10 @@ end
 -- at Lua's 200-local cap). Its `refusals` hold the refusal the player just met, per
 -- family and for this session only, keyed to the TASK it happened on (`task`: the task
 -- uid or a local row's key): the guided row the refusal rebuilds says "The game refused
--- that" over that task alone, until the press is tried again or done by hand.
-local confirmKit = { refusals = {} }
+-- that" over that task alone, until the press is tried again or done by hand. Its
+-- `climbed` hold, per family, the instant the try press last moved it up
+-- (confirmKit.noteShown).
+local confirmKit = { refusals = {}, climbed = {} }
 
 -- The identity a refusal is recorded under and a guided row is matched by: the
 -- task's uid, else the local key a surface's own row carries (a Logistics rule row,
@@ -706,6 +708,159 @@ function UI.DegradeMechanism(family, reason, taskUid)
         confirmKit.refusals[family] = { task = taskUid }
     end
     return degraded
+end
+
+-- ── What the confirmation half is made of ───────────────────────────────────
+--
+-- Every piece is made where its owner is built and only re-tinted, shown or hidden
+-- after; each answers nil where the client or the kit cannot make it, and its caller
+-- then keeps the flat look.
+
+-- A named surface (Theme.material) on `frame`.
+function confirmKit.surface(frame, name)
+    local material = UI.Material
+    if type(material) ~= "table" or type(material.surface) ~= "function" then return nil end
+    local ok, surface = pcall(material.surface, frame, name)
+    if ok and type(surface) == "table" then return surface end
+    return nil
+end
+
+function confirmKit.sound(key)
+    if type(UI.Sound) ~= "function" then return false end
+    local ok, played = pcall(UI.Sound, key)
+    return ok and played == true
+end
+
+-- A register's hue, or nil for none and for the muted one, which lights nothing.
+function confirmKit.hue(register)
+    local theme = UI.Theme
+    if register == nil or register == "muted" or type(theme) ~= "table"
+        or type(theme.state) ~= "function" then
+        return nil
+    end
+    local ok, hue = pcall(theme.state, register)
+    if ok and type(hue) == "table" and hue.key == register then return hue end
+    return nil
+end
+
+function confirmKit.texture(frame, layer, sublevel)
+    local ok, texture = call(frame, "CreateTexture", nil, layer, nil, sublevel)
+    if ok and type(texture) == "table" then return texture end
+    return nil
+end
+
+-- A rule in a register's hue, or in `token` where the register has none.
+function confirmKit.paintRule(texture, register, token)
+    if texture == nil then return false end
+    local hue = confirmKit.hue(register)
+    if hue ~= nil then
+        if not call(texture, "SetColorTexture", hue.r, hue.g, hue.b, 1) then return false end
+        ctl.recordPaint(texture, nil, 1, false, register)
+        return true
+    end
+    local theme = UI.Theme
+    if type(theme) ~= "table" or type(theme.color) ~= "function" then return false end
+    local r, g, b, a = theme.color(token)
+    if r == nil or not call(texture, "SetColorTexture", r, g, b, a) then return false end
+    ctl.recordPaint(texture, token)
+    return true
+end
+
+-- Two colour objects for the file: SetGradient reads them at the call.
+function confirmKit.gradeStops()
+    local stops = confirmKit.stops
+    if stops == nil then
+        stops = {}
+        confirmKit.stops = stops
+        local create = _G.CreateColor
+        if type(create) == "function" then
+            local okLow, low = pcall(create, 1, 1, 1, 1)
+            local okHigh, high = pcall(create, 1, 1, 1, 1)
+            if okLow and okHigh and type(low) == "table" and type(high) == "table" then
+                stops.low, stops.high = low, high
+            end
+        end
+    end
+    return stops.low, stops.high
+end
+
+-- THE LIGHT A STATE THROWS from its rule into the state zone: the register's hue,
+-- fading to nothing at the band's edge so the band's round corners are never lit.
+-- Nil on a client that grades no texture, where the rule and the mark carry the state.
+function confirmKit.glow(frame)
+    if confirmKit.gradeStops() == nil then return nil end
+    local texture = confirmKit.texture(frame, "BORDER", -6)
+    if texture == nil then return nil end
+    call(texture, "Hide")
+    if type(texture.SetGradient) ~= "function" then return nil end
+    call(texture, "SetColorTexture", 1, 1, 1, 1)
+    call(texture, "SetBlendMode", "ADD")
+    return texture
+end
+
+-- Light the glow in `register`'s hue from its rule: at the zone's top (`fromTop`) or
+-- at its foot. No register, or the muted one, puts it out.
+function confirmKit.lightGlow(texture, register, fromTop)
+    if texture == nil then return false end
+    local hue = confirmKit.hue(register)
+    local theme = UI.Theme
+    if hue == nil or type(theme) ~= "table" or type(theme.color) ~= "function" then
+        call(texture, "Hide")
+        return false
+    end
+    local _, _, _, strength = theme.color("wash.select")
+    local low, high = confirmKit.gradeStops()
+    if low == nil or strength == nil then
+        call(texture, "Hide")
+        return false
+    end
+    low.r, low.g, low.b, low.a = hue.r, hue.g, hue.b, fromTop and 0 or strength
+    high.r, high.g, high.b, high.a = hue.r, hue.g, hue.b, fromTop and strength or 0
+    if not call(texture, "SetGradient", "VERTICAL", low, high) then
+        call(texture, "Hide")
+        return false
+    end
+    call(texture, "Show")
+    return true
+end
+
+-- THE CHANGED FIGURE'S MARK: a wash behind a difference's new value that flares once and
+-- settles, the way the game's own trade window flags an item that changed under the
+-- player. It draws the eye and nothing else: no press reads it or waits for it.
+confirmKit.FLASH = { rise = 0.15, fall = 1.2, rest = 0.45 }
+
+function confirmKit.flash(frame)
+    local material = UI.Material
+    local theme = UI.Theme
+    if type(material) ~= "table" or type(material.wash) ~= "function"
+        or type(theme) ~= "table" or type(theme.color) ~= "function" then
+        return nil
+    end
+    local _, _, _, strength = theme.color("lip.accent")
+    local ok, wash = pcall(material.wash, frame, { token = "accent", alpha = strength,
+        layer = "BACKGROUND", sublevel = 1 })
+    local region = ok and type(wash) == "table" and wash.regions[1] or nil
+    if region == nil then return nil end
+    local shape = confirmKit.FLASH
+    call(region, "SetAlpha", shape.rest)
+    local made, group = call(region, "CreateAnimationGroup")
+    if made and type(group) == "table" then
+        local rose, rise = call(group, "CreateAnimation", "Alpha")
+        local fell, fall = call(group, "CreateAnimation", "Alpha")
+        if rose and fell and type(rise) == "table" and type(fall) == "table" then
+            call(rise, "SetFromAlpha", shape.rest)
+            call(rise, "SetToAlpha", 1)
+            call(rise, "SetDuration", shape.rise)
+            call(rise, "SetOrder", 1)
+            call(fall, "SetFromAlpha", 1)
+            call(fall, "SetToAlpha", shape.rest)
+            call(fall, "SetDuration", shape.fall)
+            call(fall, "SetSmoothing", "OUT")
+            call(fall, "SetOrder", 2)
+            wash.group = group
+        end
+    end
+    return wash
 end
 
 -- ── Presses sized to their captions ─────────────────────────────────────────
@@ -890,9 +1045,16 @@ function UI.TryMechanismRow(parent, opts)
     function frame:Try()
         local candidate = self:Candidate()
         if candidate == nil then return false end
+        -- Stamped before the record moves, so whatever press a listener or the surface's
+        -- remount arms over the climb waits out its dwell (confirmKit.noteShown).
+        local climbedBefore = confirmKit.climbed[family]
+        confirmKit.climbed[family] = confirmKit.now()
         local upgraded = registryAnswer("UpgradeActionMechanism", family) and true or false
         local remembered = UI.UpgradeMechanism(family, candidate)
-        if not (upgraded or remembered) then return false end
+        if not (upgraded or remembered) then
+            confirmKit.climbed[family] = climbedBefore
+            return false
+        end
         self:Refresh()
         if type(opts.onUpgrade) == "function" then pcall(opts.onUpgrade, candidate) end
         return true
@@ -920,41 +1082,85 @@ local function writeCaption(button, text)
     return placed
 end
 
--- The bar layout's figures (spec section 2.4): a head row carrying the panel's presses
--- (only while it carries one), then one 16-px row per moved field, capped at 96. 28 for
--- the head: the bar's 24-px presses with 2 px above and below.
-local DIFF_BAR_HEAD = 28
-local DIFF_BAR_MAX = 96
+-- The bar layout's figures (spec section 2.4): a sunk ledger of one 16-px row per moved
+-- field inside its own padding, then, only while the panel carries a press, a row of the
+-- bar's presses under it at the bar's row gap. Never over DIFF_BAR_MAX, which holds
+-- four fields over the presses.
+local DIFF_BAR_MAX = 104
+
+-- How tall the bar layout stands for `fields` field rows over a foot `foot` tall (0:
+-- no press), `gap` between them, the ledger `pad` inside its top and foot (nil: its own).
+function confirmKit.diffHeight(fields, foot, gap, pad)
+    pad = pad or themeSpace("sm", 4)
+    local h = fields > 0 and (2 * pad + DIFF_ROW_HEIGHT * fields) or 0
+    if foot > 0 then h = h + (h > 0 and gap or 0) + foot end
+    if h > DIFF_BAR_MAX then h = DIFF_BAR_MAX end
+    return h
+end
 -- The panel's two presses' declared widths, the floors their captions size them from.
 local DIFF_REVIEW_WIDTH = 160
 local DIFF_SKIP_WIDTH = 120
 
--- A bar-layout row, read left to right as a small table: the field's name (measured to
--- the widest name), what it was (text.mid), the arrow, what it is now (text.hi). Money
--- in table form, every denomination kept. The arrow stays ASCII for the client font
--- check in test_locale_translations.
-local function barDiffRow(panel, index)
+-- A bar-layout row's place on the ledger: the ledger's pad under its top, a row a field.
+function confirmKit.placeBarDiffRow(panel, row, index)
     local pad = themeSpace("md", 8)
-    local top = -(panel._barHead + (index - 1) * DIFF_ROW_HEIGHT)
-    local row = UI.Frame(panel, {
-        height = DIFF_ROW_HEIGHT,
-        point = {
-            { "TOPLEFT", panel, "TOPLEFT", pad, top },
-            { "TOPRIGHT", panel, "TOPRIGHT", -pad, top },
-        },
-    })
+    local ledger = panel.ledger or panel
+    local top = -(panel._ledgerPad + (index - 1) * DIFF_ROW_HEIGHT)
+    call(row, "ClearAllPoints")
+    call(row, "SetPoint", "TOPLEFT", ledger, "TOPLEFT", pad, top)
+    call(row, "SetPoint", "TOPRIGHT", ledger, "TOPRIGHT", -pad, top)
+end
+
+-- A bar-layout row, read left to right as a small table: the field's name (measured to
+-- the widest name), what it was (text.mid), the arrow, what it is now (text.hi, over the
+-- changed figure's mark). Money in table form, every denomination kept. The arrow stays
+-- ASCII for the client font check in test_locale_translations.
+local function barDiffRow(panel, index)
+    local row = UI.Frame(panel.ledger or panel, { height = DIFF_ROW_HEIGHT })
     if not row then return nil end
+    confirmKit.placeBarDiffRow(panel, row, index)
+    row.flash = confirmKit.flash(row)
     -- Every cell starts at the row's left; layoutDiffColumns places them.
     local at = { "LEFT", row, "LEFT", 0, 0 }
     row.name = UI.Label(row, { font = "body", color = "text.mid", point = at })
-    row.wasMoney = UI.MoneyText(row, { mode = "table", color = "text.mid", point = at })
+    row.wasMoney = UI.MoneyText(row, { mode = "table", color = "text.mid", point = at,
+        tight = panel._tight })
     row.wasValue = UI.Value(row, { color = "text.mid", point = at })
     row.arrow = UI.Label(row, { font = "body", color = "text.mid", justify = "CENTER",
         point = at })
-    row.nowMoney = UI.MoneyText(row, { mode = "table", color = "text.hi", point = at })
+
+    row.nowMoney = UI.MoneyText(row, { mode = "table", color = "text.hi", point = at,
+        tight = panel._tight })
     row.nowValue = UI.Value(row, { color = "text.hi", point = at })
     panel.rows[index] = row
     return row
+end
+
+-- The changed figure's mark across a row's new value, `outset` wider each side and never
+-- past the row's own edges (`rowWidth`, where the panel knows it).
+local function placeDiffFlash(row, left, width, outset, rowWidth)
+    local region = row.flash ~= nil and row.flash.regions[1] or nil
+    if region == nil then return end
+    local from, to = math.max(0, left - outset), left + width + outset
+    if rowWidth ~= nil and to > rowWidth then to = rowWidth end
+    call(region, "ClearAllPoints")
+    call(region, "SetPoint", "TOPLEFT", row, "TOPLEFT", from, 0)
+    call(region, "SetPoint", "BOTTOMRIGHT", row, "BOTTOMLEFT", to, 0)
+end
+
+-- Flare the mark on every row a NEW difference drew; the same difference drawn again (a
+-- bar mounted mid-review, a repaint) flares nothing.
+local function flashDiff(panel, diff)
+    if panel._flashed == diff then return false end
+    panel._flashed = diff
+    for i = 1, panel._rowCount or 0 do
+        local flash = panel.rows[i].flash
+        if flash ~= nil and flash.group ~= nil then
+            call(flash.group, "Stop")
+            call(flash.group, "Play")
+        end
+    end
+    return true
 end
 
 -- THE BAR ROWS' COLUMNS ARE MEASURED: the name column as wide as the widest name (never
@@ -1017,6 +1223,8 @@ local function layoutDiffColumns(panel)
         placeDiffCell(row.arrow, arrowW, arrowLeft, row)
         placeDiffCell(row.nowMoney, valueW, nowLeft, row)
         placeDiffCell(row.nowValue, valueW, nowLeft, row)
+        placeDiffFlash(row, nowLeft, valueW, gap, rowWidth)
+
     end
     return true
 end
@@ -1059,6 +1267,14 @@ local function diffRow(panel, index)
     row.nowValue = UI.Value(row, {
         width = 110, point = { "LEFT", row.arrow or row, "RIGHT", themeSpace("sm", 4), 0 },
     })
+    row.flash = confirmKit.flash(row)
+    local mark = row.flash ~= nil and row.flash.regions[1] or nil
+    local cell = row.nowMoney or row.nowValue
+    if mark ~= nil and cell ~= nil then
+        call(mark, "ClearAllPoints")
+        call(mark, "SetPoint", "TOPLEFT", cell, "TOPLEFT", -themeSpace("sm", 4), 0)
+        call(mark, "SetPoint", "BOTTOMRIGHT", cell, "BOTTOMRIGHT", themeSpace("sm", 4), 0)
+    end
     panel.rows[index] = row
     return row
 end
@@ -1089,10 +1305,11 @@ end
 -- NAMED ShowDiff, not Show: `Show` is the client's own frame method, and shadowing one
 -- would let Blizzard's code call ours.
 --
--- TWO LAYOUTS: standalone (the default) titles itself and states the reason above its
--- rows, Review and Skip at its foot; `layout = "bar"` is the one UI.ActionBar mounts,
--- whose state line already carries the title and reason, so the panel holds only its
--- presses and its field rows (BarHeight).
+-- TWO LAYOUTS: standalone (the default) is a raised card that titles itself and states
+-- the reason above its rows, Review and Skip at its foot; `layout = "bar"` is the one
+-- UI.ActionBar mounts, whose state line already carries the title and reason, so the
+-- panel holds only its sunk ledger of field rows and, under it, its presses, their right
+-- edge the bar's own (BarHeight).
 --
 -- A REVIEW PRESS ONLY WHERE THE CALLER HANDS A REVIEW (`opts.onReview`): otherwise the
 -- primary is the one review press. A surface whose review is a different,
@@ -1100,24 +1317,48 @@ end
 function UI.DiffPanel(parent, opts)
     opts = options(opts) or {}
     local bar = opts.layout == "bar"
+    -- The material draws the ground and, where the art is missing, the edge; a build
+    -- without the material module keeps the flat panel.
+    local dressed = type(UI.Material) == "table" and type(UI.Material.surface) == "function"
+    local ground, edge = nil, "line.hard"
+    if bar or dressed then ground, edge = false, false end
     local frame = UI.Panel(parent, {
         width = opts.width, height = opts.height, point = opts.point,
-        border = "line.hard",
+        bg = ground, border = edge,
     })
     if not frame then return nil end
     frame.rows = {}
     frame._layout = bar and "bar" or "panel"
+    -- `opts.tight`: the bar's money form, which its rows' figures spell (SetTight).
+    frame._tight = opts.tight == true
     local pad = frame.padding or themeSpace("md", 8)
     local hasReview = type(opts.onReview) == "function"
     local hasSkip = type(opts.onSkip) == "function"
-    frame._barHead = (bar and (hasReview or hasSkip)) and DIFF_BAR_HEAD or 0
+    -- On a bar its presses are the bar's own row height (SetPressHeight).
+    local pressHeight = bar and (tonumber(opts.pressHeight) or themeRow("bar", 24)) or nil
+    frame._barFoot = (bar and (hasReview or hasSkip)) and pressHeight or 0
+    frame._footGap = themeSpace("sm", 4)
+    frame._ledgerPad = themeSpace("sm", 4)
     -- A surface whose review does something more particular than "check" names it.
     frame._reviewCaption = type(opts.reviewCaption) == "function" and opts.reviewCaption
         or UI.DiffReviewCaption
 
-    if not bar then
+    if bar then
+        -- The ledger: the rows' own sunk ground, as tall as the rows it shows.
+        frame.ledger = UI.Frame(frame, { height = 1, point = {
+            { "TOPLEFT", frame, "TOPLEFT", 0, 0 }, { "TOPRIGHT", frame, "TOPRIGHT", 0, 0 } } })
+        if frame.ledger ~= nil then
+            frame.ledger.surface = confirmKit.surface(frame.ledger, "well")
+            if frame.ledger.surface == nil then
+                frame.ledger.ground = ctl.stateGround(frame.ledger, "bg.well", nil, -7)
+                if frame.ledger.ground ~= nil then call(frame.ledger.ground, "Show") end
+            end
+            call(frame.ledger, "Hide")
+        end
+    else
+        frame.surface = confirmKit.surface(frame, "card")
         frame.heading = UI.Label(frame, {
-            font = "head", color = "text.mid",
+            font = "head", color = "text.head",
             point = { "TOPLEFT", frame, "TOPLEFT", pad, -pad },
         })
         if frame.heading then frame.heading:SetResolver(UI.DiffTitle) end
@@ -1128,14 +1369,11 @@ function UI.DiffPanel(parent, opts)
                 { "TOPRIGHT", frame, "TOPRIGHT", -pad, -reasonTop } },
         })
     end
-    -- On a bar the presses take the bar's height, and a surface's own review is
-    -- SECONDARY: the primary is the one accent press, the one that commits. Their right
-    -- edge sits 1 px inside the border, in line with the primary.
-    local pressHeight = bar and themeRow("bar", 24) or nil
-    local edge = bar and 1 or pad
+    -- On a bar the presses take the bar's height along the panel's foot, and a surface's
+    -- own review is SECONDARY: the primary is the one accent press, the one that commits.
     frame.skip = UI.Button(frame, {
         kind = "ghost", width = DIFF_SKIP_WIDTH, height = pressHeight,
-        point = bar and { "TOPRIGHT", frame, "TOPRIGHT", -edge, -2 }
+        point = bar and { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 }
             or { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, pad },
         onClick = function()
             if type(opts.onSkip) == "function" then pcall(opts.onSkip, frame._diff) end
@@ -1150,7 +1388,7 @@ function UI.DiffPanel(parent, opts)
             if frame.skip and hasSkip then
                 reviewPoint = { "TOPRIGHT", frame.skip, "TOPLEFT", -themeSpace("sm", 4), 0 }
             else
-                reviewPoint = { "TOPRIGHT", frame, "TOPRIGHT", -edge, -2 }
+                reviewPoint = { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 }
             end
         else
             reviewPoint = { "BOTTOMLEFT", frame, "BOTTOMLEFT", pad, pad }
@@ -1163,26 +1401,59 @@ function UI.DiffPanel(parent, opts)
     end
     call(frame, "Hide")
 
-    -- How tall the bar layout is for the diff it shows: the head row while it carries
-    -- a press, then 16 per field, never over 96. Zero for no diff, and zero for a diff
-    -- that moved no field on a panel with no press to offer: that panel stays down
-    -- rather than drawing an empty strip (item 9f).
-    function frame:BarHeight()
-        if self._diff == nil then return 0 end
-        local h = self._barHead + DIFF_ROW_HEIGHT * (self._fieldCount or 0)
-        if h > DIFF_BAR_MAX then h = DIFF_BAR_MAX end
-        return h
+    -- How many field rows the bar layout draws under its cap.
+    local function barFits(self)
+        local foot = self._barFoot > 0 and (self._barFoot + self._footGap) or 0
+        return math.floor((DIFF_BAR_MAX - foot - 2 * self._ledgerPad) / DIFF_ROW_HEIGHT)
     end
+
+    -- The ledger's own height for the rows it draws: zero for none.
+    function frame:LedgerHeight()
+        local rows = self._rowCount or 0
+        if rows <= 0 then return 0 end
+        return 2 * self._ledgerPad + DIFF_ROW_HEIGHT * rows
+    end
+
+    -- How tall the bar layout is for the diff it shows: the ledger of its fields, then
+    -- its presses while it carries one, never over DIFF_BAR_MAX. Zero for no diff, and
+    -- zero for a diff that moved no field on a panel with no press to offer: that panel
+    -- stays down rather than drawing an empty strip (item 9f).
+    -- `snug` asks for the height in that form (nil: the form it stands in).
+    function frame:BarHeight(snug)
+        if self._diff == nil then return 0 end
+        local ledgerPad = self._ledgerPad
+        if snug ~= nil then ledgerPad = snug and 0 or themeSpace("sm", 4) end
+        return confirmKit.diffHeight(self._fieldCount or 0, self._barFoot, self._footGap,
+            ledgerPad)
+    end
+
+    -- The owning bar's snug form: the ledger as tall as its rows, no room over or under
+    -- them. Answers whether it moved.
+    function frame:SetSnug(snug)
+        local ledgerPad = snug == true and 0 or themeSpace("sm", 4)
+        if not bar or self._ledgerPad == ledgerPad then return false end
+        self._ledgerPad = ledgerPad
+        for index = 1, #self.rows do confirmKit.placeBarDiffRow(self, self.rows[index], index) end
+        local ledger = self.ledger
+        if ledger ~= nil then
+            call(ledger, "SetHeight", math.max(self:LedgerHeight(), 1))
+            if ledger.surface ~= nil then ledger.surface:Recut() end
+        end
+        return true
+    end
+
 
     -- Re-resolved on demand, like every other captioned widget here: this file loads
     -- before the locale table exists, and a translation installed later has to be
     -- seen without a /reload.
     function frame:Refresh()
         if self.heading then self.heading:Refresh() end
-        -- Each press as wide as its word, re-measured for a translation installed later.
+        -- Each press as wide as its word, re-measured for a translation installed later;
+        -- the review at least the width it was aligned to (AlignReview).
         if self.review then
             writeCaption(self.review, self._reviewCaption())
-            fitPress(self.review, DIFF_REVIEW_WIDTH, UI.ACTION_BAR_PRESS_MAX)
+            local floor = self._reviewFloor or DIFF_REVIEW_WIDTH
+            fitPress(self.review, floor, math.max(floor, UI.ACTION_BAR_PRESS_MAX))
         end
         if self.skip then
             writeCaption(self.skip, UI.DiffSkipCaption())
@@ -1208,10 +1479,9 @@ function UI.DiffPanel(parent, opts)
         end
         local fields = type(diff.fields) == "table" and diff.fields or {}
         local drawn, named = 0, 0
-        -- The bar layout draws the rows that fit under its 96-px cap; the rest of a
-        -- long diff is still counted, so the panel's height says it was capped.
-        local fits = self._layout == "bar"
-            and math.floor((DIFF_BAR_MAX - self._barHead) / DIFF_ROW_HEIGHT) or math.huge
+        -- The bar layout draws the rows that fit under its cap; the rest of a long diff
+        -- is still counted, so the panel's height says it was capped.
+        local fits = self._layout == "bar" and barFits(self) or math.huge
         for i = 1, #fields do
             local field = fields[i]
             if type(field) == "table" and DIFF_FIELD_LABELS[field.key] ~= nil then
@@ -1237,6 +1507,12 @@ function UI.DiffPanel(parent, opts)
         for i = drawn + 1, #self.rows do call(self.rows[i], "Hide") end
         self._rowCount = drawn
         layoutDiffColumns(self)
+        local ledger = self.ledger
+        if ledger ~= nil then
+            call(ledger, "SetHeight", math.max(self:LedgerHeight(), 1))
+            call(ledger, drawn > 0 and "Show" or "Hide")
+            if ledger.surface ~= nil then ledger.surface:Recut() end
+        end
         -- Nothing to draw on a bar: no field moved and no press to offer. The diff is
         -- still recorded (the stop stands), but no empty strip goes up for it.
         if self._layout == "bar" and self:BarHeight() <= 0 then
@@ -1244,12 +1520,19 @@ function UI.DiffPanel(parent, opts)
             return true
         end
         call(self, "Show")
+        flashDiff(self, diff)
         return true
     end
 
     function frame:Clear()
         self._diff, self._rowCount, self._fieldCount = nil, 0, 0
-        for i = 1, #self.rows do call(self.rows[i], "Hide") end
+        self._flashed = nil
+        for i = 1, #self.rows do
+            local row = self.rows[i]
+            if row.flash ~= nil and row.flash.group ~= nil then call(row.flash.group, "Stop") end
+            call(row, "Hide")
+        end
+        if self.ledger ~= nil then call(self.ledger, "Hide") end
         return (call(self, "Hide"))
     end
 
@@ -1265,27 +1548,93 @@ function UI.DiffPanel(parent, opts)
         return layoutDiffColumns(self)
     end
 
+    -- The owning bar's row height for the panel's presses. Answers whether it moved.
+    function frame:SetPressHeight(height)
+        height = tonumber(height)
+        if not bar or height == nil or height == pressHeight then return false end
+        pressHeight = height
+        if self._barFoot > 0 then self._barFoot = height end
+        if self.review then call(self.review, "SetHeight", height) end
+        if self.skip then call(self.skip, "SetHeight", height) end
+        return true
+    end
+
+    -- The review press under the owning bar's primary, `width` its slot's (nil: none to
+    -- stand under): one right edge and one width, so the two presses read as a column;
+    -- wider only where its own word needs more.
+    function frame:ReviewNeed()
+        if self.review == nil or hasSkip then return 0 end
+        return captionNeed(self.review)
+    end
+
+    function frame:AlignReview(width)
+        width = tonumber(width)
+        if hasSkip or (width ~= nil and width <= 0) then width = nil end
+        if self._reviewFloor == width then return false end
+        self._reviewFloor = width
+        if self.review then
+            local floor = width or DIFF_REVIEW_WIDTH
+            fitPress(self.review, floor, math.max(floor, UI.ACTION_BAR_PRESS_MAX))
+        end
+        return true
+    end
+
+    -- The owning bar's money form, followed as the bar's line moves it: every row built
+    -- spells its figures again, measured again. Answers whether it moved.
+    function frame:SetTight(tight)
+        tight = tight == true
+        if self._tight == tight then return false end
+        self._tight = tight
+        for i = 1, #self.rows do
+            local row = self.rows[i]
+            if row.wasMoney ~= nil then call(row.wasMoney, "SetTight", tight) end
+            if row.nowMoney ~= nil then call(row.nowMoney, "SetTight", tight) end
+        end
+        layoutDiffColumns(self)
+        return true
+    end
+
     return frame
 end
 
 -- ── UI.ActionBar (spec 2026-09-22 section 2.4, D3) ──────────────────────────
 --
--- ONE BAR PER EXECUTION SURFACE: a primary press (the surface's UI.ConfirmButton or its
--- guided row), an optional secondary, ghost tertiaries, a context line of the CURRENT
--- TASK'S OWN numbers (the section 4.2 fence), a titled state line, and the mounted diff
--- panel.
+-- ONE BAR PER EXECUTION SURFACE, AND IT HAS A BODY: one raised band (the theme's card)
+-- holding a primary press (the surface's UI.ConfirmButton or its guided row), an optional
+-- secondary, ghost tertiaries, a context line of the CURRENT TASK'S OWN numbers (the
+-- section 4.2 fence), the mounted diff panel and a titled state line in a zone of its own.
+-- The rows stand the band's padding inside its sides and the row gap apart. A narrower bar
+-- than UI.ACTION_BAR_ROOMY (a dock, the window at its least) has the dock's 22-unit rows;
+-- the room over the first row is confirmKit.barMetrics':
 --
---   row 1 (24)  context on the left · tertiaries · try press · secondary · primary
---   row 2 (24)  state glyph · title (body, text.hi) · ":" · sentence (small, text.mid,
---               up to two lines, its whole self in a tooltip past that)
---   diff panel  mounted ABOVE row 1, full width, its head row + 16 per field (<= 96)
+--   diff panel  above the presses, the bar's inner width (UI.DiffPanel:BarHeight)
+--   row 1       context on the left · tertiaries · try press · secondary · primary
+--   row 2       the quiet presses, only where row 1 cannot also carry the context
+--   the rule    one pixel across the band, in the state's hue, only while a state is said
+--   state zone  mark · title (body, text.hi) · ":" · sentence (small, text.mid), lit
+--               from the rule in the state's hue
 --
--- Where row 1 cannot also carry the context (the 356-px dock) the tertiaries move to
--- row 2, the state line after them or on a row of its own. Height changes re-flow the
--- UI.Stack holding the bar. The accent slot holds only a press that ACTS: a guided row
--- takes no primary width (its instruction is the state line under "Your move", its try
--- press a quiet press left of the secondary). `opts.contextYields` gives the primary
--- its whole caption before the context line keeps more than the item's floor.
+-- TWO FORMS, by what the host does with the bar's height:
+--
+--   reserved  (a host that budgets the bar once and hears nothing) THE STATE ZONE IS
+--             RESERVED under the presses: it keeps its one line while it says nothing,
+--             so a state that comes, changes or goes moves nothing above the bar; only a
+--             sentence past that line grows the bar, a line at a time, never by more than
+--             UI.ACTION_BAR_SENTENCE_RESERVE.
+--   hugging   (a host that takes the height, `bar:OnHeight`) the bar is as tall as what
+--             it shows and THE PRESS ROW STANDS AT ITS FOOT: the state zone (only while a
+--             state is said), the difference, the context line's own row and the quiet
+--             presses' row stack over it, so with the bar's bottom edge held by its host
+--             the primary press is at one place on screen in every state.
+--
+-- UI.ActionBarRestHeight and UI.ActionBarMostHeight answer the reserved form's heights,
+-- which the hugging form never passes for the same rows: a budget made from them holds.
+--
+-- Height changes re-flow the UI.Stack holding the bar. The accent slot holds only a press
+-- that ACTS: a guided row takes no primary width (its instruction is the state line
+-- under "Your move", its try press a quiet press left of the secondary).
+-- `opts.contextYields` gives the primary its whole caption before the context line keeps
+-- more than the item's floor.
 -- The bar RENDERS and decides nothing; it calls no price accessor in any state.
 UI.ACTION_BAR_PRIMARY_WIDTH = 150
 UI.ACTION_BAR_SECONDARY_MAX = 200
@@ -1293,14 +1642,20 @@ UI.ACTION_BAR_TERTIARY_MAX = 200
 -- The narrowest a guided row's try press is cut to beside the tertiaries on row 2;
 -- under it a translated caption is unreadable, so the press stays on row 1.
 UI.ACTION_BAR_TRY_MIN = 100
--- THE MOST THE STATE SENTENCE ADDS TO A BAR: two lines under the title plus row 2's
--- padding at the small face's 13.2-px line, 2 * 13.2 + (24 - 13.2) / 2 = 31.8, so 32. A
--- surface that budgets its compact height statically adds this beside its diff
--- reserve (and takes Height() where a state line moved to a row of its own is larger).
+-- THE MOST THE STATE SENTENCE ADDS TO THE STATE ZONE'S ONE LINE: two lines under the
+-- title at the small face's line, never more. A narrow bar's reserved second line is
+-- inside it.
 UI.ACTION_BAR_SENTENCE_RESERVE = 32
 -- The narrowest column a sentence may take BESIDE its title (or two fifths of the bar
--- where that is more); narrower, it goes across the full row under it.
+-- where that is more); narrower, it hangs under the title from the title's own edge.
 UI.ACTION_BAR_BESIDE_MIN = 200
+-- A bar under this width stands its rows four units inside its sides, not eight, and
+-- reserves its context line's minimum in the compact money form.
+UI.ACTION_BAR_NARROW = 480
+-- The narrowest bar that takes room above and between its rows: the window's section at
+-- its default width. Under it, at the window's least size with either sidebar and in
+-- every dock, the band sits behind the rows and the bar is as tall as its rows.
+UI.ACTION_BAR_ROOMY = 680
 local ACTION_BAR_ITEM_WIDTH = 180
 local ACTION_BAR_ITEM_MIN = 60
 local ACTION_BAR_QTY_WIDTH = 60
@@ -1309,9 +1664,59 @@ local ACTION_BAR_NOTE_MIN = 40
 -- for the client to give the frame a rectangle, too little to show or to catch a click.
 local ACTION_BAR_FOLDED_FRAME = 0.001
 
--- The register a state's glyph wears on the state line. The danger register is
--- `refused` only; a wait is info, a stop is warn, and an outcome the game never stated
--- (`unknown`) wears the amber its list row wears.
+-- The band's figures for a bar `width` wide (nil: not yet given one), read at call
+-- time: its padding inside its sides (the press gap in a narrow bar, where every unit is
+-- the context line's), the gap between presses, a row, the room over its first row and
+-- the gap between its rows. A bar under UI.ACTION_BAR_ROOMY has the dock's 22-unit press
+-- rows, the press gap apart. A roomy bar, and one under UI.ACTION_BAR_NARROW, stands its
+-- first row its side padding under its top; between the two (the window at its least) the
+-- band stays behind its first row, where that padding would cost a pane a list row.
+function confirmKit.barMetrics(width)
+    local gap = themeSpace("sm", 4)
+    local narrow = type(width) == "number" and width < UI.ACTION_BAR_NARROW
+    local pad = narrow and gap or themeSpace("md", 8)
+    if type(width) ~= "number" or width >= UI.ACTION_BAR_ROOMY then
+        return pad, gap, themeRow("bar", 24), pad, gap
+    end
+    return pad, gap, themeRow("header", 22), narrow and pad or 0, gap
+end
+
+-- What a bar `width` wide stands at rest: `pressRows` rows of presses (1) over the
+-- state zone's one line, with no difference shown and no sentence past it.
+function UI.ActionBarRestHeight(width, pressRows)
+    local _, _, row, lift, rowGap = confirmKit.barMetrics(tonumber(width))
+    local rows = math.max(1, math.floor(tonumber(pressRows) or 1))
+    return lift + rows * (row + rowGap) + row
+end
+
+-- THE MOST a bar `width` wide stands, for a host that budgets its pane before the bar
+-- grows in place: its rest height, the state sentence at its longest, and a standing
+-- difference of `diffFields` field rows (0: none) with the panel's own presses under
+-- them where the bar was built with a review or a skip (`diffPresses`).
+function UI.ActionBarMostHeight(width, pressRows, diffFields, diffPresses)
+    local _, gap, row, _, rowGap = confirmKit.barMetrics(tonumber(width))
+    local most = UI.ActionBarRestHeight(width, pressRows) + UI.ACTION_BAR_SENTENCE_RESERVE
+    local diff = confirmKit.diffHeight(tonumber(diffFields) or 0,
+        diffPresses and row or 0, gap)
+    if diff > 0 then most = most + diff + rowGap end
+    return most
+end
+
+-- How far inside its edge a bar `width` wide stands its rows.
+function UI.ActionBarInset(width)
+    return (confirmKit.barMetrics(tonumber(width)))
+end
+
+-- The height of a bar `width` wide's press rows, for a surface's own press that stands
+-- level with them.
+function UI.ActionBarRowHeight(width)
+    local _, _, row = confirmKit.barMetrics(tonumber(width))
+    return row
+end
+
+-- The register a state wears on the state line: its mark, its rule and the light under
+-- it. A wait is info, a stop is warn, an outcome the game never stated (`unknown`) wears
+-- the amber its list row wears, and danger is a refusal's and a failed outcome's.
 local ACTION_KIND_STATE = {
     pending = "info", blizzard_confirm = "warn", review = "warn", stale = "warn",
     unknown = "warn", refused = "danger", disarmed = "muted", guided = "warn",
@@ -1344,7 +1749,7 @@ local ELLIPSIS = "..."
 -- A whole-silver amount in the money cell's table form without its zero copper coin
 -- ("23g 80s" for 23g 80s 0c), or nil where the copper is not zero or no higher coin
 -- stands: the figure is exact either way.
-function ctl.wholeSilverMoney(copper)
+function ctl.wholeSilverMoney(copper, tight)
     local n = tonumber(copper)
     if n == nil or n < 100 or n % 100 ~= 0 or type(BBB.FormatMoneyIcons) ~= "function" then
         return nil
@@ -1353,7 +1758,7 @@ function ctl.wholeSilverMoney(copper)
     if not ok or type(text) ~= "string" then return nil end
     local trimmed, cut = text:gsub(" ?0|TInterface\\MoneyFrame\\UI%-CopperIcon[^|]*|t$", "")
     if cut ~= 1 then return nil end
-    return UI.CompactMoney(trimmed) or trimmed
+    return UI.CompactMoney(trimmed, nil, nil, tight) or trimmed
 end
 
 -- A protected (secure-template) press cannot be moved, shown or hidden in combat:
@@ -1392,8 +1797,7 @@ function UI.ActionBar(parent, opts)
 
     local frame = createFrame("Frame", parent)
     if not frame then return nil end
-    local rowHeight = themeRow("bar", 24)
-    local gap = themeSpace("sm", 4)
+    local pad, gap, rowHeight, lift, rowGap = confirmKit.barMetrics(tonumber(opts.width))
     -- What the context line keeps clear before the press it stops at, at every text
     -- scale, so a figure never crowds a money press.
     local gutter = themeSpace("md", 8)
@@ -1405,8 +1809,21 @@ function UI.ActionBar(parent, opts)
         return UI.GuidedTextFor(frame._family) or UI.GuidedText("GENERIC")
     end
     frame._diffHeight = 0
+    frame._snug = false
+    -- The hugging form (OnHeight), its foot under the press row (SetFixed takes it), and
+    -- whether the context line stands on a row of its own.
+    frame._hug = false
+    frame._fixed = false
+    frame._contextUp = false
     frame._tertiaries = {}
-    frame._moneyWidth = UI.MoneyColumnWidth()
+    -- The figures' money form, the context line's first rung (LayoutContext): spaced until
+    -- a line the spaces would cost a part sets each coin against the next figure.
+    frame._tightMoney = false
+    frame._moneyWidth = UI.MoneyColumnWidth(false)
+    -- The money column the line's minimum reserves, by the bar's width alone, so where the
+    -- presses stand never hangs on the form the line then draws.
+    frame._reserveMoney = UI.MoneyColumnWidth(type(opts.width) == "number"
+        and opts.width < UI.ACTION_BAR_NARROW)
     frame._contextYields = opts.contextYields == true
     -- `opts.labelFigures`: a whole-silver total may drop its zero copper coin where that
     -- alone keeps its "total" beside the name's floor.
@@ -1417,10 +1834,18 @@ function UI.ActionBar(parent, opts)
     frame._onHeightChanged = type(opts.onHeightChanged) == "function"
         and opts.onHeightChanged or nil
 
+    -- THE BAND: the bar's own raised ground, put away while the bar holds nothing. A card
+    -- without its drop, which would fall past the pane's foot.
+    frame.band = confirmKit.surface(frame, "band")
+    -- The state zone's rule across the band, and the light a state throws from it.
+    frame.rule = ctl.rule(frame, "BORDER", "line.soft", "h", 1)
+    frame.glow = confirmKit.glow(frame)
+    if frame.rule ~= nil then call(frame.rule, "Hide") end
+
     frame.diffPanel = UI.DiffPanel(frame, {
-        layout = "bar",
-        point = { { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
-            { "TOPRIGHT", frame, "TOPRIGHT", 0, 0 } },
+        layout = "bar", pressHeight = rowHeight,
+        point = { { "TOPLEFT", frame, "TOPLEFT", pad, -pad },
+            { "TOPRIGHT", frame, "TOPRIGHT", -pad, -pad } },
         -- ONE REVIEW PRESS PER STOP: without a review of the surface's own the primary
         -- is it. A different, non-committing review is offered here as a secondary, or
         -- handed to the primary (`UI.ConfirmButton`'s `onReview`), which then carries it.
@@ -1429,36 +1854,33 @@ function UI.ActionBar(parent, opts)
         onSkip = type(opts.onSkip) == "function"
             and function(diff) pcall(opts.onSkip, diff) end or nil,
         reviewCaption = opts.reviewCaption,
+        tight = frame._tightMoney,
     })
     if frame.diffPanel then frame.diffPanel._ownerBar = frame end
 
     -- Every part is the BAR's child, whichever row it sits on: a tertiary moved down
-    -- to row 2 is still inside its parent's rectangle.
+    -- to row 2 is still inside its parent's rectangle. Row 2 holds only the quiet
+    -- presses row 1 had no room for; the state line has a row of its own, always.
     frame.row1 = createFrame("Frame", frame)
     frame.row2 = createFrame("Frame", frame)
-    -- The state line's own row under row 2, shown only while the tertiaries moved
-    -- down to row 2 leave the state line less than it needs beside them.
-    frame.row3 = createFrame("Frame", frame)
-    if not frame.row1 or not frame.row2 or not frame.row3 then return nil end
+    frame.stateRow = createFrame("Frame", frame)
+    -- The context line's own row, over the presses, in the hugging form (Layout).
+    frame.contextRow = createFrame("Frame", frame)
+    if not frame.row1 or not frame.row2 or not frame.stateRow or not frame.contextRow then
+        return nil
+    end
     call(frame.row1, "SetHeight", rowHeight)
     call(frame.row2, "SetHeight", rowHeight)
-    call(frame.row2, "SetPoint", "TOPLEFT", frame.row1, "BOTTOMLEFT", 0, 0)
-    call(frame.row2, "SetPoint", "TOPRIGHT", frame.row1, "BOTTOMRIGHT", 0, 0)
-    call(frame.row3, "SetHeight", rowHeight)
-    call(frame.row3, "SetPoint", "TOPLEFT", frame.row2, "BOTTOMLEFT", 0, 0)
-    call(frame.row3, "SetPoint", "TOPRIGHT", frame.row2, "BOTTOMRIGHT", 0, 0)
-    call(frame.row3, "Hide")
-    frame._stateRow = frame.row2
-    frame._stateExtra = 0
-    -- The state line's row ABOVE row 1 (SetStateOnTop): a line that comes and goes, or
-    -- wraps, grows the bar upward, so a bar held to its host's foot keeps its presses
-    -- where the player last clicked them.
-    frame.rowTop = createFrame("Frame", frame)
-    if not frame.rowTop then return nil end
-    call(frame.rowTop, "SetHeight", rowHeight)
-    call(frame.rowTop, "Hide")
+    call(frame.stateRow, "SetHeight", rowHeight)
+    call(frame.contextRow, "SetHeight", rowHeight)
+    call(frame.contextRow, "Hide")
+    call(frame.row2, "Hide")
+    frame._stateRow = frame.stateRow
+    -- Whether row 2 holds presses now.
+    frame._pressesDown = false
+    -- The state zone ABOVE the presses (SetStateOnTop), for a host that reads the state
+    -- first and keeps its presses at the bar's foot.
     frame._stateOnTop = false
-    frame._topRow = 0
 
     -- The four slots are anchor PARENTS the surface builds its presses into; the bar
     -- sizes and places them and never builds a press of its own. The primary slot
@@ -1474,6 +1896,9 @@ function UI.ActionBar(parent, opts)
         return nil
     end
     frame._primaryAt = "edge"
+    -- The primary's family (SetPrimaryFamily), its measured need, and the one-press list
+    -- an undeclared bar measures its press through.
+    frame._slotMembers, frame._slotNeed, frame._slotOne = nil, nil, {}
     call(slots.primary, "Hide")
     call(slots.secondary, "Hide")
     call(slots.tertiary, "Hide")
@@ -1485,16 +1910,16 @@ function UI.ActionBar(parent, opts)
     -- recipe's own name) starts its name at the line's edge rather than 24 units in
     -- beside an empty slot.
     frame.contextItem = UI.ItemCell(context, { width = ACTION_BAR_ITEM_WIDTH,
-        size = rowHeight - 4, iconSlot = "fit" })
+        size = themeRow("bar", 24) - 4, iconSlot = "fit" })
     frame.contextQty = UI.Label(context, { font = "num", color = "text.hi",
         justify = "LEFT", width = ACTION_BAR_QTY_WIDTH })
     -- Spelled as the listing tables above the bar spell the same figures ("11s 00c"), so
     -- one price reads one way on the pane; the line places each at what it shows.
     frame.contextUnit = UI.MoneyText(context, { mode = "table",
-        width = frame._moneyWidth })
+        width = frame._moneyWidth, tight = frame._tightMoney })
     frame.contextUnitWord = UI.Label(context, { font = "small", color = "text.mid" })
     frame.contextTotal = UI.MoneyText(context, { mode = "table",
-        width = frame._moneyWidth })
+        width = frame._moneyWidth, tight = frame._tightMoney })
     frame.contextTotalWord = UI.Label(context, { font = "small", color = "text.mid" })
     if frame.contextUnitWord then
         frame.contextUnitWord:SetResolver(function()
@@ -1525,27 +1950,40 @@ function UI.ActionBar(parent, opts)
     end
     if frame.contextNote then call(frame.contextNote, "Hide") end
 
-    -- The state line: the glyph, the title, a colon setting the title off, and the
-    -- sentence (up to two lines; the bar grows for them, LayoutSentence). Hidden while
-    -- idle or ready. All of it is the BAR's child, since the sentence reaches below row
-    -- 2 and the state line can take a row of its own (Layout).
+    -- The state line: the mark, the title, a colon setting the title off, and the
+    -- sentence (up to two lines; the zone grows for them past its reserve,
+    -- LayoutSentence). Hidden while idle or ready. All of it is the BAR's child, since
+    -- the sentence reaches below its row.
     frame.badge = UI.Badge(frame, { width = 16, state = "muted" })
     frame.title = UI.Label(frame, { font = "body", color = "text.hi" })
     frame.titleSep = UI.Label(frame, { font = "body", color = "text.hi" })
     frame.sentence = UI.TextBlock(frame, { maxLines = 2, font = "small",
         color = "text.mid" })
     frame._sentenceExtra = 0
+    frame._waiting = false
+    -- THE WAIT'S MARK: it turns in the state mark's place while the game has the action,
+    -- and at no other time. A client that turns nothing keeps the state's own mark.
+    do
+        local material = UI.Material
+        local glyph = frame.badge ~= nil and frame.badge.glyph or nil
+        if glyph ~= nil and type(material) == "table" and type(material.spinner) == "function" then
+            local ok, spinner = pcall(material.spinner, frame, { token = "text.hi",
+                size = ctl.markUnits("body"), point = { "CENTER", glyph, "CENTER", 0, 0 } })
+            if ok and type(spinner) == "table" then
+                spinner:Hide()
+                if spinner.group ~= nil then frame.spinner = spinner end
+            end
+        end
+    end
 
-    -- A run's progress, two pixels along the bar's foot inside its own rows: moved only
-    -- by the surface that observes each step settle, never by a timer.
+    -- A run's progress, two pixels along the state zone's rule (the bar's foot where the
+    -- zone has none): moved only by the surface that observes each step settle, never by
+    -- a timer.
     frame.progress = UI.ProgressBar(frame, { height = 2,
         width = 1, color = "accent" })
     if frame.progress then
         -- Whole pixels, so its track and fill draw two wherever the strip lands.
         ctl.pixelSize(frame.progress, 2, "h")
-        call(frame.progress, "ClearAllPoints")
-        call(frame.progress, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
-        call(frame.progress, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
         call(frame.progress, "Hide")
     end
 
@@ -1562,10 +2000,101 @@ function UI.ActionBar(parent, opts)
     -- height, so its rows always have a place to come back to (UI.Stack).
     frame._stackAnchorEmpty = true
 
+    -- THE BAND'S ROWS, top to bottom, for what the bar holds now: its height, where the
+    -- difference, row 1, row 2 and the state row start, and where the rule lies (nil
+    -- where the state zone is the whole band). The state zone is one row and the larger
+    -- of its sentence's further lines.
+    -- `snug` asks for the figures of that form (nil: the form the bar stands in): no room
+    -- over the first row or between the rows, and the difference at its rows' own height.
+    -- THE HUGGING FORM (OnHeight), from the bar's foot up: the press row, the quiet
+    -- presses' row, the context line's own row, the difference, and the state zone only
+    -- while a state is said. The press row keeps its distance from the bar's bottom edge
+    -- in every state and in both forms of SetSnug: the foot is the pane's alone (SetFixed).
+    local function measureHug(self, snug)
+        if snug == nil then snug = self._snug end
+        local over, between = lift, rowGap
+        if snug then over, between = 0, 0 end
+        local foot = self._fixed and 0 or lift
+        local diff = self._diffHeight
+        if diff > 0 and snug ~= self._snug and self.diffPanel ~= nil then
+            diff = self.diffPanel:BarHeight(snug)
+        end
+        local said = self._kind ~= "idle" and self._kind ~= "ready"
+        local shares = said and self._stateShares == true and self._pressesDown
+        local zone = rowHeight + self._sentenceExtra
+        local rows = diff > 0 or not self._row1Folded or self._pressesDown or self._contextUp
+        local y, stateTop, ruleAt = 0, 0, nil
+        if said and not shares then
+            y = zone
+            if rows then ruleAt, y = zone, zone + between end
+        elseif rows then
+            y = over
+        end
+        local diffTop = y
+        if diff > 0 then y = y + diff + between end
+        local contextTop = y
+        if self._contextUp then y = y + rowHeight + between end
+        local row2Top = y
+        if self._pressesDown then
+            y = y + rowHeight
+            if shares then
+                stateTop, y = row2Top, y + self._sentenceExtra
+                ruleAt = y
+            end
+            y = y + between
+        end
+        local row1Top = y
+        if not self._row1Folded then y = y + rowHeight + between end
+        if rows then y = y - between + foot end
+        return y, diffTop, row1Top, row2Top, stateTop, ruleAt, contextTop
+    end
+
+    local function measure(self, snug)
+        if self._emptyFolded then return 0, 0, 0, 0, 0, nil, 0 end
+        if self._hug then return measureHug(self, snug) end
+        if snug == nil then snug = self._snug end
+        local over, between = lift, rowGap
+        if snug then over, between = 0, 0 end
+        local zone = rowHeight + self._sentenceExtra
+        local diff = self._diffHeight
+        if diff > 0 and snug ~= self._snug and self.diffPanel ~= nil then
+            diff = self.diffPanel:BarHeight(snug)
+        end
+        local body = diff > 0 or not self._row1Folded or self._pressesDown
+        local y, stateTop, ruleAt = 0, 0, nil
+        if self._stateOnTop then
+            y = zone
+            if body then ruleAt, y = zone, zone + between end
+        elseif body then
+            y = over
+        end
+        local diffTop = y
+        if diff > 0 then y = y + diff + between end
+        local row1Top = y
+        if not self._row1Folded then y = y + rowHeight + between end
+        local row2Top = y
+        if self._pressesDown and not self._stateShares then y = y + rowHeight + between end
+        if self._stateOnTop then
+            if body then y = y - between + over end
+            return y, diffTop, row1Top, row2Top, stateTop, ruleAt, row1Top
+        end
+        if body then ruleAt = y end
+        return y + zone, diffTop, row1Top, row2Top, y, ruleAt, row1Top
+    end
+    -- Whether the state zone stands over the presses, its light falling from the rule
+    -- under it.
+    local function stateAbove(self)
+        return self._hug or self._stateOnTop
+    end
+
     function frame:Height()
-        if self._emptyFolded then return 0 end
-        return (self._row1Folded and 1 or 2) * self._rowHeight + self._stateExtra
-            + self._sentenceExtra + self._diffHeight + self._topRow
+        return (measure(self))
+    end
+    -- Whether the bar stands in its snug form (SetSnug).
+    function frame:IsSnug() return self._snug end
+    -- What the snug form gives back of the roomy one's height, for what the bar holds now.
+    function frame:SnugSaves()
+        return (measure(self, false)) - (measure(self, true))
     end
     -- Whether row 1 is folded away now.
     function frame:IsRowFolded() return self._row1Folded end
@@ -1582,50 +2111,141 @@ function UI.ActionBar(parent, opts)
     -- The row a guided primary's try press sits on: 1 beside the secondary, 2 at the
     -- head of the quiet presses, nil while there is none.
     function frame:TryPressRow() return self._tryRow end
-    -- The row the state line sits on: 2 beside the tertiaries, 3 on its own, 0 above row 1.
+    -- The row the state line sits on: 2 under row 1 or beside the quiet presses on it,
+    -- 3 under the quiet presses' row, 0 above row 1.
     function frame:StateRow()
-        if self._stateRow == self.rowTop then return 0 end
-        return self._stateRow == self.row3 and 3 or 2
+        if self._hug then return (self._stateShares and self._pressesDown) and 2 or 0 end
+        if self._stateOnTop then return 0 end
+        return (self._pressesDown and not self._stateShares) and 3 or 2
     end
+    -- Whether the bar stands in the hugging form (OnHeight), and whether its context line
+    -- has the row over its presses there.
+    function frame:IsHugging() return self._hug end
+    function frame:IsContextUp() return self._contextUp end
+    function frame:IsFixed() return self._fixed end
+    -- How far over the bar's bottom edge its press row stands in the hugging form, for a
+    -- press beside the bar that stands level with them.
+    function frame:Foot()
+        if not self._hug or self._fixed then return 0 end
+        return lift
+    end
+    -- Whether the state line shares row 2 with the quiet presses (a compact bar).
+    function frame:StateShares() return self._stateShares == true end
     function frame:IsStateOnTop() return self._stateOnTop end
 
-    -- Keep the bar's height, and the stack around it, in step with the diff, and TELL
-    -- THE HOST (`opts.onHeightChanged`): a host that budgets its pane from its own layout
-    -- must hear a later growth. Only on a change after the first height, never from
-    -- inside its own answer; a height the answer moved again is told after it returns,
-    -- at most twice more.
+    -- The state's register on the zone: the rule's hue and the light under it. A zone
+    -- that says nothing keeps its room but draws no rule, so the band reads as one surface.
+    -- Latched, so a surface repainting the same state touches nothing.
+    local function paintZone(self, force)
+        local hidden = self._kind == "idle" or self._kind == "ready"
+        local register = (not hidden) and self._register or nil
+        local ruled = self._ruleShown == true and not hidden
+        local lit = register ~= nil and ruled
+        local key = (register or "") .. (ruled and "-" or "")
+            .. (lit and (stateAbove(self) and "^" or "v") or "")
+        if not force and self._zonePaint == key then return false end
+        self._zonePaint = key
+        if self.rule ~= nil then call(self.rule, ruled and "Show" or "Hide") end
+        confirmKit.paintRule(self.rule, register, "line.soft")
+        if lit then
+            confirmKit.lightGlow(self.glow, register, not stateAbove(self))
+        elseif self.glow ~= nil then
+            call(self.glow, "Hide")
+        end
+        return true
+    end
+
+    -- A row across the band, the padding inside its edges, `top` under its top.
+    local function span(region, top)
+        call(region, "ClearAllPoints")
+        call(region, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -top)
+        call(region, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -pad, -top)
+    end
+
+    -- Keep the bar's height and its rows' places, and the stack around it, in step with
+    -- what it holds, and TELL THE HOST (`opts.onHeightChanged`): a host that budgets its
+    -- pane from its own layout must hear a later growth. Only on a change after the
+    -- first height, never from inside its own answer; a height the answer moved again is
+    -- told after it returns, at most twice more.
     local function reheight(self)
-        local h = self:Height()
-        -- Row 1 under the difference and, with the state line on top, under that line
-        -- and the lines its sentence takes.
-        local top = self._diffHeight
-        if self._topRow > 0 then top = top + self._topRow + self._sentenceExtra end
-        if self._appliedHeight == h and self._appliedTop == top then return false end
-        local first = self._appliedHeight == nil
-        self._appliedHeight = h
-        self._appliedTop = top
+        local h, diffTop, row1Top, row2Top, stateTop, ruleAt, contextTop = measure(self)
+        local shape = self._applied
+        if shape == nil then
+            shape = {}
+            self._applied = shape
+        end
+        local above = stateAbove(self)
+        if shape.h == h and shape.diff == diffTop and shape.row1 == row1Top
+            and shape.row2 == row2Top and shape.state == stateTop and shape.rule == ruleAt
+            and shape.top == above and shape.context == contextTop then
+            return false
+        end
+        local first = shape.h == nil
+        local resized = shape.h ~= h
+        shape.h, shape.diff, shape.row1, shape.row2 = h, diffTop, row1Top, row2Top
+        shape.state, shape.rule, shape.top, shape.context = stateTop, ruleAt, above, contextTop
         -- A bar folded away whole answers no height, but its FRAME keeps a hair of
         -- one: the client gives a frame of no size on a single vertical anchor no
         -- rectangle at all, and a frame with none is a frame nothing can be placed on.
         call(self, "SetHeight", h > 0 and h or ACTION_BAR_FOLDED_FRAME)
-        call(self.rowTop, "ClearAllPoints")
-        call(self.rowTop, "SetPoint", "TOPLEFT", self, "TOPLEFT", 0, -self._diffHeight)
-        call(self.rowTop, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", 0, -self._diffHeight)
-        call(self.row1, "ClearAllPoints")
-        call(self.row1, "SetPoint", "TOPLEFT", self, "TOPLEFT", 0, -top)
-        call(self.row1, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", 0, -top)
+        local band = self.band
+        if band ~= nil then
+            band:SetShown(h > 0)
+            if h > 0 then band:Recut() end
+        end
+        if self.diffPanel ~= nil then span(self.diffPanel, diffTop) end
+        span(self.row1, row1Top)
+        span(self.row2, row2Top)
+        span(self.stateRow, stateTop)
+        call(self.contextRow, self._contextUp and "Show" or "Hide")
+        if self._contextUp then span(self.contextRow, contextTop) end
+        -- The rule lies between the presses and the state zone; a zone that is the whole
+        -- band has none, and its progress strip keeps the band's foot.
+        self._ruleShown = ruleAt ~= nil
+        if self.rule ~= nil then
+            call(self.rule, "ClearAllPoints")
+            if ruleAt ~= nil then
+                call(self.rule, "SetPoint", "TOPLEFT", self, "TOPLEFT", 0, -ruleAt)
+                call(self.rule, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", 0, -ruleAt)
+            end
+        end
+        if self.glow ~= nil and ruleAt ~= nil then
+            call(self.glow, "ClearAllPoints")
+            if above then
+                call(self.glow, "SetPoint", "TOPLEFT", self, "TOPLEFT", 0, -stateTop)
+                call(self.glow, "SetPoint", "BOTTOMRIGHT", self, "TOPRIGHT", 0, -ruleAt)
+            else
+                call(self.glow, "SetPoint", "TOPLEFT", self, "TOPLEFT", 0, -ruleAt)
+                call(self.glow, "SetPoint", "BOTTOMRIGHT", self, "BOTTOMRIGHT", 0, 0)
+            end
+        end
+        if self.progress ~= nil then
+            call(self.progress, "ClearAllPoints")
+            if ruleAt ~= nil then
+                call(self.progress, "SetPoint", "TOPLEFT", self, "TOPLEFT", 0, -ruleAt)
+                call(self.progress, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", 0, -ruleAt)
+            else
+                call(self.progress, "SetPoint", "BOTTOMLEFT", self, "BOTTOMLEFT", pad, 0)
+                call(self.progress, "SetPoint", "BOTTOMRIGHT", self, "BOTTOMRIGHT", -pad, 0)
+            end
+        end
+        paintZone(self, true)
+        if not resized then return true end
+
         local stack = self._stackOwner
         if type(stack) == "table" and type(stack.Reflow) == "function" then
             pcall(stack.Reflow, stack)
         end
-        local hook = self._onHeightChanged
-        if not first and type(hook) == "function" and not self._tellingHost then
+        local hook, heard = self._onHeightChanged, self._onHeight
+        if not first and (type(hook) == "function" or heard ~= nil)
+            and not self._tellingHost then
             self._tellingHost = true
             local told = nil
             for _ = 1, 3 do
-                if told == self._appliedHeight then break end
-                told = self._appliedHeight
-                pcall(hook, self, told)
+                if told == shape.h then break end
+                told = shape.h
+                if type(hook) == "function" then pcall(hook, self, told) end
+                if heard ~= nil then pcall(heard, self, told) end
             end
             self._tellingHost = nil
         end
@@ -1650,7 +2270,7 @@ function UI.ActionBar(parent, opts)
     -- THE CONTEXT LINE'S MINIMUM: the item's floor and one money column, measured so it
     -- follows the number face.
     local function contextMinimum(self)
-        return ACTION_BAR_ITEM_MIN + gap + self._moneyWidth
+        return ACTION_BAR_ITEM_MIN + gap + self._reserveMoney
     end
 
     -- Whether the line carries any of the task's own numbers. A note alone reserves
@@ -1673,19 +2293,24 @@ function UI.ActionBar(parent, opts)
             and #self._tertiaries == 0 and self._diffHeight == 0
             and not self._progressShown and not contextLive(self)
             and (note == nil or note._contextShown ~= true)
+        -- Row 1 folded away alone steps down with its context slot as well: nothing of
+        -- an empty row stands past the band.
+        local rowUp = not empty and not self._row1Folded
+        if self._rowUp ~= rowUp then
+            self._rowUp = rowUp
+            call(self.row1, rowUp and "Show" or "Hide")
+            call(slots.context, rowUp and "Show" or "Hide")
+        end
         if self._emptyFolded == empty then return false end
         self._emptyFolded = empty
-        local verb = empty and "Hide" or "Show"
-        call(self.row1, verb)
-        call(self.row2, verb)
-        call(slots.context, verb)
+        call(self.stateRow, empty and "Hide" or "Show")
         return true
     end
 
     -- Where the item's name starts in its cell.
     local function nameInset(cell)
         if type(cell.NameInset) == "function" then return cell:NameInset() end
-        return (tonumber(cell._iconSize) or (rowHeight - 4)) + themeSpace("sm", 4)
+        return (tonumber(cell._iconSize) or (themeRow("bar", 24) - 4)) + themeSpace("sm", 4)
     end
 
     -- How wide `words` draw in the item name's face, or nil with no probe to ask.
@@ -1767,13 +2392,64 @@ function UI.ActionBar(parent, opts)
         return math.min(cellWidth, math.ceil(nameInset(cell) + drawn))
     end
 
+    -- A figure's width in the spaced form, measured once per amount whatever form the line
+    -- draws, so one width has one form and a resize never flaps at the boundary.
+    local function spacedWidth(self, cell)
+        if cell._spacedOf ~= cell._copper or cell._spacedW == nil then
+            local tight = cell._tight == true
+            if tight then cell:SetTight(false) end
+            cell._spacedW = shownWidth(cell, self._moneyWidth)
+            cell._spacedOf = cell._copper
+            if tight then cell:SetTight(true) end
+        end
+        return cell._spacedW
+    end
+
+    -- Whether the whole line holds `width` with its figures spaced: the item's whole name,
+    -- the count, each figure with its word, and a note whole after them.
+    local function spacedHolds(self, width)
+        local item, qty, note = self.contextItem, self.contextQty, self.contextNote
+        local need = 0
+        if item ~= nil and item._contextShown then need = itemNeed(self, false) + gap end
+        if qty ~= nil and qty._contextShown then
+            need = need + naturalWidth(self, "contextQty") + gap
+        end
+        for handle, wordHandle in pairs(CONTEXT_WORDS) do
+            local cell = self[handle]
+            if cell ~= nil and cell._contextShown then
+                need = need + spacedWidth(self, cell) + gap
+                if self[wordHandle] ~= nil then
+                    need = need + shownWidth(self[wordHandle], 0) + gap
+                end
+            end
+        end
+        if note ~= nil and note._contextShown and note.text ~= nil then
+            return need + math.ceil(UI.TextWidth(note.text, 0)) <= width
+        end
+        return need - gap <= width
+    end
+
+    -- The figures and the stop's ledger in one money form.
+    local function setMoneyForm(self, tight)
+        if self._tightMoney == tight then return false end
+        self._tightMoney = tight
+        self._moneyWidth = UI.MoneyColumnWidth(tight)
+        for handle in pairs(CONTEXT_WORDS) do
+            local cell = self[handle]
+            if cell ~= nil and type(cell.SetTight) == "function" then cell:SetTight(tight) end
+        end
+        if self.diffPanel ~= nil then self.diffPanel:SetTight(tight) end
+        return true
+    end
+
     -- THE ORDER THE LINE GIVES WAY IN. Its figure is the total (the unit where no total
     -- is shown), and the count stays as long as it does: a stack's total read without
-    -- its count reads as the price of one. As the line shortens, the unit gives way first
-    -- with its "each", then the item name's tail (cut to an ellipsis, down to the name's
-    -- floor), then the figure's word (a bare figure reads as a unit or a total), and
-    -- only then the figure, before the item's floor; the count alone still says how many
-    -- the press takes where it fits.
+    -- its count reads as the price of one. As the line shortens, its money gives up the
+    -- space after each coin first (only where the whole line no longer holds spaced), then
+    -- the unit gives way with its "each", then the item name's tail (cut to an ellipsis,
+    -- down to the name's floor), then the figure's word (a bare figure reads as a unit or a
+    -- total), and only then the figure, before the item's floor; the count alone still
+    -- says how many the press takes where it fits.
     function frame:LayoutContext(width)
         -- Every layout measures the total whole; a short form is this pass's to decide.
         local shortened = self.contextTotal
@@ -1782,6 +2458,10 @@ function UI.ActionBar(parent, opts)
             if self._contextTotalCopper ~= nil then
                 shortened:SetCopper(self._contextTotalCopper)
             end
+        end
+        if width ~= nil then
+            self._ownTight = not spacedHolds(self, width)
+            setMoneyForm(self, self._ownTight or self._moneyHold == true)
         end
         local item = self.contextItem
         local itemShown = item ~= nil and item._contextShown == true
@@ -1821,7 +2501,8 @@ function UI.ActionBar(parent, opts)
                 -- `opts.labelFigures`: the zero copper coin goes where that alone keeps
                 -- the word.
                 if figure == "contextTotal" and self._labelFigures and word ~= nil then
-                    local short = ctl.wholeSilverMoney(self._contextTotalCopper)
+                    local short = ctl.wholeSilverMoney(self._contextTotalCopper,
+                        self._tightMoney)
                     if short ~= nil then
                         local full = naturalWidth(self, "contextTotal")
                         total:SetResolver(function() return short end)
@@ -1917,18 +2598,30 @@ function UI.ActionBar(parent, opts)
                 end
             end
         end
+        -- Whether the line stands whole: the name uncut, the count, the figure and its
+        -- word (what gives the line a row of its own, Layout). The unit beside a total
+        -- is the line's spare and gives way either way.
+        local entire = (not itemShown or (item._contextKept == true and self._contextCut == nil))
+            and (not counted or keepCount) and (figure == nil or keepPair)
+            and (word == nil or keepLabel)
+            and not (total ~= nil and total._contextShort == true)
         if note ~= nil then
             local rest = width ~= nil and (width - x) or nil
             if note._contextShown and (rest == nil or rest >= ACTION_BAR_NOTE_MIN) then
                 call(note, "ClearAllPoints")
                 call(note, "SetPoint", "LEFT", context, "LEFT", x, 0)
                 call(note, "SetPoint", "RIGHT", context, "RIGHT", 0, 0)
-                if rest ~= nil then note:SetTextWidth(rest) end
+                if rest ~= nil then
+                    note:SetTextWidth(rest)
+                    if note.text ~= nil and UI.TextWidth(note.text, 0) > rest then entire = false end
+                end
                 call(note, "Show")
             else
+                if note._contextShown then entire = false end
                 call(note, "Hide")
             end
         end
+        self._contextWhole = entire
         return x
     end
 
@@ -1956,37 +2649,89 @@ function UI.ActionBar(parent, opts)
         return try
     end
 
-    -- The primary's width: its caption plus padding, never under the primary's 150 (or
-    -- its declared width) nor over UI.ACTION_BAR_PRESS_MAX; zero for a guided row. Never
-    -- wider than what leaves the context line its minimum while that is in reach (the
-    -- caption is cut, its hover carries it); a yielding context keeps only the item's
-    -- floor from it.
-    local function boundForContext(self, width, beside, floor, ceiling)
-        if width ~= nil and contextLive(self) then
-            local minimum = self._contextYields and ACTION_BAR_ITEM_MIN
-                or contextMinimum(self)
-            local room = width - gutter - minimum - beside
-            if room >= floor and room < ceiling then ceiling = room end
+    -- What the widest word of `members` needs as a press: a press's every caption (the
+    -- confirm machinery's own, CaptionFamily, else the word it wears), a caption id's
+    -- (confirmKit.captionFamily) and a resolver's own words, each padded.
+    local function familyNeed(self, members)
+        local widest = 0
+        local function take(text)
+            if type(text) ~= "string" or text == "" then return end
+            local w = nameWidth(self, text)
+            if w ~= nil and w > widest then widest = w end
         end
-        if ceiling < floor then ceiling = floor end
-        return ceiling
+        for i = 1, #members do
+            local member = members[i]
+            if type(member) == "function" then
+                local ok, text = pcall(member)
+                if ok then take(text) end
+            elseif type(member) == "string" then
+                confirmKit.captionFamily(member, take)
+            elseif type(member) == "table" and type(member.BarPress) ~= "function" then
+                if type(member.CaptionFamily) == "function" then
+                    member:CaptionFamily(take)
+                else
+                    local ok, text = call(member, "GetText")
+                    if ok then take(text) end
+                end
+            end
+        end
+        if widest <= 0 then return 0 end
+        return math.ceil(widest + 2 * ACTION_BAR_PRESS_PAD)
     end
 
-    local function measurePrimary(self, width, beside)
+    -- THE PRIMARY'S SLOT IS ONE WIDTH in every state of its bar: the widest caption of its
+    -- family (SetPrimaryFamily), never under the primary's 150 (or a press's declared
+    -- width) nor over UI.ACTION_BAR_PRESS_MAX; where the context line cannot take a row of
+    -- its own, nor over what leaves that line its minimum at the bar's width while the
+    -- floor leaves it that (a yielding context keeps only the item's floor). It reads the
+    -- bar's width, its mount, its faces and its family, never its state, its context or
+    -- the press beside it; a caption past it is cut and said whole on the press's hover.
+    -- Zero for a guided row. A bar that declared no family reads its press: every caption
+    -- the confirm machinery can write on it, and the word it wears.
+    local function measurePrimary(self, width)
         local button = self._primary
         if button == nil or guidedPrimary(self) then return 0 end
         local floor = UI.ACTION_BAR_PRIMARY_WIDTH
         if self._primaryNatural ~= nil and self._primaryNatural > floor then
             floor = self._primaryNatural
         end
-        local ceiling = boundForContext(self, width, beside, floor, UI.ACTION_BAR_PRESS_MAX)
-        -- A press whose word hangs on a child label of its own (the Tasks section's Go
-        -- to) says how wide it needs to be.
+        -- A NARROW BAR'S PADDING COMES OUT OF THE PRIMARY'S FLOOR, never out of the task's
+        -- own numbers: the context line keeps the width it had before the band.
+        if self._outer ~= nil and self._outer < UI.ACTION_BAR_NARROW then
+            floor = floor - 2 * pad
+        end
+        -- One column with the stop's review press over it, as wide as the wider word.
+        local review = self.diffPanel ~= nil and self.diffPanel:ReviewNeed() or 0
+        if review > floor then floor = review end
+        local ceiling = UI.ACTION_BAR_PRESS_MAX
+        -- Where the context line has a row of its own to go to (the hugging form outside
+        -- a fixed pane) the slot owes it nothing beside the presses.
+        if width ~= nil and not (self._hug and not self._fixed) then
+            local room = width - gutter
+                - (self._contextYields and ACTION_BAR_ITEM_MIN or contextMinimum(self))
+            if room >= floor and room < ceiling then ceiling = room end
+        end
+        if width ~= nil and width < ceiling then ceiling = width end
+        if ceiling < floor then ceiling = floor end
         local need
-        if type(button.BarPressWidth) == "function" then
-            need = tonumber(button:BarPressWidth()) or 0
+        if self._slotMembers ~= nil then
+            if self._slotNeed == nil then self._slotNeed = familyNeed(self, self._slotMembers) end
+            need = self._slotNeed
         else
-            need = captionNeed(button)
+            -- A press whose word hangs on a child label of its own says how wide it needs
+            -- to be.
+            if type(button.BarPressWidth) == "function" then
+                need = tonumber(button:BarPressWidth()) or 0
+            else
+                need = captionNeed(button)
+            end
+            if type(button.CaptionFamily) == "function" then
+                if self._slotNeed == nil then
+                    self._slotOne[1] = button
+                    self._slotNeed = familyNeed(self, self._slotOne)
+                end
+                if self._slotNeed > need then need = self._slotNeed end
+            end
         end
         if need < floor then need = floor end
         if need > ceiling then need = ceiling end
@@ -2022,6 +2767,23 @@ function UI.ActionBar(parent, opts)
         return x > 0 and (x - gap) or 0
     end
 
+    -- The line at `width`; one that keeps no figure and cuts the item's name takes the
+    -- slot's own width (`slotWidth`) instead: the gutter keeps a figure off the press.
+    local function figured(self)
+        local total, unit = self.contextTotal, self.contextUnit
+        return (total ~= nil and total._contextKept == true)
+            or (unit ~= nil and unit._contextKept == true)
+    end
+    local function layLine(self, width, slotWidth)
+        self:LayoutContext(width)
+        if width == nil or slotWidth == nil or slotWidth <= width
+            or self._contextCut == nil or figured(self) then
+            return
+        end
+        self:LayoutContext(slotWidth)
+        if figured(self) then self:LayoutContext(width) end
+    end
+
     -- Place the slots and the state line for the bar's width: primary at the right edge,
     -- then secondary, try press and tertiaries leftward (or on row 2 when row 1 would
     -- leave the context less than it needs), the context in what remains. The
@@ -2035,267 +2797,302 @@ function UI.ActionBar(parent, opts)
         end
         local width = self._w
         if self.diffPanel ~= nil then self.diffPanel:LayoutColumns(width) end
-        -- The secondary at its caption's width within its ceiling, from its declared
-        -- width (read before the bar anchored it); the primary is measured against it,
-        -- then the secondary gives way so row 1 never runs off the bar's left edge.
-        local secondaryWidth = 0
-        if self._secondary ~= nil then
-            secondaryWidth = fitWidth(self._secondary, self._secondaryNatural,
-                UI.ACTION_BAR_SECONDARY_MAX)
-        end
-        local primaryWidth = measurePrimary(self, width,
-            secondaryWidth > 0 and (secondaryWidth + gap) or 0)
-        if secondaryWidth > 0 and width ~= nil then
-            local room = width - primaryWidth - (primaryWidth > 0 and gap or 0)
-            if secondaryWidth > room then secondaryWidth = math.max(0, room) end
-        end
-        local guided = guidedPrimary(self)
-        local try = mechanismRow(self)
-        local tryNeed = 0
-        if try ~= nil then tryNeed = measureMechanism(try) end
-        local tryWidth = math.min(tryNeed, UI.ACTION_BAR_TERTIARY_MAX)
-        -- Each word held inside its press, whatever width it was given (the try press's
-        -- once its row is decided, below).
-        if primaryWidth > 0 then boundCaption(barPressOf(self._primary), primaryWidth) end
-        if self._secondary ~= nil then boundCaption(self._secondary, secondaryWidth) end
-        local tertiaryWidth = placeTertiaries(self)
-
-        -- Primary at the right edge. A GUIDED primary presses nothing, so its slot goes
-        -- left of the secondary at its try press's width, and stays SHOWN at one pixel
-        -- while the row offers no press (a hidden slot would hide the row).
-        local at = guided and "beside" or "edge"
-        local presses, leftmost = 0, nil
-        if at == "edge" then
-            if self._primaryAt ~= "edge" then
-                call(slots.primary, "ClearAllPoints")
-                call(slots.primary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
-                self._primaryAt = "edge"
+        -- THE CONTEXT LINE'S OWN ROW (the hugging form, outside a fixed pane and the snug
+        -- form): where the line beside the presses is cut and a row of its own holds it
+        -- whole, it takes the row over the presses, and they are laid out again with the
+        -- press row to themselves. One more pass at most.
+        local up = false
+        local presses, leftmost, downWidth, tryDown, tryWidth
+        for pass = 1, 2 do
+            -- The secondary at its caption's width within its ceiling, from its declared
+            -- width (read before the bar anchored it); it stands against the primary's
+            -- slot and gives way so row 1 never runs off the bar's left edge.
+            local secondaryWidth = 0
+            if self._secondary ~= nil then
+                secondaryWidth = fitWidth(self._secondary, self._secondaryNatural,
+                    UI.ACTION_BAR_SECONDARY_MAX)
             end
-            call(slots.primary, "SetWidth", primaryWidth > 0 and primaryWidth or 1)
-            call(slots.primary, primaryWidth > 0 and "Show" or "Hide")
-            if primaryWidth > 0 then presses, leftmost = primaryWidth, slots.primary end
-        end
+            local primaryWidth = measurePrimary(self, width)
+            if secondaryWidth > 0 and width ~= nil then
+                local room = width - primaryWidth - (primaryWidth > 0 and gap or 0)
+                if secondaryWidth > room then secondaryWidth = math.max(0, room) end
+            end
+            local guided = guidedPrimary(self)
+            if self.diffPanel ~= nil then
+                self.diffPanel:AlignReview((not guided and primaryWidth > 0) and primaryWidth or nil)
+            end
+            local try = mechanismRow(self)
+            local tryNeed = 0
+            if try ~= nil then tryNeed = measureMechanism(try) end
+            tryWidth = math.min(tryNeed, UI.ACTION_BAR_TERTIARY_MAX)
+            -- Each word held inside its press, whatever width it was given (the try press's
+            -- once its row is decided, below).
+            if primaryWidth > 0 then boundCaption(barPressOf(self._primary), primaryWidth) end
+            if self._secondary ~= nil then boundCaption(self._secondary, secondaryWidth) end
+            local tertiaryWidth = placeTertiaries(self)
 
-        -- Secondary, to the primary's left.
-        call(slots.secondary, "ClearAllPoints")
-        if leftmost ~= nil then
-            call(slots.secondary, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
-        else
-            call(slots.secondary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
-        end
-        call(slots.secondary, "SetWidth", secondaryWidth > 0 and secondaryWidth or 1)
-        call(slots.secondary, secondaryWidth > 0 and "Show" or "Hide")
-        if secondaryWidth > 0 then
-            presses = presses + (leftmost and gap or 0) + secondaryWidth
-            leftmost = slots.secondary
-        end
+            -- Primary at the right edge. A GUIDED primary presses nothing, so its slot goes
+            -- left of the secondary at its try press's width, and stays SHOWN at one pixel
+            -- while the row offers no press (a hidden slot would hide the row).
+            local at = guided and "beside" or "edge"
+            presses, leftmost = 0, nil
+            if at == "edge" then
+                if self._primaryAt ~= "edge" then
+                    call(slots.primary, "ClearAllPoints")
+                    call(slots.primary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
+                    self._primaryAt = "edge"
+                end
+                call(slots.primary, "SetWidth", primaryWidth > 0 and primaryWidth or 1)
+                call(slots.primary, primaryWidth > 0 and "Show" or "Hide")
+                if primaryWidth > 0 then presses, leftmost = primaryWidth, slots.primary end
+            end
 
-        -- A guided primary's slot, left of the secondary at its try press's width, or,
-        -- where row 1 would leave the context less than its minimum, at the head of the
-        -- quiet presses on row 2. Row 2 is bounded by the bar's width too: there the try
-        -- press takes its whole caption where the row has room, else what the
-        -- tertiaries leave (cut, down to UI.ACTION_BAR_TRY_MIN), else it stays on row 1.
-        -- Only a line that carries the task's numbers reserves room: with no live
-        -- context the presses keep row 1 for as long as they fit it.
-        local reserve = contextLive(self) and (contextMinimum(self) + gutter) or 0
-        local tryDown = false
-        if at == "beside" and tryWidth > 0 and width ~= nil then
-            local after = presses + (leftmost and gap or 0) + tryWidth
-            if (width - after) < reserve then
-                local downRoom = width
-                    - (tertiaryWidth > 0 and (tertiaryWidth + gap) or 0)
-                local downWant = math.min(tryNeed, UI.ACTION_BAR_PRESS_MAX)
-                if downRoom >= downWant then
-                    tryDown = true
-                    tryWidth = downWant
-                elseif downRoom >= UI.ACTION_BAR_TRY_MIN then
-                    tryDown = true
-                    tryWidth = downRoom
-                else
-                    local rowRoom = width - presses - (leftmost and gap or 0)
-                        - gutter - ACTION_BAR_ITEM_MIN
-                    if tryWidth > rowRoom then
-                        tryWidth = math.max(rowRoom, UI.ACTION_BAR_TRY_MIN)
+            -- Secondary, to the primary's left.
+            call(slots.secondary, "ClearAllPoints")
+            if leftmost ~= nil then
+                call(slots.secondary, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
+            else
+                call(slots.secondary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
+            end
+            call(slots.secondary, "SetWidth", secondaryWidth > 0 and secondaryWidth or 1)
+            call(slots.secondary, secondaryWidth > 0 and "Show" or "Hide")
+            if secondaryWidth > 0 then
+                presses = presses + (leftmost and gap or 0) + secondaryWidth
+                leftmost = slots.secondary
+            end
+
+            -- A guided primary's slot, left of the secondary at its try press's width, or,
+            -- where row 1 would leave the context less than its minimum, at the head of the
+            -- quiet presses on row 2. Row 2 is bounded by the bar's width too: there the try
+            -- press takes its whole caption where the row has room, else what the
+            -- tertiaries leave (cut, down to UI.ACTION_BAR_TRY_MIN), else it stays on row 1.
+            -- Only a line that carries the task's numbers reserves room: with no live
+            -- context the presses keep row 1 for as long as they fit it.
+            local reserve = (contextLive(self) and not up) and (contextMinimum(self) + gutter) or 0
+            tryDown = false
+            if at == "beside" and tryWidth > 0 and width ~= nil then
+                local after = presses + (leftmost and gap or 0) + tryWidth
+                if (width - after) < reserve then
+                    local downRoom = width
+                        - (tertiaryWidth > 0 and (tertiaryWidth + gap) or 0)
+                    local downWant = math.min(tryNeed, UI.ACTION_BAR_PRESS_MAX)
+                    if downRoom >= downWant then
+                        tryDown = true
+                        tryWidth = downWant
+                    elseif downRoom >= UI.ACTION_BAR_TRY_MIN then
+                        tryDown = true
+                        tryWidth = downRoom
+                    else
+                        local rowRoom = width - presses - (leftmost and gap or 0)
+                            - gutter - ACTION_BAR_ITEM_MIN
+                        if tryWidth > rowRoom then
+                            tryWidth = math.max(rowRoom, UI.ACTION_BAR_TRY_MIN)
+                        end
                     end
                 end
             end
-        end
-        if try ~= nil then boundCaption(try.press, tryWidth) end
-        self._tryRow = (at == "beside" and tryWidth > 0) and (tryDown and 2 or 1) or nil
-        if at == "beside" then
-            self._primaryAt = "beside"
-            call(slots.primary, "ClearAllPoints")
-            call(slots.primary, "SetWidth", tryWidth > 0 and tryWidth or 1)
-            call(slots.primary, "Show")
-            if tryDown then
-                call(slots.primary, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT", 0, 0)
-            else
-                if leftmost ~= nil then
-                    call(slots.primary, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
+            if try ~= nil then boundCaption(try.press, tryWidth) end
+            self._tryRow = (at == "beside" and tryWidth > 0) and (tryDown and 2 or 1) or nil
+            if at == "beside" then
+                self._primaryAt = "beside"
+                call(slots.primary, "ClearAllPoints")
+                call(slots.primary, "SetWidth", tryWidth > 0 and tryWidth or 1)
+                call(slots.primary, "Show")
+                if tryDown then
+                    call(slots.primary, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT", 0, 0)
                 else
-                    call(slots.primary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
-                end
-                if tryWidth > 0 then
-                    presses = presses + (leftmost and gap or 0) + tryWidth
-                    leftmost = slots.primary
+                    if leftmost ~= nil then
+                        call(slots.primary, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
+                    else
+                        call(slots.primary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
+                    end
+                    if tryWidth > 0 then
+                        presses = presses + (leftmost and gap or 0) + tryWidth
+                        leftmost = slots.primary
+                    end
                 end
             end
-        end
 
-        -- Tertiaries on row 1, unless that starves the context line (or the try press
-        -- already went down to row 2, which they follow).
-        local withTertiaries = presses + (tertiaryWidth > 0
-            and ((leftmost and gap or 0) + tertiaryWidth) or 0)
-        local onRow1 = not tryDown and (width == nil or tertiaryWidth == 0
-            or (width - withTertiaries) >= reserve)
-        local downWidth = 0
-        if tryDown then downWidth = tryWidth end
-        if not onRow1 and tertiaryWidth > 0 then
-            downWidth = downWidth + (downWidth > 0 and gap or 0) + tertiaryWidth
-        end
-        self._tertiaryRow = tertiaryWidth > 0 and (onRow1 and 1 or 2) or nil
-        call(slots.tertiary, "ClearAllPoints")
-        call(slots.tertiary, "SetWidth", tertiaryWidth > 0 and tertiaryWidth or 1)
-        if onRow1 then
-            if leftmost ~= nil then
-                call(slots.tertiary, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
+            -- Tertiaries on row 1, unless that starves the context line (or the try press
+            -- already went down to row 2, which they follow).
+            local withTertiaries = presses + (tertiaryWidth > 0
+                and ((leftmost and gap or 0) + tertiaryWidth) or 0)
+            local onRow1 = not tryDown and (width == nil or tertiaryWidth == 0
+                or (width - withTertiaries) >= reserve)
+            downWidth = 0
+            if tryDown then downWidth = tryWidth end
+            if not onRow1 and tertiaryWidth > 0 then
+                downWidth = downWidth + (downWidth > 0 and gap or 0) + tertiaryWidth
+            end
+            self._tertiaryRow = tertiaryWidth > 0 and (onRow1 and 1 or 2) or nil
+            call(slots.tertiary, "ClearAllPoints")
+            call(slots.tertiary, "SetWidth", tertiaryWidth > 0 and tertiaryWidth or 1)
+            if onRow1 then
+                if leftmost ~= nil then
+                    call(slots.tertiary, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
+                else
+                    call(slots.tertiary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
+                end
+                if tertiaryWidth > 0 then
+                    presses = withTertiaries
+                    leftmost = slots.tertiary
+                end
             else
-                call(slots.tertiary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
+                call(slots.tertiary, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT",
+                    tryDown and (tryWidth + gap) or 0, 0)
             end
-            if tertiaryWidth > 0 then
-                presses = withTertiaries
-                leftmost = slots.tertiary
-            end
-        else
-            call(slots.tertiary, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT",
-                tryDown and (tryWidth + gap) or 0, 0)
-        end
-        call(slots.tertiary, tertiaryWidth > 0 and "Show" or "Hide")
+            call(slots.tertiary, tertiaryWidth > 0 and "Show" or "Hide")
 
-        -- The context takes row 1 up to the leftmost press, and the line inside it stops
-        -- the whole gutter short of that press.
-        call(context, "ClearAllPoints")
-        call(context, "SetPoint", "TOPLEFT", self.row1, "TOPLEFT", 0, 0)
-        if leftmost ~= nil then
-            call(context, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
-        else
-            call(context, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
+            -- The context takes row 1 up to the leftmost press, and the line inside it stops
+            -- the whole gutter short of that press.
+            call(context, "ClearAllPoints")
+            local contextWidth, slotWidth = nil, nil
+            if up then
+                call(context, "SetPoint", "TOPLEFT", self.contextRow, "TOPLEFT", 0, 0)
+                call(context, "SetPoint", "TOPRIGHT", self.contextRow, "TOPRIGHT", 0, 0)
+                contextWidth = width
+            else
+                call(context, "SetPoint", "TOPLEFT", self.row1, "TOPLEFT", 0, 0)
+                if leftmost ~= nil then
+                    call(context, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
+                else
+                    call(context, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
+                end
+                if width ~= nil then
+                    contextWidth = width - presses - (leftmost and gutter or 0)
+                    if contextWidth < 0 then contextWidth = 0 end
+                    if leftmost ~= nil then slotWidth = width - presses - gap end
+                end
+            end
+            layLine(self, contextWidth, slotWidth)
+            if pass == 2 or not self._hug or self._fixed or self._snug or width == nil
+                or presses == 0 or self._contextWhole or not contextLive(self) then
+                break
+            end
+            self:LayoutContext(width)
+            if not self._contextWhole then
+                layLine(self, contextWidth, slotWidth)
+                break
+            end
+            up = true
         end
-        local contextWidth = nil
-        if width ~= nil then
-            contextWidth = width - presses - (leftmost and gutter or 0)
-            if contextWidth < 0 then contextWidth = 0 end
-        end
-        self:LayoutContext(contextWidth)
-        if self.progress ~= nil and width ~= nil then self.progress._barWidth = width end
+        self._contextUp = up
 
         -- Row 1 folded away (see `collapseEmptyRow`): nothing pressed, nothing of
-        -- the task's shown, and a state line to show. Row 2 then hangs from row 1's
-        -- top, and the bar is a row shorter.
+        -- the task's shown, and a state line to show. The state zone is then the whole
+        -- band.
         local folded = false
         if self._collapseEmpty and presses == 0 and not contextLive(self)
             and self._kind ~= "idle" and self._kind ~= "ready" then
             local note = self.contextNote
             folded = note == nil or note._contextShown ~= true
         end
-        if self._row1Folded ~= folded then
-            self._row1Folded = folded
-            call(self.row2, "ClearAllPoints")
-            call(self.row2, "SetPoint", "TOPLEFT", self.row1,
-                folded and "TOPLEFT" or "BOTTOMLEFT", 0, 0)
-            call(self.row2, "SetPoint", "TOPRIGHT", self.row1,
-                folded and "TOPRIGHT" or "BOTTOMRIGHT", 0, 0)
-            reheight(self)
+        self._row1Folded = folded
+        -- Row 2 is there only while quiet presses stand on it.
+        local down = downWidth > 0
+        if self._pressesDown ~= down then
+            self._pressesDown = down
+            call(self.row2, down and "Show" or "Hide")
         end
         -- The whole bar, folded away while it holds nothing at all.
-        if refold(self) then reheight(self) end
+        refold(self)
 
-        -- The state line starts after the presses that moved down to it, or takes a
-        -- row of its own from the bar's left edge where they leave its glyph and title
-        -- too little (a title past the bar's edge is off screen in the dock).
-        local onTop = self._stateOnTop and self._kind ~= "idle" and self._kind ~= "ready"
-        local stateLeft = (not onTop and downWidth > 0) and (downWidth + gap) or 0
+        -- The state line: the mark, the title, the sentence. A COMPACT BAR'S STATE SHARES
+        -- ROW 2 with the quiet presses moved down to it, after them, where its mark and
+        -- title fit there; else, and in a roomy bar, it has a row of its own.
         local badgeWidth = self.badge and (16 + themeSpace("xs", 2)) or 0
-        local ownRow = false
-        if stateLeft > 0 and width ~= nil and self.title ~= nil
-            and self._kind ~= "idle" and self._kind ~= "ready" then
-            -- The title's colon is part of what must fit.
-            ownRow = stateLeft + badgeWidth + UI.TextWidth(self.title, 0)
-                + (self._sepShown and self.titleSep and UI.TextWidth(self.titleSep, 0) or 0)
-                > width
+        local stateLeft = 0
+        if down and self._outer ~= nil and self._outer < UI.ACTION_BAR_ROOMY
+            and (self._hug or not self._stateOnTop) then
+            stateLeft = downWidth + gap
+            if width ~= nil and self.title ~= nil
+                and self._kind ~= "idle" and self._kind ~= "ready" then
+                local need = stateLeft + badgeWidth + UI.TextWidth(self.title, 0)
+                    + ((self._sepShown and self.titleSep) and UI.TextWidth(self.titleSep, 0) or 0)
+                if need > width then stateLeft = 0 end
+            end
         end
-        local function place(own)
-            local left = own and 0 or stateLeft
-            self._stateRow = (onTop and self.rowTop) or (own and self.row3) or self.row2
-            call(self.row3, own and "Show" or "Hide")
-            call(self.rowTop, onTop and "Show" or "Hide")
-            local stateExtra = own and self._rowHeight or 0
-            local topRow = onTop and self._rowHeight or 0
-            if self._stateExtra ~= stateExtra or self._topRow ~= topRow then
-                self._stateExtra = stateExtra
-                self._topRow = topRow
-                reheight(self)
-            end
-            if self.badge then
-                call(self.badge, "ClearAllPoints")
-                call(self.badge, "SetPoint", "LEFT", self._stateRow, "LEFT", left, 0)
-            end
-            if self.title then
-                call(self.title, "ClearAllPoints")
-                call(self.title, "SetPoint", "LEFT", self._stateRow, "LEFT", left + badgeWidth, 0)
-            end
-            if self.titleSep and self.title then
-                call(self.titleSep, "ClearAllPoints")
-                call(self.titleSep, "SetPoint", "LEFT", self.title, "RIGHT", 0, 0)
-            end
-            if self.sentence then self:LayoutSentence(width, left + badgeWidth) end
+        self:PlaceState(stateLeft, badgeWidth)
+        -- A sentence that cannot stay on its title's line beside the presses hangs under
+        -- the title on a row of its own, where it has the bar's whole width.
+        if stateLeft > 0 and self._sentenceShape == "under" then
+            self:PlaceState(0, badgeWidth)
         end
-        place(ownRow)
-        -- A title after the presses with its sentence wrapped across the row under them
-        -- reads as two things ("Your move:" alone at the right edge): the state line
-        -- takes a row of its own instead, so the title opens its sentence, where that
-        -- row holds the sentence on one line (two would pass the published reserve).
-        if not ownRow and not onTop and stateLeft > 0 and self._sentenceShape == "under" then
-            place(true)
-            if (self._sentenceExtra or 0) > 0 then place(false) end
-        end
+        reheight(self)
         return true
+    end
+
+    -- The mark, the title and the sentence from `left` along the state row.
+    function frame:PlaceState(left, badgeWidth)
+        self._stateShares = left > 0
+        if self.badge then
+            call(self.badge, "ClearAllPoints")
+            call(self.badge, "SetPoint", "LEFT", self.stateRow, "LEFT", left, 0)
+        end
+        if self.title then
+            call(self.title, "ClearAllPoints")
+            call(self.title, "SetPoint", "LEFT", self.stateRow, "LEFT", left + badgeWidth, 0)
+        end
+        if self.titleSep and self.title then
+            call(self.titleSep, "ClearAllPoints")
+            call(self.titleSep, "SetPoint", "LEFT", self.title, "RIGHT", 0, 0)
+        end
+        if self.sentence then self:LayoutSentence(self._w, left + badgeWidth, left) end
     end
 
     -- The sentence's anchors for a shape. Set BEFORE the sentence is measured in it:
     -- the block feeds its own width from its anchors whenever its size moves, so a
     -- block measured under the previous shape's anchors is re-fed that shape's width.
-    local function anchorSentence(self, shape, beside, line)
+    -- `left` is where it starts: after the title, or under the title's own first letter.
+    local function anchorSentence(self, shape, left, line)
         local sentence = self.sentence
-        -- The row the state line is on: row 2, or its own row under it.
-        local row = self._stateRow or self.row2
+        local row = self.stateRow
         call(sentence, "ClearAllPoints")
         if shape == "under" then
-            call(sentence, "SetPoint", "TOPLEFT", row, "BOTTOMLEFT", 0, 0)
-            call(sentence, "SetPoint", "TOPRIGHT", row, "BOTTOMRIGHT", 0, 0)
+            -- Hung from the title's edge, its first line right under the title's.
+            local titleLine = self.title and lineHeightOf(self.title, "body") or line
+            local top = -(self._rowHeight + titleLine) / 2
+            call(sentence, "SetPoint", "TOPLEFT", row, "TOPLEFT", left, top)
+            call(sentence, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, top)
         elseif shape == "centred" then
             -- One line, centred on the state row exactly where the single line sat.
-            call(sentence, "SetPoint", "LEFT", row, "LEFT", beside, 0)
+            call(sentence, "SetPoint", "LEFT", row, "LEFT", left, 0)
             call(sentence, "SetPoint", "RIGHT", row, "RIGHT", 0, 0)
         else
             -- Two lines beside the title: the first where a centred line would sit,
-            -- the second below the state row in the room the bar grew for it.
+            -- the second below the state row in the zone's further room.
             local top = -(self._rowHeight - line) / 2
-            call(sentence, "SetPoint", "TOPLEFT", row, "TOPLEFT", beside, top)
+            call(sentence, "SetPoint", "TOPLEFT", row, "TOPLEFT", left, top)
             call(sentence, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, top)
         end
     end
 
-    -- THE SENTENCE WRAPS AND THE BAR MAKES ROOM FOR IT, in two shapes:
-    --   beside  the title on row 2, wrapping to a second line, in a column at least
-    --           UI.ACTION_BAR_BESIDE_MIN wide (or two fifths of the bar); the bar grows
-    --           by that line.
-    --   under   the title, across the FULL second row, where two lines beside it would
-    --           still cut it; the bar grows by up to two lines
-    --           (UI.ACTION_BAR_SENTENCE_RESERVE), and past that the sentence is cut
-    --           with its whole self on the hover.
-    -- The badge and title stay centred on row 2; growth goes through reheight.
-    function frame:LayoutSentence(width, titleLeft)
+    -- What `lines` of the sentence take of the state zone past its one row: beside the
+    -- title, the lines after the first; hung under it, all of them from the title's foot
+    -- and the padding a single line has in its row.
+    function frame:SentenceRoom(lines, under)
+        local sentence = self.sentence
+        if sentence == nil or lines <= 0 then return 0 end
+        local line = lineHeightOf(sentence.text, "small")
+        if not under then return math.ceil((lines - 1) * line) end
+        local titleLine = self.title and lineHeightOf(self.title, "body") or line
+        local room = (titleLine - self._rowHeight) / 2 + lines * line
+            + (self._rowHeight - line) / 2
+        return math.max(0, math.ceil(room))
+    end
+
+    -- THE SENTENCE FOLDS INSIDE THE STATE ZONE, in two shapes:
+    --   beside  the title on its row, folding to a second line under its own start, in a
+    --           column at least UI.ACTION_BAR_BESIDE_MIN wide (or two fifths of the bar).
+    --   under   the title, hung from the title's own left edge: wherever it stands whole
+    --           on one line there and would fold beside the title (a fold beside leaves
+    --           its last words alone on a line), and wherever two lines beside the title
+    --           would still cut it; from the mark's edge where the title's would cut it
+    --           too. Up to two lines; past that the sentence is cut with its whole self
+    --           on the hover.
+    -- The mark and the title stay centred on the state row. The zone takes the lines past
+    -- its one through reheight, never more than UI.ACTION_BAR_SENTENCE_RESERVE.
+    function frame:LayoutSentence(width, titleLeft, markLeft)
         local sentence = self.sentence
         local line = lineHeightOf(sentence.text, "small")
         local titleWidth = self.title and UI.TextWidth(self.title, 0) or 0
@@ -2314,12 +3111,22 @@ function UI.ActionBar(parent, opts)
             local column = width - beside
             if column > 0 then sentence:SetTextWidth(column) end
             -- One line beside the title always stays; two lines stay only in a
-            -- column at least the floor wide.
-            local wraps = math.floor(sentence:ContentHeight() / line + 0.5) > 1
-            if column <= 0 or sentence:IsTruncated() or (wraps and column < floor) then
-                under = true
-                anchorSentence(self, "under", beside, line)
-                sentence:SetTextWidth(width)
+            -- column at least the floor wide, and only where the sentence would fold
+            -- under the title as well.
+            local folds = math.floor(sentence:ContentHeight() / line + 0.5) > 1
+            local cut = column <= 0 or sentence:IsTruncated() or (folds and column < floor)
+            if cut or folds then
+                anchorSentence(self, "under", titleLeft, line)
+                sentence:SetTextWidth(math.max(1, width - titleLeft))
+                under = cut or math.floor(sentence:ContentHeight() / line + 0.5) <= 1
+                if not under then
+                    anchorSentence(self, "beside", beside, line)
+                    sentence:SetTextWidth(column)
+                elseif markLeft ~= nil and markLeft < titleLeft and sentence:IsTruncated() then
+                    -- Still cut there: from the mark's own edge it has the row's whole width.
+                    anchorSentence(self, "under", markLeft, line)
+                    sentence:SetTextWidth(math.max(1, width - markLeft))
+                end
             end
         end
         local lines = 0
@@ -2329,23 +3136,13 @@ function UI.ActionBar(parent, opts)
             if h > 0 then lines = math.floor(h / line + 0.5) end
         end
         if not under and lines <= 1 then anchorSentence(self, "centred", beside, line) end
-        local extra = 0
-        if under and lines > 0 then
-            -- Its lines, then row 2's own padding under a line, so the last line sits
-            -- as clear of the bar's edge as a single line sits in its row.
-            extra = math.ceil(lines * line + (self._rowHeight - line) / 2)
-        elseif lines > 1 then
-            extra = math.ceil((lines - 1) * line)
-        end
+        local extra = self:SentenceRoom(lines, under)
         -- Never past the published reserve, which static budgets rely on.
         if extra > UI.ACTION_BAR_SENTENCE_RESERVE then
             extra = UI.ACTION_BAR_SENTENCE_RESERVE
         end
         self._sentenceShape = under and "under" or "beside"
-        if self._sentenceExtra ~= extra then
-            self._sentenceExtra = extra
-            reheight(self)
-        end
+        self._sentenceExtra = extra
         return extra
     end
 
@@ -2368,13 +3165,74 @@ function UI.ActionBar(parent, opts)
         return self:Layout()
     end
 
-    -- Put the state line above row 1 (`on`) or back on row 2, for a host whose bar is
-    -- held to its foot and grows upward.
+    -- Put the state zone above the presses (`on`) or back under them, for a host that
+    -- reads the state first and keeps its presses at the bar's foot.
     function frame:SetStateOnTop(on)
         on = on == true
         if self._stateOnTop == on then return false end
         self._stateOnTop = on
+        -- The hugging form stands its state over its presses already.
+        if self._hug then return false end
         self:Layout()
+        return true
+    end
+
+    -- THE SNUG FORM, for a pane of fixed height too short for the bar: no room over the
+    -- first row or between the rows, and the difference's ledger as tall as its rows.
+    -- Every press, figure and word stays. The host asked, so it is not told the height.
+    function frame:SetSnug(on)
+        on = on == true
+        if self._snug == on then return false end
+        self._snug = on
+        local panel = self.diffPanel
+        if panel ~= nil and panel:SetSnug(on) and self._diffHeight > 0 then
+            self._diffHeight = panel:BarHeight()
+            call(panel, "SetHeight", self._diffHeight)
+        end
+        local telling = self._tellingHost
+        self._tellingHost = true
+        -- The hugging form's context line comes off its own row with the room.
+        if self._hug then self:Layout() end
+        reheight(self)
+        self._tellingHost = telling
+        return true
+    end
+
+    -- A PANE OF FIXED HEIGHT (the legacy house's tab) holds the bar at its least in the
+    -- hugging form: no foot under the press row, whose foot is the pane's own edge, and
+    -- the context line beside its presses. Said by the mount, never by a state, since the
+    -- foot is where the press row stands. The host asked, so it is not told the height.
+    function frame:SetFixed(on)
+        on = on == true
+        if self._fixed == on then return false end
+        self._fixed = on
+        local telling = self._tellingHost
+        self._tellingHost = true
+        self:Layout()
+        reheight(self)
+        self._tellingHost = telling
+        return true
+    end
+
+    -- THE HOST TAKES THE BAR'S HEIGHT: `fn(bar, height)` hears every change of it after
+    -- this call, in the frame of the change (never deferred, never from inside its own
+    -- answer), and the bar stands in the HUGGING FORM from here on: as tall as what it
+    -- shows, its press row at its foot, everything else stacked over it (measureHug). The
+    -- host keeps the bar's bottom edge where it is and lays what stands above to the bar's
+    -- top, so the primary press is at one place on screen in every state. A bar whose host
+    -- never calls this keeps the reserved state zone under its presses, since that host
+    -- budgeted the bar's most height once and hears nothing.
+    function frame:OnHeight(fn)
+        if type(fn) ~= "function" then return false end
+        self._onHeight = fn
+        if not self._hug then
+            self._hug = true
+            local telling = self._tellingHost
+            self._tellingHost = true
+            self:Layout()
+            reheight(self)
+            self._tellingHost = telling
+        end
         return true
     end
 
@@ -2392,6 +3250,7 @@ function UI.ActionBar(parent, opts)
             if movable(previous) then call(previous, "Hide") end
         end
         self._primary = type(button) == "table" and button or nil
+        if self._slotMembers == nil and previous ~= button then self._slotNeed = nil end
         if self._primary == nil then
             self._primaryNatural = nil
             return self:Layout()
@@ -2401,6 +3260,21 @@ function UI.ActionBar(parent, opts)
         if natural ~= nil or previous ~= button then self._primaryNatural = natural end
         if type(button.AttachActionBar) == "function" then button:AttachActionBar(self) end
         return self:Layout()
+    end
+
+    -- THE PRIMARY'S FAMILY: every caption this bar's surface can put on its primary, as
+    -- the presses it mounts there, the confirm caption ids of presses it builds later, and
+    -- resolvers for its own words (a count at the widest it shows). Measured here and
+    -- again when the fonts move; the slot is the widest of them (measurePrimary). nil
+    -- declares none.
+    function frame:SetPrimaryFamily(members)
+        self._slotMembers = type(members) == "table" and members or nil
+        self._slotNeed = nil
+        return self:Layout()
+    end
+    -- The width the primary's slot stands at now, for a press beside the bar.
+    function frame:PrimarySlotWidth()
+        return measurePrimary(self, self._w)
     end
 
     -- The secondary's OWN width is read before it is anchored across its slot
@@ -2503,9 +3377,9 @@ function UI.ActionBar(parent, opts)
 
     function frame:ClearContext() return self:SetContext(nil) end
 
-    -- A run's progress: `done` of `total` as a thin strip along row 1's foot, moved only
-    -- by the surface observing each step, never by a clock. nil (or a non-progress
-    -- pair) takes it down, as does the bar going idle, ready or done.
+    -- A run's progress: `done` of `total` as a thin strip along the state zone's rule,
+    -- moved only by the surface observing each step, never by a clock. nil (or a
+    -- non-progress pair) takes it down, as does the bar going idle, ready or done.
     function frame:SetProgress(done, total)
         local bar = self.progress
         if bar == nil then return false end
@@ -2516,7 +3390,6 @@ function UI.ActionBar(parent, opts)
             if refold(self) then reheight(self) end
             return false
         end
-        if self._w ~= nil then bar._barWidth = self._w end
         bar:SetProgress(a, b)
         self._progressShown = true
         call(bar, "Show")
@@ -2534,8 +3407,14 @@ function UI.ActionBar(parent, opts)
     -- The titled state line. `model.titleResolver` overrides the kind's title,
     -- `model.becauseResolver` (or `becauseKey`/`becauseFallback`) supplies the sentence
     -- (else the kind's own, ACTION_KIND_SENTENCE), and `model.tone` ("muted", "info",
-    -- "warn" or "ok") overrides the glyph's register. The model is KEPT (`bar:Model()`,
+    -- "warn" or "ok") overrides the state's register. The model is KEPT (`bar:Model()`,
     -- with `bar:State()`), so a host that stands a bar down can put it back exactly.
+    --
+    -- EACH STATE READS BY MATERIAL AND MARK, under the same words: the register lights
+    -- the rule and the zone under it, a wait turns the spinner in the mark's place, and a
+    -- done outcome wears the check, not the ready mark's plus. `model.failed = true` says
+    -- a "disarmed" or "guided" line is about an action the game was handed and refused or
+    -- failed: it wears danger, where a press that stood down before calling stays muted.
     function frame:SetState(kind, model)
         if kind ~= "idle" and kind ~= "ready" and ACTION_KIND_STATE[kind] == nil then
             return false
@@ -2548,7 +3427,22 @@ function UI.ActionBar(parent, opts)
         if self.badge then call(self.badge, hidden and "Hide" or "Show") end
         if self.title then call(self.title, hidden and "Hide" or "Show") end
         if self.sentence then call(self.sentence, hidden and "Hide" or "Show") end
+        local waiting = kind == "pending" and self.spinner ~= nil
+        if self._waiting ~= waiting then
+            self._waiting = waiting
+            self.spinner:SetShown(waiting)
+            -- The mark it stands in for steps out whole, its text fallback included.
+            local badge = self.badge
+            if badge ~= nil then
+                if badge.glyphMark ~= nil then
+                    call(badge.glyphMark, "SetAlpha", waiting and 0 or 1)
+                end
+                if badge.glyph ~= nil then call(badge.glyph, waiting and "Hide" or "Show") end
+            end
+        end
         if hidden then
+            self._register = nil
+            paintZone(self)
             -- THE WORDS GO WITH THE STATE (item 9d). A hidden region still carries its
             -- string, and every frame-walking fence reads the whole tree, shown or
             -- not: a bar gone idle after "Not confirmed" still said so to a walk. The
@@ -2567,12 +3461,22 @@ function UI.ActionBar(parent, opts)
             self:Layout()
             return true
         end
-        if self.badge then
+        do
             -- The kind's own register, unless the surface names one for a line it
             -- says in its own words (ctl.ACTION_TONES; an unknown tone is ignored).
             local tone = model and model.tone or nil
             if not ctl.ACTION_TONES[tone or ""] then tone = nil end
-            self.badge:SetState(tone or ACTION_KIND_STATE[kind])
+            local register = tone or ACTION_KIND_STATE[kind]
+            if tone == nil and model ~= nil and model.failed == true
+                and (kind == "disarmed" or kind == "guided") then
+                register = "danger"
+            end
+            self._register = register
+            if self.badge then
+                self.badge:SetState(register, nil, nil,
+                    (kind == "done" and register == "ok") and "done" or nil)
+            end
+            paintZone(self)
         end
         if self.title then
             local titleResolver = model and model.titleResolver or nil
@@ -2638,23 +3542,73 @@ function UI.ActionBar(parent, opts)
     -- the cache that holds it is told first: listeners hear a broadcast in no
     -- particular order.
     function frame:OnThemeChanged(kind)
+        -- The zone's light is graded by hand, so a palette change repaints it here.
+        if kind == nil or kind == "colour" then paintZone(self, true) end
         if kind ~= nil and kind ~= "scale" then return end
         moneyWidthListener:OnThemeChanged(kind)
-        self._moneyWidth = UI.MoneyColumnWidth()
+        self._moneyWidth = UI.MoneyColumnWidth(self._tightMoney)
+        self._reserveMoney = UI.MoneyColumnWidth(self._outer ~= nil
+            and self._outer < UI.ACTION_BAR_NARROW)
+        self._slotNeed = nil
+        for handle in pairs(CONTEXT_WORDS) do
+            if self[handle] ~= nil then self[handle]._spacedW = nil end
+        end
         self:Layout()
     end
+    -- The money form the bar's figures and its stop's ledger draw now, for figures beside
+    -- the bar that spell money its way.
+    function frame:MoneyTight() return self._tightMoney == true end
+    -- The form the line itself asks for at the bar's width, whatever the pane holds it to.
+    function frame:MoneyNeedsTight()
+        if self._ownTight ~= nil then return self._ownTight end
+        return self._tightMoney == true and self._moneyHold ~= true
+    end
+    -- Held compact by the pane the bar stands in (UI.PaneMoneyTight), or let go to its
+    -- line's own need; answers whether the form it draws moved.
+    function frame:HoldMoneyTight(hold)
+        hold = hold == true
+        if (self._moneyHold == true) == hold then return false end
+        self._moneyHold = hold
+        local was = self._tightMoney == true
+        self:Layout()
+        return (self._tightMoney == true) ~= was
+    end
+    -- The height of the bar's presses now, for a press beside the bar that stands level
+    -- with them.
+    function frame:PressHeight() return rowHeight end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(frame) end
 
     -- The width follows the frame: installed BEFORE the anchors, so the first layout
     -- reaches it.
+    -- `_w` is the width INSIDE the band's padding: what the rows are laid out in. The
+    -- padding follows the width the frame is given.
     call(frame, "SetScript", "OnSizeChanged", function(self, w)
-        local width = tonumber(w)
-        if width == nil or width == self._w then return end
-        self._w = width
+        local outer = tonumber(w)
+        if outer == nil or outer == self._outer then return end
+        self._outer = outer
+        local inset, _, row, over, between = confirmKit.barMetrics(outer)
+        pad, lift, rowGap = inset, over, between
+        if row ~= rowHeight then
+            -- Every row and slot takes the new press height; a press mounted across its
+            -- slot follows it.
+            rowHeight, self._rowHeight = row, row
+            for _, region in ipairs({ self.row1, self.row2, self.stateRow, self.contextRow,
+                slots.primary, slots.secondary, slots.tertiary, slots.context }) do
+                call(region, "SetHeight", row)
+            end
+            local panel = self.diffPanel
+            if panel ~= nil and panel:SetPressHeight(row) and self._diffHeight > 0 then
+                self._diffHeight = panel:BarHeight()
+                call(panel, "SetHeight", self._diffHeight)
+            end
+        end
+        self._reserveMoney = UI.MoneyColumnWidth(outer < UI.ACTION_BAR_NARROW)
+        self._w = math.max(0, outer - 2 * pad)
         self:Layout()
     end)
     if type(opts.width) == "number" then
-        frame._w = opts.width
+        frame._outer = opts.width
+        frame._w = math.max(0, opts.width - 2 * pad)
         call(frame, "SetWidth", opts.width)
     end
     -- Built holding nothing, so its first height is the folded one: a host hears it
@@ -2753,10 +3707,10 @@ local function frameNow()
 end
 
 -- THE PRESS'S OWN DWELL (`st.heldAt`): a click that changed what the press shows without
--- acting (a stop drawn, a surface's review taking new numbers) holds the acting clicks
--- after it for UI.CONFIRM_SETTLE_SECONDS, so the second click of a double-click or a
--- double-tapped key acts on no number the player has not seen. No timer acts when it
--- passes.
+-- acting (a stop drawn, a surface's review taking new numbers, a stale press's refresh)
+-- holds the acting clicks after it for UI.CONFIRM_SETTLE_SECONDS, so the second click of
+-- a double-click or a double-tapped key acts on no number the player has not seen. No
+-- timer acts when it passes.
 function confirmKit.dwell(st)
     st.heldAt = frameNow()
 end
@@ -2766,6 +3720,39 @@ function confirmKit.dwelling(st)
     if heldAt == nil then return false end
     local at = frameNow()
     return at ~= nil and (at - heldAt) < UI.CONFIRM_SETTLE_SECONDS
+end
+
+confirmKit.now = frameNow
+
+-- A PRESS THE TRY PRESS BROUGHT BACK (`st.shown`): an arm inside
+-- UI.CONFIRM_SETTLE_SECONDS of the try press moving its family up (`confirmKit.climbed`)
+-- stands on the spot that click landed, and stands that long before a click acts,
+-- whatever its surface notes. A repaint over the same task keeps the instant; another
+-- task inside it starts it again.
+function confirmKit.noteShown(st, ctx)
+    local now = frameNow()
+    if now == nil then
+        st.shown = nil
+        return
+    end
+    local settle = UI.CONFIRM_SETTLE_SECONDS
+    local ident = confirmKit.refusalKey(ctx)
+    local shown = st.shown
+    local open = shown ~= nil and (now - shown.at) < settle
+    if open and shown.ident == ident then return end
+    local climbed = type(st.family) == "string" and confirmKit.climbed[st.family] or nil
+    if open or (climbed ~= nil and (now - climbed) < settle) then
+        st.shown = { at = now, ident = ident }
+    else
+        st.shown = nil
+    end
+end
+
+function confirmKit.handedOn(st)
+    local shown = st.shown
+    if shown == nil then return false end
+    local now = frameNow()
+    return now ~= nil and (now - shown.at) < UI.CONFIRM_SETTLE_SECONDS
 end
 
 -- Is this family's kill switch off? Answers the reason id the press greys with, or
@@ -2999,6 +3986,7 @@ function confirmKit.ownCaptionText(st)
     return nil
 end
 
+
 -- A PRESS HELD GREYED BY ITS OWN STATE: a stop a second press cannot clear, or an
 -- outcome nobody observed. The hover says why, and the hold is re-applied wherever
 -- the press would otherwise come back on its own (the end of a fight); a new task, a
@@ -3020,6 +4008,16 @@ confirmKit.REVIEW_DEAD_ENDS = {
 -- What a press stopped on a moved price does on its next click, in its own family's
 -- words: it acts at the figure the difference shows, after its own fresh re-check.
 confirmKit.NEW_PRICE_CAPTIONS = { BUY_NEXT = "BUY_NEW_PRICE", POST_NEXT = "POST_NEW_PRICE" }
+-- Every caption the confirm machinery can write on a press built with caption `id`: its
+-- own, the stale press's and, where a moved price renames it, that one.
+function confirmKit.captionFamily(id, visit)
+    visit(UI.ConfirmCaption(id))
+    visit(UI.ConfirmCaption("REFRESH"))
+    local priced = confirmKit.NEW_PRICE_CAPTIONS[id]
+    if priced ~= nil then visit(UI.ConfirmCaption(priced)) end
+end
+-- The families whose settled outcome is money moved.
+confirmKit.COIN = { buy = true, post = true }
 confirmKit.PRICE_REASONS = { price_changed = true, quote_changed = true }
 
 -- The caption of a stopped press says what its NEXT click does: "Buy at new price"
@@ -3101,6 +4099,8 @@ local FAILURE_KINDS = {
 local function settle(button, st, result, code, model)
     if st.phase == "done" or st.phase == "idle" then return false end
     local ctx = st.ctx
+    -- The game was handed this action: a failure now is its outcome, not a stand-down.
+    local handed = st.phase == "pending" or st.phase == "blizzard_confirm"
     bumpGeneration(st)
     st.phase = "done"
     st.stageIndex = 1
@@ -3147,9 +4147,25 @@ local function settle(button, st, result, code, model)
         end
         local variant = nil
         if model ~= nil then variant = kind == "refused" and "refused" or "error" end
+        if handed and kind == "disarmed" then
+            -- The bar's line wears the outcome's register; the caller's model is not
+            -- written to.
+            local said = { failed = true }
+            if model ~= nil then
+                said.titleResolver, said.becauseResolver = model.titleResolver, model.becauseResolver
+                said.nextResolver, said.indefinite = model.nextResolver, model.indefinite
+            end
+            model = said
+        end
         renderState(st, kind, model, variant)
     elseif result == "confirmed" then
         renderState(st, "done", model)
+        -- MONEY MOVED, AND THE LANE SAW IT: the coin, only for a buy or a post this
+        -- press itself handed the game. The player's own move in the game's frame has
+        -- the game's own sound.
+        if handed and st.mechanism == MECHANISM_INSECURE and confirmKit.COIN[st.family or ""] then
+            confirmKit.sound("coin")
+        end
     elseif result == "cancelled" then
         renderState(st, "idle")
     end
@@ -3402,6 +4418,8 @@ local function onStageEvent(button, st, generation, event, ...)
     bumpGeneration(st)
     st.stageIndex = st.stageIndex + 1
     st.phase = "armed"
+    -- The answer re-arms the press where the click that asked for it landed (2b).
+    if type(st.ctx) == "table" then st.ctx.shownAt = frameNow() end
     if type(button.SetUIEnabled) == "function" then button:SetUIEnabled(true) end
     setCaption(button, "COMPLETE_PURCHASE")
     st.captionId = "COMPLETE_PURCHASE"
@@ -3452,6 +4470,7 @@ local function onConfirmClick(button)
     --    stop is never taken unseen. A stop with no difference (the unknown latch) is not
     --    this.
     if st.phase == "review" and st.reviewDiff ~= nil and type(st.onReview) == "function" then
+        confirmKit.sound("press")
         local reviewed, again = pcall(st.onReview, ctx, st.reviewDiff)
         if reviewed and type(again) == "table" and st.phase == "review" then
             enterReview(button, st, again)
@@ -3469,6 +4488,9 @@ local function onConfirmClick(button)
         local at = frameNow()
         if at ~= nil and (at - shownAt) < UI.CONFIRM_SETTLE_SECONDS then return false end
     end
+    --    The kit's own reading of the same rule, for a press the try press brought back
+    --    whatever the surface noted (confirmKit.noteShown).
+    if confirmKit.handedOn(st) then return false end
 
     -- 2c. THE PRESS'S OWN DWELL (confirmKit.dwell): after a stop it drew or numbers a
     --    surface's review took, the next click acts only once they have stood on screen
@@ -3494,7 +4516,10 @@ local function onConfirmClick(button)
     local now = frameNow()
     if not st.freshnessFromRevalidate and asOf ~= nil and now ~= nil
         and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
+        confirmKit.sound("press")
         button:SetStale()
+        -- A refresh that re-arms inside this click changed what the press shows (2c).
+        confirmKit.dwell(st)
         if type(st.onRefresh) == "function" then pcall(st.onRefresh, ctx) end
         return false
     end
@@ -3553,9 +4578,12 @@ local function onConfirmClick(button)
         settle(button, st, "failed", code or "perform_refused")
         return false
     end
+    -- The press was taken: its one sound, for the stage it armed or the action it made.
+    confirmKit.sound("press")
     enterPending(button, st, stage)
     return true
 end
+
 
 -- ── UI.ConfirmButton ────────────────────────────────────────────────────────
 --
@@ -3714,7 +4742,9 @@ local function buildGuidedRow(parent, opts)
         return renderState(st, "guided", {
             titleResolver = refused and UI.RefusedTitle or nil,
             becauseResolver = function() return frame:Instruction() end,
+            failed = refused or nil,
         })
+
     end
 
     function frame:AttachActionBar(bar)
@@ -3846,6 +4876,8 @@ function UI.ConfirmButton(parent, opts)
         kind = opts.kind or "primary", width = opts.width, height = opts.height,
         point = opts.point, key = opts.key, fallback = opts.fallback,
         template = opts.template,
+        -- The press sounds where the confirm path takes the click, once.
+        sound = false,
     })
     if not frame then return nil end
 
@@ -4010,6 +5042,7 @@ function UI.ConfirmButton(parent, opts)
         -- When this arm happened, which is what step 4 falls back to for a context
         -- that declares no reading of its own.
         st.armedAt = frameNow()
+        confirmKit.noteShown(st, ctx)
         -- Back to the caller's own caption. A two-stage purchase left the completing
         -- caption standing, and the NEXT task must not open reading "Complete
         -- purchase" over an action nobody has started.
@@ -4123,10 +5156,29 @@ function UI.ConfirmButton(parent, opts)
         return true
     end
 
+    -- Every caption this press can wear, for the bar that holds its slot at one width.
+    function frame:CaptionFamily(visit)
+        if st.baseCaptionId ~= nil then
+            confirmKit.captionFamily(st.baseCaptionId, visit)
+        else
+            visit(confirmKit.ownCaptionText(st))
+            if st.key ~= nil then visit(label(st.key, st.fallback)) end
+            visit(UI.ConfirmCaption("REFRESH"))
+        end
+        if st.stages ~= nil and #st.stages > 1 then
+            visit(UI.ConfirmCaption("COMPLETE_PURCHASE"))
+        end
+        if type(st.onReview) == "function" then
+            visit(UI.DiffReviewCaption())
+            visit(UI.DiffNextListingCaption())
+        end
+    end
+
     function frame:Phase() return st.phase end
     function frame:Mechanism() return st.mechanism end
     function frame:Context() return st.ctx end
     function frame:Stage() return st.stageIndex end
+
     function frame:PendingDeadline() return st.deadline end
     function frame:FaultMessage() return st.faultMessage end
 

@@ -48,12 +48,6 @@ UI.AUCTIONING_EDITOR_LINE = 24
 -- own `UI.DOCK_COMPACT_CONTENT_WIDTH`.
 UI.AUCTIONING_COMPACT_WIDTH = 356
 
--- What a standing difference adds to the action bar: the diff panel's head and the
--- ONE field row this surface's differences carry (`diffFor` forwards one field).
--- The compact need budgets it, because the bar grows in place and the dock does not
--- refit for a stop.
-UI.AUCTIONING_DIFF_RESERVE = 40
-
 -- Every section state pane 2 can be in. CLOSED, because an unenumerated `reason`
 -- string is how invariant 9's fail-visible rule becomes a blank panel.
 UI.AUCTIONING_STATES = {
@@ -727,13 +721,15 @@ local function figureSource(model)
             return label("AUC_SOURCE_FIXED", "your price"), nil
         end
         local age, tick = ageWords(live.ageSeconds)
+        -- A live reading's age rides fourth: only a task-list row's cell says it alone.
         if live.basis == "normal" then
             return BBB.FormatLabel("AUC_SOURCE_LIVE_EMPTY",
-                "nobody else is selling it · %s", age), tick
+                "nobody else is selling it · %s", age), tick, nil, age
         elseif live.basis == "ceiling" then
-            return BBB.FormatLabel("AUC_SOURCE_CEILING", "your max price · %s", age), tick
+            return BBB.FormatLabel("AUC_SOURCE_CEILING", "your max price · %s", age), tick,
+                nil, age
         end
-        return BBB.FormatLabel("AUC_SOURCE_LIVE", "lowest listing · %s", age), tick
+        return BBB.FormatLabel("AUC_SOURCE_LIVE", "lowest listing · %s", age), tick, nil, age
     end
     local estimate = type(model.estimate) == "table" and model.estimate or nil
     if estimate ~= nil then
@@ -830,7 +826,7 @@ local views = {}
 -- fields of one table rather than main-chunk locals (the chunk sits near Lua's
 -- 200-local limit). `lastPosted` is the record a confirmed post leaves on the bar
 -- (`lastPostedText`), `lastContext` the item the bar last described.
-local surface = { lastPosted = nil, lastContext = nil, sweepWatch = {} }
+local surface = { lastPosted = nil, lastContext = nil, sweepWatch = {}, holdRecords = {} }
 
 -- ONE SPELLING OF MONEY IN A SENTENCE: the bar's own (coin icons, the lower coins
 -- padded), so a figure on the detail line reads as the one beside the press. Only the
@@ -843,9 +839,75 @@ function surface.coins(copper)
         local theme = UI.Theme
         local fine, face = pcall(function() return theme.font("small") end)
         local size = fine and type(face) == "table" and tonumber(face.size) or nil
-        text = UI.CompactMoney(text, size) or text
+        text = UI.CompactMoney(text, size, nil, surface.tightMoney) or text
     end
     return text
+end
+
+-- The money form pane 2 draws in: its queue list and the bar under it take the compact
+-- form where either needs it, each held to that form (UI.PaneMoneyTight); the bar's own
+-- where the kit cannot hold them; nil where neither can say.
+function surface.paneTight(view)
+    local pane, bar = view.queuePane, view.bar
+    local list = type(pane) == "table" and pane.list or nil
+    if type(UI.PaneMoneyTight) == "function" then
+        local ok, tight = pcall(UI.PaneMoneyTight, list, bar)
+        if ok and type(tight) == "boolean" then return tight end
+    end
+    if type(bar) == "table" and type(bar.MoneyTight) == "function" then
+        local ok, tight = pcall(bar.MoneyTight, bar)
+        if ok and type(tight) == "boolean" then return tight end
+    end
+    return nil
+end
+
+-- ONE PANE SPELLS MONEY ONE WAY: the sentences (surface.coins) and the figures this file
+-- draws outside a list take the form the pane's list and bar draw (surface.paneTight),
+-- and the spaced form where neither says otherwise, as a list or a bar spaces whatever
+-- still fits. Per paint.
+function surface.fitMoney(view)
+    local tight = surface.paneTight(view) == true
+    local spelled = surface.tightMoney
+    surface.tightMoney = tight
+    -- A sentence the bar already says was spelled in the form that stood when it was
+    -- written (a press writes one inside its click): it is spelled again in this one.
+    if spelled ~= tight or view.tightMoney ~= tight then
+        local bar = view.bar
+        local sentence = type(bar) == "table" and bar.sentence or nil
+        if sentence ~= nil and call(sentence, "IsShown") == true then
+            call(sentence, "Refresh")
+            call(bar, "Layout")
+        end
+    end
+    if view.tightMoney == tight then return false end
+    view.tightMoney = tight
+    local detail = type(view.detail) == "table" and view.detail or {}
+    local editor = type(detail.editor) == "table" and detail.editor or {}
+    local rules = type(view.queuePane) == "table" and view.queuePane.rules or nil
+    rules = type(rules) == "table" and rules or {}
+    for _, region in ipairs({ detail.deposit or false, editor.priceEcho or false,
+        rules.undercutEcho or false, rules.silverEcho or false }) do
+        if type(region) == "table" and type(region.SetTight) == "function" then
+            region:SetTight(tight)
+        end
+    end
+    return true
+end
+
+-- ONE PRESS HEIGHT PER MOUNT: the window's own presses and fields stand at the action
+-- bar's (the theme's large control), a dock's at the medium one its tabs wear.
+function surface.pressHeight(kind)
+    if kind == "window" then return themeRow("bar", 24) end
+    return themeRow("header", 22)
+end
+
+-- One line of the focused row's editor: a field and the gap under it. The window's own
+-- shape takes its taller field; a mount told a dock's shape keeps the dock's line.
+function surface.editorLine(view)
+    if type(view) == "table" and view.kind == "window" and view.mode == nil then
+        return themeRow("bar", 24) + themeSpace("sm", 4)
+    end
+    return UI.AUCTIONING_EDITOR_LINE
 end
 
 -- A deposit as the game's own sell frame shows it: rounded up to whole silver on a
@@ -1473,8 +1535,9 @@ local function columnProbe()
 end
 
 --
--- In the dock's column it is its words' width and no more (its own head's where wider):
--- the floor's slack is room an item name needs.
+-- In the dock's column it is its words' width and no more (its own head's where wider),
+-- with one hair after them, since the gap to the next column follows: the floor's slack
+-- is room an item name needs, and the column drops where the name's floor runs out.
 local function sizeTimeLeftColumn()
     columnProbe()
     local width = probes.timeLeftFloor
@@ -1490,7 +1553,7 @@ local function sizeTimeLeftColumn()
         local head = UI.TextWidth(probes.timeLeft, 0)
         local need = math.ceil(widest + 2 * themeSpace("sm", 4))
         if need > width then width = need end
-        compact = math.ceil(math.max(widest, head) + 2 * themeSpace("sm", 4))
+        compact = math.ceil(math.max(widest, head) + themeSpace("sm", 4))
     end
     for _, set in ipairs({ MY_COLUMNS, MY_COMPACT_COLUMNS }) do
         for _, column in ipairs(set) do
@@ -1668,7 +1731,7 @@ local QUEUE_COLUMNS = {
       titleFallback = "Duration", width = 44, priority = 10, sortable = false,
       justify = "RIGHT" },
     { key = "state", cell = "badge", titleId = "STATE", width = 110, sortable = false,
-      lead = true },
+      lead = true, floorSample = function(measure) return surface.stateFloor(measure) end },
 }
 
 -- The list's own horizontal rhythm over a column set at its widest: every column
@@ -1726,7 +1789,7 @@ local function badgeWidth(badges, drawn)
     if probes.badge == nil then
         probes.badge = false
         local host = type(probes.timeLeft) == "table" and probes.timeLeft:GetParent() or nil
-        if host ~= nil then probes.badge = UI.Label(host, { font = "small" }) or false end
+        if host ~= nil then probes.badge = UI.Label(host, { font = "body" }) or false end
     end
     if not probes.badge then return nil end
     local glyph, word = 0, 0
@@ -1770,11 +1833,12 @@ local function sizeCountColumns()
     end
     local rowWords, ownWords = badgeWidth(ROW_BADGE), badgeWidth(OWN_STATUS_BADGE)
     -- Pane 1's status in the dock's column is its last column and holds what the badge
-    -- draws, so the listing's name keeps the room.
-    local ownDrawn = badgeWidth(OWN_STATUS_BADGE, true)
-    for _, spec in ipairs({ { QUEUE_COMPACT_COLUMNS, "state", rowWords, true },
-        { QUEUE_COLUMNS, "state", rowWords, true },
-        { MY_COMPACT_COLUMNS, "status", ownDrawn, true },
+    -- draws, so the listing's name keeps the room; the window's queue ends on its State
+    -- the same way.
+    local ownDrawn, rowDrawn = badgeWidth(OWN_STATUS_BADGE, true), badgeWidth(ROW_BADGE, true)
+    for _, spec in ipairs({ { QUEUE_COMPACT_COLUMNS, "state", rowWords, true, rowDrawn },
+        { QUEUE_COLUMNS, "state", rowDrawn, true, rowDrawn },
+        { MY_COMPACT_COLUMNS, "status", ownDrawn, true, ownDrawn },
         { MY_COLUMNS, "status", ownWords, false } }) do
         for _, column in ipairs(spec[1]) do
             if column.key == spec[2] and spec[3] ~= nil then
@@ -1782,7 +1846,9 @@ local function sizeCountColumns()
                 probe:SetResolver(COLUMN_TEXT[spec[2]])
                 local head = math.ceil(UI.TextWidth(probe, 0) + 2 * themeSpace("sm", 4))
                 local need = math.max(spec[3], head)
-                column.width = spec[4] and math.min(column._floor, need)
+                -- The ceiling stops the padding and the head, never the word the badge
+                -- draws: a translated state in the row's body face is cut by no ceiling.
+                column.width = spec[4] and math.max(spec[5] or 0, math.min(column._floor, need))
                     or math.max(column._floor, need)
             end
         end
@@ -1806,9 +1872,9 @@ end
 local QUEUE_CACHE_KEYS = {}
 for _, column in ipairs(QUEUE_COLUMNS) do QUEUE_CACHE_KEYS[#QUEUE_CACHE_KEYS + 1] = column end
 -- The subline and its shorter forms, least needed fragment dropped first
--- (sublineParts), the source line alone, and the source cell's two shorter forms.
-for _, key in ipairs({ "sub", "sub2", "sub3", "sub4", "sub5", "subSource", "source2",
-    "source3" }) do
+-- (sublineParts), the source line alone, and the source cell's shorter forms.
+for _, key in ipairs({ "sub", "sub2", "sub3", "sub4", "sub5", "subSource", "sourceTag",
+    "source2", "source3" }) do
     QUEUE_CACHE_KEYS[#QUEUE_CACHE_KEYS + 1] = { key = key }
 end
 
@@ -1838,10 +1904,11 @@ function surface.shortLead(model, tag)
     return short
 end
 
--- And the legacy list's Price from cell's, in the order it gives words up: the "task
--- list" mark first, then the words for what an estimate was measured off, leaving its
--- own age sentence (figureSource's shorter form).
-surface.SOURCE_SHORTER = { "source2", "source3" }
+-- And the legacy list's Price from cell's, in the order it gives words up. A task-list
+-- row keeps its mark while its age still stands beside it (the words for what the figure
+-- was measured off go first), then the line without the mark; every row ends on an
+-- estimate's own age sentence (figureSource's shorter form).
+surface.SOURCE_SHORTER = { "sourceTag", "source2", "source3" }
 
 local function newQueueCache()
     if type(UI.RowCache) ~= "function" then return nil end
@@ -2190,6 +2257,23 @@ local function stackOfText(row)
     return BBB.FormatLabel("AUC_PRESS_STACK", "stack %d of %d", index, stacks)
 end
 
+-- The window queue's State floor (UI.List floorSample): the widest word its rows say now,
+-- so the column gives back what they do not before Total drops. Off the models the last
+-- refill read, never a second read of the queue.
+function surface.stateFloor(measure)
+    local models = queueProvider.rows
+    if type(models) ~= "table" then return nil end
+    local best, widest = nil, -1
+    for _, model in ipairs(models) do
+        local badge = ROW_BADGE[rowBadgeKey(model, surface.postingOff, surface.queueRunning)]
+            or ROW_BADGE.deferred
+        local word = badge[2]()
+        local width = type(measure) == "function" and measure(word) or #word
+        if width > widest then best, widest = word, width end
+    end
+    return best
+end
+
 local function refillQueue()
     if queueProvider.cache == nil then queueProvider.cache = newQueueCache() end
     if queueProvider.cache == nil then return queueProvider end
@@ -2218,11 +2302,12 @@ local function refillQueue()
         local numStacks = tonumber(model.numStacks) or 1
         local have = tonumber(model.bagShare)
         local hours = tonumber(model.durationHours)
-        local source, tick, short = figureSource(model)
+        local source, tick, short, age = figureSource(model)
         -- With posting switched off a row asking for the player's price would invite a
         -- price nothing can post: it says posting is paused instead.
         if surface.postingOff and model.state == "deferred" and model.reason == "needs_price" then
             source, tick, short = label("AUC_SUB_POSTING_PAUSED", "posting paused"), nil, nil
+            age = nil
         end
         if tick ~= nil and (ticking == nil or tick < ticking) then ticking = tick end
         -- The focused row's offer names its reading's age on the detail line (offerText),
@@ -2267,8 +2352,12 @@ local function refillQueue()
             queueProvider.cache:Set(index, "duration",
                 hours ~= nil and durationText(hours) or "")
             queueProvider.cache:Set(index, "source", source)
-            -- The cell's shorter forms (surface.SOURCE_SHORTER): the line without the
-            -- task-list mark, then an estimate's own age sentence.
+            -- The cell's shorter forms (surface.SOURCE_SHORTER): a task-list row's mark
+            -- beside its age, the line without the mark, then an estimate's own age
+            -- sentence.
+            local aged = age or short
+            queueProvider.cache:Set(index, "sourceTag",
+                (tag ~= nil and aged ~= nil) and metaText(tag, aged) or "")
             queueProvider.cache:Set(index, "source2", bare)
             queueProvider.cache:Set(index, "source3", short or "")
             queueProvider.cache:Set(index, "sub", sub)
@@ -2379,11 +2468,12 @@ end
 -- ── One view ────────────────────────────────────────────────────────────────
 
 -- A pane's head row: its title on the left and its counters on the right, one bounded
--- line cut short with its whole self in a tooltip.
+-- line cut short with its whole self in a tooltip. The title stands at the nested-head
+-- step Cancel scan's head wears under the dock's tab.
 local function buildHead(pane, titleFn)
     local rowHeight = themeRow("nav", 24)
     pane.title = UI.Label(pane, {
-        font = "body", color = "text.hi",
+        font = "head", color = "text.head",
         point = { "LEFT", pane, "TOPLEFT", 0, -rowHeight / 2 },
     })
     setResolver(pane.title, titleFn)
@@ -2427,7 +2517,7 @@ local function buildMyPane(view, host)
     })
     -- The fold press, at the head's right, shown only where the pane folds (relayout).
     pane.toggle = UI.Button(pane, {
-        kind = "ghost", width = 80, height = themeRow("header", 22),
+        kind = "ghost", width = 80, minWidth = 60, height = surface.pressHeight(view.kind),
         key = "AUC_MY_SHOW", fallback = "Show",
         point = { "RIGHT", pane, "TOPRIGHT", 0, -rowHeight / 2 },
         onClick = function() BBB:AuctioningToggleMyAuctions() end,
@@ -2466,6 +2556,8 @@ local function buildQueuePane(view, host)
         -- there is none of over the sentence saying why: the shared "Nothing here yet"
         -- said nothing the sentence did not.
         emptyState = { titleResolver = TEXT.emptyTitle, becauseResolver = queueEmptyText },
+        -- The pane's own state: centred in the well the list fills, not at its top.
+        stateFill = true,
         point = {
             { "TOPLEFT", pane, "TOPLEFT", 0, -rowHeight },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 },
@@ -2486,26 +2578,19 @@ local function buildQueuePane(view, host)
             focusRow(uid, true)
         end,
     })
-    -- THE STACK'S FILL: pane 2 hands its list the height under its head, and the list
-    -- takes its header and WHOLE ROWS only; the remainder stays as space under it.
+    -- THE STACK'S FILL: pane 2 hands its list the whole height under its head. The list
+    -- draws whole rows from its top and its well runs to the pane's foot (UI.List).
     function pane:SetListSize(width, height)
         local h = tonumber(height)
         if h ~= nil then call(self, "SetHeight", h) end
         -- Kept, so a change of row height alone (the compact list's second line,
-        -- paintView) snaps the list again without waiting for the stack to move.
+        -- paintView) sizes the list again without waiting for the stack to move.
         self._sizeW, self._sizeH = width, h or self._sizeH
         if self.list ~= nil and h ~= nil then
             -- Under the head, which takes a second line where its counters need one
             -- (fitQueueHead).
             local listHeight = h - (self._headHeight or rowHeight)
             if listHeight < 0 then listHeight = 0 end
-            local pitch = themeRow(nil, 20)
-            if call(self.list, "HasSubline") == true then
-                pitch = pitch + (tonumber(UI.LIST_SUBLINE_HEIGHT) or 14)
-            end
-            local header = themeRow("header", 22)
-            local rows = math.floor((listHeight - header) / pitch)
-            if rows >= 1 then listHeight = header + rows * pitch end
             call(self.list, "SetListSize", width, listHeight)
         end
     end
@@ -2755,10 +2840,11 @@ function surface.priceDraft(uid)
     return false
 end
 
-local function buildEditor(detail)
+local function buildEditor(detail, view)
     local editor = UI.Frame(detail, {})
     if editor == nil then return nil end
     detail.editor = editor
+    editor._press, editor._line = surface.pressHeight(view.kind), surface.editorLine(view)
     -- The controls announce their construction values (the dropdown selects its first
     -- item as it is built); none of that is the player editing anything.
     local was = painting
@@ -2784,7 +2870,7 @@ buildEditorControls = function(editor)
     editor.priceInvalid = UI.Badge(editor, { wordColor = "text" })
     call(editor.priceInvalid, "Hide")
     editor.price = UI.MoneyInput(editor, {
-        width = 110, height = themeRow("header", 22),
+        width = 110, height = editor._press,
         onEnter = function() commitPrice(editor.price, editor, true) end,
         onChange = function(copper, valid)
             -- What the player types is theirs, in full colour.
@@ -2812,7 +2898,7 @@ buildEditorControls = function(editor)
         end)
     end
     editor.reset = UI.Button(editor, {
-        kind = "ghost", fit = true, minWidth = 96, height = themeRow("header", 22),
+        kind = "ghost", fit = true, minWidth = 96, height = editor._press,
         key = "AUC_EDIT_RESET", fallback = "Use suggested",
         onClick = function() commitTerms({ unitCopper = false }, editor._uid) end,
     })
@@ -2821,7 +2907,7 @@ buildEditorControls = function(editor)
     -- listing less the undercut comes to becomes the player's price, which is what
     -- the next press posts (AHPost.lua `suggestionFor`). Nothing is posted by it.
     editor.accept = UI.Button(editor, {
-        kind = "secondary", fit = true, minWidth = 96, height = themeRow("header", 22),
+        kind = "secondary", fit = true, minWidth = 96, height = editor._press,
         key = "AUC_EDIT_ACCEPT", fallback = "Use this price",
         onClick = function()
             local offered = editor._offered
@@ -2832,19 +2918,19 @@ buildEditorControls = function(editor)
     call(editor.accept, "Hide")
     editor.stackLabel = UI.Label(editor, small)
     editor.stack = UI.Stepper(editor, {
-        min = 1, max = 1, width = 84,
+        min = 1, max = 1, width = 84, height = editor._press,
         onChange = function(value) commitTerms({ stackSize = value }, editor._uid) end,
     })
     editor.stacksLabel = UI.Label(editor, small)
     setResolver(editor.stacksLabel, EDIT_TEXT.stacks)
     editor.stacks = UI.Stepper(editor, {
-        min = 1, max = 1, width = 84,
+        min = 1, max = 1, width = 84, height = editor._press,
         onChange = function(value) commitTerms({ numStacks = value }, editor._uid) end,
     })
     editor.durationLabel = UI.Label(editor, small)
     setResolver(editor.durationLabel, EDIT_TEXT.duration)
     editor.duration = UI.Dropdown(editor, {
-        items = DURATION_ITEMS, width = 96, height = themeRow("header", 22),
+        items = DURATION_ITEMS, width = 96, height = editor._press,
         selected = "medium",
         onSelect = function(id) commitTerms({ durationCode = id }, editor._uid) end,
     })
@@ -2860,7 +2946,7 @@ end
 -- running under it. `quantityOnly` is a commodity's shape: one quantity, no stacks.
 local function layoutEditor(editor, lines, quantityOnly)
     if type(editor) ~= "table" then return end
-    local line = UI.AUCTIONING_EDITOR_LINE
+    local line = editor._line or UI.AUCTIONING_EDITOR_LINE
     local gap, wide = themeSpace("sm", 4), themeSpace("lg", 12)
     local function at(region, index)
         call(region, "ClearAllPoints")
@@ -3004,8 +3090,9 @@ end
 -- The rules are one form on one grid (UI.FieldRows): a caption column as wide as its
 -- widest caption, each control at one left edge after it, one row each.
 local function buildRulesControls(rules)
-    local header = themeRow("header", 22)
-    rules.grid = UI.FieldRows(rules, { density = "header", gap = "xs", labelMin = 96,
+    local header = rules._press or themeRow("header", 22)
+    rules.grid = UI.FieldRows(rules, { density = rules._density or "header", gap = "xs",
+        labelMin = 96,
         point = { "TOPLEFT", rules, "TOPLEFT", 0, 0 } })
     local grid = rules.grid
     -- Each money rule's echo is the panel's own child, for the reason the editor's is.
@@ -3037,10 +3124,10 @@ local function buildRulesControls(rules)
         end
     end
     rules.floor = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
-        step = 5, width = 96,
+        step = 5, width = 96, height = header,
         onChange = function(value) commitRule("floorPercent", value) end })
     rules.ceiling = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
-        step = 5, width = 96,
+        step = 5, width = 96, height = header,
         onChange = function(value) commitRule("ceilingPercent", value) end })
     for _, handle in ipairs({ "floor", "ceiling" }) do
         local unit = UI.Label(rules, { font = "small", color = "text.mid" })
@@ -3098,9 +3185,13 @@ end
 local function buildRules(view)
     local pane = view.queuePane
     if type(pane) ~= "table" then return nil end
-    local rules = UI.Frame(pane, {})
+    -- The form stands on a card in the list's place, as the list stood in its well: one
+    -- without its drop, since it reaches the pane's foot.
+    local rules = UI.Frame(pane, { material = "band" })
     if rules == nil then return nil end
     pane.rules = rules
+    rules._press = surface.pressHeight(view.kind)
+    rules._density = view.kind == "window" and "bar" or "header"
     local was = painting
     painting = true
     pcall(buildRulesControls, rules)
@@ -3116,7 +3207,7 @@ local function buildRules(view)
     -- word (a translation's longer one included): the counters beside it keep every
     -- unit the press does not need.
     pane.rulesToggle = UI.Button(pane, {
-        kind = "ghost", fit = true, minWidth = 80, height = themeRow("header", 22),
+        kind = "ghost", fit = true, minWidth = 80, height = rules._press,
         key = "AUC_RULES_OPEN", fallback = "Posting rules",
         point = { "RIGHT", pane, "TOPRIGHT", 0, -rowHeight / 2 },
         onClick = function() BBB:AuctioningToggleRules() end,
@@ -3132,51 +3223,79 @@ local function buildRules(view)
     return rules
 end
 
--- Place the rules for `width`: the grid (only the undercut this house posts under
--- takes a row, paintRules), then a refused rule's line, then the note.
-local function layoutRules(rules, width)
+-- Place the rules for `width`, `pad` inside the card's edge (surface.detailPad): the
+-- grid (only the undercut this house posts under takes a row, paintRules), then a
+-- refused rule's line, then the note.
+local function layoutRules(rules, width, pad)
     if type(rules) ~= "table" then return end
+    pad = tonumber(pad) or 0
+    if rules._pad ~= pad then
+        rules._pad = pad
+        if type(rules.surface) == "table" then call(rules.surface, "SetShown", pad > 0) end
+        call(rules.grid, "ClearAllPoints")
+        call(rules.grid, "SetPoint", "TOPLEFT", rules, "TOPLEFT", pad, -pad)
+    end
     local grid = rules.grid
-    local top = 0
+    local top = pad
     if grid ~= nil then
         local applies = rules._undercutRows
         grid:ShowRow("copper", applies == nil or applies == "copper")
         grid:ShowRow("silver", applies == nil or applies == "silver")
         local w = tonumber(width)
-        if w ~= nil and w > 0 then call(grid, "SetWidth", w) end
-        top = grid:Layout()
+        if w ~= nil and w > 0 then call(grid, "SetWidth", math.max(1, w - 2 * pad)) end
+        top = pad + grid:Layout()
     end
     -- The vendor floor's check row under the grid, across the panel's whole width:
     -- its words are its own caption, and in the controls' column a translation or a
     -- larger text scale cut them.
     if rules.vendor ~= nil then
-        local header = themeRow("header", 22)
+        local header = rules._press or themeRow("header", 22)
         top = top + themeSpace("xs", 2)
         call(rules.vendor, "ClearAllPoints")
-        call(rules.vendor, "SetPoint", "TOPLEFT", rules, "TOPLEFT", 0, -top)
-        call(rules.vendor, "SetPoint", "TOPRIGHT", rules, "TOPRIGHT", 0, -top)
+        call(rules.vendor, "SetPoint", "TOPLEFT", rules, "TOPLEFT", pad, -top)
+        call(rules.vendor, "SetPoint", "TOPRIGHT", rules, "TOPRIGHT", -pad, -top)
         top = top + header
     end
+    -- A block's own height at the panel's width, measured where it stands.
+    local function fitted(block)
+        if type(block.Fit) == "function" then pcall(block.Fit, block) end
+        if type(block.ContentHeight) ~= "function" then return 0 end
+        local ok, measured = pcall(block.ContentHeight, block)
+        return (ok and type(measured) == "number") and measured or 0
+    end
+    local function across(block, left, y)
+        call(block, "ClearAllPoints")
+        call(block, "SetPoint", "TOPLEFT", rules, "TOPLEFT", left, -y)
+        call(block, "SetPoint", "TOPRIGHT", rules, "TOPRIGHT", -pad, -y)
+    end
+    local refusalLeft = pad + 16 + themeSpace("xs", 2)
+    local refusalHeight = 0
+    if rules._refused then
+        across(rules.refusal, refusalLeft, top)
+        refusalHeight = math.max(fitted(rules.refusal) + 2, themeRow("compact", 16))
+    end
+    across(rules.note, pad, top)
+    local noteHeight = fitted(rules.note)
+    -- The room before the refusal and the note is theirs to close up in a panel too short
+    -- to stand them a whole step apart (each line keeps the room inside its own row): the
+    -- note is the panel's last line and ends inside it.
     local gap = themeSpace("md", 8)
+    local gaps = rules._refused and 2 or 1
+    local height = call(rules, "GetHeight")
+    if type(height) == "number" and height > 0 then
+        local room = height - pad - top - refusalHeight - noteHeight
+        if room < gaps * gap then
+            gap = math.max(0, math.floor(room / gaps))
+        end
+    end
     top = top + gap
     if rules._refused then
         call(rules.refusalMark, "ClearAllPoints")
-        call(rules.refusalMark, "SetPoint", "TOPLEFT", rules, "TOPLEFT", 0, -top)
-        call(rules.refusal, "ClearAllPoints")
-        call(rules.refusal, "SetPoint", "TOPLEFT", rules, "TOPLEFT",
-            16 + themeSpace("xs", 2), -top - 2)
-        call(rules.refusal, "SetPoint", "TOPRIGHT", rules, "TOPRIGHT", 0, -top - 2)
-        if type(rules.refusal.Fit) == "function" then pcall(rules.refusal.Fit, rules.refusal) end
-        local h = 0
-        if type(rules.refusal.ContentHeight) == "function" then
-            local ok, measured = pcall(rules.refusal.ContentHeight, rules.refusal)
-            if ok and type(measured) == "number" then h = measured end
-        end
-        top = top + math.max(h + 2, themeRow("compact", 16)) + themeSpace("md", 8)
+        call(rules.refusalMark, "SetPoint", "TOPLEFT", rules, "TOPLEFT", pad, -top)
+        across(rules.refusal, refusalLeft, top + 2)
+        top = top + refusalHeight + gap
     end
-    call(rules.note, "ClearAllPoints")
-    call(rules.note, "SetPoint", "TOPLEFT", rules, "TOPLEFT", 0, -top)
-    call(rules.note, "SetPoint", "TOPRIGHT", rules, "TOPRIGHT", 0, -top)
+    across(rules.note, pad, top)
 end
 
 --- Open or close the posting rules (`open` nil toggles). Opening lets go of the
@@ -3312,22 +3431,21 @@ local function paintRules(view)
         call(rules.refusal, "Hide")
         call(rules.refusalMark, "Hide")
     end
-    layoutRules(rules, type(rules.GetWidth) == "function" and rules:GetWidth() or nil)
+    layoutRules(rules, type(rules.GetWidth) == "function" and rules:GetWidth() or nil,
+        select(2, surface.detailPad(view)))
 end
 
 -- The focused row's detail: the editor over a bag row, and one labelled line under it
 -- (the deposit or the words for an unpriced legacy deposit, then the figure's source,
 -- age and the duration), or the row's own sentence for a row that cannot post.
 local function buildDetail(view, host)
-    local detail = UI.Frame(host, { height = UI.AUCTIONING_DETAIL_HEIGHT })
+    -- The focused row's editor and line stand on a card (surface.padDetail).
+    local detail = UI.Frame(host, { height = UI.AUCTIONING_DETAIL_HEIGHT, material = "card" })
     if detail == nil then return nil end
     view.detail = detail
     view.queuePane.detail = detail
-    buildEditor(detail)
-    if detail.editor then
-        call(detail.editor, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 0, 0)
-        call(detail.editor, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", 0, 0)
-    end
+    buildEditor(detail, view)
+    surface.padDetail(view)
     local infoY = -UI.AUCTIONING_DETAIL_HEIGHT / 2
     detail.depositLabel = UI.Label(detail, {
         font = "small", color = "text.mid",
@@ -3771,9 +3889,11 @@ local function postOutcome(pressRef)
             -- A refusal the confirm catalog has no words for read "something moved, so
             -- this stood down": a post the game refused says the lane's ending, and one the
             -- lane stopped before any call (the deposit, the bags) says the lane's reason.
+            -- The game's own refusal wears the outcome's register; the lane's stays quiet.
+            local refused = surface.CLIENT_REFUSALS[code] == true
             pcall(bar.SetState, bar, "disarmed", { becauseResolver =
-                surface.CLIENT_REFUSALS[code] and postOutcomeSentence("failed")
-                    or surface.laneRefusalText(uid, code) })
+                refused and postOutcomeSentence("failed")
+                    or surface.laneRefusalText(uid, code), failed = refused or nil })
         end
         scheduleRefresh()
     end
@@ -3783,6 +3903,12 @@ end
 -- greyed with them (UI.TryMechanismRow) until the visit ends, as Shopping's Buy next.
 surface.TRY_REFUSED = { key = "AUC_TRY_REFUSED", fallback = "The game refused Post next on"
     .. " this visit; post in the auction house's own window." }
+
+-- The difference's press at the widest count a short bag leaves it: four digits, one
+-- past the thousand a stack of the player's own is held to.
+function surface.widestAcceptCount()
+    return TEXT.acceptCount(9999)
+end
 
 -- The two posting affordances, BUILT FROM THE MECHANISM RECORD AND REBUILT WHEN IT MOVES
 -- (`onMechanismChanged`, and the guided row's try press the other way): both are `post`
@@ -3937,6 +4063,11 @@ local function mountPostConfirms(view)
     })
     bar.post, bar.accept = post, accept
     bar._acceptWordsKey = nil
+    -- Every word the primary's slot can wear, so the press stands at one width.
+    local family = { surface.widestAcceptCount }
+    if post ~= nil then family[#family + 1] = post end
+    if accept ~= nil then family[#family + 1] = accept end
+    call(bar, "SetPrimaryFamily", family)
     if post ~= nil then call(post, "Hide") end
     if accept ~= nil then call(accept, "Hide") end
     -- The bar speaks for its CURRENT primary only; a press this remount replaced is
@@ -3989,16 +4120,18 @@ function UI.SweepHold.offer(press)
 end
 
 -- A plain press: pausing a scan moves nothing. `allowed()` is the host's dwell, read at
--- the click, and `repaint` its own; the watch follows a pause to its page's edge.
+-- the click, and `repaint` its own; the watch follows a pause to its page's edge. It
+-- sounds itself, where it takes the click: one inside the dwell is silent.
 function UI.SweepHold.press(parent, allowed, repaint)
     local press = UI.Button(parent, {
-        kind = "secondary", fit = true, minWidth = 120,
+        kind = "secondary", fit = true, minWidth = 120, sound = false,
         key = "AH_TAB_PAUSE", fallback = "Pause scan",
         tooltipKey = "AH_TAB_PAUSE_TIP",
         tooltipFallback = "Stops the market scan for this visit so your own searches can"
             .. " run. Press Scan now to carry on.",
         onClick = function()
             if not allowed() then return end
+            surface.pressSound()
             if UI.SweepHold.which() == "pausable" then ask("PauseScanForVisit") end
             repaint()
         end,
@@ -4008,33 +4141,58 @@ function UI.SweepHold.press(parent, allowed, repaint)
     return press
 end
 
--- Nothing a section hears fires when the sweep settles between pages or a pause lands at
--- its page's edge, so while a bar shows the hold it is looked at again each second and
--- repainted once the hold changed. `record` is the host's own ({ shown, timer }); a host
--- clears `record.shown` when its bar stops saying the hold, and `open` (optional) says
--- whether its visit still is. Only a repaint: it presses nothing.
+-- A bar saying the hold is repainted once the hold changed, on the scanner's own
+-- notification (`BBB.OnScanStateChanged`: every start, pause, park and settle, the pause
+-- landing at its page's edge included). `record` is the host's own ({ shown });
+-- a host clears `record.shown` when its bar stops saying the hold, and `open` (optional)
+-- says whether its visit still is. Only a repaint: it presses nothing, and it keeps no
+-- clock (every exit of a hold is announced).
 function UI.SweepHold.watch(record, repaint, open)
     record.shown = UI.SweepHold.which()
-    if record.timer or record.shown == nil then return end
-    local after = BBB.ClientAfter
-    if type(after) ~= "function" then return end
-    record.timer = true
-    if not after(1, function()
-        record.timer = nil
-        if record.shown == nil then return end
-        if open ~= nil and not open() then
-            record.shown = nil
-            return
-        end
-        if UI.SweepHold.which() ~= record.shown then
-            record.shown = nil
-            repaint()
-            return
-        end
-        UI.SweepHold.watch(record, repaint, open)
-    end) then
-        record.timer = nil
+    record.repaint, record.open = repaint, open
+    if record.shown == nil then return end
+    surface.listenHold(record)
+end
+
+-- The press sound of a plain press that holds a dwell of its own, played where the click
+-- is taken (the kit plays it for every other press).
+function surface.pressSound()
+    if type(UI.Sound) == "function" then UI.Sound("press") end
+end
+
+-- Whether `record`'s bar still says the hold as it is now; a visit that ended drops it,
+-- and a hold that changed drops it and repaints its host.
+function surface.holdStands(record)
+    if record.shown == nil then return false end
+    if record.open ~= nil and not record.open() then
+        record.shown = nil
+        return false
     end
+    if UI.SweepHold.which() ~= record.shown then
+        record.shown = nil
+        record.repaint()
+        return false
+    end
+    return true
+end
+
+-- One record per host, and the notification chained ONCE per session at the first
+-- watch (never by file-scope assignment, which would depend on load order), calling
+-- whatever was there first, as UI/AHDock.lua chains it. A host's raise costs only itself.
+function surface.listenHold(record)
+    if not surface.holdHooked then
+        surface.holdHooked = true
+        local previous = BBB.OnScanStateChanged
+        BBB.OnScanStateChanged = function(...)
+            if type(previous) == "function" then pcall(previous, ...) end
+            for _, each in ipairs(surface.holdRecords) do pcall(surface.holdStands, each) end
+            return true
+        end
+    end
+    for _, each in ipairs(surface.holdRecords) do
+        if each == record then return end
+    end
+    surface.holdRecords[#surface.holdRecords + 1] = record
 end
 
 -- The action bar and the two plain presses beside its primary. "Price all items"
@@ -4071,10 +4229,11 @@ local function buildBar(view, host)
     -- so what their click brings up waits out the dwell (noteHandOn, settleEdge).
     local slots = type(bar.slots) == "table" and bar.slots or {}
     bar.build = UI.Button(slots.secondary or bar, {
-        kind = "secondary", fit = true, minWidth = 120,
+        kind = "secondary", fit = true, minWidth = 120, sound = false,
         key = "AUC_CHECK_PRICES", fallback = "Price all items",
         onClick = function()
             if surface.edgeSettling(bar, bar.build) then return end
+            surface.pressSound()
             surface.noteHandOn(view, true)
             BBB:AuctioningBuild()
         end,
@@ -4100,10 +4259,11 @@ local function buildBar(view, host)
         end
     end
     bar.clientConfirm = UI.Button(slots.secondary or bar, {
-        kind = "primary", width = 150,
+        kind = "primary", width = 150, sound = false,
         key = "AUC_CONFIRM_CLIENT", fallback = "Confirm the post",
         onClick = function()
             if surface.edgeSettling(bar, bar.clientConfirm) then return end
+            surface.pressSound()
             surface.noteHandOn(view, true)
             BBB:AuctioningConfirmClient()
         end,
@@ -4139,9 +4299,59 @@ local function myRows(height, mode)
     return rows
 end
 
+-- Pane 1's counters between its title and its fold press (the pane's edge where the
+-- press is away), `gap` off each. Latched.
+function surface.anchorMyCounts(pane, gap)
+    local key = (pane._toggleShown and "t" or "e") .. gap
+    if pane._countsAt == key then return false end
+    pane._countsAt = key
+    call(pane.counts, "ClearAllPoints")
+    call(pane.counts, "SetPoint", "LEFT", pane.title or pane,
+        pane.title and "RIGHT" or "TOPLEFT", gap, 0)
+    if pane._toggleShown then
+        call(pane.counts, "SetPoint", "RIGHT", pane.toggle, "LEFT", -gap, 0)
+    else
+        call(pane.counts, "SetPoint", "RIGHT", pane, "TOPRIGHT", 0, -themeRow("nav", 24) / 2)
+    end
+    return true
+end
+
+-- A pane's title in the heading face, or (`plain`) in the body face where its counters
+-- need the room. Latched; through the theme's own door, so a scale broadcast re-dresses
+-- it at the step asked for.
+function surface.dressMyTitle(pane, plain)
+    plain = plain == true
+    if (pane._titlePlain == true) == plain then return false end
+    pane._titlePlain = plain
+    local theme = UI.Theme
+    if type(theme) == "table" and type(theme.applyFont) == "function" then
+        pcall(theme.applyFont, pane.title, plain and "body" or "head")
+    end
+    return true
+end
+
 -- The one measured stack (rule 8): pane 1 at a height its rows decide, pane 2 the fill,
 -- then the detail line and the action bar. Pane 1's fold press, shown where the pane
 -- folds; the counters beside it end at its left edge.
+-- A pane title's width in the heading face and in the body's, measured on hidden labels
+-- so the title itself changes face only once a head has chosen.
+function surface.titleWidths(pane)
+    local body = columnProbe()
+    if probes.head == nil then
+        probes.head = false
+        local host = type(body) == "table" and body:GetParent() or nil
+        if host ~= nil then probes.head = UI.Label(host, { font = "head" }) or false end
+    end
+    local words = call(pane.title, "GetText")
+    if not body or not probes.head or type(words) ~= "string" then
+        local width = UI.TextWidth(pane.title, 0)
+        return width, width
+    end
+    probes.head:SetUntrusted(words)
+    body:SetUntrusted(words)
+    return UI.TextWidth(probes.head, 0), UI.TextWidth(body, 0)
+end
+
 local function paintMyToggle(pane, foldable, folded)
     local toggle = type(pane) == "table" and pane.toggle or nil
     if toggle == nil then return end
@@ -4149,11 +4359,7 @@ local function paintMyToggle(pane, foldable, folded)
         if pane._toggleShown then
             pane._toggleShown = false
             call(toggle, "Hide")
-            call(pane.counts, "ClearAllPoints")
-            call(pane.counts, "SetPoint", "LEFT", pane.title or pane,
-                pane.title and "RIGHT" or "TOPLEFT", themeSpace("md", 8), 0)
-            call(pane.counts, "SetPoint", "RIGHT", pane, "TOPRIGHT", 0,
-                -themeRow("nav", 24) / 2)
+            surface.anchorMyCounts(pane, themeSpace("md", 8))
         end
         return
     end
@@ -4162,9 +4368,7 @@ local function paintMyToggle(pane, foldable, folded)
     else
         call(toggle, "SetKey", "AUC_MY_HIDE", "Hide")
     end
-    local caption = toggle.caption and UI.TextWidth(toggle.caption, 0) or 0
-    local width = math.ceil(caption + 2 * themeSpace("md", 8))
-    if width < 60 then width = 60 end
+    local width = toggle:FitWidth()
     if toggle._fitWidth ~= width then
         toggle._fitWidth = width
         call(toggle, "SetWidth", width)
@@ -4172,10 +4376,7 @@ local function paintMyToggle(pane, foldable, folded)
     if not pane._toggleShown then
         pane._toggleShown = true
         call(toggle, "Show")
-        call(pane.counts, "ClearAllPoints")
-        call(pane.counts, "SetPoint", "LEFT", pane.title or pane,
-            pane.title and "RIGHT" or "TOPLEFT", themeSpace("md", 8), 0)
-        call(pane.counts, "SetPoint", "RIGHT", toggle, "LEFT", -themeSpace("md", 8), 0)
+        surface.anchorMyCounts(pane, themeSpace("md", 8))
     end
 end
 
@@ -4229,26 +4430,54 @@ end
 UI.AUCTIONING_HEAD_SECOND_LINE = 14
 
 -- Pane 2's counters never shrink below themselves: where one line cannot hold the
--- title, the counters and the rules press, the counters take a second line and the list
--- moves down by it. Re-measured on every relayout.
-local function fitQueueHead(view)
+-- title, the counters and the rules press, the gaps between them close up first, then
+-- the title takes the body face, then the counters take a second line and the list
+-- moves down by it. Measured on every relayout: answers the gap, whether the counters
+-- take the second line, and whether the title gives up its heading face.
+function surface.queueHeadFit(view)
     local pane = view.queuePane
-    if type(pane) ~= "table" or pane.counts == nil then return false end
-    local rowHeight = themeRow("nav", 24)
     local md = themeSpace("md", 8)
+    if type(pane) ~= "table" or pane.counts == nil then return md, false, false end
     local width = widthOf(pane)
     local text = call(pane.counts, "GetText")
-    local two = false
-    if width > 0 and type(text) == "string" and text ~= "" then
+    local two, plain = false, false
+    local counted = type(text) == "string" and text ~= ""
+    if width > 0 then
         local toggle = pane.rulesToggle
         local toggleWidth = (toggle ~= nil and call(toggle, "IsShown") == true)
             and widthOf(toggle) or 0
-        local need = UI.TextWidth(pane.title, 0) + md + UI.TextWidth(pane.counts.text, 0)
-        if toggleWidth > 0 then need = need + md + toggleWidth end
-        two = need > width
+        local dressed, bare = surface.titleWidths(pane)
+        if counted then
+            local rest = UI.TextWidth(pane.counts.text, 0) + toggleWidth
+            local gaps = toggleWidth > 0 and 2 or 1
+            if dressed + rest + gaps * md > width then
+                md = themeSpace("sm", 4)
+                two = dressed + rest + gaps * md > width
+                -- The counters' second line is a row of the list's: the title gives its
+                -- heading face back for the body's where that keeps the head on one line.
+                if two and bare + rest + gaps * md <= width then two, plain = false, true end
+            end
+        end
+        -- With the counters under it or none, the title still shares its line with the
+        -- rules press ("Back to your items" in German): it gives up the heading face
+        -- rather than run under the press.
+        if (two or not counted) and toggleWidth > 0 and dressed + toggleWidth > width then
+            plain = true
+        end
     end
-    if pane._twoLineHead == two then return two end
-    pane._twoLineHead = two
+    return md, two, plain
+end
+
+-- Pane 2's head laid as surface.queueHeadFit measured it (`md` its gaps, `two` its
+-- counters on a second line), its title in the body face where either pane's head needs
+-- it (`plain`): the column's two titles wear one face.
+local function fitQueueHead(view, md, two, plain)
+    local pane = view.queuePane
+    if type(pane) ~= "table" or pane.counts == nil then return false end
+    local rowHeight = themeRow("nav", 24)
+    surface.dressMyTitle(pane, plain)
+    if pane._twoLineHead == two and pane._headGap == md then return two end
+    pane._twoLineHead, pane._headGap = two, md
     local head = rowHeight + (two and UI.AUCTIONING_HEAD_SECOND_LINE or 0)
     pane._headHeight = head
     call(pane.counts, "ClearAllPoints")
@@ -4340,6 +4569,7 @@ end
 -- past the stack's bottom (a translated head on two lines in the legacy well), the gap
 -- gives way before anything leaves the well.
 function surface.reflowStack(view, stack)
+    surface.reserveStateRow(view)
     local spec = view.tryNoteSpec
     if spec ~= nil then spec.gap = "xs" end
     local placed = stack:Reflow()
@@ -4350,6 +4580,86 @@ function surface.reflowStack(view, stack)
         placed = stack:Reflow()
     end
     return placed
+end
+
+-- How far inside the detail's card its editor and line stand, over and under them and
+-- from its sides: the theme's md step, and none in the legacy auction frame's fixed well,
+-- whose 296 units hold no card's pad (its band stands on the well's ground, between the
+-- list and the bar). A card the dock's column stood down for a row keeps its sides' inset,
+-- so the line folds as it did on the card.
+function surface.detailPad(view)
+    if view.mode == "wide" then return 0, 0 end
+    local md = themeSpace("md", 8)
+    if view.cardDown == true then return 0, md end
+    return md, md
+end
+
+-- The detail's one line where placeNote put it (`_noteX` after the deposit, `_noteTop`
+-- down the band), inside the card's pad.
+function surface.anchorLine(view)
+    local detail = view.detail
+    if type(detail) ~= "table" or detail._noteTop == nil then return end
+    local pad, side = tonumber(detail._pad) or 0, tonumber(detail._padX) or 0
+    local bandTop = pad + (view.editorShown and (view.editorLines or 1) * surface.editorLine(view)
+        or 0)
+    call(detail.depositLabel, "ClearAllPoints")
+    call(detail.depositLabel, "SetPoint", "LEFT", detail, "TOPLEFT", side,
+        -(bandTop + UI.AUCTIONING_DETAIL_HEIGHT / 2))
+    local note, x, top = detail.note, detail._noteX or 0, detail._noteTop
+    call(note, "ClearAllPoints")
+    call(note, "SetPoint", "TOPLEFT", detail, "TOPLEFT", side + x, -(bandTop + top))
+    call(note, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -side, -(bandTop + top))
+end
+
+-- Put the detail's card on or off for the view's mount and its editor and line inside the
+-- pad. Latched.
+function surface.padDetail(view)
+    local detail = view.detail
+    if type(detail) ~= "table" then return false end
+    local pad, side = surface.detailPad(view)
+    if detail._pad == pad and detail._padX == side then return false end
+    detail._pad, detail._padX = pad, side
+    if type(detail.surface) == "table" then call(detail.surface, "SetShown", pad > 0) end
+    local editor = detail.editor
+    if editor ~= nil then
+        call(editor, "ClearAllPoints")
+        call(editor, "SetPoint", "TOPLEFT", detail, "TOPLEFT", side, -pad)
+        call(editor, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -side, -pad)
+    end
+    surface.anchorLine(view)
+    return true
+end
+
+-- What the action bar takes off the stack: its own measure, else what a bar the stack's
+-- width stands at rest with one press row.
+-- THE FIXED WELL KEEPS A STATE ROW: in the legacy well a bar at rest stands under a row
+-- kept for the one-row states (a wait, a refusal, combat, done), which grow into it, so
+-- the editor over the bar stays put; only a stop's taller bar moves it. Kept only while
+-- it has that job, an open editor over a bar that holds a press: any other bar's row is
+-- the bags list's. Answers the room kept now (the bar's gap over the stack's own).
+function surface.reserveStateRow(view)
+    local spec = view.barSpec
+    if spec == nil then return 0 end
+    local reserve = 0
+    if view.mode == "wide" and view.editorShown == true
+        and call(view.bar, "IsShown") ~= false and call(view.bar, "Primary") ~= nil then
+        local row = UI.ActionBarRowHeight(tonumber(call(view.bar, "GetWidth")))
+        local height = tonumber(call(view.bar, "Height")) or 0
+        if height >= row then reserve = math.max(0, math.min(row, 2 * row - height)) end
+    end
+    spec.gap = themeSpace("sm", 4) + reserve
+    return reserve
+end
+
+function surface.barRoom(view, stack)
+    if type(view.bar) == "table" and type(view.bar.Height) == "function" then
+        local ok, measured = pcall(view.bar.Height, view.bar)
+        if ok and type(measured) == "number" and measured > 0 then
+            return measured + surface.reserveStateRow(view)
+        end
+    end
+    local width = type(stack) == "table" and tonumber(stack:Width()) or nil
+    return UI.ActionBarRestHeight(width ~= nil and width > 0 and width or nil, 1)
 end
 
 -- Whether a mount other than the dock's column is too short to hold pane 1 unfolded
@@ -4363,13 +4673,12 @@ local function tightUnderEditor(view, stack, rowHeight)
     h = h - surface.headRoom(view)
     local header, row = themeRow("header", 22), themeRow(nil, 20)
     local mine = rowHeight + header + myRows(h, view.mode) * row
-    local detail = UI.AUCTIONING_DETAIL_HEIGHT
-        + (view.editorLines or 1) * UI.AUCTIONING_EDITOR_LINE + detailNoteExtra(view)
-    local bar = 2 * themeRow("bar", 24)
-    if type(view.bar) == "table" and type(view.bar.Height) == "function" then
-        local ok, measured = pcall(view.bar.Height, view.bar)
-        if ok and type(measured) == "number" and measured > 0 then bar = measured end
-    end
+    local detail = UI.AUCTIONING_DETAIL_HEIGHT + 2 * (surface.detailPad(view))
+        + (view.editorLines or 1) * surface.editorLine(view) + detailNoteExtra(view)
+    -- The bar at one budget whatever it holds now (a line over its presses): the fold
+    -- must not follow the bar's states, or the bags list moves under the cursor.
+    local width = tonumber(stack:Width())
+    local bar = UI.ActionBarRestHeight(width ~= nil and width > 0 and width or nil, 1)
     local gaps = themeSpace("md", 8) + 2 * themeSpace("sm", 4)
     local left = h - mine - detail - bar - surface.tryNoteRoom(view) - gaps
     return left < rowHeight + header + UI.AUCTIONING_QUEUE_ROWS_UNDER_EDITOR * row
@@ -4391,7 +4700,8 @@ local function relayout(view)
         and (view.mode == "compact" or tightUnderEditor(view, stack, rowHeight))
     local folded = foldable and not myExpanded
     paintMyToggle(pane, foldable, folded)
-    surface.paintMyCounts(pane, folded)
+    local headGap, headTwo, headPlain = surface.queueHeadFit(view)
+    local myPlain = surface.paintMyCounts(pane, folded, headPlain)
     if pane ~= nil and pane.list ~= nil and view.myHasRows == true then
         call(pane.list, folded and "Hide" or "Show")
     end
@@ -4403,7 +4713,7 @@ local function relayout(view)
     if listShape(view) ~= "wide" then
         listRow = listRow + (tonumber(UI.LIST_SUBLINE_HEIGHT) or 14)
     end
-    fitQueueHead(view)
+    fitQueueHead(view, headGap, headTwo, headPlain or myPlain == true)
     local queueHead = (view.queuePane and view.queuePane._headHeight) or rowHeight
     view.queueSpec.min = queueHead + (known
         and (themeRow("header", 22) + 2 * listRow)
@@ -4411,10 +4721,13 @@ local function relayout(view)
     -- The detail: its line or two, and the editor's lines over it while a bag row is
     -- focused (paintEditor decides the count from the width it is painted at).
     local detailHeight = 0
+    -- Only the dock's column stands its card down for a row (below).
+    if view.mode ~= "compact" then view.cardDown = nil end
     if view.detailSpec ~= nil then
         local lines = view.editorShown and (view.editorLines or 1) or 0
-        detailHeight = UI.AUCTIONING_DETAIL_HEIGHT
-            + lines * UI.AUCTIONING_EDITOR_LINE + detailNoteExtra(view)
+        surface.padDetail(view)
+        detailHeight = UI.AUCTIONING_DETAIL_HEIGHT + 2 * (surface.detailPad(view))
+            + lines * surface.editorLine(view) + detailNoteExtra(view)
         view.detailSpec.height = detailHeight
     end
     if folded then
@@ -4426,13 +4739,8 @@ local function relayout(view)
         -- a translated head or a detail line on two lines otherwise pushed the bar
         -- under the dock's bottom edge.
         if known then
-            local bar = 2 * themeRow("bar", 24)
-            if type(view.bar) == "table" and type(view.bar.Height) == "function" then
-                local ok, measured = pcall(view.bar.Height, view.bar)
-                if ok and type(measured) == "number" and measured > 0 then bar = measured end
-            end
             local room = stack:Height() - surface.headRoom(view) - view.queueSpec.min
-                - detailHeight - bar - surface.tryNoteRoom(view)
+                - detailHeight - surface.barRoom(view, stack) - surface.tryNoteRoom(view)
                 - themeSpace("md", 8) - 2 * themeSpace("sm", 4)
                 - rowHeight - themeRow("header", 22)
             local fit = math.floor(room / themeRow(nil, 20))
@@ -4468,36 +4776,59 @@ local function relayout(view)
     end
     view.mySpec.height = height
     local placed = surface.reflowStack(view, stack)
-    -- NO BLANK STRIP BETWEEN THE LIST AND THE EDITOR in the dock: the list holds whole
-    -- rows, so the spare under them (up to a row) goes, in order, to (1) one more bags
-    -- row where rows are scrolled away and the spare plus the detail band's slack
-    -- (surface.detailSlack) makes a row, (2) else whole rows of an unfolded pane 1 with
-    -- listings scrolled away, (3) else under the detail line. Measured once, after the
-    -- stack placed the pane; never past the stack (pane 1's rows from the last decision
-    -- are counted back first, so a repaint makes the same decision).
+    -- THE FIXED WELL KEEPS THE BAR INSIDE IT, whatever the bar holds: where pane 2 at
+    -- its floor, the detail and the bar come to more than the well (an open editor under
+    -- a stop), pane 2 keeps one row. The bar's foot is the well's, so its presses stay.
+    if view.mode == "wide" and known and type(placed) == "number"
+        and placed > stack:Height() + 0.5 then
+        view.queueSpec.min = queueHead + themeRow("header", 22) + listRow
+        placed = surface.reflowStack(view, stack)
+    end
+    -- NO BLANK STRIP ON THE PANEL GROUND in the dock: the list draws whole rows, so the
+    -- spare under them (up to a row) goes, in order, to (1) one more bags row where rows
+    -- are scrolled away and the spare plus the detail band's slack (surface.detailSlack)
+    -- makes a row, (2) the same with the detail's card stood down, its pad being
+    -- decoration and the row not, (3) else whole rows of an unfolded pane 1 with listings
+    -- scrolled away; (4) what is left stays in the list's own well, under its rows.
+    -- Measured once, after the stack placed the pane; never past the stack (pane 1's rows
+    -- and a stood-down card's pad from the last decision are counted back first, so a
+    -- repaint makes the same decision).
     local queue = view.queuePane
     if view.mode == "compact" and view.detailSpec ~= nil and type(queue) == "table"
         and type(queue._sizeH) == "number" and queue.list ~= nil
         and call(queue.list, "IsShown") == true then
         local row = themeRow(nil, 20)
         local granted = myBaseRows ~= nil and (view.myGranted or 0) or 0
+        local card = 2 * themeSpace("md", 8)
+        local down = view.cardDown == true
         local listHeight = queue._sizeH + granted * row - (queue._headHeight or rowHeight)
+            - (down and card or 0)
         local header = themeRow("header", 22)
         local rows = math.floor((listHeight - header) / listRow)
         local spare = rows >= 1 and math.floor(listHeight - header - rows * listRow) or 0
-        local grant, band = 0, detailHeight
-        if spare > 0 then
+        local detailUp = detailHeight + (down and card or 0)
+        local grant, band, standDown = 0, detailUp, false
+        if spare > 0 or #queueProvider.rows < rows then
             local detailShown = call(view.detail, "IsShown") == true
             local slack = detailShown and surface.detailSlack(view) or 0
             if #queueProvider.rows > rows and spare + slack >= listRow then
-                band = detailHeight - (listRow - spare)
+                band = detailUp - (listRow - spare)
+            elseif detailShown and #queueProvider.rows > rows
+                and spare + slack + card >= listRow then
+                standDown = true
+                band = detailUp - card - math.max(0, listRow - spare - card)
             else
                 if myBaseRows ~= nil and view.myHasRows == true then
-                    grant = math.min(#myProvider.rows - myBaseRows, math.floor(spare / row),
+                    -- With every bags row on screen, the whole of what stands empty under
+                    -- them is pane 1's to take, not only what is left of a row.
+                    local blank = spare
+                    if #queueProvider.rows < rows then
+                        blank = math.floor(listHeight - header - #queueProvider.rows * listRow)
+                    end
+                    grant = math.min(#myProvider.rows - myBaseRows, math.floor(blank / row),
                         myRoom)
                     if grant < 0 then grant = 0 end
                 end
-                band = detailHeight + spare - grant * row
             end
         end
         if myBaseRows ~= nil and grant ~= granted then
@@ -4506,6 +4837,10 @@ local function relayout(view)
             view.mySpec.height = rowHeight + myList
             view.myListHeight = myList
             call(pane.list, "SetListSize", nil, myList)
+        end
+        if standDown ~= down then
+            view.cardDown = standDown
+            surface.padDetail(view)
         end
         if band ~= detailHeight or grant ~= granted then
             view.detailSpec.height = band
@@ -4556,7 +4891,16 @@ local function buildView(container, host, kind)
         view.detailSpec = { height = UI.AUCTIONING_DETAIL_HEIGHT, gap = "sm" }
         stack:Add(view.detail, view.detailSpec)
     end
-    if view.bar ~= nil then stack:Add(view.bar, { measure = true, gap = "sm" }) end
+    if view.bar ~= nil then
+        view.barSpec = { measure = true, gap = "sm" }
+        stack:Add(view.bar, view.barSpec)
+        -- The bar keeps the stack's foot and hugs what it shows. Pane 1's rows are
+        -- budgeted against its height, so a row it takes or gives outside a paint
+        -- (which re-lays the stack itself) lays them out again.
+        call(view.bar, "OnHeight", function()
+            if not view.barPaint then relayout(view) end
+        end)
+    end
     if view.tryNote ~= nil then
         view.tryNoteSpec = { measure = true, gap = "xs" }
         stack:Add(view.tryNote, view.tryNoteSpec)
@@ -4652,29 +4996,57 @@ end
 -- PANE 1 FOLDED KEEPS WHAT ITS ROWS WOULD HAVE TOLD: the head leads with the listings
 -- about to expire and the sales in the mail, then the posted and unchecked counts where
 -- the head has room for them, else the posted count alone. Open, the rows say it.
-function surface.paintMyCounts(pane, folded)
+-- The folded head's forms, in the order it takes them: { gaps closed up, title plain }.
+-- `plainToo`: pane 2's head already needs the body face, which both titles then wear.
+-- Answers whether pane 1's title stands in it.
+surface.MY_HEAD_FORMS = { { false, false }, { true, false }, { true, true } }
+
+function surface.paintMyCounts(pane, folded, plainToo)
     local counts = type(pane) == "table" and pane._counts or nil
-    if counts == nil then return end
+    plainToo = plainToo == true
+    if counts == nil then
+        if type(pane) == "table" then surface.dressMyTitle(pane, plainToo) end
+        return plainToo
+    end
     local base = postedText(counts.posted, counts.undercut, counts.unchecked)
     local alerts = folded and surface.myAlerts(counts) or nil
-    if alerts == nil then
-        setResolver(pane.counts, function() return base end)
-        return
-    end
     local md = themeSpace("md", 8)
-    local room = widthOf(pane) - UI.TextWidth(pane.title, 0) - md
-    if pane._toggleShown then room = room - widthOf(pane.toggle) - md end
+    if alerts == nil then
+        surface.dressMyTitle(pane, plainToo)
+        surface.anchorMyCounts(pane, md)
+        setResolver(pane.counts, function() return base end)
+        return plainToo
+    end
     local candidates = {
         BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", alerts, base),
         BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", alerts,
             BBB.FormatLabel("AUC_STATUS_POSTED", "%d posted", counts.posted)),
         alerts,
     }
+    -- A COUNT OUTRANKS THE HEAD'S DRESS: before a fragment drops, the gaps beside the
+    -- counters close up, then the title gives its heading face back for the body's.
+    local width, sm = widthOf(pane), themeSpace("sm", 4)
+    local toggle = pane._toggleShown and widthOf(pane.toggle) or nil
+    local dressed, bare = surface.titleWidths(pane)
+    local function room(gap, plain)
+        return width - (plain and bare or dressed) - gap
+            - (toggle ~= nil and (toggle + gap) or 0)
+    end
+    local shown = pane.counts.text or pane.counts
     for index, text in ipairs(candidates) do
         setResolver(pane.counts, function() return text end)
-        local shown = pane.counts.text or pane.counts
-        if index == #candidates or room <= 0 or UI.TextWidth(shown, 0) <= room then return end
+        local need = UI.TextWidth(shown, 0)
+        for _, form in ipairs(surface.MY_HEAD_FORMS) do
+            local gap, plain = form[1] and sm or md, form[2] or plainToo
+            if width <= 0 or need <= room(gap, plain)
+                or (index == #candidates and form[2]) then
+                surface.dressMyTitle(pane, plain)
+                surface.anchorMyCounts(pane, gap)
+                return plain
+            end
+        end
     end
+    return plainToo
 end
 
 local function paintQueueHead(pane, state, status, compact)
@@ -4993,10 +5365,14 @@ local function paintEditor(view, row)
     -- "Use suggested" only where there is a typed price to take back.
     call(editor.reset, row.fixedCopper ~= nil and "Show" or "Hide")
     painting = false
-    local lines = editorLines(type(detail.GetWidth) == "function" and detail:GetWidth(),
-        view.mode)
-    if view.editorLayout ~= tostring(lines) .. tostring(commodity) then
-        view.editorLayout = tostring(lines) .. tostring(commodity)
+    local width = type(detail.GetWidth) == "function" and tonumber(detail:GetWidth()) or nil
+    if width ~= nil and width > 0 then width = width - 2 * select(2, surface.detailPad(view)) end
+    local lines = editorLines(width, view.mode)
+    local line = surface.editorLine(view)
+    local layoutKey = tostring(lines) .. tostring(commodity) .. tostring(line)
+    if view.editorLayout ~= layoutKey then
+        view.editorLayout = layoutKey
+        editor._line = line
         layoutEditor(editor, lines, commodity)
     end
     view.editorLines = lines
@@ -5197,11 +5573,11 @@ end
 -- the band (detailNoteExtra, from `detail._noteTop`).
 local function placeNote(view, detail, anchor, line, parts)
     local note = detail.note
-    local bandTop = view.editorShown and (view.editorLines or 1) * UI.AUCTIONING_EDITOR_LINE
-        or 0
-    call(detail.depositLabel, "ClearAllPoints")
-    call(detail.depositLabel, "SetPoint", "LEFT", detail, "TOPLEFT", 0,
-        -(bandTop + UI.AUCTIONING_DETAIL_HEIGHT / 2))
+    surface.padDetail(view)
+    local pad = tonumber(detail._padX) or 0
+    -- Measured where the deposit's caption stands, before the line is placed after it.
+    detail._noteTop = detail._noteTop or UI.AUCTIONING_DETAIL_NOTE_INSET
+    surface.anchorLine(view)
     if line ~= nil then setResolver(note, line) else call(note, "Clear") end
     local x = 0
     if anchor ~= nil then
@@ -5213,6 +5589,7 @@ local function placeNote(view, detail, anchor, line, parts)
     end
     local top = UI.AUCTIONING_DETAIL_NOTE_INSET
     local width = widthOf(detail)
+    if width > 0 then width = math.max(1, width - 2 * pad) end
     local beside = not (x > 0 and width > 0 and UI.TextWidth(note.text, 0) > width - x)
     if not beside then
         -- Under the deposit, from the band's left edge.
@@ -5225,10 +5602,8 @@ local function placeNote(view, detail, anchor, line, parts)
         local wrapped = surface.factLines(parts, width - x)
         if wrapped ~= nil then setResolver(note, function() return wrapped end) end
     end
-    detail._noteTop = top
-    call(note, "ClearAllPoints")
-    call(note, "SetPoint", "TOPLEFT", detail, "TOPLEFT", x, -(bandTop + top))
-    call(note, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", 0, -(bandTop + top))
+    detail._noteX, detail._noteTop = x, top
+    surface.anchorLine(view)
     -- The block folds at the width it now has.
     if type(note.Fit) == "function" then pcall(note.Fit, note) end
 end
@@ -5606,7 +5981,8 @@ local function settlePost()
     elseif outcome.outcome == "failed" then
         call(press, "Settle", "failed", outcome.reasonCode or "client_error")
         if bar ~= nil then
-            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed") })
+            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed"),
+                failed = true })
         end
         surface.lateFailed = { taskUid = watch.taskUid, press = press }
     else
@@ -5651,6 +6027,8 @@ local function reconcilePost()
             bar:SetState("done", {
                 becauseResolver = postOutcomeSentence("confirmed", outcome) })
         end
+        -- The lane saw the listing after the press had settled, so the press played none.
+        if type(UI.Sound) == "function" then UI.Sound("coin") end
         advanceFrom = pending.taskUid
         surface.notePosted(pending.taskUid, pending.press)
         surface.noteHandOn(surface.viewOfPress(pending.press), false)
@@ -5658,7 +6036,8 @@ local function reconcilePost()
     elseif outcome.outcome == "failed" then
         if clear ~= nil then pcall(clear, pending.taskUid) end
         if bar ~= nil then
-            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed") })
+            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed"),
+                failed = true })
         end
         surface.lateFailed = { taskUid = pending.taskUid, press = pending.press }
     elseif bar ~= nil then
@@ -5831,6 +6210,8 @@ local function paintBar(view, state)
         view.contextKey = nil
         clearBarContext(bar)
     end
+    -- The context just set may have moved the bar's money form: the pane follows.
+    surface.fitMoney(view)
     paintDetail(view, row, name, asOf)
 
     -- Arm the primary, on the mount the player is looking at, against the reading the
@@ -5924,6 +6305,7 @@ local function paintView(view)
     if type(pane) ~= "table" then return false end
     local state = BBB:AuctioningState()
     local status = queueState()
+    surface.fitMoney(view)
     paintMyPane(view)
     paintQueueHead(pane, state, status, view.mode == "compact")
     -- Each shape's own column set, and the second line the compact list and the
@@ -5936,8 +6318,10 @@ local function paintView(view)
     end
     call(pane.list, "SetProvider", (shape == "compact" and compactProvider)
         or (shape == "window" and windowProvider) or queueProvider)
+    view.barPaint = true
     paintBar(view, state)
     paintRules(view)
+    view.barPaint = nil
     relayout(view)
     -- The focus is drawn and scrolled into view AFTER the stack has placed the list:
     -- a list whose rows just grew a second line (or whose height the relayout moved)
@@ -5976,6 +6360,14 @@ function BBB:AuctioningRefresh()
         advanceFrom = nil
         advanceAfterPost(from)
     end
+    -- The rows' own sentences are spelled as they are read, so the mount on screen says
+    -- its money form before the refill (surface.fitMoney).
+    for _, view in ipairs(views) do
+        if viewIsVisible(view) then
+            surface.fitMoney(view)
+            break
+        end
+    end
     refillMy()
     refillQueue()
     noteDisplayed()
@@ -6013,11 +6405,10 @@ local function compactNeed(container)
     local listFloor = themeRow("nav", 24) + themeRow("header", 22) + 2 * themeRow(nil, 20)
     -- Pane 2's rows carry their subline in the companion column (QUEUE_COMPACT_COLUMNS).
     local queueFloor = listFloor + 2 * (tonumber(UI.LIST_SUBLINE_HEIGHT) or 14)
-    -- The state sentence's own reserve beside the difference's: the bar grows in place
-    -- for a sentence that wraps (UI.ActionBar), and the dock does not refit for that
-    -- either. The state line itself is a row of its own above the presses here.
-    local barHeight = 3 * themeRow("bar", 24) + UI.AUCTIONING_DIFF_RESERVE
-        + (UI.ACTION_BAR_SENTENCE_RESERVE or 0)
+    -- The bar at its most, two press rows over a one-field difference with its review
+    -- press and a sentence that wraps: it grows in place (UI.ActionBar), and the dock
+    -- does not refit for that.
+    local barHeight = UI.ActionBarMostHeight(UI.AUCTIONING_COMPACT_WIDTH, 2, 1, true)
     local view = viewFor(container)
     local bar = view ~= nil and view.bar or nil
     if type(bar) == "table" and type(bar.Height) == "function" then
@@ -6026,7 +6417,8 @@ local function compactNeed(container)
     end
     -- The detail at its tallest in this column: the editor's three lines over its one,
     -- and one bags row the line takes when it wraps to a second line (the dock does not
-    -- refit for that), so the list never gives up the last row it showed.
+    -- refit for that), so the list never gives up the last row it showed. That row also
+    -- holds the card's pad over and under the band (surface.detailPad) with the wrap.
     local wrapReserve = themeRow(nil, 20) + (tonumber(UI.LIST_SUBLINE_HEIGHT) or 14)
     return listFloor + themeSpace("md", 8) + queueFloor
         + themeSpace("sm", 4) + UI.AUCTIONING_DETAIL_HEIGHT
@@ -6070,6 +6462,10 @@ local entry = {
         if view.mode ~= mode then
             view.mode = mode
             view.myListHeight = nil
+            -- The legacy well's height is fixed: its bar stands at its least there, closed
+            -- up, since every unit it gives back is a bags row's.
+            call(view.bar, "SetFixed", mode == "wide")
+            call(view.bar, "SetSnug", mode == "wide")
             -- The title's band is the window's own shape: a mount told a dock's shape
             -- stands under a tab that already names it.
             if view.header ~= nil then call(view.header, mode == nil and "Show" or "Hide") end

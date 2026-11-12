@@ -1,7 +1,7 @@
 -- UI/Market.lua — the Market browser's model: every item an open price source holds for
 -- this realm, listed through BBB:PricedItemIds and read through BBB:ItemPriceQuote into
--- six parallel numeric arrays, built in budgeted turns behind the view on screen and
--- swapped in one step. The arrays only order and filter: every row on screen re-reads its
+-- six parallel numeric arrays, built in budgeted turns behind the view on screen (or,
+-- before the first show, behind the open window) and swapped in one step. The arrays only order and filter: every row on screen re-reads its
 -- own quote when it is bound, so a closed source, the kill switch or a newer chunk leaves
 -- the screen on the next repaint by construction. Names are the client's own, read for
 -- the session by a bounded warmer and never stored. The frames (UI/MarketFrames.lua) take
@@ -42,6 +42,8 @@ local SOURCE_NAMES = { "delivered", "continuous", "scan", "peer" }
 local SORT_FIELD = { item = "name", buyout = "buyout", market = "market",
     auctions = "auctions", updated = "age", price = "price" }
 local SORT_KEYS = { "item", "buyout", "market", "auctions", "updated", "price" }
+-- Every field a column orders by, in the order they are made ahead (S.prepare).
+local PREP_FIELDS = { "auctions", "buyout", "market", "price", "age", "name" }
 
 local RING_SIZE = 64
 -- The rows a turn may walk over already-named items when the client offers no clock.
@@ -176,6 +178,15 @@ M.tickArmed, M.tickDue, M.tickGen = false, false, 0
 M.hiddenAt = false
 M.sawClosed = false
 M.t0, M.budget = false, 2
+-- The warm-up: with the window open and no Market on screen, the build and the orders a
+-- header click can ask for run in the same budgeted turns, so a first show finds them
+-- standing. `warmOn` from the window's open (M.warm) until its close (M.cool) or a turn
+-- finds it closed; `warming` while such a turn runs; `warmTooLarge` once an enumeration
+-- listed a market the idle release would let go, which only a show builds.
+M.warmOn, M.warming, M.warmTooLarge = false, false, false
+-- What the enumeration a warm-up stood down on answered, its ids left in the scratch for
+-- the show: `n` false while none is held.
+M.held = { n = false, d = false, s = false, p = false, ls = false, lp = false, from = false }
 -- The build's own CPU off the profiling clock: the enumeration and each turn's build
 -- slice summed (a build spread over frames reports its work, not the wall time), the
 -- open slice's start, and the last swapped build's total. False where no clock answers.
@@ -299,6 +310,75 @@ function M.anyVisible()
     return M.visibleProvider() ~= nil
 end
 
+-- ── The warm-up ─────────────────────────────────────────────────────────────
+
+-- A Market is one click away: the window shown, the shell on. The window is the one
+-- host: an auction dock open on its own builds nothing unseen.
+function M.hostOpen()
+    local shell = UI.ShellEnabled
+    if type(shell) ~= "function" or not shell() then return false end
+    local frame = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
+    return frame ~= nil and M.visible(frame)
+end
+
+-- A warm-up turn may run: one started, the kill switch on, a market the session keeps,
+-- no fight on, its host still open. A fight holds the build where it stands until the
+-- window's word at its end; a host found closed ends it until the next open starts one.
+function M.warmAllowed()
+    if not M.warmOn or M.switchedOff() or M.warmTooLarge or M.inCombat() then return false end
+    if M.hostOpen() then return true end
+    M.warmOn = false
+    return false
+end
+
+-- What a warm-up turn has to do: a build owed or under way, or an order to make ahead.
+function M.warmWork()
+    if M.dirty or M.building then return true end
+    return S.prepareOwed()
+end
+
+-- The window opened, or a fight it stood through ended (its edges call this through the
+-- frames): the model is made ready behind it. A model never built, switched off or
+-- raised is read again, as a show reads it.
+function M.warm()
+    M.warmOn = true
+    if M.anyVisible() or not M.warmAllowed() then return false end
+    -- A source moving mid-warm-up is heard, as it is once a mount is attached.
+    M.register()
+    if not M.building and (M.state == "idle" or M.state == "off" or M.state == "error") then
+        M.dirty = true
+    end
+    return M.arm()
+end
+
+-- The window closed (its hide calls this through the frames): the warm-up ends with it.
+-- A model no Market showed is kept as a shown one is, stamped hidden from here, so the
+-- idle release (M.idleExpired, asked by a source's notice and by a show) lets it go, the
+-- ids a warm-up holds for a show with it. Answers whether it stamped one.
+function M.cool()
+    M.warmOn = false
+    if M.anyVisible() or M.hiddenAt then return false end
+    if M.state == "idle" and not M.building and next(M.scratch) == nil then return false end
+    M.hiddenAt = M.frameNow() or false
+    return M.hiddenAt ~= false
+end
+
+-- One warm-up turn: the build and the orders, under the plain budget, nothing that asks
+-- the client for an item or reads a filter's fact (those wait for a Market on screen).
+function M.warmTurn()
+    M.t0 = M.clockNow() or false
+    M.budget = bound(BBB.MARKET_WORK_BUDGET_MS, 2)
+    if M.dirty then
+        M.phase0()
+        M.requote()
+    end
+    if M.building then
+        M.timedStep()
+    else
+        S.prepare()
+    end
+end
+
 function M.notify(reason, provider, id)
     local fns = M.changeFns
     for k = 1, #fns do pcall(fns[k], reason, provider, id) end
@@ -389,7 +469,7 @@ end
 function M.workRemains()
     if M.dirty or M.building or M.sawClosed or W.landed then return true end
     if M.state == "open" and M.liveSortOwed() then return true end
-    return W.hasWork() or R.hasWork() or W.followDue()
+    return W.hasWork() or R.hasWork() or W.followDue() or S.prepareOwed()
 end
 
 function M.runTurn()
@@ -419,6 +499,7 @@ function M.runTurn()
     R.pass()
     if W.landed then M.namesMoved() end
     W.followUp()
+    if not M.building then S.prepare() end
 end
 
 -- A raise inside a turn ends the build; a model already standing keeps standing.
@@ -441,17 +522,23 @@ function M.forgetNames()
     for k = 1, #mounts do mounts[k].namesStale = false end
 end
 
+-- With a Market on screen the full turn; with none, a warm-up turn while a host is open.
 function M.turn()
     M.armed = false
     if M.inTurn then return end
-    if not M.anyVisible() then return end
-    M.inTurn = true
-    local ok = pcall(M.runTurn)
-    M.inTurn, M.t0 = false, false
+    local shown = M.anyVisible()
+    if not shown and not M.warmAllowed() then return end
+    M.inTurn, M.warming = true, not shown
+    local ok = pcall(shown and M.runTurn or M.warmTurn)
+    M.inTurn, M.warming, M.t0 = false, false, false
     if not ok then M.fail() end
     local again = M.rearm
     M.rearm = false
-    if (again or M.workRemains()) and M.anyVisible() then M.arm() end
+    if M.anyVisible() then
+        if again or M.workRemains() then M.arm() end
+    elseif M.warmWork() then
+        M.arm()
+    end
 end
 
 -- Without a timer the turns run here, under a cap, as Scanner.lua's degraded mode does.
@@ -476,7 +563,12 @@ function M.arm()
         return true
     end
     if M.inlining then return true end
-    if not M.anyVisible() then return false end
+    if not M.anyVisible() then
+        -- A warm-up turn only where a timer runs it: it never runs inline.
+        if not (M.warmWork() and M.warmAllowed()) then return false end
+        M.armed = BBB.ClientAfter(0, M.turn) and true or false
+        return M.armed
+    end
     if BBB.ClientAfter(0, M.turn) then
         M.armed = true
         return true
@@ -530,9 +622,20 @@ function M.phase0()
     if M.switchedOff() then return M.close("off") end
     if type(BBB.PricedItemIds) ~= "function" then return M.close("closed") end
     M.sliceAt = M.clockNow() or false
-    local ok, n, openD, openS, openP, leadS, leadP, from =
-        pcall(BBB.PricedItemIds, BBB, M.scratch)
+    local ok, n, openD, openS, openP, leadS, leadP, from = M.takeHeld()
+    if not ok then
+        ok, n, openD, openS, openP, leadS, leadP, from = pcall(BBB.PricedItemIds, BBB, M.scratch)
+    end
     if not ok or type(n) ~= "number" then return M.close("closed") end
+    -- A market the idle release would let go is built only for a Market on screen.
+    local large = n >= bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000)
+    if M.warming and large then
+        local held = M.held
+        held.n, held.d, held.s, held.p = n, openD, openS, openP
+        held.ls, held.lp, held.from = leadS, leadP, from
+        return M.standDown()
+    end
+    M.warmTooLarge = large
     -- A scan the enumeration proves leads no row is not planned for.
     M.aheadKnown, M.aheadD = true, openD == true
     M.aheadS, M.aheadP = openS == true and leadS ~= false, openP == true and leadP ~= false
@@ -555,6 +658,37 @@ function M.phase0()
         M.notify("progress")
     end
     if n == 0 then M.timedStep() end
+end
+
+-- A warm-up's enumeration listed a market too large to keep unseen: the model stays as it
+-- stood and marked, a build under way stops where it is, the ids wait in the scratch for
+-- the show (M.held), and no warm-up runs again until a show's enumeration says the market
+-- fits.
+function M.standDown()
+    M.warmTooLarge, M.dirty, M.sliceAt = true, true, false
+    if not M.building then return end
+    if S.job ~= nil and S.job.set == M.next then S.dropJob() end
+    M.building, M.phase, M.first = false, 0, false
+    local mounts = M.mounts
+    for k = 1, #mounts do M.clearWorking(mounts[k]) end
+end
+
+-- The held enumeration, once, for a show's build: answered as PricedItemIds answers,
+-- after `true`, while no source has moved since and a probe still reads the open bits it
+-- listed under (a window can close by its own deadline, unannounced). Else false, and
+-- the caller enumerates.
+function M.takeHeld()
+    local held = M.held
+    local n = held.n
+    if n == false or M.warming then return false end
+    held.n = false
+    local q = BBB:ItemPriceQuote(M.scratch[1] or PROBE_ITEM, M.CHECK)
+    if q == nil or (q.deliveredOpen == true) ~= (held.d == true)
+        or (q.scanOpen == true) ~= (held.s == true)
+        or (q.peerOpen == true) ~= (held.p == true) then
+        return false
+    end
+    return true, n, held.d, held.s, held.p, held.ls, held.lp, held.from
 end
 
 -- One slice of the build, its CPU added to the build's.
@@ -1007,6 +1141,7 @@ function M.close(state)
     S.dropJob()
     M.disarmTick()
     M.building, M.phase, M.first, M.dirty = false, 0, false, false
+    M.held.n = false
     M.state = state
     M.live.n, M.next.n = 0, 0
     M.dropPerms(M.live)
@@ -1059,7 +1194,7 @@ function M.release()
     M.state, M.dirty = "idle", true
     M.building, M.phase, M.first = false, 0, false
     M.gen = M.gen + 1
-    M.hiddenAt = false
+    M.hiddenAt, M.held.n = false, false
     M.fillPerSource()
     for k = 1, #mounts do
         local p = mounts[k]
@@ -1071,27 +1206,31 @@ function M.release()
     M.notify("released")
 end
 
--- Only a model this large is released; a smaller one is kept for the session.
+-- Only a model this large is released; a smaller one is kept for the session. Its size
+-- counts the ids a warm-up listed and holds for a show (the scratch) as well.
 function M.idleExpired()
     if not M.hiddenAt then return false end
     local now = M.frameNow()
     if now == nil then return false end
     -- A closed model zeroes its counts and keeps its columns, so its size is the high mark.
     return now - M.hiddenAt >= bound(BBB.MARKET_IDLE_RELEASE_SECONDS, 300)
-        and math.max(M.live.n, M.live.high, M.next.high)
+        and math.max(M.live.n, M.live.high, M.next.high, #M.scratch)
             >= bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000)
 end
 
 -- ── Triggers ────────────────────────────────────────────────────────────────
 
--- A price source moved. Inert until a mount is on screen: the model is only marked, and
--- the show runs the enumeration before its list binds. Never the enumeration inside a
--- listener: a ruleset change notifies before it settles.
+-- A price source moved. With no mount on screen the model is only marked, and the show
+-- runs the enumeration before its list binds, unless the window is open, where the
+-- warm-up's next turn rebuilds it. Never the enumeration inside a listener: a ruleset
+-- change notifies before it settles. A held enumeration is stale from here.
 function M.trigger()
     M.clearIntern()
+    M.held.n = false
     if not M.anyVisible() then
         if M.idleExpired() then M.release() end
         M.dirty = true
+        M.arm()
         return
     end
     M.dirty = true
@@ -1156,7 +1295,8 @@ end
 -- while hidden resumes unless the open bits moved; a clean model arms nothing.
 function M.onShown(p)
     if p.detached or not M.visible(p.list) then return end
-    if M.idleExpired() then M.release() end
+    -- Ids a warm-up listed for a show are this show's while they stand (M.takeHeld).
+    if M.held.n == false and M.idleExpired() then M.release() end
     -- A hover said before the hide names the age it had then.
     if M.hiddenAt then M.clearHovers() end
     M.hiddenAt = false
@@ -1394,13 +1534,15 @@ function S.finish(set, field, perm, nameGen)
     if set == M.live then M.remember(field) end
 end
 
--- The live set keeps the order its mounts read and the one before it.
+-- The live set keeps the order its mounts read and the one before it; a set the session
+-- keeps (S.prepares) keeps every order.
 function M.remember(field)
     local order = M.live.order
     for k = #order, 1, -1 do
         if order[k] == field then table.remove(order, k) end
     end
     order[#order + 1] = field
+    if S.prepares(M.live) then return end
     while #order > 2 do
         local dropped = false
         for k = 1, #order - 1 do
@@ -1631,6 +1773,74 @@ function M.liveSortOwed()
     return false
 end
 
+-- ── Orders made ahead ───────────────────────────────────────────────────────
+--
+-- On a set the session keeps (below the idle release's floor), every column's order is
+-- made in turns no mount's own work needs, so a first header click finds it standing:
+-- one order a field, at most six a set, gone with the set at a swap, a close or a
+-- release. Always by the slicer under the turn's clock (the same total order table.sort
+-- answers). The name order waits until no row's name is still to come, and is made again
+-- when names landed after it while no mount reads it.
+
+function S.prepares(set)
+    return set == M.live and M.state == "open" and set.n > 0
+        and set.n < bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000)
+end
+
+-- The next field owed an order, or nil.
+function S.nextPrep()
+    local live = M.live
+    if not S.prepares(live) then return nil end
+    local perm = live.perm
+    for k = 1, #PREP_FIELDS do
+        local field = PREP_FIELDS[k]
+        if field ~= "name" then
+            if perm[field] == nil then return field end
+        elseif (perm.name == nil or (live.nameGen ~= M.nameGen and not M.reads("name")))
+            and perm.staleName == nil and W.namesPending() == 0 then
+            return field
+        end
+    end
+    return nil
+end
+
+-- Whether any mount sorts by `field` or stands in its order.
+function M.reads(field)
+    local mounts = M.mounts
+    for k = 1, #mounts do
+        if mounts[k].sortField == field or mounts[k].orderField == field then return true end
+    end
+    return false
+end
+
+-- Owed only where S.prepare can act on it, so no turn is armed for work it would refuse.
+function S.prepareOwed()
+    if M.inlining or M.building or M.liveSortOwed() then return false end
+    local job = S.job
+    if job ~= nil and job.prep and job.set == M.live then return true end
+    return job == nil and S.nextPrep() ~= nil
+end
+
+-- One slice of the order under way, else of the next one owed. Never while a build runs
+-- or a mount waits for an order of its own, and never on a turn already over its clock.
+function S.prepare()
+    if M.inlining or M.building or M.state ~= "open" or M.liveSortOwed() then return end
+    if M.t0 and M.over() then return end
+    local live, job = M.live, S.job
+    if job == nil then
+        local field = S.nextPrep()
+        if field == nil then return end
+        -- A name order no mount reads, made before names it now lacks landed, goes.
+        if field == "name" then live.perm.name, live.cut.name = nil, nil end
+        S.start(live, field)
+        job = S.job
+        job.prep = true
+    elseif not job.prep or job.set ~= live then
+        return
+    end
+    S.ensure(live, job.field, true)
+end
+
 -- Whether any mount sorts by `field`.
 function M.wanted(field)
     local mounts = M.mounts
@@ -1668,8 +1878,11 @@ function S.continueLive()
     local live = M.live
     local job = S.job
     if job ~= nil and job.set == live then
-        if not M.wanted(job.field) or live.perm[job.field] ~= nil then
+        if live.perm[job.field] ~= nil then
             S.dropJob()
+        elseif not M.wanted(job.field) then
+            -- An order no mount waits for any more is finished as one made ahead.
+            if job ~= S.nameJob and S.prepares(live) then job.prep = true else S.dropJob() end
         elseif S.ensure(live, job.field, true) then
             M.redraw(job.field)
         else
@@ -3948,4 +4161,6 @@ BBB._marketShared = {
     restore = M.restore,
     onChange = M.onChange,
     state = M.stateOf,
+    warm = M.warm,
+    cool = M.cool,
 }

@@ -364,10 +364,43 @@ local function overlaps(a, b)
     return a.left < b.right and a.right > b.left and a.bottom < b.top and a.top > b.bottom
 end
 
--- The shelf: a plain dark panel with a thin edge, shown only when the block hangs
--- outside the window, where the world behind it would otherwise show through.
+-- The shelf, shown only when the block hangs outside the window, where the world behind
+-- it would otherwise show through: the client's own tooltip frame where its atlases
+-- answer, so it reads as one of the game's floating panels beside its window; else a
+-- plain dark panel with a thin edge.
 local SHELF_BG = { 0.06, 0.05, 0.04, 0.94 }
 local SHELF_EDGE = { 0.42, 0.36, 0.24, 1 }
+-- Inside the client's tooltip frame the block keeps the tooltip's own text inset.
+local SHELF_ART_PAD = 10
+
+-- Blizzard_SharedXML's TooltipDefaultLayout: each piece, its atlas, and its two anchors
+-- (a corner at its own corner of the holder, an edge between two corners, the centre
+-- between the outer corners and 4 units into them).
+local TOOLTIP_ART = {
+    { key = "TopLeftCorner", atlas = "Tooltip-NineSlice-CornerTopLeft",
+        points = { { "TOPLEFT", nil, "TOPLEFT" } } },
+    { key = "TopRightCorner", atlas = "Tooltip-NineSlice-CornerTopRight",
+        points = { { "TOPRIGHT", nil, "TOPRIGHT" } } },
+    { key = "BottomLeftCorner", atlas = "Tooltip-NineSlice-CornerBottomLeft",
+        points = { { "BOTTOMLEFT", nil, "BOTTOMLEFT" } } },
+    { key = "BottomRightCorner", atlas = "Tooltip-NineSlice-CornerBottomRight",
+        points = { { "BOTTOMRIGHT", nil, "BOTTOMRIGHT" } } },
+    { key = "TopEdge", atlas = "_Tooltip-NineSlice-EdgeTop",
+        points = { { "TOPLEFT", "TopLeftCorner", "TOPRIGHT" },
+            { "TOPRIGHT", "TopRightCorner", "TOPLEFT" } } },
+    { key = "BottomEdge", atlas = "_Tooltip-NineSlice-EdgeBottom",
+        points = { { "BOTTOMLEFT", "BottomLeftCorner", "BOTTOMRIGHT" },
+            { "BOTTOMRIGHT", "BottomRightCorner", "BOTTOMLEFT" } } },
+    { key = "LeftEdge", atlas = "!Tooltip-NineSlice-EdgeLeft",
+        points = { { "TOPLEFT", "TopLeftCorner", "BOTTOMLEFT" },
+            { "BOTTOMLEFT", "BottomLeftCorner", "TOPLEFT" } } },
+    { key = "RightEdge", atlas = "!Tooltip-NineSlice-EdgeRight",
+        points = { { "TOPRIGHT", "TopRightCorner", "BOTTOMRIGHT" },
+            { "BOTTOMRIGHT", "BottomRightCorner", "TOPRIGHT" } } },
+    { key = "Center", atlas = "Tooltip-NineSlice-Center", layer = "BACKGROUND",
+        points = { { "TOPLEFT", "TopLeftCorner", "BOTTOMRIGHT", -4, 4 },
+            { "BOTTOMRIGHT", "BottomRightCorner", "TOPLEFT", 4, -4 } } },
+}
 
 local function shelfTexture(holder, color, layer)
     local ok, texture = call(holder, "CreateTexture", nil, layer)
@@ -403,7 +436,51 @@ local function shelfEdge(holder, from, to, axis)
     return edge
 end
 
+local function atlasKnown(name)
+    local api = rawget(_G, "C_Texture")
+    local fn = type(api) == "table" and api.GetAtlasInfo or nil
+    if not callable(fn) then return false end
+    local ok, info = pcall(fn, name)
+    return ok and type(info) == "table"
+end
+
+-- The tint the client gives its tooltip's centre, where it publishes one.
+local function tooltipGround(texture)
+    local color = rawget(_G, "TOOLTIP_DEFAULT_BACKGROUND_COLOR")
+    if type(color) ~= "table" or not callable(color.GetRGB) then return end
+    local ok, r, g, b = pcall(color.GetRGB, color)
+    if ok and type(r) == "number" and type(g) == "number" and type(b) == "number" then
+        call(texture, "SetVertexColor", r, g, b, 1)
+    end
+end
+
+-- The client's tooltip frame as nine textures on the holder, or nil where any of its
+-- atlases is missing (a piece made before the miss stays hidden, never shown).
+local function tooltipShelf(holder)
+    for _, piece in ipairs(TOOLTIP_ART) do
+        if not atlasKnown(piece.atlas) then return nil end
+    end
+    local made, shelf = {}, {}
+    for _, piece in ipairs(TOOLTIP_ART) do
+        local ok, texture = call(holder, "CreateTexture", nil, piece.layer or "BORDER")
+        if not ok or type(texture) ~= "table" then return nil end
+        call(texture, "Hide")
+        if not call(texture, "SetAtlas", piece.atlas, true) then return nil end
+        for _, spot in ipairs(piece.points) do
+            local relative = spot[2] and made[spot[2]] or holder
+            call(texture, "SetPoint", spot[1], relative, spot[3], spot[4] or 0, spot[5] or 0)
+        end
+        if piece.key == "Center" then tooltipGround(texture) end
+        made[piece.key] = texture
+        shelf[#shelf + 1] = texture
+    end
+    shelf.art = true
+    return shelf
+end
+
 local function buildShelf(holder)
+    local art = tooltipShelf(holder)
+    if art ~= nil then return art end
     local shelf = {}
     local bg = shelfTexture(holder, SHELF_BG, "BACKGROUND")
     if bg then
@@ -443,9 +520,18 @@ local function detailHolder(form)
         relativePoint = "TOPLEFT", x = PAD, y = -PAD,
     })
     if not okBlock or type(block) ~= "table" then return nil end
-    held = { holder = holder, block = block, shelf = buildShelf(holder) }
+    held = { holder = holder, block = block, shelf = buildShelf(holder), pad = PAD }
     holders[form] = held
     return held
+end
+
+-- The holder's size round a block `height` tall, with the block `pad` in from its edge.
+local function padHolder(held, height, pad)
+    call(held.holder, "SetSize", BLOCK_WIDTH + 2 * pad, height + 2 * pad)
+    if held.pad ~= pad then
+        held.pad = pad
+        call(held.block, "Place", held.holder, "TOPLEFT", "TOPLEFT", pad, -pad)
+    end
 end
 
 -- Everything Blizzard's form is showing, as rectangles: its known parts and their
@@ -535,7 +621,7 @@ end
 local function placeHolder(form, held, height, reach)
     local width = BLOCK_WIDTH + 2 * PAD
     local tall = height + 2 * PAD
-    call(held.holder, "SetSize", width, tall)
+    padHolder(held, height, PAD)
 
     local formRect = rectOf(form)
     if formRect ~= nil then
@@ -584,6 +670,7 @@ local function placeHolder(form, held, height, reach)
             return where
         end
         if reach ~= nil then return nil end
+        padHolder(held, height, held.shelf.art and SHELF_ART_PAD or PAD)
         anchorHolder(held, form, outsideLeft(formRect) - formRect.left, 0)
         showShelf(held, true)
         return "outside"

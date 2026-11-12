@@ -1,16 +1,21 @@
 -- ScanStore.lua — the scan export store every scan lane writes through: the row
 -- containers and their readers, the packed writer and its digest, StoreExport and its
--- retention (PruneExports, the Hardcore retraction), the record-writer seam
--- (BBB.ScanRecords, ReplicateScan.lua's only route to disk) and the verdict of the sweep
--- that just ended. Loaded ahead of ScanPrices.lua, Scanner.lua and ReplicateScan.lua.
+-- retention (PruneExports, the Hardcore retraction), the record-writer seam (`records`,
+-- ReplicateScan.lua's only route to disk) and the verdict of the sweep that just ended.
+-- Loaded ahead of ScanPrices.lua, Scanner.lua and ReplicateScan.lua.
 -- Invariant: the export is a plain Lua table the desktop parses without a VM
 -- (savedvars.rs). A Retail sweep never reaches it: StoreExport keeps every write a
 -- client reading `retail` makes in the local store (localStoreOnly).
+-- Invariant: nothing that writes an export or hears one written is a field of BBB, the
+-- table AceAddon answers to any addon by name. The writers reach the scan files through
+-- `shared` alone.
 
 local _, BBB = ...
 
--- What ScanStore.lua, ScanPrices.lua and Scanner.lua share, filled in by each in load
--- order; Scanner.lua takes it off BBB at load. Not an API: no other file names it.
+-- What the scan files share, filled in by each in load order: the writers, the listener
+-- registry and ScanPrices.lua's bookkeeping. On BBB only while those files load: the last
+-- of them takes it off (ReplicateScan.lua, or ScreenExport.lua's registration where a
+-- manifest lists no replicate lane). Not an API: no other file names it.
 local shared = {}
 BBB._scanShared = shared
 
@@ -106,12 +111,24 @@ end
 -- ── Export-stored listeners: the screen export's own seam ──
 --
 -- (key, envelope) after each upload-store write, (nil) on withdrawal: the snapshot seam
--- installs only when a sweep priced something.
+-- installs only when a sweep priced something. A listener is handed the stored envelope
+-- itself, so only the addon's own files register: through `shared`, or through the one
+-- call below.
 local exportStoredListeners = {}
-function BBB:RegisterExportStoredListener(fn)
+local function registerExportStoredListener(fn)
     if type(fn) ~= "function" then return false end
     exportStoredListeners[#exportStoredListeners + 1] = fn
     return true
+end
+shared.registerExportStoredListener = registerExportStoredListener
+
+-- ScreenExport.lua's registration, which runs as that file loads, after every scan file:
+-- it takes the one listener that file needs, then leaves BBB and ends the hand-off, so
+-- no later caller registers and none finds the writers.
+function BBB:RegisterExportStoredListener(fn)
+    BBB.RegisterExportStoredListener = nil
+    BBB._scanShared = nil
+    return registerExportStoredListener(fn)
 end
 
 -- ── The standalone store: the player's own prices, never an upload ─────────
@@ -894,7 +911,8 @@ end
 -- capture-window start. A local write alone takes `stats.rowCount` (the listings a sweep
 -- that keeps no rows read) in place of #rows, and `stats.priceSummaryPacked` (chunks a
 -- producer packed in its own turns) in place of packing the summary here.
-function BBB:StoreExport(rows, region, stats)
+local function StoreExport(rows, region, stats)
+    local self = BBB
     region = region or BBB:GetUploadRegionKey()
     if not region then return false, "identity" end
     -- Re-read the Forever ruleset at the write: a visit that opened under one ruleset and
@@ -1107,37 +1125,38 @@ end
 -- ── THE RECORD-WRITER SEAM (ReplicateScan.lua's only route to disk) ─────────
 --
 -- A second entry to StoreExport, not a second writer: it hands the store the producer's
--- facts, then adopts prices and reports, as every legacy finisher does.
-BBB.ScanRecords = BBB.ScanRecords or {}
+-- facts, then adopts prices and reports, as every legacy finisher does. Handed to the
+-- scan lanes as `shared.records`.
+local records = {}
 
 -- The protocol's 1..4 time-left band: both producers must clamp identically, or a 0
 -- fails the whole upload.
-BBB.ScanRecords.timeLeftBand = clampTimeLeft
+records.timeLeftBand = clampTimeLeft
 
 -- The per-edition export ceiling, through the function the legacy lanes read.
-BBB.ScanRecords.maxRows = scanMaxRows
+records.maxRows = scanMaxRows
 
 -- Whether this session writes the export packed (StoreExport's gate).
-BBB.ScanRecords.packing = exportPackingOpen
+records.packing = exportPackingOpen
 
 -- Whether this edition's companion sweep is its price feed: WoW Forever, where the site
 -- publishes a large incomplete sweep item by item. Elsewhere a sweep is a quarantined
 -- observation. An unreadable version is not Forever.
-function BBB.ScanRecords.sweepIsFeed()
+function records.sweepIsFeed()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     return ok and version == "forever"
 end
 
 -- A packer for one visit's rows, or nil when the gate is closed; `store` takes its chunks
 -- and digest instead of packing the market again.
-function BBB.ScanRecords.newPacker()
+function records.newPacker()
     if not exportPackingOpen() then return nil end
     return newExportPacker()
 end
 
 -- A summary packer a sweep that keeps no rows drives in its own bounded turns; its chunks
 -- reach `store` as opts.summaryPacked.
-BBB.ScanRecords.newSummaryPacker = newSummaryPacker
+records.newSummaryPacker = newSummaryPacker
 
 -- ── The Retail own scan's truth rule ────────────────────────────────────────
 -- One figure per item id describes an item only where its listings do not differ by item
@@ -1152,7 +1171,7 @@ local OWN_SCAN_VARIANT_ITEM_IDS = { [82800] = true }
 
 -- The client's instant item-class reader, or nil: C_Item's member, else the bare global
 -- older clients alias. Resolved once per turn by the caller.
-function BBB.ScanRecords.itemClassReader()
+function records.itemClassReader()
     local ns = rawget(_G, "C_Item")
     if type(ns) == "table" then
         local read, f = pcall(function() return ns.GetItemInfoInstant end)
@@ -1163,7 +1182,7 @@ function BBB.ScanRecords.itemClassReader()
 end
 
 -- Whether a Retail own scan may price `itemId`, through `reader` (itemClassReader's).
-function BBB.ScanRecords.ownScanPriceable(itemId, reader)
+function records.ownScanPriceable(itemId, reader)
     if OWN_SCAN_VARIANT_ITEM_IDS[itemId] or type(reader) ~= "function" then return false end
     local ok, _, _, _, _, _, classID = pcall(reader, itemId)
     if not ok or type(classID) ~= "number" then return false end
@@ -1178,7 +1197,7 @@ end
 -- `rows` with rowCount (the listings it read), summaryPacked (its own summary chunks)
 -- and ownedPrices (its map is adopted as the snapshot, not copied: it is done with it).
 -- Returns (stored, refusal).
-function BBB.ScanRecords.store(rows, opts)
+function records.store(rows, opts)
     opts = opts or {}
     if type(rows) ~= "table" then return false, "identity" end
     local manual = opts.manual and true or false
@@ -1197,7 +1216,7 @@ function BBB.ScanRecords.store(rows, opts)
         stats.rowCount = stated
     end
     if type(opts.summaryPacked) == "table" then stats.priceSummaryPacked = opts.summaryPacked end
-    local stored, reason, key = BBB:StoreExport(rows, opts.region, stats)
+    local stored, reason, key = StoreExport(rows, opts.region, stats)
     -- Adopt prices only where the write landed, and only under the key it landed at: a
     -- refusal leaves the snapshot describing the incumbent.
     adoptScanPrices({ priceMap = opts.priceMap, owned = opts.ownedPrices and true or nil },
@@ -1227,7 +1246,7 @@ end
 -- `reason` is a refusal before the store ("ruleset") or "no-whole-item" (rows were read
 -- and no item could be kept whole); `seen` the listings the visit read, which tells a
 -- read that kept nothing apart from one that read nothing.
-function BBB.ScanRecords.settleEmpty(manual, reason, seen)
+function records.settleEmpty(manual, reason, seen)
     lastOutcome = {
         complete = false, resumable = false, parked = false,
         stored = false, reason = reason, rows = 0, banked = 0, seen = tonumber(seen) or 0,
@@ -1237,7 +1256,7 @@ function BBB.ScanRecords.settleEmpty(manual, reason, seen)
 end
 
 -- The replicate lane's work figures for the verdict its store just wrote.
-function BBB.ScanRecords.noteTiming(worstTurnMs, packMs)
+function records.noteTiming(worstTurnMs, packMs)
     if not lastOutcome or type(worstTurnMs) ~= "number" or type(packMs) ~= "number" then
         return
     end
@@ -1255,5 +1274,7 @@ shared.exportRows = exportRows
 shared.exportStoredListeners = exportStoredListeners
 shared.notifyScanState = notifyScanState
 shared.reportStoreOutcome = reportStoreOutcome
-shared.itemClassReader = BBB.ScanRecords.itemClassReader
-shared.ownScanPriceable = BBB.ScanRecords.ownScanPriceable
+shared.itemClassReader = records.itemClassReader
+shared.ownScanPriceable = records.ownScanPriceable
+shared.StoreExport = StoreExport
+shared.records = records

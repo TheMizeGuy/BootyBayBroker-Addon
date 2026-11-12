@@ -2335,6 +2335,7 @@ remountConfirm = function(record)
         if slot ~= nil and callable(fresh.SetParent) then
             pcall(fresh.SetParent, fresh, slot)
         end
+        if callable(bar.SetPrimaryFamily) then pcall(bar.SetPrimaryFamily, bar, { fresh }) end
         pcall(bar.SetPrimary, bar, fresh)
     end
     if callable(BBB.RefreshCraftingSection) then pcall(BBB.RefreshCraftingSection, BBB) end

@@ -34,11 +34,6 @@ UI.CANCEL_SCAN_DETAIL_HEIGHT = 20
 -- mount where the dock has not published its own `UI.DOCK_COMPACT_CONTENT_WIDTH`.
 UI.CANCEL_SCAN_COMPACT_WIDTH = 356
 
--- What a standing difference adds to the action bar: one field row of the diff panel
--- (the panel has no head row here: the stop's review press is the primary, its skip the
--- bar's Skip).
-UI.CANCEL_SCAN_DIFF_RESERVE = 20
-
 -- ── Client and shell reads, each feature-detected and pcall'd ───────────────
 
 -- The task surfaces' shared scaffold (UI/Surface.lua).
@@ -888,8 +883,8 @@ end
 
 -- The columns and their drop order (spec 2026-09-22 section 3.5): the item takes what the
 -- others leave; the time left goes first, then the market's lowest and the count (the
--- detail still carries both, and the count rides the icon once its column has gone,
--- `paintIconCount`). The player's own price and the verdict never drop. Money columns
+-- detail still carries both, and the count follows the item's name once its column has
+-- gone, `paintRowCount`). The player's own price and the verdict never drop. Money columns
 -- take the one measured money width. A word column after a figure keeps a LEAD
 -- (`UI.LIST_FIGURE_LEAD`), so a muted dash and "2 – 12 h" never read as a range. The two
 -- word columns are as wide as their widest word (`sample`, measured over EVERY word so
@@ -936,6 +931,23 @@ local provider = {
     memoCount = 0,
 }
 
+-- The widest name the queue's item cells draw: the Item column's `want`, so the coins'
+-- spaces give way before a listing's name is cut (UI/List.lua).
+for i = 1, #COLUMNS do
+    if COLUMNS[i].key == "item" then
+        COLUMNS[i].want = function(measure)
+            local best, widest = nil, -1
+            for _, model in ipairs(provider.rows) do
+                local name = type(UI.ItemName) == "function" and UI.ItemName(model.itemId) or nil
+                if type(name) == "string" and name ~= "" and measure(name) > widest then
+                    best, widest = name, measure(name)
+                end
+            end
+            return best
+        end
+    end
+end
+
 function provider:count() return #self.rows end
 
 function provider:idFor(index)
@@ -944,38 +956,75 @@ function provider:idFor(index)
     return tostring(row.index or index)
 end
 
--- The stack's count on its icon where the list has no Qty column (the dock): the client's
--- bag idiom, costing the name no width; a stack of one carries no count. Built once per
--- pooled cell, latched on the count.
-local function paintIconCount(cell, count)
+-- A count's words, one resolver per count: a scroll that hands a pooled cell another
+-- count builds nothing.
+local COUNT_WORDS, countWords = {}, 0
+
+local function countResolver(n)
+    local fn = COUNT_WORDS[n]
+    if fn == nil then
+        if countWords >= 256 then COUNT_WORDS, countWords = {}, 0 end
+        local text = BBB.FormatLabel("LOGISTICS_CONTEXT_QTY", "×%d", n)
+        fn = function() return text end
+        COUNT_WORDS[n], countWords = fn, countWords + 1
+    end
+    return fn
+end
+
+-- The stack's count where the list has no Qty column (the dock): after the item's own
+-- name, as the bar and the detail write it. Never on the icon, which a count of two
+-- digits covered. It costs the name nothing while the two fit the item's column and the
+-- blank the price beside it leaves before its figure (`free`); past that the name gives
+-- up the rest. A stack of one carries none. The row holds the region, which may stand
+-- past the cell. Latched on the count, the name, the column and the blank.
+local function paintRowCount(row, cell, count, column, free)
     local n = tonumber(count)
     if n ~= nil then n = math.floor(n) end
     if n ~= nil and n <= 1 then n = nil end
-    if cell._cancelCountSet and cell._cancelCount == n then return end
-    cell._cancelCountSet, cell._cancelCount = true, n
+    column, free = tonumber(column), tonumber(free) or 0
+    local name = n ~= nil and call(cell.text, "GetText") or nil
+    if cell._cancelCountSet and cell._cancelCount == n and cell._cancelColumn == column
+        and cell._cancelName == name and cell._cancelFree == free then
+        return
+    end
+    cell._cancelCountSet, cell._cancelCount, cell._cancelColumn = true, n, column
+    cell._cancelName, cell._cancelFree = name, free
     local region = cell.countText
     if region == nil then
         if n == nil then return end
-        -- The number face a bag slot's count is drawn in, with a dark shadow under it
-        -- so pale item art does not wash a near-white count out (the theme clears the
-        -- face's outline, so the shadow does that work). Its foot sits a unit up the
-        -- icon: the number face's line box is taller than its digits, and anchored flush
-        -- it hung a unit under the row.
-        region = UI.Label(cell, { font = "num", color = "text.hi", justify = "RIGHT" })
+        region = UI.Label(row, { font = "small", color = "text.mid" })
         if region == nil then return end
-        call(region, "SetShadowColor", 0, 0, 0, 1)
-        call(region, "SetShadowOffset", 1, -1)
-        call(region, "SetPoint", "BOTTOMRIGHT", cell.icon or cell,
-            cell.icon and "BOTTOMRIGHT" or "BOTTOMLEFT", 0, 1)
         cell.countText = region
     end
-    if n == nil then
+    local sized = column ~= nil and type(cell.SetCellWidth) == "function"
+        and type(cell.NameInset) == "function"
+    if n == nil or not sized then
         clearLabel(region)
         call(region, "Hide")
+        if sized and cell._cancelNarrow then
+            cell._cancelNarrow = nil
+            cell:SetCellWidth(column)
+        end
         return
     end
-    setResolver(region, function() return tostring(n) end)
+    setResolver(region, countResolver(n))
     call(region, "Show")
+    local gap = themeSpace("sm", 4)
+    local inset = cell:NameInset()
+    -- The name as drawn: whole, or cut at its own column's edge.
+    local words = math.min(math.ceil(UI.TextWidth(cell.text, 0)), math.max(column - inset, 0))
+    local over = inset + words + gap + math.ceil(UI.TextWidth(region, 0)) - column
+    if free > 0 then over = over - free end
+    if over > 0 then
+        words = math.max(words - over, 0)
+        cell._cancelNarrow = true
+        cell:SetCellWidth(inset + words)
+    elseif cell._cancelNarrow then
+        cell._cancelNarrow = nil
+        cell:SetCellWidth(column)
+    end
+    call(region, "ClearAllPoints")
+    call(region, "SetPoint", "LEFT", cell, "LEFT", inset + words + gap, 0)
 end
 
 function provider:bind(row, index)
@@ -984,10 +1033,6 @@ function provider:bind(row, index)
     if type(cells) ~= "table" or model == nil then return end
     if cells.item ~= nil and type(cells.item.SetItem) == "function" then
         cells.item:SetItem(model.itemId)
-        local list = row._list
-        local qtyShown = type(list) == "table" and type(list.ColumnShown) == "function"
-            and list:ColumnShown("qty")
-        paintIconCount(cells.item, (not qtyShown) and model.count or nil)
     end
     if cells.qty ~= nil and type(cells.qty.SetNumber) == "function" then
         cells.qty:SetNumber(model.count)
@@ -995,6 +1040,18 @@ function provider:bind(row, index)
     -- The player's OWN price, on every row: their own money, not the market's.
     if cells.yourPrice ~= nil and type(cells.yourPrice.SetCopper) == "function" then
         cells.yourPrice:SetCopper(model.ownUnitCopper)
+    end
+    -- After the price, whose blank before its figure the count may stand in.
+    local list = row._list
+    if cells.item ~= nil and type(list) == "table" and type(list.ColumnShown) == "function"
+        and type(list.ColumnWidth) == "function" then
+        local count = (not list:ColumnShown("qty")) and model.count or nil
+        local free = nil
+        if count ~= nil and cells.yourPrice ~= nil then
+            free = (tonumber(list:ColumnWidth("yourPrice")) or 0)
+                - math.ceil(UI.TextWidth(cells.yourPrice, 0))
+        end
+        paintRowCount(row, cells.item, count, list:ColumnWidth("item"), free)
     end
     -- RULE 2. `lowestCopper` is nil on every row outside the two the lane licenses,
     -- so this cell renders the muted glyph there — and `riskCopper` is not read at
@@ -1355,7 +1412,11 @@ local function mountCancelConfirm(view)
                 return
             end
             local index = type(ctx) == "table" and ctx.index or nil
-            lastEnding = { press = press, result = result, code = code, index = index }
+            -- Whether the game was handed the cancel that failed, as the bar just drew it:
+            -- the ending keeps that register when the paint says it again (endingState).
+            local drawn = result == "failed" and call(bar, "Model") or nil
+            lastEnding = { press = press, result = result, code = code, index = index,
+                handed = type(drawn) == "table" and drawn.failed == true or nil }
             -- AN UNKNOWN HOLDS ITS LISTING, NOT THE SWEEP. The kit latches the task, and
             -- every row of a sweep is one task, so one unanswered cancel greyed Cancel
             -- next on every other listing. The listing itself left the queue at the press
@@ -1424,6 +1485,8 @@ local function mountCancelConfirm(view)
     bar.cancel = press
     if press ~= nil then call(press, "Hide") end
     if bar:Primary() ~= nil and bar:Primary() ~= press then bar:SetPrimary(nil) end
+    -- The slot at one width under every word the press wears.
+    call(bar, "SetPrimaryFamily", press ~= nil and { press } or nil)
     return press ~= nil
 end
 
@@ -1641,9 +1704,13 @@ local function paintState(view, state, lane)
     end
     local variant, model = entry[1], entry[2]
     if model.progress ~= nil then
+        -- No count until the first listing is checked: the view turns its wait mark
+        -- rather than an empty track (the head already says "0 of N").
         local total = tonumber(lane.total) or 0
-        model.progress.done = total > 0 and (tonumber(lane.scanned) or 0) or nil
-        model.progress.total = total > 0 and total or nil
+        local done = tonumber(lane.scanned) or 0
+        local counted = total > 0 and done > 0
+        model.progress.done = counted and done or nil
+        model.progress.total = counted and total or nil
     end
     view.stateShown = state
     list:SetState(variant, model)
@@ -1720,6 +1787,8 @@ local function buildView(container, host)
     pane.list = UI.List(pane, {
         height = UI.CANCEL_SCAN_LIST_HEIGHT,
         emptyState = {},
+        -- A section state is the pane: it stands centred in the well, not at its top.
+        stateFill = true,
         point = {
             { "TOPLEFT", pane, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 },
@@ -1763,9 +1832,18 @@ local function buildView(container, host)
     --          age beside it;
     --   row 3  what cancelling costs, labelled, where it does not fit at the end of row 2.
     local row = UI.CANCEL_SCAN_DETAIL_HEIGHT
+    -- The rows stand on a card reaching a pad past them over and under (applyCardPad),
+    -- built first so it draws under them.
+    view.detailCard = UI.Frame(stackHost, { material = "card" })
+    call(view.detailCard, "Hide")
     local detail = UI.Frame(stackHost, { height = 2 * row })
     view.detail = detail
     pane.detail = detail
+    -- Siblings of one level draw in no promised order: the card stands a level under.
+    local level = tonumber((call(detail, "GetFrameLevel")))
+    if view.detailCard ~= nil and level ~= nil and level > 0 then
+        call(view.detailCard, "SetFrameLevel", level - 1)
+    end
     if detail ~= nil then
         detail.qty = UI.Label(detail, {
             font = "small", color = "text.hi",
@@ -1776,8 +1854,10 @@ local function buildView(container, host)
             point = { "RIGHT", detail.qty or detail, detail.qty and "LEFT" or "TOPRIGHT",
                 -themeSpace("sm", 4), 0 },
         })
+        -- The armed listing heads its rows as Shopping's detail heads its item: the
+        -- row's whole height of icon and the name at the nested-head step.
         detail.item = UI.ItemCell(detail, {
-            size = themeRow("compact", 16), interactive = false, mouse = false,
+            size = row, font = "head", interactive = false, mouse = false,
             point = {
                 { "LEFT", detail, "TOPLEFT", gutter, -row / 2 },
                 { "RIGHT", detail.qtyLabel or detail, detail.qtyLabel and "LEFT" or "TOPRIGHT",
@@ -1866,6 +1946,9 @@ local function buildView(container, host)
                 scheduleRefresh)
         end
         mountCancelConfirm(view)
+        -- The bar keeps the stack's foot and hugs what it shows; the list above takes
+        -- what it gives back, in the stack's own reflow.
+        call(bar, "OnHeight", function() call(view.stack, "Reflow") end)
     end
 
     if head ~= nil then stack:Add(head, { measure = true }) end
@@ -1875,7 +1958,8 @@ local function buildView(container, host)
         view.detailSpec = { height = 2 * row, gap = "md" }
         stack:Add(detail, view.detailSpec)
     end
-    if bar ~= nil then stack:Add(bar, { measure = true, gap = "sm" }) end
+    view.barSpec = { measure = true, gap = "sm" }
+    if bar ~= nil then stack:Add(bar, view.barSpec) end
 
     -- A mount hidden while the data moved repaints the moment it shows (D11), and
     -- one that hides lets go of the task its armed press was holding.
@@ -1908,6 +1992,20 @@ local function innerWidth(view)
     return w
 end
 
+-- The money form the pane's list draws, else its bar's, once either has a width to have
+-- decided it at; nil while neither can say.
+local function paneTight(view)
+    local pane = view.pane
+    for _, source in ipairs({ type(pane) == "table" and pane.list or false, view.bar or false }) do
+        if type(source) == "table" and type(source.MoneyTight) == "function"
+            and (tonumber((call(source, "GetWidth"))) or 0) > 0 then
+            local ok, tight = pcall(source.MoneyTight, source)
+            if ok and type(tight) == "boolean" then return tight end
+        end
+    end
+    return nil
+end
+
 -- The head: title and meta side by side, or the meta under the title where both do not fit
 -- (as Auctioning.lua's `fitQueueHead`). The head's type step by mount: in the window it
 -- names the SECTION at the title step; in a dock or the legacy sub-tab the host's tab names
@@ -1930,6 +2028,12 @@ local function applyHeadFont(view)
     if view.headFont == font then return false end
     view.headFont = font
     pcall(theme.applyFont, region, font)
+    -- A heading under the host's tab wears the heading register; the window's page
+    -- title keeps the title's own ink.
+    if type(theme.color) == "function" then
+        local r, g, b, a = theme.color(font == "head" and "text.head" or "text.hi")
+        if r ~= nil then call(region, "SetTextColor", r, g, b, a) end
+    end
     return true
 end
 
@@ -1986,6 +2090,39 @@ local function applyDetailHeight(view)
     local height = detailHeight(view.detailRows)
     if view.detailSpec.height == height then return false end
     view.detailSpec.height = height
+    return true
+end
+
+-- How far the detail's card reaches past its rows over and under them: the theme's md
+-- step (the rows already stand the list's gutter in from its sides), and no card in the
+-- legacy auction frame's fixed well, whose height holds no pad.
+local function cardPad(mode)
+    if mode == "wide" then return 0 end
+    return themeSpace("md", 8)
+end
+
+-- The card follows the detail on screen, and the gaps over and under the detail grow by
+-- its pad so the card keeps the list's and the bar's distance. Latched.
+local function applyCardPad(view)
+    local card, detail = view.detailCard, view.detail
+    if card == nil or type(detail) ~= "table" then return false end
+    local pad = cardPad(view.mode)
+    local shown = pad > 0 and call(detail, "IsShown") == true
+    if call(card, "IsShown") ~= shown then call(card, shown and "Show" or "Hide") end
+    -- A hidden detail takes no room, and the bar keeps its own gap under the list.
+    if type(view.barSpec) == "table" then
+        view.barSpec.gap = themeSpace("sm", 4) + (shown and pad or 0)
+    end
+    if view.cardPad == pad then return false end
+    view.cardPad = pad
+    call(card, "ClearAllPoints")
+    call(card, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 0, pad)
+    call(card, "SetPoint", "BOTTOMRIGHT", detail, "BOTTOMRIGHT", 0, -pad)
+    -- With no card (the legacy well) the detail keeps the bar's gap: the rest is the list's,
+    -- which draws only whole rows.
+    if type(view.detailSpec) == "table" then
+        view.detailSpec.gap = (pad > 0 and themeSpace("md", 8) or themeSpace("sm", 4)) + pad
+    end
     return true
 end
 
@@ -2129,6 +2266,23 @@ local function paintDetail(view, model, notice, gone)
     for _, region in ipairs({ detail.yourPriceLabel, detail.yourPrice,
         detail.lowestLabel, detail.lowest, detail.age }) do
         call(region, "Show")
+    end
+    -- One pane spells money one way: the detail's figures take the form the rows over
+    -- them draw (the list's, else the bar's), and before either has laid out the form the
+    -- list's own rule gives its columns at the pane's width.
+    local tight = paneTight(view)
+    if tight == nil then
+        local laid = innerWidth(view)
+        tight = laid ~= nil and type(UI.ListMoneyTight) == "function"
+            and UI.ListMoneyTight(COLUMNS, laid) == true
+    end
+    if view.tightMoney ~= tight then
+        view.tightMoney = tight
+        for _, region in ipairs({ detail.yourPrice, detail.lowest, detail.cost }) do
+            if type(region) == "table" and type(region.SetTight) == "function" then
+                region:SetTight(tight)
+            end
+        end
     end
     setResolver(detail.yourPriceLabel, COLUMN_TEXT.yourPrice)
     if type(detail.yourPrice) == "table" then detail.yourPrice:SetCopper(model.ownUnitCopper) end
@@ -2332,7 +2486,7 @@ endingState = function(ending)
     local code = ending and ending.code
     return "disarmed", { becauseResolver = function()
         return failureWords(code) or UI.DisarmedText()
-    end }
+    end, failed = ending and ending.handed or nil }
 end
 
 -- Whether the press's last ending hands it on to the next proposal: its listing is off
@@ -2744,6 +2898,7 @@ local function paintView(view)
     -- The head and the detail measure against the width the stack lays them out at, so
     -- they are fitted after a first reflow and the stack re-flows if either moved.
     applyDetailHeight(view)
+    applyCardPad(view)
     view.listSpec.min = (view.stack:Height() or 0) > 0
         and (themeRow("header", 22) + 3 * themeRow(nil, 20))
         or UI.CANCEL_SCAN_LIST_HEIGHT
@@ -2852,20 +3007,19 @@ local function compactNeed(container)
     end
     local listFloor = headHeight + themeSpace("sm", 4) + themeRow("header", 22)
         + 3 * themeRow(nil, 20)
-    -- The state sentence's own reserve beside the difference's: the bar grows in place
-    -- for a sentence that wraps (UI.ActionBar), and the dock does not refit for that
-    -- either.
-    local barHeight = 2 * themeRow("bar", 24) + UI.CANCEL_SCAN_DIFF_RESERVE
-        + (UI.ACTION_BAR_SENTENCE_RESERVE or 0)
+    -- The bar at its most, two press rows over a one-field difference and a sentence
+    -- that wraps: it grows in place (UI.ActionBar), and the dock does not refit for that.
+    local barHeight = UI.ActionBarMostHeight(UI.CANCEL_SCAN_COMPACT_WIDTH, 2, 1, false)
     local bar = view ~= nil and view.bar or nil
     if type(bar) == "table" and type(bar.Height) == "function" then
         local ok, h = pcall(bar.Height, bar)
         if ok and type(h) == "number" and h > barHeight then barHeight = h end
     end
-    -- Three detail rows, or four where the cost's note took a row of its own.
+    -- Three detail rows, or four where the cost's note took a row of its own, and the
+    -- card's pad over and under them.
     local detailRows = math.max(3, tonumber(view ~= nil and view.detailRows) or 3)
     return listFloor + themeSpace("md", 8) + detailHeight(detailRows)
-        + themeSpace("sm", 4) + barHeight
+        + 2 * cardPad("compact") + themeSpace("sm", 4) + barHeight
 end
 
 local entry = {
@@ -2899,6 +3053,10 @@ local entry = {
         if mode ~= "compact" and mode ~= "wide" then mode = nil end
         view.mode = mode
         applyHeadFont(view)
+        -- The legacy well's height is fixed: its bar stands at its least there, closed
+        -- up, since every unit it gives back is a row of the list's.
+        call(view.bar, "SetFixed", mode == "wide")
+        call(view.bar, "SetSnug", mode == "wide")
         local inset = wellInset(mode)
         if view.stack ~= nil and view.inset ~= inset then
             view.inset = inset
@@ -2906,10 +3064,18 @@ local entry = {
             call(view.stack, "SetPoint", "TOPLEFT", container, "TOPLEFT", inset, -inset)
             call(view.stack, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", -inset, inset)
         end
+        -- A bar folded to nothing keeps the place its stack first gave it, which a stack
+        -- moved or resized since no longer holds: it is stood in the stack again.
+        local bar = view.bar
+        if view.stack ~= nil and bar ~= nil and call(bar, "IsEmptyFolded") == true then
+            view.stack:Remove(bar)
+            view.stack:Add(bar, view.barSpec)
+        end
         view.headText = {}
         view.costPlace = nil
         pcall(paintView, view)
         applyDetailHeight(view)
+        applyCardPad(view)
         if view.stack ~= nil then view.stack:Reflow() end
         return true
     end,

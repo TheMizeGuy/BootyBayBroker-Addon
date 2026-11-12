@@ -1402,24 +1402,34 @@ function BBB.MailHistoryChips(parent, opts)
     return group
 end
 
--- The pane's inset and its head row: the inbox pane's own, so the two lists change
--- places without the chips moving.
-local PANE_PAD = 6
+-- The pane's head row: the inbox pane's own, so the two lists change places without the
+-- chips moving.
 local HEAD_HEIGHT = 22
+local LIST_GAP = "md"
 
---- Build the Opened and Sent lists into `parent` (the Mail section, Logistics.lua), a card
---- in the inbox pane's shape. `SetKind("opened"|"sent")` picks the list and `Refresh()`
---- repaints it from the store; it repaints itself as rows land while it shows.
---- `opts.onSelect(id)` hears a chip.
+-- A space token's units, as the stack spaces its children.
+local function spaceOf(token, fallback)
+    local theme = UI.Theme
+    if type(theme) == "table" and callable(theme.space) then
+        local ok, value = pcall(theme.space, token)
+        if ok and type(value) == "number" then return value end
+    end
+    return fallback
+end
+
+--- Build the Opened and Sent lists into `parent` (the Mail section, Logistics.lua), in the
+--- inbox pane's shape: no ground of its own, its list's well the one surface.
+--- `SetKind("opened"|"sent")` picks the list and `Refresh()` repaints it from the store; it
+--- repaints itself as rows land while it shows. `opts.onSelect(id)` hears a chip.
 function BBB.MailHistoryBuildPane(owner, parent, opts)
     opts = type(opts) == "table" and opts or {}
-    if type(parent) ~= "table" or not widgetsReady() or not callable(UI.Panel) then
+    if type(parent) ~= "table" or not widgetsReady() then
         return nil
     end
-    local pane = UI.Panel(parent, {})
+    local pane = UI.Frame(parent, {})
     if pane == nil then return nil end
     pane.stack = UI.Stack(pane, {
-        gap = "xs", padding = PANE_PAD,
+        gap = "xs",
         point = { { "TOPLEFT", pane, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 } },
     })
@@ -1427,7 +1437,7 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
     local host = pane.stack
     pane.kind = "opened"
 
-    pane.heading = UI.Label(host, { font = "head", color = "text.hi" })
+    pane.heading = UI.Label(host, { font = "head", color = "text.head" })
     pane.stack:Add(pane.heading, { height = HEAD_HEIGHT })
     pane.chips = BBB.MailHistoryChips(host, {
         selected = "opened", height = HEAD_HEIGHT,
@@ -1436,7 +1446,7 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
     })
 
     pane.list = UI.List(host, {
-        height = 22 + 20,
+        height = 22 + 20, stateFill = true,
         emptyState = {
             titleResolver = function()
                 return pane.kind == "sent" and TEXT.emptySentTitle() or TEXT.emptyOpenedTitle()
@@ -1451,11 +1461,13 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
         opened = makeProvider(owner, OPENED_COLUMNS),
         sent = makeProvider(owner, SENT_COLUMNS),
     }
-    if pane.list then pane.stack:Add(pane.list, { fill = true, min = 22 + 20 }) end
+    -- The list's well stands a group's gap off the heading above it and off the note
+    -- under it, as the inbox pane's list does.
+    if pane.list then pane.stack:Add(pane.list, { fill = true, min = 22 + 20, gap = LIST_GAP }) end
 
     -- The cap, said once, and what a full session could not keep.
     pane.note = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
-    pane.stack:Add(pane.note, { measure = true })
+    pane.stack:Add(pane.note, { measure = true, gap = LIST_GAP })
 
     function pane:SetKind(kind)
         if kind ~= "opened" and kind ~= "sent" then return false end
@@ -1484,8 +1496,8 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
     function pane.FixedHeight(frame)
         local note = frame.note and callable(frame.note.ContentHeight)
             and frame.note:ContentHeight() or 0
-        local parts = note > 0 and 2 or 1
-        return 2 * PANE_PAD + HEAD_HEIGHT + note + parts * 2
+        local gap = spaceOf(LIST_GAP, 8)
+        return HEAD_HEIGHT + gap + (note > 0 and note + gap or 0)
     end
 
     -- Repainted while it is on the screen, else when it next comes on: a shown pane in a

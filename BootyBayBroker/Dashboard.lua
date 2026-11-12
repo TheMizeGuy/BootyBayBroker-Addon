@@ -1690,7 +1690,14 @@ local function ledgerBlock(range, chars)
         block.buckets.spent[i] = block.buckets.spent[i] + spent
         return true
     end
-    local rows = {}
+    -- THE ROWS IN SCOPE ARE READ WHERE THEY LIE. The ledger's records and an alt's summary
+    -- rows are shared and read-only, so the block holds each by reference, with its
+    -- instant and its character's key beside it, and never writes one; it builds a row
+    -- of its own only for the few it hands the page (`recent`).
+    local rows, ats, who, inScope = {}, {}, {}, 0
+    -- The character playing, once their own ledger is in the figures: the Ledger holds
+    -- only their rows, so only theirs can be drilled into.
+    local playing = nil
     -- Which characters' ledgers are in the figures, and why the others are not: a
     -- ledger that records nothing here answers zeros, and the block says so rather
     -- than drawing them as the player's trading.
@@ -1706,19 +1713,13 @@ local function ledgerBlock(range, chars)
             else
                 recorded = recorded + 1
                 mineRecorded = true
+                playing = c.key
                 for _, row in ipairs(summary.rows) do
                     local at = stampOf(row.at)
-                    if at ~= nil then
-                        local inRange = addBucket(bucketOf(range, at), tonumber(row.sale) or 0,
-                            tonumber(row.purchase) or 0, tonumber(row.cost) or 0)
-                        if inRange then
-                            rows[#rows + 1] = {
-                                at = at, kind = row.kind, buyer = row.buyer, itemId = row.itemId,
-                                itemName = row.itemName, qty = tonumber(row.qty),
-                                signedNet = tonumber(row.signedNet) or 0, character = c.key,
-                                played = true,
-                            }
-                        end
+                    if at ~= nil and addBucket(bucketOf(range, at), tonumber(row.sale) or 0,
+                        tonumber(row.purchase) or 0, tonumber(row.cost) or 0) then
+                        inScope = inScope + 1
+                        rows[inScope], ats[inScope], who[inScope] = row, at, c.key
                     end
                 end
             end
@@ -1734,11 +1735,8 @@ local function ledgerBlock(range, chars)
             for _, row in ipairs(c.rollup.rows) do
                 local index = bucketOf(range, row.at)
                 if index >= range.first and index <= range.last then
-                    rows[#rows + 1] = {
-                        at = row.at, kind = row.kind, buyer = row.buyer, itemId = row.itemId,
-                        itemName = row.itemName, qty = tonumber(row.qty),
-                        signedNet = row.signedNet or 0, character = c.key,
-                    }
+                    inScope = inScope + 1
+                    rows[inScope], ats[inScope], who[inScope] = row, row.at, c.key
                 end
                 if oldest == nil or row.at < oldest then oldest = row.at end
             end
@@ -1750,7 +1748,7 @@ local function ledgerBlock(range, chars)
         end
     end
     block.net = block.sales - block.purchases - block.fees
-    block.rowsSeen = #rows
+    block.rowsSeen = inScope
     -- The block's status: the playing character's reason first (it is the install's), an
     -- unreadable store stated rather than folded; else "ok" once any character in scope
     -- records (`notRecorded` counts the rest), else the strongest summary reason, else
@@ -1830,7 +1828,8 @@ local function ledgerBlock(range, chars)
     -- another row in scope files under that name, else is keyed by name. A name two ids
     -- share (Retail's quality tiers) yields none (`false`); a craft's name is the recipe's.
     local idByName = {}
-    for _, row in ipairs(rows) do
+    for i = 1, inScope do
+        local row = rows[i]
         if row.itemId ~= nil and type(row.itemName) == "string"
             and row.kind ~= "craft_observed" then
             local held = idByName[row.itemName]
@@ -1841,33 +1840,38 @@ local function ledgerBlock(range, chars)
             end
         end
     end
+    local function idOf(row)
+        local id = row.itemId
+        if id == nil and row.itemName ~= nil then id = idByName[row.itemName] or nil end
+        return id
+    end
     local byItem, order = {}, {}
     block.soldAuctions = 0
-    for _, row in ipairs(rows) do
-        if row.itemId == nil and row.itemName ~= nil then
-            row.itemId = idByName[row.itemName] or nil
-        end
+    for i = 1, inScope do
+        local row = rows[i]
         if row.kind == "sale_invoice_observed" and not row.buyer then
             block.soldAuctions = block.soldAuctions + 1
         end
-        if isSale(row) then block.soldCount = block.soldCount + 1 end
-        if isPurchase(row) then block.boughtCount = block.boughtCount + 1 end
-        local key = row.itemId or row.itemName
-        if key ~= nil and (isSale(row) or isPurchase(row)) then
+        local sale, purchase = isSale(row), isPurchase(row)
+        if sale then block.soldCount = block.soldCount + 1 end
+        if purchase then block.boughtCount = block.boughtCount + 1 end
+        local id = idOf(row)
+        local key = id or row.itemName
+        if key ~= nil and (sale or purchase) then
             local item = byItem[key]
             if item == nil then
-                item = { itemId = row.itemId, itemName = row.itemName, net = 0, soldQty = 0,
+                item = { itemId = id, itemName = row.itemName, net = 0, soldQty = 0,
                     boughtQty = 0 }
                 byItem[key] = item
                 order[#order + 1] = item
             end
-            item.net = item.net + row.signedNet
-            if isSale(row) then item.soldQty = item.soldQty + (row.qty or 0) end
-            if isPurchase(row) then item.boughtQty = item.boughtQty + (row.qty or 0) end
+            local qty = tonumber(row.qty) or 0
+            item.net = item.net + (tonumber(row.signedNet) or 0)
+            if sale then item.soldQty = item.soldQty + qty end
+            if purchase then item.boughtQty = item.boughtQty + qty end
             if item.itemName == nil then item.itemName = row.itemName end
-            -- The character playing traded it: the Ledger, which holds only their
-            -- rows, has something to drill into.
-            if row.played then item.played = true end
+            -- The character playing traded it: the Ledger has something to drill into.
+            if who[i] == playing then item.played = true end
         end
     end
     table.sort(order, function(a, b)
@@ -1877,15 +1881,25 @@ local function ledgerBlock(range, chars)
     end)
     for i = 1, math.min(#order, 8) do block.top[i] = order[i] end
 
+    -- The trades, newest first, as places in `rows`.
     local trades = {}
-    for _, row in ipairs(rows) do
-        if TRADE_KIND[row.kind] then trades[#trades + 1] = row end
+    for i = 1, inScope do
+        if TRADE_KIND[rows[i].kind] then trades[#trades + 1] = i end
     end
     table.sort(trades, function(a, b)
-        if a.at ~= b.at then return a.at > b.at end
-        return (a.itemId or 0) < (b.itemId or 0)
+        if ats[a] ~= ats[b] then return ats[a] > ats[b] end
+        return (idOf(rows[a]) or 0) < (idOf(rows[b]) or 0)
     end)
-    for i = 1, math.min(#trades, 12) do block.recent[i] = trades[i] end
+    for i = 1, math.min(#trades, 12) do
+        local at = trades[i]
+        local row = rows[at]
+        block.recent[i] = {
+            at = ats[at], kind = row.kind, buyer = row.buyer, itemId = idOf(row),
+            itemName = row.itemName, qty = tonumber(row.qty),
+            signedNet = tonumber(row.signedNet) or 0, character = who[at],
+            played = who[at] == playing or nil,
+        }
+    end
     block.trades = #trades
     return block
 end
