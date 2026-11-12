@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.56.0
+## Version: 0.57.1
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -37,6 +37,8 @@ Constants.lua
 Pack.lua
 Core.lua
 Bridge.lua
+# After Bridge.lua, whose ProfileTable every entry reads through.
+Preferences.lua
 WorkflowPlan.lua
 Collectors.lua
 SavedVarsBudget.lua
@@ -112,6 +114,8 @@ Scanner.lua [AllowLoadGameType standard, camelot]
 ReplicateScan.lua [AllowLoadGameType standard, camelot]
 # After ScanStore.lua, whose export-stored seam it registers on at load.
 ScreenExport.lua [AllowLoadGameType camelot]
+# Last of the scan files on every game type that loads them: ends their hand-off.
+ScanSeal.lua [AllowLoadGameType standard, camelot]
 # Retail only: `standard`, because `mainline` would load it on Forever too.
 BlackMarket.lua [AllowLoadGameType standard]
 PeerPrices.lua

@@ -16,6 +16,12 @@ BBB._planBridge = nil
 local appInfoStore = planBridge.appInfoStore
 local validExpiry = planBridge.validExpiry
 local validSafeInteger = planBridge.validSafeInteger
+-- The longest a plan's own stamps may span, generation to expiry: the price window's
+-- ceiling, which covers the longest life the website gives a plan and an hour more.
+local MAX_PLAN_LEAD_SECONDS = planBridge.MAX_STAMP_LEAD_SECONDS
+-- And how far ahead of the clock a plan's generation instant may sit and still be read
+-- or order plans: the website's clock is not the realm's.
+local MAX_PLAN_STAMP_LEAD_SECONDS = planBridge.MAX_DELIVERY_LEAD_SECONDS
 
 -- ── WORKFLOW_PLAN — the website-authored task plan ───────────────────────────
 -- The helper renders one account-scoped `BBB:LoadData("WORKFLOW_PLAN", "plan", …)`
@@ -790,6 +796,19 @@ end
 -- The choke's verdict as a word, defined with the read surface below.
 local workflowPlanStatus
 
+-- When the plan the floor stands for was generated, or nil: nothing recorded (a floor an
+-- older build saved), no clock to hold it to, or a stamp ahead of the clock, which
+-- orders nothing and would refuse every renewed ref's plan after it.
+local function floorGeneratedAt(self, g)
+    local at = g.workflowPlanFloorGeneratedAt
+    if not validExpiry(at) then return nil end
+    local now = self:ServerNow()
+    if type(now) ~= "number" or now ~= now or at > now + MAX_PLAN_STAMP_LEAD_SECONDS then
+        return nil
+    end
+    return at
+end
+
 -- Validate and index one decoded WORKFLOW_PLAN payload, in the spec's step order.
 -- Eager, like APP_INFO: one account-scoped key, so lazy decoding buys nothing.
 local function applyWorkflowPlan(self, payload)
@@ -864,6 +883,17 @@ local function applyWorkflowPlan(self, payload)
     -- token renewal mints a new ref whose sequence restarts at 1, so a changed ref
     -- resets the floor (in the raise at the foot, only if the chunk validates).
     local refChanged = hasFloor and g.workflowPlanFloorDeviceRef ~= deviceRef
+
+    -- No sequence orders two refs, so the server's own stamp does: under another ref, a
+    -- chunk generated before the plan the floor stands for is the older plan, and would
+    -- otherwise come back over the newer one.
+    if refChanged then
+        local floorAt = floorGeneratedAt(self, g)
+        local at = payload.generatedAt
+        if floorAt and not (validExpiry(at) and at >= floorAt) then
+            return recordWorkflowPlanFault("sequence_regression", sequence, payload.deviceRef)
+        end
+    end
 
     -- Step 5: the floor. Equal accepts ONLY the identical identity; an unsequenced chunk
     -- is valid only while no floor was EVER persisted (the raw value, so a rotation
@@ -1080,6 +1110,12 @@ local function applyWorkflowPlan(self, payload)
         g.workflowPlanSemanticTuple = identity
         g.workflowPlanFloorDeviceRef = deviceRef
         g.workflowPlanFloorGeneration = generation
+        g.workflowPlanFloorGeneratedAt = validExpiry(payload.generatedAt)
+            and payload.generatedAt or nil
+    elseif sequence ~= nil and validExpiry(payload.generatedAt) then
+        -- The plan the floor stands for, accepted again (its identity covers the
+        -- stamp): a floor an older build saved, or a damaged stamp, takes the plan's own.
+        g.workflowPlanFloorGeneratedAt = payload.generatedAt
     end
     -- The admitted re-key: only the identity changes.
     if rekeyIdentity then g.workflowPlanSemanticTuple = identity end
@@ -1140,34 +1176,40 @@ end
 -- HasPricePool: plans render on plain Era and Hardcore too. FAIL CLOSED like
 -- windowIsOpen, restated rather than inherited: the plan is this account's
 -- (residentWorkflowPlan), the stamp passes validExpiry, the clock is checked for
--- positivity and NaN in the choke itself, then `now < expiresAt`. An expired plan stays
--- resident and unreadable: the state accessor still names it, so `/bbb tasks` can
--- explain the expiry and the receipts collector can record it.
+-- positivity and NaN in the choke itself, then `now < expiresAt`. And the plan's own
+-- stamps: a generation instant is required, the two may span no more than
+-- MAX_PLAN_LEAD_SECONDS (the website gives a plan a week at most), and the generation
+-- may sit no more than MAX_PLAN_STAMP_LEAD_SECONDS ahead of the clock. A span past the
+-- horizon is refused for good, never clamped; a generation still ahead reads as
+-- expired until the clock reaches it, and the span then bounds what is left. An
+-- expired plan stays resident and unreadable: the state accessor still names it, so
+-- `/bbb tasks` can explain the expiry and the receipts collector can record it.
 local function currentWorkflowPlan(self)
-    local plan = residentWorkflowPlan(self)
-    if not plan then return nil end
-    if not validExpiry(plan.expiresAt) then return nil end
-    local now = self:ServerNow()
-    if type(now) ~= "number" or now ~= now or now <= 0 then return nil end
-    if now >= plan.expiresAt then return nil end
-    return plan
+    if workflowPlanStatus(self) ~= "active" then return nil end
+    return residentWorkflowPlan(self)
 end
 
 -- The choke's verdict as a word, for surfaces that explain rather than render:
 --   "none"      — no plan is resident: none was accepted, a live slot withdrew it (a
 --                 revocation arrives as absence), or it is another account's;
 --   "active"    — the choke passes;
---   "expired"   — the stamp is invalid, or a positive clock proves the window closed
---                 (the span of the wire's plan_rejected(expired));
+--   "expired"   — a stamp is invalid, absent or past the horizon, or a positive clock
+--                 proves the window closed or the generation not yet reached (the span
+--                 of the wire's plan_rejected(expired));
 --   "clockless" — no usable clock, so the plan cannot be dated; distinct from expired
 --                 so a clock hiccup never becomes a wire rejection.
+-- The checks that need no clock come first, so a plan they refuse reads expired on a
+-- clockless client too.
 function workflowPlanStatus(self)
     local plan = residentWorkflowPlan(self)
     if not plan then return "none" end
-    if not validExpiry(plan.expiresAt) then return "expired" end
+    local expiresAt, generatedAt = plan.expiresAt, plan.generatedAt
+    if not validExpiry(expiresAt) or not validExpiry(generatedAt) then return "expired" end
+    if expiresAt - generatedAt > MAX_PLAN_LEAD_SECONDS then return "expired" end
     local now = self:ServerNow()
     if type(now) ~= "number" or now ~= now or now <= 0 then return "clockless" end
-    if now >= plan.expiresAt then return "expired" end
+    if now >= expiresAt then return "expired" end
+    if generatedAt > now + MAX_PLAN_STAMP_LEAD_SECONDS then return "expired" end
     return "active"
 end
 

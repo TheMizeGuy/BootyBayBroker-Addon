@@ -62,6 +62,11 @@ BBB.AH_BUY_INVOICE_LIFETIME = BBB.AH_BUY_INVOICE_LIFETIME or 30 * 24 * 60 * 60
 -- past this multiple of it the button disarms outright (section 9.6 check 8a).
 BBB.AH_BUY_CAP_STALE_HARD_MULTIPLIER = BBB.AH_BUY_CAP_STALE_HARD_MULTIPLIER or 2
 
+-- Past this multiple of the figure held for the item, a max price the player did not type
+-- needs its own explicit press before it buys (check 8c). Three, the post lane's own
+-- ceiling over its reference (AUCTIONING_DEFAULTS.ceilingPercent).
+BBB.AH_BUY_CAP_HELD_MULTIPLIER = BBB.AH_BUY_CAP_HELD_MULTIPLIER or 3
+
 -- The exact-integer bound every product formed here is guarded against, shared
 -- with `AHSearch.lua` for the reason a second copy would be a second answer:
 -- `cap * count` is compared against a total, and a product past 2^53 compares
@@ -118,6 +123,9 @@ local REFUSALS = {
     "over_delivery_unconfirmed",
     -- Checks 8, 8a and 9.
     "cap_exceeded", "cap_stale", "insufficient_funds",
+    -- Check 8c: legal, and a max price far over the figure held for the item needs the
+    -- player's explicit acknowledgement first.
+    "cap_over_held",
     -- Check 10, the item lane's documented silent failure.
     "copper_precision_unsupported",
     -- Section 9.4a's quantity solve: nothing under the cap, and nothing left to
@@ -182,6 +190,10 @@ local IDENTITY_FIELDS = {
     "itemId", "count", "buyoutCopper", "seller", "saleStatus", "auctionId",
 }
 BBB.AH_BUY_IDENTITY_FIELDS = IDENTITY_FIELDS
+
+-- The bases of a line's max price that check 8c holds against the item's figure: every
+-- one but the price the player typed (ShoppingLists.lua's BASES).
+local HELD_CAP_BASES = { market = true, buyout = true, synced = true }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -294,8 +306,8 @@ local rowReads = 0
 -- positions are the whole contract of the read: name(1), count(3), minBid(8),
 -- buyoutPrice(10), owner(14), ownerFullName(15), saleStatus(16), itemId(17),
 -- hasAllInfo(18). No suffix return exists at any position, which is why
--- `AHSearch.lua` refuses a variant-bearing item before a query rather than
--- filtering on one here.
+-- `AHSearch.lua` refuses a variant-bearing item before a query and the row's link is
+-- read beside these.
 local LEGACY_NAME, LEGACY_COUNT, LEGACY_BUYOUT = 1, 3, 10
 local LEGACY_OWNER, LEGACY_OWNER_FULL, LEGACY_SALE_STATUS = 14, 15, 16
 local LEGACY_ITEM_ID, LEGACY_HAS_ALL_INFO = 17, 18
@@ -313,6 +325,21 @@ local function readLegacyAddressedRow(_self, indexOnPage)
     -- A row missing its id or its `hasAllInfo` flag is DROPPED, never defaulted:
     -- a defaulted zero buyout is a free auction on a money surface.
     if not itemId or info[LEGACY_HAS_ALL_INFO] == false then return nil end
+    -- The id is shared by every random-suffix version of an item, and the link is the
+    -- one read that names the version: a link naming a suffix, one the parser cannot
+    -- vouch for, one whose id is unreadable and one naming another id all mark the row a
+    -- version (check 6c), since none of them shows the row is the task's plain item. An
+    -- absent link marks nothing.
+    local versioned = false
+    local parse = BBB.Containers and BBB.Containers.ParseItemLink
+    if callable(_G.GetAuctionItemLink) and callable(parse) then
+        local okLink, link = pcall(_G.GetAuctionItemLink, "list", index)
+        if okLink and type(link) == "string" and link ~= "" then
+            local okParse, linkId, variant, representable = pcall(parse, link)
+            versioned = not okParse or linkId ~= itemId
+                or variant ~= nil or representable == false
+        end
+    end
     return {
         itemId = itemId,
         name = info[LEGACY_NAME],
@@ -321,6 +348,7 @@ local function readLegacyAddressedRow(_self, indexOnPage)
         seller = info[LEGACY_OWNER_FULL] or info[LEGACY_OWNER],
         saleStatus = tonumber(info[LEGACY_SALE_STATUS]) or 0,
         indexOnPage = index,
+        versioned = versioned,
     }
 end
 
@@ -898,6 +926,17 @@ function BBB:AHBuyRefusalText(reason, detail)
     elseif reason == "cap_stale" then
         return BBB.LocaleLabel("AH_BUY_CAP_STALE",
             "your max price has not been refreshed lately; check it before you buy")
+    elseif reason == "cap_over_held" then
+        if type(detail) == "table" and detail.unheld == true then
+            return BBB.LocaleLabel("AH_BUY_CAP_UNHELD",
+                "nothing here prices this item, so your max price is unchecked; check it"
+                .. " before you buy")
+        end
+        local multiple = type(detail) == "table" and tonumber(detail.multiple)
+            or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
+        return BBB.FormatLabel("AH_BUY_CAP_OVER_HELD",
+            "your max price is over %d times your in-game market value or min buyout for"
+            .. " this item; check it before you buy", multiple)
     elseif reason == "insufficient_funds" then
         -- The cost against the purse where the refusal carries both (check 9 names
         -- the total as `was` and the money as `now`): "not enough gold" with neither
@@ -1179,7 +1218,11 @@ local planInputs, localInputs, sharedChecks
 -- The final live revalidation: §9.6's ten checks in its order (the cheapest and most
 -- specific fact first), first failure wins and stops. Reads only; `BBB:AHBuyConfirm`
 -- runs it again inside the click. `request` is `{ taskUid, row, taskRevision?,
--- overDeliveryAck?, capStaleAck?, armGeneration? }`; answers the prepared record, or a
+-- overDeliveryAck?, capStaleAck?, held?, capOverHeldAck?, capUnheldAck?, armGeneration? }`,
+-- `held` being `{ copper, basis, source, asOf, fromScan?, fetchedAt? }`, the item's figure
+-- the surface read at the press, or `false` where it read and nothing prices the item;
+-- `capOverHeldAck` the yes as `{ held, cap }` and `capUnheldAck` the max price a yes with
+-- nothing held was given for; answers the prepared record, or a
 -- `BBB.AH_BUY_REFUSALS` member with the diff or the affordance's own numbers.
 function BBB:AHBuyRevalidate(request)
     ensureRegistered(self)
@@ -1545,6 +1588,12 @@ sharedChecks = function(self, request, uid, row, inputs)
             end
         end
 
+        -- Check 6c. The task's key names no version (check 4a), so a listing whose own
+        -- link names one is not the task's item, whatever id it shares.
+        if fresh.versioned == true then
+            return nil, "item_key_ambiguous", { field = "variant", was = action.itemKey }
+        end
+
         -- Check 6b. Not the player's own listing.
         local names = ownNames(self)
         if fresh.own == true or row.own == true or isOwnSeller(names, fresh.seller) then
@@ -1658,6 +1707,35 @@ sharedChecks = function(self, request, uid, row, inputs)
         end
     end
 
+    -- Check 8c. A max price the player did not type (a plan's, or a line's copied from a
+    -- synced list or saved from a figure) against the figure the surface read for this
+    -- item at the press (`request.held`, never another player's; `false` where it read
+    -- and nothing prices the item). Past the multiple the press asks, and only a yes
+    -- naming that figure and that max price answers it. With nothing held it asks too,
+    -- answered only by a yes naming that max price. A comparison, never a cap: the
+    -- purchase is still bounded by the max price alone.
+    local line = inputs.line
+    if isPlan or (type(line) == "table" and HELD_CAP_BASES[line.capBasis]) then
+        local held = type(request.held) == "table" and request.held or nil
+        local heldCopper = held and tonumber(held.copper) or nil
+        if heldCopper and (heldCopper < 1 or heldCopper ~= math.floor(heldCopper)) then
+            held, heldCopper = nil, nil
+        end
+        local multiple = math.max(1, math.floor(tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3))
+        local given = type(request.capOverHeldAck) == "table" and request.capOverHeldAck or nil
+        if heldCopper and productSafe(heldCopper, multiple) and capCopper > heldCopper * multiple
+            and not (given and given.held == heldCopper and given.cap == capCopper) then
+            return nil, "cap_over_held", {
+                capCopper = capCopper, heldCopper = heldCopper, multiple = multiple,
+                basis = held.basis, source = held.source, asOf = held.asOf,
+                fromScan = held.fromScan, fetchedAt = held.fetchedAt,
+            }
+        end
+        if heldCopper == nil and request.held ~= nil and request.capUnheldAck ~= capCopper then
+            return nil, "cap_over_held", { capCopper = capCopper, unheld = true }
+        end
+    end
+
     -- Check 9. Funds, with NO rounding margin. An absent `GetMoney` fails closed:
     -- a purchase the player cannot afford is refused by the client anyway, and
     -- guessing "they can" spends a hardware event on a no-op.
@@ -1691,6 +1769,11 @@ sharedChecks = function(self, request, uid, row, inputs)
         -- lane's second click revalidates against exactly what the first one saw.
         lineQty = request.lineQty,
         lineCap = request.lineCap,
+        -- The figure check 8c held the cap against and the yes it took, so a record
+        -- handed back to the commit is held the same way.
+        held = request.held,
+        capOverHeldAck = request.capOverHeldAck,
+        capUnheldAck = request.capUnheldAck,
         generation = generation,
         family = family,
         itemId = fresh.itemId,
@@ -2934,6 +3017,9 @@ local function startCommodityPurchase(self, prepared)
         lane = prepared.lane,
         lineQty = prepared.lineQty,
         lineCap = prepared.lineCap,
+        held = prepared.held,
+        capOverHeldAck = prepared.capOverHeldAck,
+        capUnheldAck = prepared.capUnheldAck,
         taskUid = prepared.taskUid,
         taskRevision = prepared.taskRevision,
         planSequence = prepared.planSequence,
@@ -3120,6 +3206,10 @@ function BBB:AHBuyConfirm(request)
     -- The final live revalidation, again, immediately before the money call. N
     -- stays frozen — the solve reads the standing purchase's own quantity — so a
     -- market that moved under the player refuses rather than re-solving quietly.
+    -- The figure read at this press (`false`: nothing prices the item now), else the
+    -- one click one was held against.
+    local heldNow = request.held
+    if heldNow == nil then heldNow = purchase.held end
     local prepared, reason, detail = self:AHBuyRevalidate({
         -- The STANDING purchase's lane, never the caller's: the lane click one was
         -- validated on is the lane click two is.
@@ -3131,6 +3221,9 @@ function BBB:AHBuyConfirm(request)
         row = request.row or purchase.row,
         overDeliveryAck = request.overDeliveryAck,
         capStaleAck = request.capStaleAck,
+        held = heldNow,
+        capOverHeldAck = request.capOverHeldAck or purchase.capOverHeldAck,
+        capUnheldAck = request.capUnheldAck or purchase.capUnheldAck,
         armGeneration = request.armGeneration,
     })
     if not prepared then

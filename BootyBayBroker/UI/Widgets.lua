@@ -10181,7 +10181,8 @@ end
 --
 -- opts: point, width, font, color, figure ("market" for the market value's own age),
 -- still (true: the still phrase and no re-read chain of its own, for a surface that
--- quotes the chip again on its own clock; the parent's show still re-reads).
+-- quotes the chip again on its own clock; the parent's show still re-reads), lead (a
+-- resolver for whose figure it is, said first: "set by your task list · market value").
 UI.SOURCE_AGE_COARSE_SECONDS = 60
 
 function UI.SourceAgeChip(parent, opts)
@@ -10193,6 +10194,7 @@ function UI.SourceAgeChip(parent, opts)
     if not chip then return nil end
     chip._figure = opts.figure
     chip._still = opts.still == true
+    chip._lead = type(opts.lead) == "function" and opts.lead or nil
 
     local function render(self)
         local text, ticking, trusted = nil, false, true
@@ -10204,6 +10206,12 @@ function UI.SourceAgeChip(parent, opts)
             local ok, t, builtIn = pcall(BBB.SourceAttributionText, BBB, self._legendName,
                 self._legendAsOf)
             if ok and type(t) == "string" then text, trusted = t, builtIn == true end
+        end
+        if text ~= nil and self._lead ~= nil then
+            local ok, lead = pcall(self._lead)
+            if ok and type(lead) == "string" and lead ~= "" then
+                text = BBB.FormatLabel("UI_SOURCE_AGE", "%s · %s", lead, text)
+            end
         end
         -- The latch is `_sourceText`, never `_shown`: that is the field a frame double
         -- keeps its visibility in (mock_wow), so a chip latched there answered IsShown

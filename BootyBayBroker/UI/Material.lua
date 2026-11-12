@@ -123,7 +123,9 @@
 --       keys: press, checkOn, checkOff, tab, menuOpen, menuClose, windowOpen,
 --             windowClose, page, coin (UI.SOUND_KEYS). The id is read from SOUNDKIT by
 --             name at the call; an unknown key, a client without the id or without
---             PlaySound plays nothing. The caller decides when: never for a greyed control.
+--             PlaySound plays nothing, and so does every key while the player's Settings
+--             switch (`sound.enabled`) is off. The caller decides when: never for a
+--             greyed control.
 --
 -- THE FLAT ARM. Radius 0 is flat by definition: one colour texture, and a ring is four
 -- strips. Anything else falls to it when the client does not load the art (SetTexture
@@ -1502,9 +1504,21 @@ UI.SOUND_KEYS = {}
 for key in pairs(SOUNDS) do UI.SOUND_KEYS[#UI.SOUND_KEYS + 1] = key end
 table.sort(UI.SOUND_KEYS)
 
+-- The player's Settings switch (Core.lua's `sound` profile cell), a shared upvalue rather
+-- than a closure per press. Before the profile exists there is no choice to read.
+local function soundCell()
+    local read = BBB.ProfileTable
+    if type(read) ~= "function" then return nil end
+    local section = read(BBB, "sound")
+    return section and section.enabled
+end
+
 function UI.Sound(key)
     local name = type(key) == "string" and SOUNDS[key] or nil
     if name == nil then return false end
+    -- Off only on a stored `false`: an unreadable section plays.
+    local read, enabled = pcall(soundCell)
+    if read and enabled == false then return false end
     local kit, play = _G.SOUNDKIT, _G.PlaySound
     local id = type(kit) == "table" and kit[name] or nil
     if type(id) ~= "number" or type(play) ~= "function" then return false end

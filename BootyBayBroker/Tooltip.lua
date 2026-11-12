@@ -584,14 +584,16 @@ local function noteWindowClosed()
         "Your in-game prices for %s have ended.", spelled))
 end
 
--- Is the player's tooltip price line switched on? A plain boolean, false for every way
--- the preference cannot be read: Bridge:ProfileTable contains AceDB's raising section read
--- and the index, and the containment at the call covers the `.enabled` dereference. A
--- file-local function, so the containment allocates nothing on Retail's re-dispatch path.
-local function tooltipLineEnabled(addon)
+-- The player's tooltip switches: the price line, then the stack row and the market row
+-- under a buyout, which only hide within it. All false for every way the preference
+-- cannot be read: Bridge:ProfileTable contains AceDB's raising section read and the
+-- index, and the containment at the call covers the cell dereferences. An unset stack
+-- or market cell is on, as the Settings page reads it. A file-local function, so the
+-- containment allocates nothing on Retail's re-dispatch path.
+local function tooltipSwitches(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
-    if not preference then return false end
-    return preference.enabled and true or false
+    if not preference or not preference.enabled then return false, false, false end
+    return true, preference.stack ~= false, preference.market ~= false
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -851,8 +853,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- KILL SWITCH, read at call time. It grants nothing: the resolution below answers nil
     -- unless a source is open.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
-    -- The player's switch, resolved whole inside one containment; unreadable fails closed.
-    local readable, enabled = pcall(tooltipLineEnabled, BBB)
+    -- The player's switches, resolved whole inside one containment; unreadable fails closed.
+    local readable, enabled, showStack, showMarket = pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
     -- ONE bucket resolution for the whole draw: per figure, a window closing between them
     -- drew the buyout row and dropped the market row, and Retail re-dispatches about ten
@@ -879,10 +881,14 @@ local function addPriceLine(tooltip, itemId, slotOf)
     local marketCell = marketValue and tonumber(row[marketCol])
     if marketValue and not (marketCell and marketCell >= 1) then marketValue = nil end
     if not (minBuyout or marketValue) then return end
+    -- The market row under a buyout is the player's to hide, and the block then has one
+    -- provenance; a market value with no buyout above it is the only figure and stays.
+    if minBuyout and not showMarket then marketValue = nil end
     -- A variant is priced at its base item, and the labels say so.
     local variant = showsVariantOf(tooltip, itemId)
-    -- The stack on show, or nil (see shownStack) — asked only now that a row draws.
-    local stack = shownStack(tooltip, itemId, slotOf)
+    -- The stack on show, or nil (see shownStack) — asked only now that a row draws, and
+    -- only where the player shows the stack row.
+    local stack = showStack and shownStack(tooltip, itemId, slotOf) or nil
     -- Two provenances (the sweep leads, a delivered market value under it): each age sits
     -- under the figure it dates. With one provenance the age row comes last for the block.
     local twoSources = (fromScan or fromPeer) and minBuyout and marketValue

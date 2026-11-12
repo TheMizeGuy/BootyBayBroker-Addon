@@ -1765,6 +1765,8 @@ L["DIFF_FIELD_FUNDS"] = "Your money"
 L["DIFF_FIELD_CAP"] = "Max price"
 L["DIFF_FIELD_PLAN_FRESHNESS"] = "Task list age"
 L["DIFF_FIELD_BID"] = "Bid"
+L["DIFF_FIELD_SUBJECT"] = "Subject"
+L["DIFF_FIELD_MESSAGE"] = "Message"
 
 -- Guided-manual: the shipped experience for every family whose call the game
 -- reserves to secure code. The addon identifies, values, orders and tracks; the
@@ -1945,7 +1947,7 @@ L["UI_NAV_HINT_VENDOR"] = "What you sold to merchants, and what to sell or buy w
 L["UI_NAV_HINT_WAREHOUSE"] = "Rules for what stays in your bags and what goes to the bank; Move all works at the bank."
 L["UI_NAV_HINT_DESTROY"] = "Items to break down into materials, one at a time, by hand."
 L["UI_NAV_HINT_LEDGER"] = "The sales, purchases and fees this character has recorded."
-L["UI_NAV_HINT_SETTINGS"] = "The window's size and look, the auction house panel, and help."
+L["UI_NAV_HINT_SETTINGS"] = "What the addon shows in its window and in the game, scanning and sharing, and help."
 -- The title bar's sidebar toggle, on its hover: what a press does now.
 L["UI_SIDEBAR_COLLAPSE"] = "Collapse the sidebar"
 L["UI_SIDEBAR_EXPAND"] = "Expand the sidebar"
@@ -1981,8 +1983,9 @@ L["UI_SETTINGS_ACCESS"] = "Status marks always show a symbol as well as a colour
 -- The minimap row: its label in the label column, the switch's own words after it.
 L["UI_SETTINGS_MINIMAP_LABEL"] = "Minimap"
 L["UI_SETTINGS_MINIMAP"] = "Show the button"
--- The auction-house choice's own label, in the column the other choice rows use.
-L["UI_SETTINGS_DOCK"] = "Auction house"
+-- The label of the row that chooses where the auction-house lists stand, under the
+-- heading "Auction house window" (PREF_GROUP_HOUSE): one short noun.
+L["UI_SETTINGS_DOCK"] = "Place"
 L["UI_SETTINGS_DOCK_AUTO"] = "Dock into the auction house"
 L["UI_SETTINGS_DOCK_COMPANION"] = "Keep a separate window"
 -- The press on the same row: it puts that separate window back beside the auction
@@ -2040,6 +2043,107 @@ L["UI_SETTINGS_NO_ESC"] = "This version of WoW has no Escape list, so the Close 
 -- is gone.
 L["UI_SETTINGS_NO_MINIMAP"] = "This version of WoW has no minimap frame, so there is no minimap"
     .. " button. /bbb and a key binding still open the window."
+
+-- ── The Settings page's tabs and its registry rows (UI/Window.lua, Preferences.lua) ──
+--
+-- The four tabs under the page's title, each one or two words.
+L["UI_SETTINGS_TAB_GENERAL"] = "General"
+L["UI_SETTINGS_TAB_GAME"] = "In game"
+L["UI_SETTINGS_TAB_AUCTION"] = "Auction house"
+L["UI_SETTINGS_TAB_HELP"] = "Help"
+-- The press at the tab row's right end: it puts the settings of the tab on screen back
+-- to what the addon ships with. The second line is its hover while there is nothing to
+-- put back.
+L["UI_SETTINGS_RESTORE"] = "Restore defaults"
+L["UI_SETTINGS_RESTORE_NONE"] = "Everything on this page is already at its default."
+-- The hover of a greyed switch that only means something while another switch is on. %s
+-- is that other switch's own words ("Show prices on item tooltips"), which end the
+-- line; keep the one conversion.
+L["UI_SETTINGS_NEEDS"] = "Turn this on first: %s"
+-- The last line of a switch's hover where a typed command sets the same thing. %s is the
+-- command as typed ("/bbb tooltip").
+L["UI_SETTINGS_ALSO"] = "The same switch as %s."
+-- A line of a switch's hover where "Restore defaults" (UI_SETTINGS_RESTORE) never changes
+-- the switch, because it is stored for the whole account.
+L["UI_SETTINGS_ACCOUNT"] = "Restoring defaults leaves this switch as you set it."
+-- The addon's page in the game's own options list (Esc, Options, AddOns): one sentence
+-- saying where the settings are, and the press that opens them. Keep "/bbb settings" as
+-- typed.
+L["UI_SETTINGS_GAME_OPTIONS"] = "BootyBayBroker's settings are in its own window. Type /bbb settings, or right-click the minimap button."
+L["UI_SETTINGS_GAME_OPTIONS_OPEN"] = "Open the settings"
+-- A write the addon could not make (a setting this version of the game does not have).
+L["PREF_REFUSED"] = "That setting could not be changed here."
+-- The headings of the page's groups: each names the part of the game or of the addon
+-- its rows are about.
+L["PREF_GROUP_SOUND"] = "Sound"
+L["PREF_GROUP_CHAT"] = "Chat"
+L["PREF_GROUP_TOOLTIP"] = "Item tooltips"
+L["PREF_GROUP_BAGS"] = "Bags"
+L["PREF_GROUP_PROFESSIONS"] = "Profession window"
+L["PREF_GROUP_PANELS"] = "Panels beside the game's windows"
+L["PREF_GROUP_SCAN"] = "Scanning"
+L["PREF_GROUP_SHARE"] = "Sharing"
+L["PREF_GROUP_HOUSE"] = "Auction house window"
+-- A ROW IS THREE STRINGS: `_LABEL`, one or two words in the label column; the key with
+-- no suffix, the words beside the tick box, an instruction with no closing full stop;
+-- and `_HINT`, whole sentences on the row's hover. Every switch only shows or hides
+-- something: write "Show", never "Enable".
+L["PREF_SOUND_LABEL"] = "Sounds"
+L["PREF_SOUND"] = "Play sounds for presses, tabs and windows"
+L["PREF_SOUND_HINT"] = "These are the game's own interface sounds, at the volume the game's sound settings give them."
+-- The three chat switches. "automatic scan": the scan the addon starts by itself when
+-- the auction house opens.
+L["PREF_CHAT_SCAN_LABEL"] = "Scans"
+L["PREF_CHAT_SCAN"] = "Say in chat when an automatic scan has finished"
+L["PREF_CHAT_SCAN_HINT"] = "A scan you start yourself always reports in chat."
+L["PREF_CHAT_PEERS_LABEL"] = "Shared scans"
+L["PREF_CHAT_PEERS"] = "Say in chat when a scan is shared or arrives"
+L["PREF_CHAT_VENDOR_LABEL"] = "Vendor"
+L["PREF_CHAT_VENDOR"] = "Warn in chat at a vendor about items the auction house pays more for"
+L["PREF_CHAT_VENDOR_HINT"] = "Chat carries the warning only while the panel beside the vendor is not on screen."
+-- The item tooltip's rows. "lowest buyout" is the tooltip's "min buyout each" row and
+-- "market value" its "market value each" row: use the words those rows use.
+L["PREF_TOOLTIP_LABEL"] = "Prices"
+L["PREF_TOOLTIP"] = "Show prices on item tooltips"
+L["PREF_TOOLTIP_HINT"] = "Each figure says where it came from and how old it is."
+L["PREF_TOOLTIP_STACK_LABEL"] = "Stack"
+L["PREF_TOOLTIP_STACK"] = "Add the total for the whole stack"
+L["PREF_TOOLTIP_MARKET_LABEL"] = "Market value"
+L["PREF_TOOLTIP_MARKET"] = "Show the market value under the lowest buyout"
+L["PREF_TOOLTIP_MARKET_HINT"] = "An item with no buyout to show still shows its market value."
+L["PREF_BAGS_LABEL"] = "Value"
+L["PREF_BAGS"] = "Show the bag value line"
+L["PREF_BAGS_HINT"] = "One line on the bag window: what the items in your bags would sell for."
+-- The game's profession window: the figure beside each recipe in its list, and the block
+-- of figures under the recipe that is selected.
+L["PREF_CRAFT_ROWS_LABEL"] = "Recipe list"
+L["PREF_CRAFT_ROWS"] = "Show the profit beside each recipe"
+L["PREF_CRAFT_DETAIL_LABEL"] = "Selected recipe"
+L["PREF_CRAFT_DETAIL"] = "Show the cost and profit table"
+-- The addon's panels that stand beside the mailbox, a vendor's window and the bank.
+L["PREF_PANEL_MAIL_LABEL"] = "Mailbox"
+L["PREF_PANEL_MAIL"] = "Show the panel beside the mailbox"
+L["PREF_PANEL_VENDOR_LABEL"] = "Vendor"
+L["PREF_PANEL_VENDOR"] = "Show the panel beside a vendor"
+L["PREF_PANEL_BANK_LABEL"] = "Bank"
+L["PREF_PANEL_BANK"] = "Show the panel beside the bank"
+-- "Scan now" is the press on the addon's auction-house panel (UI_DOCK_SCAN_NOW): use its
+-- translation.
+L["PREF_AUTOSCAN_LABEL"] = "Automatic scan"
+L["PREF_AUTOSCAN"] = "Scan when the auction house opens"
+L["PREF_AUTOSCAN_HINT"] = "Off, the auction house is scanned only when you press Scan now."
+-- How fast a paged scan reads the auction house: three choices on one segmented control,
+-- one word each.
+L["PREF_PACE_LABEL"] = "Scan pace"
+L["PREF_PACE_BACKGROUND"] = "Background"
+L["PREF_PACE_BALANCED"] = "Balanced"
+L["PREF_PACE_FAST"] = "Fast"
+L["PREF_PEERS_LABEL"] = "Guild and group"
+L["PREF_PEERS"] = "Share auction scans with your guild and group"
+L["PREF_PEERS_HINT"] = "Your newest scan goes to guildmates and your own party or raid who ask for it, and theirs can stand in for yours. Off, neither happens."
+L["PREF_SCREEN_LABEL"] = "Saving scans"
+L["PREF_SCREEN"] = "Save each scan without a reload"
+L["PREF_SCREEN_HINT"] = "A thin strip along the top of the game window does it. Off, a scan is saved at your next reload or logout."
 
 -- ── The minimap launcher's hover (UI/Window.lua) ────────────────────────────
 --
@@ -2555,6 +2659,13 @@ L["AH_POST_OUTCOME_UNKNOWN"] = "the post could not be confirmed; check My auctio
 L["AH_POST_DIFF_SHORTFALL"] = "post %d instead of %d"
 L["AH_POST_DIFF_PRICE_MOVED"] = "the price moved to %s each"
 L["AH_POST_DIFF_CAP_REDUCED"] = "your posting cap allows %d more"
+-- A task list's price under what this client holds for the item, as two lines under
+-- the bar's title AUC_TITLE_TYPED_LOW: the task list's price each, then what the
+-- vendor pays, or the market value and its age. Confirmed on its own press
+-- (AUC_ACCEPT_LOW).
+L["AH_POST_DIFF_LOW_PRICE"] = "Your task list posts at %s each"
+L["AH_POST_DIFF_VENDOR_PAYS"] = "The vendor pays %s each"
+L["AH_POST_DIFF_MARKET_VALUE"] = "Market value %s · %s"
 -- The plan choke's own words, rendered VERBATIM by the queue rather than folded
 -- into one bucket. Only the ones neither the adapter's table nor the action
 -- registry's already has a sentence for live here.
@@ -2586,6 +2697,15 @@ L["AHCANCEL_VISIT_QUERY"] =
     "still waiting for the auction house to send your listings"
 L["AHCANCEL_RESCAN_REQUIRED"] =
     "your listings moved when that auction was cancelled; scan again for the rest"
+-- The cancel bar after a re-read of one listing's price that did not go out or read
+-- nothing, after the title "Not done". The scan itself is finished, so these end on the
+-- one price, not on the rest of the scan. "press again" is the bar's own button.
+L["AHCANCEL_RECHECK_BUDGET_SPENT"] =
+    "this visit's searches are spent; close and reopen the auction house to re-check this price"
+L["AHCANCEL_RECHECK_PAGES_SPENT"] =
+    "this item cannot be searched again on this visit; close and reopen the auction house"
+    .. " to re-check this price"
+L["AHCANCEL_RECHECK_UNREAD"] = "the price could not be checked; press again to check it once more"
 -- ── The cancel lane's write half (AHCancel.lua) ─────────────────────────────
 --
 -- Refusals and two cost sentences. The modern house publishes the cancel cost (non-zero
@@ -2663,6 +2783,8 @@ L["AH_BUY_OVER_DELIVERY"] = "this buys %d; you asked for %d more"
 L["AH_BUY_CAP_EXCEEDED"] = "that costs more than your max price allows"
 L["AH_BUY_CAP_EXCEEDED_TOTAL"] = "this costs %s, more than the %s you set for the whole purchase"
 L["AH_BUY_CAP_STALE"] = "your max price has not been refreshed lately; check it before you buy"
+L["AH_BUY_CAP_OVER_HELD"] = "your max price is over %d times your in-game market value or min buyout for this item; check it before you buy"
+L["AH_BUY_CAP_UNHELD"] = "nothing here prices this item, so your max price is unchecked; check it before you buy"
 L["AH_BUY_INSUFFICIENT_FUNDS"] = "you do not have enough gold for this"
 L["AH_BUY_INSUFFICIENT_FUNDS_NAMED"] = "this costs %s and you have %s"
 L["AH_BUY_COPPER_PRECISION"] = "the game accepts only whole silver for this purchase"
@@ -2843,6 +2965,10 @@ L["LOGISTICS_SKIP_ALWAYS_TIP"] = "Every task list row with this item is skipped 
 L["LOGISTICS_SKIP_TASK"] = "Skip this task"
 L["LOGISTICS_SKIP_TASK_UNDO"] = "Stop skipping this task"
 L["LOGISTICS_SKIPPED_TASK"] = "you skipped this task; it is offered again after a reload or the next task list."
+L["LOGISTICS_GUIDED_MAIL_SET"] = "open the mailbox, attach all %d items listed above and send it yourself."
+L["LOGISTICS_MAIL_CUT"] = "this window is too small to show the whole mail; make it taller to send from here."
+L["LOGISTICS_MAIL_CHANGED"] = "this mail changed since you read it; nothing was sent. Pick its row again to read it as it is now."
+L["LOGISTICS_MAIL_ROW_CHANGED"] = "Changed; the mail above shows it as it now reads"
 L["LOGISTICS_MARK_DONE"] = "Mark as done"
 L["LOGISTICS_SKIP_FULL"] = "this market's skip list already holds %d items; stop skipping one first with /bbb logistics unskip."
 L["LOGISTICS_SKIP_MARKETS_FULL"] = "skip lists are already kept for %d markets; clear one with /bbb logistics unskip all while playing on that market."
@@ -2921,15 +3047,27 @@ L["SHOP_TIME_VERY_LONG"] = "over 12 h"
 
 -- ── The two acknowledgements (AHBuy.lua) ────────────────────────────────────
 --
--- Two QUESTIONS rather than stops: an indivisible stack larger than the remainder, and a
--- cap past its declared max age but inside the hard limit. Each pair is a question and
--- its answer: the _WHY sentences name the lane's own figures, and the captions say what
--- pressing DOES ("Buy the whole stack anyway"), never "Confirm": the press is not the
--- purchase.
+-- QUESTIONS rather than stops: an indivisible stack larger than the remainder, a cap past
+-- its declared max age but inside the hard limit, and a max price the player did not type
+-- that is far over the item's own figure or that nothing here prices. Each pair is a
+-- question and its answer: the _WHY sentences name the lane's own figures, and the
+-- captions say what pressing DOES ("Buy the whole stack anyway"), never "Confirm": the
+-- press is not the purchase. In the max price questions "in-game" names the figure as the
+-- player's own, beside a max price whose source line says it came from the task list;
+-- each _WHY line holds no money and ends where the figure starts, which the _FIGURE line
+-- under it carries, so the question keeps to the bar's two lines and no line end splits a
+-- figure's coins. The max price itself stands on the cap line above the question.
 L["SHOP_ACK_OVER_DELIVERY"] = "Buy the whole stack anyway"
 L["SHOP_ACK_OVER_DELIVERY_WHY"] = "this listing is %d and you still need %d; buying it takes the extra."
 L["SHOP_ACK_CAP_STALE"] = "Use this older max price anyway"
 L["SHOP_ACK_CAP_STALE_WHY"] = "your max price was read %s, past the %s this task allows."
+L["SHOP_ACK_CAP_OVER_HELD"] = "Use this high max price anyway"
+L["SHOP_ACK_CAP_OVER_MARKET_WHY"] = "your max price is over %d times your in-game market value:"
+L["SHOP_ACK_CAP_OVER_BUYOUT_WHY"] = "your max price is over %d times your in-game min buyout:"
+L["SHOP_ACK_CAP_HELD_FIGURE"] = "%s (%s)."
+L["SHOP_ACK_CAP_UNHELD"] = "Use this max price anyway"
+L["SHOP_ACK_CAP_UNHELD_WHY"] = "nothing here prices this item, so your max price is unchecked:"
+L["SHOP_ACK_CAP_UNHELD_FIGURE"] = "%s each."
 -- The commodity two-stage's own line: the modern house charges for a QUOTE the server
 -- returns, so the player reads this line and its money before the second press.
 -- "quoted" rather than "buying": nothing has been bought yet. Between the two presses the
@@ -4041,6 +4179,7 @@ L["SHOP_SLASH_ADD_USAGE"] = "Usage: /bbb shop add <item link or id> [quantity] [
 L["SHOP_SLASH_ADDED"] = "Added %d of %s to your list '%s'."
 L["SHOP_SLASH_ADDED_CAP"] = "Added %d of %s to your list '%s', at up to %s each."
 L["SHOP_SLASH_BAD_PRICE"] = "That max price could not be read. Type it like %s."
+L["SHOP_SLASH_ADD_VARIANT"] = "%s comes in versions a shopping list cannot tell apart, so it was not added."
 L["SHOP_BUY_DRAFT"] = "Press Enter to save your changes first."
 L["SHOP_BUY_CAP_REFUSED"] = "Fix the max price in the box first."
 -- Why Buy next is greyed over a reading with nothing to buy, on the press's hover: a
@@ -4251,6 +4390,20 @@ L["AUC_OFFER_LINE_AGE"] = "no market value to compare with · %s"
 -- The focused row's live figure on its detail line: the listing it undercuts, the
 -- undercut taken off (both in coins) and the reading's age.
 L["AUC_SOURCE_LIVE_UNDERCUT"] = "lowest listing %s, less your %s undercut · %s"
+-- The focused row's detail line where its max price decides: the listing its reading
+-- found (its figure, then that reading's age); a figure held to the max price, and for
+-- a bag row what that max price was measured off with its age; and, on a row asking
+-- over its max price, that max price, what it was measured off and its source and age.
+-- AUC_SOURCE_ASKS is that row's cell in the list, AUC_STATE_ASKS the bar's line over
+-- it, and AUC_ACCEPT_LOW the press that posts a task list's low price after its stop.
+L["AUC_SOURCE_LIVE_AT"] = "lowest listing %s · %s"
+L["AUC_SOURCE_CEILING_HELD"] = "held to your max price"
+L["AUC_SOURCE_CEILING_MARKET"] = "held to your max price · from market value · %s"
+L["AUC_SOURCE_MAX_BUYOUT"] = "your max price %s · from min buyout · %s"
+L["AUC_SOURCE_MAX_LAST"] = "your max price %s · from your last post · %s"
+L["AUC_SOURCE_ASKS"] = "over your max price"
+L["AUC_STATE_ASKS"] = "The lowest listing is over your max price. Type a price, or use the price on offer."
+L["AUC_ACCEPT_LOW"] = "Post anyway"
 -- Why a focused row waits for the player's price, on its detail line, while the bar
 -- beside it asks for the price.
 L["AUC_NEEDS_PRICE_UNREAD_WHY"] = "No listings could be read for this item yet."
@@ -4282,6 +4435,9 @@ L["AUC_VARIANT_BAR_AUCTIONS"] = "post it yourself in the auction house's Auction
 -- The bar after a Post next press that set a stack size, stack count or duration the
 -- player typed instead of posting (AUC_NOT_POSTED_TYPED is the same for a price).
 L["AUC_NOT_POSTED_CHANGED"] = "Your change is set now. Press Post next to post with it."
+-- The press was over a task the task list then changed under the same revision (AHPost.lua
+-- steps.checkChoke): nothing posted, and the row shows the task as it now stands.
+L["AUC_NOT_POSTED_PLAN"] = "Your task list changed this task. Check what it shows now, then press Post next."
 -- The bar once the game's message gate reopened after a press it was shut for.
 L["AUC_NOT_POSTED_BUSY"] = "The auction house was answering another request. Press Post next to post now."
 -- The detail line of a task-list row whose bags hold part of what it has left: the bags' count, then the task's remainder.
@@ -4293,6 +4449,17 @@ L["AUC_TRY_REFUSED"] = "The game refused Post next on this visit; post in the au
 -- The same on the Cancel scan bar's guided row, greyed "Enable Cancel next" press: name
 -- the press as UI_CONFIRM_CANCEL_NEXT's caption reads in this language.
 L["AUC_CANCEL_TRY_REFUSED"] = "The game refused Cancel next on this visit; cancel in the auction house's own window."
+-- The Cancel scan bar's guided row ("your move: cancel it in the Auctions tab") over a
+-- lowest price read too long ago to cancel on: the press that searches the item again
+-- (about 150 units wide, where Cancel next stands), and the line after the title
+-- "Numbers out of date" that names it.
+L["AUC_CANCEL_CHECK_PRICE"] = "Check the price"
+L["AUC_CANCEL_GUIDED_AGED"] = "press Check the price before you cancel this listing."
+-- After the title "Left alone" (AUC_CANCEL_SKIPPED): a re-read found the player's listing
+-- no longer needs cancelling. %s is the item's name. LOWEST: nobody sells it cheaper now;
+-- LEFT: any other reason it left the listings to cancel.
+L["AUC_CANCEL_RECHECK_LOWEST"] = "the price was checked again, and your %s is the lowest now."
+L["AUC_CANCEL_RECHECK_LEFT"] = "the price was checked again, and your %s is no longer on the list to cancel."
 -- My auctions folded to its head while a row is worked: what its hidden rows would have
 -- said that cannot wait, the listings about to expire (AUC_OWNED_EXPIRING) and the sales
 -- waiting in the mail (AUC_OWNED_SOLD), joined to the posted counts (AUC_STATUS_JOIN).
@@ -4531,6 +4698,9 @@ L["VENDOR_WARN_SOLD"] = "You sold %s for %s; it is worth %s on the auction house
 L["VENDOR_WARN_BEFORE"] = "%s: a vendor pays %s, the auction house %s (%s). Sell it there instead."
 L["VENDOR_WARN_BEFORE_MORE_ONE"] = "1 more item in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see it."
 L["VENDOR_WARN_BEFORE_MORE"] = "%d more items in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see them all."
+-- The same two lines where no panel stands beside the merchant to list the rest.
+L["VENDOR_WARN_BEFORE_MORE_ONE_NO_PANEL"] = "1 more item in your bags would bring far more on the auction house."
+L["VENDOR_WARN_BEFORE_MORE_NO_PANEL"] = "%d more items in your bags would bring far more on the auction house."
 L["VENDOR_TAB_HISTORY"] = "History"
 L["VENDOR_TAB_TASKS"] = "Task list"
 L["VENDOR_RANGE_1D"] = "1 day"
@@ -4830,6 +5000,7 @@ L["MAIL_HISTORY_REFUSED_ONE"] = "1 more letter this session was not kept: the hi
 L["MAIL_HISTORY_REFUSED"] = "%d more letters this session were not kept: the history is full of this session's mail."
 L["MAIL_HISTORY_ITEM_FALLBACK"] = "Item %d"
 L["MAIL_HISTORY_ITEM_QTY"] = "%s ×%d"
+L["MAIL_ITEM_VERSION"] = "%s (version %d)"
 L["MAIL_HISTORY_ITEMS_ONE"] = "1 item"
 L["MAIL_HISTORY_ITEMS"] = "%d items"
 L["MAIL_HISTORY_ITEMS_MORE"] = "%s +%d"

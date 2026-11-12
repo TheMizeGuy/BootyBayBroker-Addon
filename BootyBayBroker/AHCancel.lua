@@ -88,6 +88,9 @@ BBB.AH_CANCEL_REFUSALS = {
     "adapter_disabled", "owned_unreadable", "owned_stale", "no_items",
     "visit_query", "coalesced", "in_flight", "budget_spent",
     "complete", "stopped",
+    -- A re-read of one listing's market (AHCancelRecheck): the item's page allowance
+    -- for this visit is spent, or the search ended with no reading.
+    "item_pages_spent", "price_unread",
     -- Not emitted: the write half keeps the queue after a cancel (reconcileQueue). The
     -- surfaces still map it.
     "rescan_required",
@@ -992,6 +995,9 @@ local function rebuildQueue()
             -- asked to check its new numbers: it is never pointed at another listing,
             -- so it cannot be armed until a Rescan finds it (AHCancelAcceptNumbers).
             moved = entry.moved and true or nil,
+            -- The market behind this proposal is being read again (AHCancelRecheck):
+            -- nothing cancels on it until the answer re-derives the verdict.
+            rechecking = entry.rechecking and true or nil,
         }
         queue[index] = model
     end
@@ -1030,11 +1036,16 @@ end
 local sweepNext
 
 -- The search rule's refusal in the lane's own word: it answers `throttled` for the
--- market sweep and a spent budget alike, and only the first passes by itself (or by the
--- player's pause), so the section must not tell the player to reopen the house over it.
+-- market sweep and a spent budget alike. The first passes by itself (or by the player's
+-- pause), so the section must not tell the player to reopen the house over it; the
+-- second passes only by reopening it, so the section must say that.
 local function ruleRefusal(self, why)
     if callable(self.AHSweepHold) and (self:AHSweepHold()) == true then
         return "scan_running"
+    end
+    if (why == nil or why == "throttled") and callable(self.WorkflowSearchBudget) then
+        local ok, _, _, remaining = pcall(self.WorkflowSearchBudget, self)
+        if ok and remaining == 0 then return "budget_spent" end
     end
     return why or "throttled"
 end
@@ -1136,8 +1147,12 @@ end
 -- stand in for a search (BBB.AH_CANCEL_READING_REUSE). Keyed by the item and the
 -- variant the search is asked with, so a reading is only ever reused for the listings
 -- the same search would have answered for.
+local function readingKeyOf(itemId, suffixId)
+    return tostring(itemId) .. ":" .. tostring(suffixId or 0)
+end
+
 local function readingKey(work)
-    return tostring(work.row.itemId) .. ":" .. tostring(work.suffixId or 0)
+    return readingKeyOf(work.row.itemId, work.suffixId)
 end
 
 local function freshReading(work)
@@ -1970,6 +1985,10 @@ local BLOCK_TEXT = {
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_ACTION_FORBIDDEN",
             "the game refused this action for this addon")
     end,
+    -- A stop rather than a refusal (AHCancelConfirm check 3b), and never a receipt.
+    price_stale = function()
+        return BBB.LocaleLabel("AH_POST_DEFER_PRICE_STALE", "re-checking the price")
+    end,
     receipt_queue_full = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_RECEIPT_QUEUE_FULL",
             "there is no room to record this until the desktop app syncs; /reload, then"
@@ -2411,6 +2430,169 @@ local function verdictOver(self, entry, row)
         verdict = "unavailable"
     end
     return verdict
+end
+
+--- How old the market reading behind an undercut proposal may be when its cancel is
+--- pressed, in seconds: the window in which this lane lets one reading stand in for a
+--- search (BBB.AH_CANCEL_READING_REUSE), never under the post lane's arming window
+--- (AHPost.lua `AHPostRevalidateMaxAge`). Never shorter than the reuse, so a reading a
+--- Rescan reuses is one a press may cancel on; a sweep's readings would otherwise age
+--- out before a seller's list of cancels is through, at a search each.
+function BBB:AHCancelReadingMaxAge()
+    local window = (tonumber(BBB.AHC_REFRESH_MIN) or 3) + (tonumber(BBB.AHC_RESPONSE_TIMEOUT) or 8)
+    if callable(self.AHPostRevalidateMaxAge) then
+        local ok, seconds = pcall(self.AHPostRevalidateMaxAge, self)
+        seconds = ok and tonumber(seconds) or nil
+        if seconds ~= nil and seconds == seconds and seconds > 0 then window = seconds end
+    end
+    local reuse = tonumber(BBB.AH_CANCEL_READING_REUSE) or 300
+    if reuse ~= reuse then reuse = 0 end
+    return math.max(window, reuse)
+end
+
+-- Is the reading behind this record too old to cancel on? Only the undercut rule reads
+-- the market; the other three decide from the listing's own cells. A record being read
+-- again is stale until the answer lands. A client with no clock cannot age a reading,
+-- which the post lane's own window answers as fresh too.
+local function readingStale(self, entry)
+    if type(scan) ~= "table" or type(scan.rule) ~= "table" or scan.rule.kind ~= "undercut" then
+        return false
+    end
+    if entry.unchecked then return false end
+    if entry.rechecking then return true end
+    local now, at = frameClock(), tonumber(entry.lowestAt)
+    if now == nil or at == nil then return false end
+    return (now - at) > self:AHCancelReadingMaxAge()
+end
+
+--- Whether the market reading behind one queued listing is past the press's window (or
+--- being read again), so a press over it would stop: the surface's own refresh asks for
+--- the re-read with the owned list's, rather than leave it for a second stop.
+function BBB:AHCancelReadingAged(taskUid, index)
+    local at = countOf(index)
+    local built = at ~= nil and resolvedRow(taskUid, at) or nil
+    return built ~= nil and readingStale(self, built)
+end
+
+-- The answer to a re-read lands on every listing of the item it was asked for, and
+-- re-derives each one's verdict over the listing's own cells from the new lowest. A
+-- search that read nothing leaves the old reading in place, still stale. `settled` is the
+-- asker's own callback, handed whether a reading landed and the listings it took out of
+-- the proposals (owned-list index to new verdict): an answer ended by a timer raises no
+-- event the surface repaints on.
+local function settleRecheck(self, sweep, key, fine, lowest, known, at, settled)
+    local flipped = {}
+    if scan ~= sweep then
+        if callable(settled) then pcall(settled, false, flipped) end
+        return
+    end
+    for _, entry in ipairs(scan.resolved or {}) do
+        if entry.rechecking and readingKeyOf(entry.itemId, entry.variant) == key then
+            entry.rechecking = nil
+            if fine then
+                local row = { unitCopper = entry.ownUnitCopper, count = entry.count,
+                    timeLeftBand = entry.timeLeftBand }
+                entry.lowestCopper, entry.knownCopper = lowest, known
+                entry.lowestAt, entry.unchecked = at, nil
+                local was = entry.verdict
+                local verdict = verdictOver(self, entry, row)
+                if was == "propose" then scan.proposed = scan.proposed - 1 end
+                if was == "unavailable" then scan.unavailable = scan.unavailable - 1 end
+                if verdict == "propose" then scan.proposed = scan.proposed + 1 end
+                if verdict == "unavailable" then scan.unavailable = scan.unavailable + 1 end
+                if was == "propose" and verdict ~= "propose" then flipped[entry.index] = verdict end
+                entry.verdict = verdict
+                entry.riskCopper = riskOf(row, lowest)
+            end
+        end
+    end
+    if fine and at ~= nil then
+        lane.readings[key] = { lowest = lowest, known = known, at = at, visit = lane.visit }
+    end
+    rebuildQueue()
+    if callable(settled) then pcall(settled, fine and true or false, flipped) end
+end
+
+--- Read the market again for the listing a stale cancel press stopped on: one search for
+--- its item, past the visit's reading reuse, asked for by the surface on that stop. The
+--- answer re-derives the verdict of every queued listing of the item, so the player's
+--- next press cancels only where the house still undercuts it. It cancels nothing.
+--- `settled`, optional, is called with whether a reading landed once the answer is in,
+--- however it ended. Answers whether a search went out, and the refusal word where none
+--- did.
+function BBB:AHCancelRecheck(taskUid, index, settled)
+    local at = countOf(index)
+    local built = at ~= nil and resolvedRow(taskUid, at) or nil
+    if not built then return false, "item_absent" end
+    if scan.running or built.rechecking then return false, "in_flight" end
+    local allowed, why = self:WorkflowSearchAllowed()
+    if not allowed then return false, ruleRefusal(self, why) end
+    local sweep = scan
+    local key = readingKeyOf(built.itemId, built.variant)
+    local pageIdentity = tostring(taskUid) .. "|" .. key
+    -- The sweep's own guard: a search past the item's page allowance reads no page and
+    -- answers an empty market, which is not "nobody else is selling".
+    local stateOk, searchState = guarded(self.AHSearchState, self)
+    if stateOk and type(searchState) == "table" and type(searchState.pagesByTask) == "table"
+        and (tonumber(searchState.pagesByTask[pageIdentity]) or 0)
+            >= (tonumber(searchState.maxTotalPages) or math.huge) then
+        return false, "item_pages_spent"
+    end
+    for _, entry in ipairs(scan.resolved) do
+        if readingKeyOf(entry.itemId, entry.variant) == key then entry.rechecking = true end
+    end
+    rebuildQueue()
+    local handled, read = false, false
+    local started, reason = self:AHSearch({
+        itemId = built.itemId,
+        suffixId = built.variant,
+        qty = built.count,
+        -- The band of a press's own re-price (AHPost.lua `checkFreshness`).
+        band = "P0",
+        family = "cancel",
+        taskUid = taskUid,
+        pageIdentity = pageIdentity,
+        onDone = function(ok, result, why2)
+            if handled then return end
+            handled = true
+            if ok and (tonumber(type(result) == "table" and result.pagesRead) or 0) > 0 then
+                read = true
+                local lowest, known = lowestOf(result)
+                return settleRecheck(self, sweep, key, true, lowest, known, frameClock(), settled)
+            end
+            -- Every listing of the item is the player's own: nobody else is selling.
+            if why2 == "own_auction_only" then
+                read = true
+                return settleRecheck(self, sweep, key, true, nil, nil, frameClock(), settled)
+            end
+            settleRecheck(self, sweep, key, false, nil, nil, nil, settled)
+        end,
+    })
+    if started or read then return true end
+    if not handled then
+        handled = true
+        settleRecheck(self, sweep, key, false, nil, nil, nil, settled)
+    end
+    return false, ruleRefusal(self, reason)
+end
+
+--- The sentence for a re-read of one listing's market that did not go out or read
+--- nothing, where the lane has words of the re-read's own (a spent budget ends "to
+--- re-check this price", not the sweep's "to scan the rest"), else nil.
+function BBB:AHCancelRecheckText(reason)
+    if reason == "budget_spent" then
+        return BBB.LocaleLabel("AHCANCEL_RECHECK_BUDGET_SPENT",
+            "this visit's searches are spent; close and reopen the auction house to"
+            .. " re-check this price")
+    elseif reason == "item_pages_spent" then
+        return BBB.LocaleLabel("AHCANCEL_RECHECK_PAGES_SPENT",
+            "this item cannot be searched again on this visit; close and reopen the"
+            .. " auction house to re-check this price")
+    elseif reason == "price_unread" then
+        return BBB.LocaleLabel("AHCANCEL_RECHECK_UNREAD",
+            "the price could not be checked; press again to check it once more")
+    end
+    return nil
 end
 
 --- "Check the new numbers": the player takes the numbers the stop showed. Re-reads the
@@ -3212,6 +3394,16 @@ function BBB:AHCancelConfirm(taskUid, opts)
     if ownedSnapshot == nil or age == nil or age > ceiling then
         self:AHOwnedRead({ force = true })
         return false, "owned_stale"
+    end
+
+    -- Check 3b. The market reading the proposal stands on. A search result cannot arrive
+    -- inside this click, so a reading past the arming window (AHCancelReadingMaxAge), or
+    -- one being read again, stops the press with no call and no receipt: the surface asks
+    -- for the re-read (AHCancelRecheck), and only a later press cancels, on the verdict
+    -- that reading reaches. Never a cancel over a lowest the house may no longer hold.
+    local proposal = resolvedRow(taskUid, index)
+    if proposal ~= nil and readingStale(self, proposal) then
+        return false, "price_stale", { reason = "price_stale" }
     end
 
     -- Check 4. The adapter's own live revalidation.

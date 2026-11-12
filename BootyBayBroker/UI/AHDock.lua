@@ -3570,12 +3570,25 @@ function BBB:OnAuctionDockClosed()
     return hostGone(dock)
 end
 
--- The player's `/bbb maildock` switch (Core.lua's `maildock` profile cell). An unreadable
--- cell is not "off".
-local function mailDockSwitchedOff()
-    if type(BBB.ProfileTable) ~= "function" then return false end
-    local ok, pref = pcall(BBB.ProfileTable, BBB, "maildock")
+-- The player's switch for each panel beside a Blizzard window: Core.lua's profile cells,
+-- set from the Settings page (Preferences.lua) or `/bbb maildock`. The auction house's
+-- dock has none: on WoW Forever it is the only scan surface.
+local PANEL_SWITCHES = { mail = "maildock", merchant = "merchantdock", bank = "bankdock" }
+
+-- Off only on a stored `false`: an unreadable cell is not "off".
+function UI.DockSwitchedOff(id)
+    local section = PANEL_SWITCHES[id]
+    if section == nil or type(BBB.ProfileTable) ~= "function" then return false end
+    local ok, pref = pcall(BBB.ProfileTable, BBB, section)
     return ok and type(pref) == "table" and pref.enabled == false
+end
+
+-- Whether this install has the panel a switch is for: the dock `BBB:InitLogisticsDocks`
+-- built, holding the surface its owning file published, with its show event wired.
+function UI.DockOffered(id)
+    local dock = PANEL_SWITCHES[id] ~= nil and docks[id] or nil
+    if dock == nil or dock.wired ~= true or not shellEnabled() then return false end
+    return dock.surfaces[dock.spec.sections[1]] ~= nil
 end
 
 -- The mailbox opens through the client's interaction manager, which closes the mail
@@ -3588,7 +3601,7 @@ local function lookForMailbox(dock, visit, left)
     local timer = _G.C_Timer
     if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
     return (pcall(timer.After, 0, function()
-        if dock.mailVisit ~= visit or mailDockSwitchedOff() then return end
+        if dock.mailVisit ~= visit or UI.DockSwitchedOff("mail") then return end
         local ok, host = pcall(dock.spec.host)
         if ok and host ~= nil and hostOnScreen(host) then
             dock.mailVisit = nil
@@ -3599,10 +3612,13 @@ local function lookForMailbox(dock, visit, left)
     end))
 end
 
+-- `atHost` marks the window's visit, from its show event to its close, whatever the
+-- switch: a switch turned on mid-visit mounts the panel then (`UI.DockSwitched`).
 function BBB:OnMailDockShow()
-    if mailDockSwitchedOff() then return false end
     local dock = UI.DockById("mail")
     if dock == nil then return false end
+    dock.atHost = true
+    if UI.DockSwitchedOff("mail") then return false end
     local visit = {}
     dock.mailVisit = visit
     return lookForMailbox(dock, visit, UI.DOCK_MAIL_LOOKS)
@@ -3611,7 +3627,7 @@ end
 function BBB:OnMailDockClosed()
     local dock = UI.DockById("mail")
     if dock == nil then return false end
-    dock.mailVisit = nil
+    dock.mailVisit, dock.atHost = nil, nil
     return hostGone(dock)
 end
 
@@ -3630,6 +3646,8 @@ end
 function BBB:OnMerchantDockShow()
     local dock = UI.DockById("merchant")
     if dock == nil then return false end
+    dock.atHost = true
+    if UI.DockSwitchedOff("merchant") then return false end
     dock.quiet = merchantQuiet() or nil
     return dock:Open() ~= nil
 end
@@ -3637,19 +3655,42 @@ end
 function BBB:OnMerchantDockClosed()
     local dock = UI.DockById("merchant")
     if dock == nil then return false end
+    dock.atHost = nil
     return hostGone(dock)
 end
 
 function BBB:OnBankDockShow()
     local dock = UI.DockById("bank")
     if dock == nil then return false end
+    dock.atHost = true
+    if UI.DockSwitchedOff("bank") then return false end
     return dock:Open() ~= nil
 end
 
 function BBB:OnBankDockClosed()
     local dock = UI.DockById("bank")
     if dock == nil then return false end
+    dock.atHost = nil
     return hostGone(dock)
+end
+
+-- A panel's switch moved (Preferences.lua's `apply`, `/bbb maildock`). Off takes a panel
+-- standing beside its window down now, toggle and all, and the next visit's show edge
+-- leaves it down. On mounts it now where its window is open, through that window's own
+-- show edge (the mailbox's a frame later, as at MAIL_SHOW); otherwise at the next visit.
+function UI.DockSwitched(id, on)
+    local dock = PANEL_SWITCHES[id] ~= nil and docks[id] or nil
+    if dock == nil then return false end
+    if not on then
+        dock.mailVisit = nil
+        return (pcall(hostGone, dock))
+    end
+    if dock.atHost ~= true or dock.open == true then return true end
+    local ok, host = pcall(dock.spec.host)
+    if not ok or host == nil or not hostOnScreen(host) then return true end
+    local edge = BBB[dock.spec.showMethod]
+    if type(edge) == "function" then pcall(edge, BBB) end
+    return true
 end
 
 -- Called once from Core:OnEnable, on every flavor. It joins the AUCTION_HOUSE_SHOW

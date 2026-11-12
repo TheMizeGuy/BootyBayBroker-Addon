@@ -1,0 +1,505 @@
+-- Preferences.lua — the player's settings as one registry: what each one is, where it is
+-- kept, whether this install offers it, and the one write path the Settings page and the
+-- `/bbb` commands share. The page (UI/Window.lua) draws a control per entry and the
+-- window's own settings register there; every other entry is declared below.
+--
+-- A DISPLAY SWITCH ONLY HIDES. Each price surface asks its switch after the kill switch
+-- and its sources, never instead of them, so "on" shows nothing those would not, and an
+-- entry is offered only where its surface can draw. This file reads no price.
+--
+--   BBB:RegisterPreference(def)        declare one (below, or UI/Window.lua at load)
+--   BBB:PreferenceIds(page)            ids in page order; every page when nil
+--   BBB:PreferenceInfo(id)             the declaration, read-only
+--   BBB:PreferenceOffered(id)          whether this install has the thing it sets
+--   BBB:PreferenceUsable(id)           offered, and the switch it depends on is on
+--   BBB:Preference(id)                 the value in force, nil where unreadable
+--   BBB:PreferenceAtDefault(id)
+--   BBB:PreferenceResets(id)           whether Restore defaults puts this one back
+--   BBB:SetPreference(id, value)       true, or false and why
+--   BBB:ResetPreferences(page)         how many changed, and { id, reason } per refusal
+--   BBB:OnPreferenceChanged(fn)        fn(id) after any change, by any route
+--   BBB:PreferenceChanged(id)          for a module that wrote its own cell
+--
+-- A declaration: `id`, `page` ("general", "game", "auction"), `group`, `kind` ("toggle",
+-- "choice", "number", "money"), `default` (a value, or a function for one the install
+-- decides), `read(self)` and `write(self, value)`, and optionally `offered(self)`,
+-- `needs` (the id of the toggle it depends on), `choices(self)` for a choice,
+-- `apply(self, value)` run after a write, `reset(self)` where putting the default back is
+-- not writing it, `atDefault(self)`, `command`, and the resolvers `label`, `text`, `hint`.
+-- `account = true` marks a cell kept for the whole account rather than the character:
+-- a page's Restore defaults leaves it as it is, so a reset on one character never turns
+-- a switch the player turned off back on for every other.
+
+local _, BBB = ...
+
+local label = BBB.LocaleLabel
+
+local registry = { order = {}, byId = {}, listeners = {} }
+
+local PAGES = { general = 1, game = 2, auction = 3 }
+local KINDS = { toggle = true, choice = true, number = true, money = true }
+
+local function callable(value) return type(value) == "function" end
+
+function BBB:RegisterPreference(def)
+    if type(def) ~= "table" or type(def.id) ~= "string" or def.id == ""
+        or registry.byId[def.id] ~= nil then
+        return false
+    end
+    if PAGES[def.page] == nil or type(def.group) ~= "string" or not KINDS[def.kind]
+        or not callable(def.read) or not callable(def.write) then
+        return false
+    end
+    registry.byId[def.id] = def
+    registry.order[#registry.order + 1] = def.id
+    return true
+end
+
+function BBB:PreferenceIds(page)
+    local ids = {}
+    for _, id in ipairs(registry.order) do
+        if page == nil or registry.byId[id].page == page then ids[#ids + 1] = id end
+    end
+    return ids
+end
+
+function BBB:PreferenceInfo(id)
+    return registry.byId[id]
+end
+
+function BBB:PreferenceOffered(id)
+    local def = registry.byId[id]
+    if def == nil then return false end
+    if not callable(def.offered) then return true end
+    local ok, offered = pcall(def.offered, self)
+    return ok and offered == true
+end
+
+function BBB:Preference(id)
+    local def = registry.byId[id]
+    if def == nil then return nil end
+    local ok, value = pcall(def.read, self)
+    if not ok then return nil end
+    return value
+end
+
+function BBB:PreferenceUsable(id)
+    local def = registry.byId[id]
+    if def == nil or not self:PreferenceOffered(id) then return false end
+    if def.needs == nil then return true end
+    return self:PreferenceUsable(def.needs) and self:Preference(def.needs) == true
+end
+
+function BBB:PreferenceDefault(id)
+    local def = registry.byId[id]
+    if def == nil then return nil end
+    if not callable(def.default) then return def.default end
+    local ok, value = pcall(def.default, self)
+    if not ok then return nil end
+    return value
+end
+
+function BBB:PreferenceAtDefault(id)
+    local def = registry.byId[id]
+    if def == nil then return true end
+    if callable(def.atDefault) then
+        local ok, at = pcall(def.atDefault, self)
+        return ok and at == true
+    end
+    local value = self:Preference(id)
+    return value == nil or value == self:PreferenceDefault(id)
+end
+
+function BBB:OnPreferenceChanged(fn)
+    if not callable(fn) then return false end
+    registry.listeners[#registry.listeners + 1] = fn
+    return true
+end
+
+function BBB:PreferenceChanged(id)
+    for _, fn in ipairs(registry.listeners) do pcall(fn, id) end
+end
+
+local function accepts(self, def, value)
+    if def.kind == "toggle" then return type(value) == "boolean" end
+    if def.kind == "choice" then
+        if not callable(def.choices) then return false end
+        local ok, choices = pcall(def.choices, self)
+        if not ok or type(choices) ~= "table" then return false end
+        for _, choice in ipairs(choices) do
+            if type(choice) == "table" and choice.id == value then return true end
+        end
+        return false
+    end
+    return type(value) == "number" and value == value
+end
+
+local function refused()
+    return label("PREF_REFUSED", "That setting could not be changed here.")
+end
+
+function BBB:SetPreference(id, value)
+    local def = registry.byId[id]
+    if def == nil or not self:PreferenceOffered(id) or not accepts(self, def, value) then
+        return false, refused()
+    end
+    local ok, done, why = pcall(def.write, self, value)
+    if not ok or done ~= true then
+        return false, ok and type(why) == "string" and why or refused()
+    end
+    if callable(def.apply) then pcall(def.apply, self, value) end
+    self:PreferenceChanged(id)
+    return true
+end
+
+function BBB:PreferenceResets(id)
+    local def = registry.byId[id]
+    return def ~= nil and def.account ~= true
+end
+
+function BBB:ResetPreferences(page)
+    local changed, refusals = 0, {}
+    for _, id in ipairs(self:PreferenceIds(page)) do
+        local def = registry.byId[id]
+        if self:PreferenceResets(id) and self:PreferenceOffered(id)
+            and not self:PreferenceAtDefault(id) then
+            local done, why
+            if callable(def.reset) then
+                local ok, answer, reason = pcall(def.reset, self)
+                done = ok and answer == true
+                if done then
+                    if callable(def.apply) then pcall(def.apply, self, self:Preference(id)) end
+                    self:PreferenceChanged(id)
+                elseif ok and type(reason) == "string" then
+                    why = reason
+                end
+            else
+                done, why = self:SetPreference(id, self:PreferenceDefault(id))
+            end
+            if done then
+                changed = changed + 1
+            else
+                refusals[#refusals + 1] = { id = id,
+                    reason = type(why) == "string" and why or refused() }
+            end
+        end
+    end
+    return changed, refusals
+end
+
+-- ── Declarations ────────────────────────────────────────────────────────────
+
+-- One boolean cell of a profile section. `closed` reads an unreadable section as nil and
+-- an unset cell as off, as a price line does; without it an unset cell is on.
+local function cell(section, field, closed)
+    return function(self)
+        local t = self:ProfileTable(section)
+        if not t then return nil end
+        if closed then return t[field] and true or false end
+        return t[field] ~= false
+    end, function(self, on)
+        local t = self:ProfileTable(section)
+        if not t then return false end
+        t[field] = on and true or false
+        return true
+    end
+end
+
+local function answers(self, method, ...)
+    local fn = self[method]
+    if not callable(fn) then return false end
+    local ok, answer = pcall(fn, self, ...)
+    return ok and answer == true
+end
+
+local function priceLines(self) return answers(self, "PriceLinesReachable") end
+
+-- A pinned item window already on screen follows a tooltip switch at once.
+local function refillPinned(self)
+    if callable(self.RefreshPinnedItemWindow) then self:RefreshPinnedItemWindow() end
+end
+
+local function declare(def, read, write)
+    def.read, def.write = def.read or read, def.write or write
+    BBB:RegisterPreference(def)
+end
+
+-- General: sound and chat. The window's own settings register from UI/Window.lua.
+
+declare({
+    id = "sound", page = "general", group = "sound", kind = "toggle", default = true,
+    label = function() return label("PREF_SOUND_LABEL", "Sounds") end,
+    text = function() return label("PREF_SOUND", "Play sounds for presses, tabs and windows") end,
+    hint = function()
+        return label("PREF_SOUND_HINT",
+            "These are the game's own interface sounds, at the volume the game's sound"
+            .. " settings give them.")
+    end,
+}, cell("sound", "enabled"))
+
+declare({
+    id = "chat.scan", page = "general", group = "chat", kind = "toggle", default = true,
+    offered = function(self)
+        return callable(self.StartScan) and answers(self, "HasSweepLane")
+    end,
+    label = function() return label("PREF_CHAT_SCAN_LABEL", "Scans") end,
+    text = function()
+        return label("PREF_CHAT_SCAN", "Say in chat when an automatic scan has finished")
+    end,
+    hint = function()
+        return label("PREF_CHAT_SCAN_HINT", "A scan you start yourself always reports in chat.")
+    end,
+}, cell("chat", "scan"))
+
+declare({
+    id = "chat.peers", page = "general", group = "chat", kind = "toggle", default = true,
+    offered = function(self) return answers(self, "PeerLaneAvailable") end,
+    label = function() return label("PREF_CHAT_PEERS_LABEL", "Shared scans") end,
+    text = function()
+        return label("PREF_CHAT_PEERS", "Say in chat when a scan is shared or arrives")
+    end,
+}, cell("chat", "peers"))
+
+declare({
+    id = "chat.vendor", page = "general", group = "chat", kind = "toggle", default = true,
+    offered = function(self) return callable(self.VendorWarningText) end,
+    label = function() return label("PREF_CHAT_VENDOR_LABEL", "Vendor") end,
+    text = function()
+        return label("PREF_CHAT_VENDOR",
+            "Warn in chat at a vendor about items the auction house pays more for")
+    end,
+    hint = function()
+        return label("PREF_CHAT_VENDOR_HINT",
+            "Chat carries the warning only while the panel beside the vendor is not on"
+            .. " screen.")
+    end,
+}, cell("chat", "vendor"))
+
+-- In the game: what the addon draws on the game's own windows.
+
+declare({
+    id = "tooltip", page = "game", group = "tooltip", kind = "toggle", default = true,
+    command = "/bbb tooltip", apply = refillPinned,
+    offered = function(self)
+        return priceLines(self) and self:ProfileTable("tooltip") ~= nil
+    end,
+    label = function() return label("PREF_TOOLTIP_LABEL", "Prices") end,
+    text = function() return label("PREF_TOOLTIP", "Show prices on item tooltips") end,
+    hint = function()
+        return label("PREF_TOOLTIP_HINT",
+            "Each figure says where it came from and how old it is.")
+    end,
+}, cell("tooltip", "enabled", true))
+
+declare({
+    id = "tooltip.stack", page = "game", group = "tooltip", kind = "toggle", default = true,
+    needs = "tooltip", apply = refillPinned,
+    offered = function(self) return self:PreferenceOffered("tooltip") end,
+    label = function() return label("PREF_TOOLTIP_STACK_LABEL", "Stack") end,
+    text = function()
+        return label("PREF_TOOLTIP_STACK", "Add the total for the whole stack")
+    end,
+}, cell("tooltip", "stack"))
+
+declare({
+    id = "tooltip.market", page = "game", group = "tooltip", kind = "toggle", default = true,
+    needs = "tooltip", apply = refillPinned,
+    offered = function(self) return self:PreferenceOffered("tooltip") end,
+    label = function() return label("PREF_TOOLTIP_MARKET_LABEL", "Market value") end,
+    text = function()
+        return label("PREF_TOOLTIP_MARKET", "Show the market value under the lowest buyout")
+    end,
+    hint = function()
+        return label("PREF_TOOLTIP_MARKET_HINT",
+            "An item with no buyout to show still shows its market value.")
+    end,
+}, cell("tooltip", "market"))
+
+declare({
+    id = "bags", page = "game", group = "bags", kind = "toggle", default = true,
+    command = "/bbb bags",
+    offered = function(self)
+        return priceLines(self) and self:ProfileTable("bags") ~= nil
+    end,
+    apply = function(self)
+        if callable(self.RefreshBagValue) then self:RefreshBagValue() end
+    end,
+    label = function() return label("PREF_BAGS_LABEL", "Value") end,
+    text = function() return label("PREF_BAGS", "Show the bag value line") end,
+    hint = function()
+        return label("PREF_BAGS_HINT",
+            "One line on the bag window: what the items in your bags would sell for.")
+    end,
+}, cell("bags", "enabled", true))
+
+local function overlayOffered(self)
+    return self.CRAFT_OVERLAY_ENABLED ~= false and callable(self.CraftOverlayPaint)
+        and priceLines(self) and self:ProfileTable("craftOverlay") ~= nil
+end
+
+local function overlayRepaint(self)
+    if callable(self.CraftOverlayRepaint) then self:CraftOverlayRepaint() end
+end
+
+declare({
+    id = "craft.rows", page = "game", group = "professions", kind = "toggle", default = true,
+    offered = overlayOffered, apply = overlayRepaint,
+    label = function() return label("PREF_CRAFT_ROWS_LABEL", "Recipe list") end,
+    text = function()
+        return label("PREF_CRAFT_ROWS", "Show the profit beside each recipe")
+    end,
+}, cell("craftOverlay", "rows", true))
+
+declare({
+    id = "craft.detail", page = "game", group = "professions", kind = "toggle",
+    default = true, offered = overlayOffered, apply = overlayRepaint,
+    label = function() return label("PREF_CRAFT_DETAIL_LABEL", "Selected recipe") end,
+    text = function()
+        return label("PREF_CRAFT_DETAIL", "Show the cost and profit table")
+    end,
+}, cell("craftOverlay", "detail", true))
+
+-- The panels beside the mailbox, a vendor and the bank (UI/AHDock.lua). Off takes the
+-- panel and its tab away; on brings them back at once where that window is open.
+local PANELS = {
+    { id = "mail", section = "maildock", command = "/bbb maildock",
+      label = function() return label("PREF_PANEL_MAIL_LABEL", "Mailbox") end,
+      text = function() return label("PREF_PANEL_MAIL", "Show the panel beside the mailbox") end },
+    { id = "merchant", section = "merchantdock",
+      label = function() return label("PREF_PANEL_VENDOR_LABEL", "Vendor") end,
+      text = function() return label("PREF_PANEL_VENDOR", "Show the panel beside a vendor") end },
+    { id = "bank", section = "bankdock",
+      label = function() return label("PREF_PANEL_BANK_LABEL", "Bank") end,
+      text = function() return label("PREF_PANEL_BANK", "Show the panel beside the bank") end },
+}
+
+for _, panel in ipairs(PANELS) do
+    local dock = panel.id
+    declare({
+        id = "panel." .. dock, page = "game", group = "panels", kind = "toggle",
+        default = true, command = panel.command, label = panel.label, text = panel.text,
+        offered = function(self)
+            local UI = self.UI
+            if type(UI) ~= "table" or not callable(UI.DockOffered) then return false end
+            return UI.DockOffered(dock) == true and self:ProfileTable(panel.section) ~= nil
+        end,
+        apply = function(self, on)
+            local UI = self.UI
+            if type(UI) == "table" and callable(UI.DockSwitched) then UI.DockSwitched(dock, on) end
+        end,
+    }, cell(panel.section, "enabled"))
+end
+
+-- The auction house: scanning and sharing. The dock's place registers from UI/Window.lua.
+
+declare({
+    id = "autoscan", page = "auction", group = "scan", kind = "toggle",
+    command = "/bbb autoscan",
+    offered = function(self)
+        return callable(self.StartScan) and answers(self, "HasSweepLane")
+            and self:ProfileTable("scanner") ~= nil
+    end,
+    read = function(self)
+        local on = self:AutoscanEnabled()
+        return on
+    end,
+    write = function(self, on)
+        local sc = self:ProfileTable("scanner")
+        if not sc then return false end
+        sc.enabled = on and true or false
+        return true
+    end,
+    -- Unset, the install decides (Bridge.lua AutoscanDefault), and putting the default
+    -- back clears the player's choice rather than storing one.
+    default = function(self) return self:AutoscanDefault() end,
+    atDefault = function(self)
+        local sc = self:ProfileTable("scanner")
+        return sc == nil or sc.enabled == nil
+    end,
+    reset = function(self)
+        local sc = self:ProfileTable("scanner")
+        if not sc then return false end
+        sc.enabled = nil
+        return true
+    end,
+    label = function() return label("PREF_AUTOSCAN_LABEL", "Automatic scan") end,
+    text = function() return label("PREF_AUTOSCAN", "Scan when the auction house opens") end,
+    hint = function()
+        return label("PREF_AUTOSCAN_HINT",
+            "Off, the auction house is scanned only when you press Scan now.")
+    end,
+})
+
+declare({
+    id = "pace", page = "auction", group = "scan", kind = "choice", default = "balanced",
+    command = "/bbb pace",
+    offered = function(self) return answers(self, "ScanPaceOffered") end,
+    read = function(self) return self:GetScanPace() end,
+    write = function(self, name) return self:SetScanPace(name) == true end,
+    choices = function(self)
+        local names = self:GetScanPaceNames()
+        local words = {
+            background = label("PREF_PACE_BACKGROUND", "Background"),
+            balanced = label("PREF_PACE_BALANCED", "Balanced"),
+            fast = label("PREF_PACE_FAST", "Fast"),
+        }
+        local choices = {}
+        for i, name in ipairs(names) do
+            choices[i] = { id = name, text = words[name] or name }
+        end
+        return choices
+    end,
+    label = function() return label("PREF_PACE_LABEL", "Scan pace") end,
+    -- What the tier in force means, in Scanner.lua's own words.
+    hint = function()
+        local ok, current = pcall(BBB.GetScanPace, BBB)
+        local okOptions, options = pcall(BBB.GetScanPaceOptions, BBB)
+        if ok and okOptions and type(options) == "table" then
+            for _, option in ipairs(options) do
+                if type(option) == "table" and option[1] == current
+                    and type(option[2]) == "string" then
+                    return option[2]
+                end
+            end
+        end
+        return nil
+    end,
+})
+
+declare({
+    id = "peers", page = "auction", group = "share", kind = "toggle", default = true,
+    command = "/bbb peers", account = true,
+    offered = function(self)
+        return self.IN_GAME_PRICE_DELIVERY_ENABLED == true
+            and answers(self, "PeerLaneAvailable") and callable(self.SetPeerLaneEnabled)
+    end,
+    read = function(self) return self:PeerLaneEnabled() end,
+    write = function(self, on) return self:SetPeerLaneEnabled(on) == true end,
+    label = function() return label("PREF_PEERS_LABEL", "Guild and group") end,
+    text = function()
+        return label("PREF_PEERS", "Share auction scans with your guild and group")
+    end,
+    hint = function()
+        return label("PREF_PEERS_HINT",
+            "Your newest scan goes to guildmates and your own party or raid who ask for"
+            .. " it, and theirs can stand in for yours. Off, neither happens.")
+    end,
+})
+
+declare({
+    id = "screen", page = "auction", group = "scan", kind = "toggle", default = true,
+    command = "/bbb screen", account = true,
+    offered = function(self)
+        return answers(self, "ScreenExportOffered") and callable(self.SetScreenExportEnabled)
+            and callable(self.ScreenExportEnabled)
+    end,
+    read = function(self) return self:ScreenExportEnabled() end,
+    write = function(self, on) return self:SetScreenExportEnabled(on) == true end,
+    label = function() return label("PREF_SCREEN_LABEL", "Saving scans") end,
+    text = function() return label("PREF_SCREEN", "Save each scan without a reload") end,
+    hint = function()
+        return label("PREF_SCREEN_HINT",
+            "A thin strip along the top of the game window does it. Off, a scan is saved"
+            .. " at your next reload or logout.")
+    end,
+})

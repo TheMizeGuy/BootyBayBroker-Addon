@@ -22,13 +22,21 @@ local DB_DEFAULTS = {
     profile = {
         -- Toggled by `/bbb tooltip`. AceDB persists the profile, so the choice
         -- survives a reload.
-        tooltip = { enabled = true },
+        tooltip = { enabled = true, stack = true, market = true },
         -- Toggled by `/bbb bags` (Bags.lua). Its own sub-table: a corrupt scalar in one
         -- surface's settings must not close the other.
         bags = { enabled = true },
         -- Toggled by `/bbb maildock` (UI/AHDock.lua's mail dock), its own sub-table for
         -- the same reason.
         maildock = { enabled = true },
+        -- The Settings page's switches with no command of their own (Preferences.lua):
+        -- the vendor's and the bank's panels, the profession window's two parts, the
+        -- interface sounds and three chat notices. One sub-table per surface.
+        merchantdock = { enabled = true },
+        bankdock = { enabled = true },
+        craftOverlay = { rows = true, detail = true },
+        sound = { enabled = true },
+        chat = { scan = true, peers = true, vendor = true },
         -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
         -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
         -- value equal to a default at logout, losing the player's choice. `getAll` is an
@@ -663,6 +671,11 @@ end
 local function priceLinesReachable(self)
     if self:CanReceivePriceDelivery() then return true end
     return BBB.IN_GAME_PRICE_DELIVERY_ENABLED and ownSweepPrices(self) or false
+end
+
+-- The same gate for the Settings page's display switches (Preferences.lua).
+function BBB:PriceLinesReachable()
+    return priceLinesReachable(self) and true or false
 end
 
 -- The sentence a closed price lane gets, shared by the /bbb status segment and the
@@ -4041,16 +4054,16 @@ end
 function slash.arms.logistics(self, arg, ctx)
     if not ctx.logisticsReadable then return false end
     -- The class is bytes, not ASCII letters: `%a` is ASCII-only, so UTF-8 names (bytes
-    -- 128-255), hyphens and realm digits are admitted; AllowMailRecipient decides
-    -- what a name may be.
-    local allowArg = arg:match("^allow([%w%-\128-\255]*)$")
+    -- 128-255), hyphens, realm digits and a realm's apostrophe are admitted;
+    -- AllowMailRecipient decides what a name may be.
+    local allowArg = arg:match("^allow([%w%-'\128-\255]*)$")
     if allowArg ~= nil and not slash.ALLOW_RESERVED[allowArg]
         and self.AllowMailRecipient and self.MailRecipientAllowlist then
         slash.logisticsAllow(self, "allow", allowArg, ctx)
         return true
     end
     -- Removing only ever narrows the list, so `forget` needs no reserved words.
-    local forgetArg = arg:match("^forget([%w%-\128-\255]*)$")
+    local forgetArg = arg:match("^forget([%w%-'\128-\255]*)$")
     if forgetArg ~= nil and self.ForgetMailRecipient and self.MailRecipientAllowlist then
         slash.logisticsAllow(self, "forget", forgetArg, ctx)
         return true
@@ -4200,6 +4213,11 @@ function slash.setDisplay(pref, arg)
     end
 end
 
+-- The Settings page shows the same cell: tell it a command moved one.
+function slash.changed(self, id)
+    if type(self.PreferenceChanged) == "function" then self:PreferenceChanged(id) end
+end
+
 -- The tooltip toggle, gated on priceLinesReachable (capability plus the kill switch),
 -- the gate its help row shares: never the live window, since the player is setting
 -- what the NEXT delivery or sweep does, and never a scan capability (Retail is priced
@@ -4211,6 +4229,10 @@ function slash.arms.tooltip(self, arg, ctx)
     end
     local pref = ctx.tooltipPref
     slash.setDisplay(pref, arg)
+    slash.changed(self, "tooltip")
+    if type(self.RefreshPinnedItemWindow) == "function" then
+        pcall(self.RefreshPinnedItemWindow, self)
+    end
     -- Whole sentences, for translators.
     self:Print(pref.enabled
         and BBB.LocaleLabel("CMD_TOOLTIP_ON", "Tooltip price line on.")
@@ -4227,6 +4249,7 @@ function slash.arms.bags(self, arg, ctx)
     end
     local pref = ctx.bagsPref
     slash.setDisplay(pref, arg)
+    slash.changed(self, "bags")
     self:Print(pref.enabled
         and BBB.LocaleLabel("CMD_BAGS_ON", "Bag value line on.")
         or BBB.LocaleLabel("CMD_BAGS_OFF", "Bag value line off."))
@@ -4237,15 +4260,19 @@ end
 
 -- The panel beside the mailbox (UI/AHDock.lua's mail dock), off the help list like
 -- `record`. `on` and `off` SET and the bare form only reports, so a press typed to find
--- out cannot change it. Off also takes down a panel already standing beside an open
--- mailbox; on waits for the next mailbox.
+-- out cannot change it. Either takes effect at once, as the Settings page's switch does:
+-- off takes down a panel standing beside an open mailbox, on mounts it there.
 function slash.arms.maildock(self, arg, ctx)
     if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
     local pref = ctx.maildockPref
     if not pref then return false end
-    if arg ~= "" then slash.setDisplay(pref, arg) end
-    if arg == "off" and type(self.OnMailDockClosed) == "function" then
-        pcall(self.OnMailDockClosed, self)
+    if arg ~= "" then
+        slash.setDisplay(pref, arg)
+        local UI = self.UI
+        if type(UI) == "table" and type(UI.DockSwitched) == "function" then
+            pcall(UI.DockSwitched, "mail", pref.enabled ~= false)
+        end
+        slash.changed(self, "panel.mail")
     end
     self:Print(pref.enabled ~= false
         and BBB.LocaleLabel("CMD_MAILDOCK_ON",
@@ -4277,8 +4304,20 @@ function slash.arms.autoscan(self, arg, ctx)
         return true
     end
     ctx.scannerPref.enabled = arg == "on"
+    slash.changed(self, "autoscan")
     self:Print(autoscanLine(self, ctx.scannerPref.enabled))
     return true
+end
+
+-- Where a pace tier means anything: a scanner that pages, a sweep lane for this market and
+-- a readable scanner preference. The `/bbb pace` arm and the Settings row share it.
+function BBB:ScanPaceOffered()
+    if not (self.StartScan and self.GetScanPace and self.SetScanPace
+        and self.GetScanPaceNames and self.GetScanPaceOptions) then
+        return false
+    end
+    if sweepIsOneRequest(self) or not self:HasSweepLane() then return false end
+    return self:ProfileTable("scanner") ~= nil
 end
 
 -- How much of each frame the crawl may take, gated as /bbb autoscan is (the same
@@ -4287,11 +4326,7 @@ end
 -- Scanner.lua's alone.
 function slash.arms.pace(self, arg, ctx)
     local tier = arg:match("^(%a*)$")
-    if not (tier and self.StartScan
-        and self.GetScanPace and self.SetScanPace and self.GetScanPaceNames
-        and self.GetScanPaceOptions
-        and not sweepIsOneRequest(self)
-        and self:HasSweepLane()
+    if not (tier and self:ScanPaceOffered()
         and ctx.scannerPref
         -- The SET happens here: SetScanPace knows which names are tiers, so asking it
         -- is the validity test, and a refusal (or a raise, through acceptedPace)
@@ -4335,6 +4370,7 @@ function slash.arms.pace(self, arg, ctx)
         end
         return true
     end
+    slash.changed(self, "pace")
     -- "This install only", as /bbb autoscan says, and the meaning of the tier
     -- just chosen. Nothing is confirmed when `current` cannot be read: the set already
     -- happened above.
@@ -4372,7 +4408,10 @@ function slash.arms.screen(self, arg)
     if not (self.ScreenExportStatusText and self.SetScreenExportEnabled) then
         return false
     end
-    if arg ~= "" then pcall(self.SetScreenExportEnabled, self, arg == "on") end
+    if arg ~= "" then
+        pcall(self.SetScreenExportEnabled, self, arg == "on")
+        slash.changed(self, "screen")
+    end
     local line = self:ScreenExportStatusText()
     if type(line) == "string" then self:Print(line) end
     return true

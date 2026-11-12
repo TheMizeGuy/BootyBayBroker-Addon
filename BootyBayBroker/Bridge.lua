@@ -31,6 +31,24 @@ local function validSafeInteger(n)
     return type(n) == "number" and n > 0 and n < 2 ^ 53 and n == math.floor(n)
 end
 
+-- How far ahead of this client's clock an expiry a conforming writer stamped can sit:
+-- the ceiling BBB.PriceWindowMaxSeconds answers (a week, and an hour of clock skew). A
+-- literal, because that accessor's stored value may be lowered and a task plan's
+-- expiry, which is held to this, must not follow it.
+local MAX_STAMP_LEAD_SECONDS = 7 * 24 * 60 * 60 + 60 * 60
+
+-- How far ahead of the clock a policy sequence may sit: a century. The desktop app
+-- mints `max(previous + 1, its millisecond clock)`, so one mint under a PC clock set
+-- ahead keeps its sequence ahead for good, and a tight lead would refuse that install's
+-- every policy. Any lead closes the hole: a floor inside it is one the desktop app
+-- reads back and mints above, and it reads none at or past 2 ^ 52.
+local MAX_SEQUENCE_LEAD_SECONDS = 100 * 365 * 24 * 60 * 60
+
+-- How far ahead of the clock a stamp of something that already happened may sit (a
+-- delivery's fetch or observation instant, a plan's generation): the desktop app
+-- stamps the first from the PC's clock, which is not the realm's.
+local MAX_DELIVERY_LEAD_SECONDS = 300
+
 -- The current realm's data key, memoized for the session (GetDataKey is not free and a
 -- hover repeats it). Filled only from a post-PLAYER_LOGIN caller (SettlePrices,
 -- RecordRealm), and only once realm, upload region and build are read and, on Classic,
@@ -273,14 +291,15 @@ local function resolvePending(self, key)
     if type(payload) ~= "table" then return nil end
     -- An older chunk never replaces a resident one (only a live slot or a paste reaches
     -- a resident key), provided the resident stamp is one the clock could have produced
-    -- (at most AdmitPriceTable's five minutes ahead): a future-dated chunk must not pin
-    -- the index against every later delivery.
+    -- (at most MAX_DELIVERY_LEAD_SECONDS ahead): a future-dated chunk must not pin the
+    -- index against every later delivery.
     local resident = priceIndex[key]
     if resident and validSafeInteger(resident.downloadTime)
         and validSafeInteger(payload.downloadTime)
         and payload.downloadTime < resident.downloadTime then
         local now = self:ServerNow()
-        if type(now) == "number" and now == now and resident.downloadTime <= now + 300 then
+        if type(now) == "number" and now == now
+            and resident.downloadTime <= now + MAX_DELIVERY_LEAD_SECONDS then
             return resident
         end
     end
@@ -553,9 +572,67 @@ local function appInfoAccepted(self)
     if type(changed) == "function" then pcall(changed, self) end
 end
 
+-- ── The release switch, held for the session ────────────────────────────────
+-- The action families `APP_INFO.actionFamiliesDisabled` named in ANY payload this
+-- session read, refused ones included: the switch only takes presses away, so it needs
+-- none of the floor's protection, and a payload the floor refuses, or an older render
+-- at the sequence in force, must not put a press back. Only a strictly newer accepted
+-- policy (or an unsequenced one, which nothing orders) replaces the set. Session
+-- memory, never saved: a /reload starts from the login file.
+local familiesOff = { names = {}, count = 0, added = 0 }
+
+-- The desktop app writes at most the nine family names; the bounds are for a file that
+-- is not its work.
+local MAX_FAMILIES_OFF = 64
+
+local function holdFamily(name)
+    if type(name) ~= "string" or #name > MAX_FAMILIES_OFF or familiesOff.names[name] then
+        return
+    end
+    if familiesOff.count >= MAX_FAMILIES_OFF then return end
+    familiesOff.names[name] = true
+    familiesOff.count = familiesOff.count + 1
+    familiesOff.added = familiesOff.added + 1
+end
+
+local function walkFamilies(listed)
+    local visited = 0
+    for _, name in pairs(listed) do
+        visited = visited + 1
+        if visited > MAX_FAMILIES_OFF then return end
+        holdFamily(name)
+    end
+end
+
+-- Add the payload's list to the set; `replace` empties the set first. Contained: the
+-- list is whatever AppData.lua wrote.
+local function holdFamiliesOff(payload, replace)
+    if replace then familiesOff.names, familiesOff.count = {}, 0 end
+    local listed = payload.actionFamiliesDisabled
+    if type(listed) == "table" then pcall(walkFamilies, listed) end
+end
+
+-- The highest policy sequence this client's clock allows, or nil where the clock is no
+-- epoch reading (nothing is bounded then, and a floor that took one too high is set
+-- aside at the next dated read). A sequence past it is not the desktop app's work, and
+-- recorded as the floor it would refuse every honest policy after it for as long as
+-- the saved file lives: the desktop app mints above no floor that high.
+local function policySequenceCeiling(self)
+    local now = self:ServerNow()
+    if type(now) ~= "number" or now ~= now or now < 1e9 then return nil end
+    return (now + MAX_SEQUENCE_LEAD_SECONDS) * 1000
+end
+
 local function applyAppInfo(self, payload)
+    -- Before every refusal below.
+    holdFamiliesOff(payload, false)
+
     local sequence = payload.policySequence
     if sequence ~= nil and not validSafeInteger(sequence) then
+        return refuseAppInfo("sequence_unreadable")
+    end
+    local ceiling = policySequenceCeiling(self)
+    if sequence ~= nil and ceiling ~= nil and sequence > ceiling then
         return refuseAppInfo("sequence_unreadable")
     end
 
@@ -572,15 +649,21 @@ local function applyAppInfo(self, payload)
     if sequence == nil then
         if hasFloor then return refuseAppInfo("unsequenced") end
         self.appInfo = payload
+        holdFamiliesOff(payload, true)
         applyAppInfoWatermarks(payload)
         appInfoRefusal = nil
         appInfoAccepted(self)
         return true
     end
 
+    -- A saved floor past the ceiling orders nothing: the policy that follows is taken
+    -- as the first one and recorded over it. It still counts as a floor for the
+    -- unsequenced payload above, and for IsStandalone.
+    local orders = hasFloor and not (ceiling ~= nil and floor > ceiling)
+
     local tuple = appInfoSemanticTuple(payload)
     local rerecord = false
-    if hasFloor then
+    if orders then
         if sequence < floor then return refuseAppInfo("sequence_regression") end
         if sequence == floor and not sameAppInfoTuple(tuple, g.appDataPolicySemanticTuple) then
             if not sameAsOlderRecording(payload, g.appDataPolicySemanticTuple) then
@@ -592,10 +675,12 @@ local function applyAppInfo(self, payload)
 
     self.appInfo = payload
     appInfoRefusal = nil
+    -- A re-render at the sequence in force may be the older of the two.
+    if not orders or sequence > floor then holdFamiliesOff(payload, true) end
     -- AFTER the floor comparison, so a refused payload never moves a queue's
     -- prune point; the watermarks ride an ACCEPTED payload only.
     applyAppInfoWatermarks(payload)
-    if not hasFloor or sequence > floor or rerecord then
+    if not orders or sequence > floor or rerecord then
         g.appDataPolicySequenceFloor = sequence
         g.appDataPolicySemanticTuple = tuple
     end
@@ -611,12 +696,14 @@ local function validExpiry(e)
 end
 
 -- The WORKFLOW_PLAN family is WorkflowPlan.lua, loaded next. The two files share one
--- table, which that file takes off BBB at load: the three validators it reads from here,
--- and the ingest and withdrawal the live receive below calls.
+-- table, which that file takes off BBB at load: the three validators and the two clock
+-- leads it reads from here, and the ingest and withdrawal the live receive below calls.
 local planBridge = {
     appInfoStore = appInfoStore,
     validExpiry = validExpiry,
     validSafeInteger = validSafeInteger,
+    MAX_STAMP_LEAD_SECONDS = MAX_STAMP_LEAD_SECONDS,
+    MAX_DELIVERY_LEAD_SECONDS = MAX_DELIVERY_LEAD_SECONDS,
 }
 BBB._planBridge = planBridge
 
@@ -734,6 +821,7 @@ function BBB:BeginLiveReceive()
     live.receive = {
         APP_INFO = {}, WORKFLOW_PLAN = {}, prices = {}, unreadable = {},
         priorRefusal = appInfoRefusal, priorPlanFault = planBridge.planFault(),
+        priorFamiliesOff = familiesOff.added,
     }
     return true
 end
@@ -743,7 +831,8 @@ end
 -- empty file the desktop app writes outside its live windows). The slot must carry a
 -- policy the floor accepts (every render leads with one; a slot without one is
 -- `unsequenced`, as the placeholder is). `discard` drops what was held (a failed load),
--- answered as `unreadable`.
+-- answered as `unreadable`. The one thing a refused slot lands is its release switch
+-- (`familiesOff`), and the open section repaints when that took a press away.
 function BBB:EndLiveReceive(discard)
     local held = live.receive
     live.receive = nil
@@ -752,12 +841,20 @@ function BBB:EndLiveReceive(discard)
     if discard or held.unreadable.APP_INFO then refused = "unreadable" end
     if not refused and #held.APP_INFO == 0 then refused = "unsequenced" end
     for _, payload in ipairs(held.APP_INFO) do
-        if refused then break end
-        if not applyAppInfo(self, payload) then refused = appInfoRefusal or "unreadable" end
+        if refused then
+            holdFamiliesOff(payload, false)
+        elseif not applyAppInfo(self, payload) then
+            refused = appInfoRefusal or "unreadable"
+        end
     end
     if refused then
         appInfoRefusal = held.priorRefusal
         planBridge.restorePlanFault(held.priorPlanFault)
+        local shell = self.UI
+        if familiesOff.added > held.priorFamiliesOff and type(shell) == "table"
+            and type(shell.RepaintOpenSection) == "function" then
+            pcall(shell.RepaintOpenSection)
+        end
         local empty = not discard and #held.APP_INFO == 0 and #held.WORKFLOW_PLAN == 0
             and next(held.prices) == nil and next(held.unreadable) == nil
         return {}, refused, empty
@@ -938,19 +1035,25 @@ end
 
 --- Whether the website switched action family `family` off for this addon release
 --- (`APP_INFO.actionFamiliesDisabled`, an array of family names the desktop app writes
---- only when it is non-empty). Read at call time from the accepted policy, so a live
---- slot's list takes effect without a /reload. Only a readable listing counts: an
---- absent or empty list, a value that is not a table and an entry that is not a string
---- switch nothing off. Outside the semantic tuple: it takes presses away and opens
---- nothing, so a re-render that adds or drops it at an equal sequence is the same
---- policy. Allocates nothing, because the surfaces ask it on every paint.
+--- only when it is non-empty). Read at call time, so a live slot's list takes effect
+--- without a /reload: true when the session's held set (`familiesOff`) or the accepted
+--- policy names it. Only a readable listing counts: an absent or empty list, a value
+--- that is not a table and an entry that is not a string switch nothing off. Outside the
+--- semantic tuple: it takes presses away and opens nothing, so a re-render that adds it
+--- at an equal sequence is the same policy. Never true on a standalone install
+--- (IsStandalone), whose only lists are lines it refused. Allocates nothing, because
+--- the surfaces ask it on every paint.
 function BBB:HelperActionFamilyDisabled(family)
     if type(family) ~= "string" then return false end
-    local p = policy(self)
-    local listed = p and p.actionFamiliesDisabled
-    if type(listed) ~= "table" then return false end
-    local ok, hit = pcall(listsFamily, listed, family)
-    return ok and hit == true
+    if not familiesOff.names[family] then
+        local p = policy(self)
+        local listed = p and p.actionFamiliesDisabled
+        if type(listed) ~= "table" then return false end
+        local ok, hit = pcall(listsFamily, listed, family)
+        if not (ok and hit == true) then return false end
+    end
+    local ok, alone = pcall(self.IsStandalone, self)
+    return not (ok and alone == true)
 end
 
 -- The wire contract is a positive SAFE integer, and a hand-edited AppData.lua can carry
@@ -1076,12 +1179,17 @@ function BBB:AutoscanEnabled()
     if not sc then return nil end
     local set = sc.enabled
     if set == true or set == false then return set, "player" end
+    return self:AutoscanDefault(), "default"
+end
+
+-- What the install decides while the player has not chosen (AutoscanEnabled's rule).
+function BBB:AutoscanDefault()
     local okRetail, retail = pcall(self.RetailOwnScanMarket, self)
     if okRetail and retail == true then
-        return self.RETAIL_AUTOSCAN_DEFAULT == true, "default"
+        return self.RETAIL_AUTOSCAN_DEFAULT == true
     end
     local ok, delivered = pcall(self.PricesDeliveredWithoutScan, self)
-    return not (ok and delivered == true), "default"
+    return not (ok and delivered == true)
 end
 
 function BBB:MarketCollectionConsented()
@@ -1257,10 +1365,17 @@ local MAX_COPPER = 10 ^ 12
 -- instant (downloadTime) always follows the upload of the sweep that earned the window,
 -- so counting it would make an unstamped chunk the newer reading of everything.
 -- Without it the delivery cannot prove it is newer and yields. Held to validExpiry's
--- shape (`1/0` would be fresher than every stamp forever).
-local function deliveredStamp(bucket)
-    if validExpiry(bucket.observedAt) then return bucket.observedAt end
-    return nil
+-- shape (`1/0` would be fresher than every stamp forever) and to the clock: a stamp
+-- further ahead than MAX_DELIVERY_LEAD_SECONDS dates nothing, or it would outrank the
+-- player's own sweep and every peer's for as long as the chunk stayed.
+local function deliveredStamp(self, bucket)
+    local stamp = bucket.observedAt
+    if not validExpiry(stamp) then return nil end
+    local now = self:ServerNow()
+    if type(now) ~= "number" or now ~= now or stamp > now + MAX_DELIVERY_LEAD_SECONDS then
+        return nil
+    end
+    return stamp
 end
 
 -- The addon's kill switch, read at call time in the shared readers themselves (and
@@ -1369,7 +1484,7 @@ local function deliveredReading(self, bucket, itemId)
         local flagsCol = bucket.fieldCol.valueFlags
         local stamp
         if notListedFlags(flagsCol and row[flagsCol]) then
-            local sweptAt, now = deliveredStamp(bucket), self:ServerNow()
+            local sweptAt, now = deliveredStamp(self, bucket), self:ServerNow()
             if sweptAt and type(now) == "number" and sweptAt <= now then stamp = sweptAt end
         end
         return nil, stamp or deliveredItemStamp(self, bucket, itemId), true
@@ -1377,7 +1492,7 @@ local function deliveredReading(self, bucket, itemId)
     if continuousDelivery(self, bucket) then
         return delivered, deliveredItemStamp(self, bucket, itemId), false
     end
-    return delivered, deliveredStamp(bucket), false
+    return delivered, deliveredStamp(self, bucket), false
 end
 
 -- `buyout, fromScan, verdictAt`: the third is the stamp of a withholding verdict that
@@ -1520,8 +1635,8 @@ function BBB:PricedItemIds(into)
     local rows = okBucket and type(bucket) == "table" and bucket.rows or nil
     local deliveredOpen = rows ~= nil
     -- The stamp a finite delivery proves its buyouts by, and their column.
-    local deliveredAt = rows and not continuousDelivery(self, bucket) and deliveredStamp(bucket)
-        or nil
+    local deliveredAt = rows and not continuousDelivery(self, bucket)
+        and deliveredStamp(self, bucket) or nil
     local col = deliveredAt and type(bucket.fieldCol) == "table" and bucket.fieldCol.minBuyout
         or nil
     local n = 0
@@ -1629,11 +1744,12 @@ end
 
 -- ── A PRICES chunk handed over as a TABLE (the paste lane) ───────────────────
 -- Pack.lua decodes the paste's chunks into tables, admitted here under the window a
--- file chunk is read under (windowIsOpen) plus two rules: `gameVersion` must be the
--- running client's (a paste can come from any install's card), and `downloadTime` must
--- be a safe integer at most five minutes past ServerNow (a future-dated chunk would
--- refuse every later delivery as "older"). currentBucket's read-time checks still
--- apply, so admission only adds refusals. This realm's chunk is settled at once
+-- file chunk is read under (windowIsOpen) plus three rules: `gameVersion` must be the
+-- running client's (a paste can come from any install's card), `downloadTime` must be a
+-- safe integer at most MAX_DELIVERY_LEAD_SECONDS past ServerNow (a future-dated chunk
+-- would refuse every later delivery as "older"), and `observedAt` may be no further
+-- ahead than that either. currentBucket's read-time checks still apply, so admission
+-- only adds refusals. This realm's chunk is settled at once
 -- through resolvePending. Answers true and whether the chunk is now resident; or false
 -- and one word: `kill_switch`, `shape`, `game_version` or `window`.
 function BBB:AdmitPriceTable(key, payload)
@@ -1651,7 +1767,11 @@ function BBB:AdmitPriceTable(key, payload)
     end
     local now = self:ServerNow()
     if not validSafeInteger(payload.downloadTime) or type(now) ~= "number" or now ~= now
-        or payload.downloadTime > now + 300 then
+        or payload.downloadTime > now + MAX_DELIVERY_LEAD_SECONDS then
+        return false, "window"
+    end
+    local observedAt = payload.observedAt
+    if type(observedAt) == "number" and observedAt > now + MAX_DELIVERY_LEAD_SECONDS then
         return false, "window"
     end
     if not windowIsOpen(self, payload) then return false, "window" end
@@ -1838,7 +1958,7 @@ end
 function BBB:DeliveredObservedAt()
     local bucket = currentBucket(self)
     if not bucket then return nil end
-    return deliveredStamp(bucket)
+    return deliveredStamp(self, bucket)
 end
 
 -- Value of a named column for an item on the current realm, or nil.

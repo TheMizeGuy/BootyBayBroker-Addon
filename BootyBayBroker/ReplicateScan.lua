@@ -20,11 +20,10 @@
 local _, BBB = ...
 
 -- What this file takes from ScanStore.lua (the record writer and the export-stored
--- registry) and Scanner.lua (the open house's kind). The last scan file to read the
--- table, so it takes it off BBB: no other addon finds the writers. Loaded without those
--- files it is handed nothing, and nothing wires the lane (InitScanner is Scanner.lua's).
+-- registry) and Scanner.lua (the open house's kind). ScanSeal.lua takes it off BBB after
+-- the last file that reads it. Loaded without those files it is handed nothing, and
+-- nothing wires the lane (InitScanner is Scanner.lua's).
 local shared = BBB._scanShared or {}
-BBB._scanShared = nil
 local records = shared.records
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────

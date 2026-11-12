@@ -8,7 +8,7 @@
 -- Every descriptor runs in its own pcall. The record is local client-API fact, rides
 -- no consent lane, and is not cleared by a market revocation.
 
-local _, BBB = ...
+local ADDON_NAME, BBB = ...
 
 -- 5.1 spells it as a global; the fallback is for a host that does not.
 local unpack = _G.unpack or table.unpack -- luacheck: ignore 143
@@ -229,6 +229,12 @@ local PROTECTION_EVENTS = {
 -- flush without the player re-running anything.
 local blocked = {}
 local protectionArmed
+-- The newest refusal blamed on this addon, per call it names, kept apart from that capped
+-- record: a confirm surface asks whether ITS press was refused, and refusals another
+-- addon provokes must never fill the place that answer is read from. Bounded by the calls
+-- this addon makes; past the bound only a call already held is overwritten.
+local ownNewest, ownActions = {}, 0
+local MAX_OWN_ACTIONS = 32
 
 --- The private frame's OnEvent. Records one refusal and returns; it never acts on
 --- one. Attribution belongs to the caller that made the call: a lane reads its own
@@ -253,6 +259,13 @@ local function onProtectionEvent(_, event, addon, action)
     -- past the cap new rows are refused.
     if #blocked < MAX_BLOCKED_ROWS then
         blocked[#blocked + 1] = row
+    end
+    if row.addon == ADDON_NAME then
+        local held = ownNewest[row.action] ~= nil
+        if held or ownActions < MAX_OWN_ACTIONS then
+            if not held then ownActions = ownActions + 1 end
+            ownNewest[row.action] = row
+        end
     end
 end
 
@@ -301,6 +314,28 @@ function BBB:LastProtectionRefusal(since)
         action = newest.action,
         at = newest.at,
     }, full
+end
+
+-- The newest refusal the client blamed on this addon for one of `actions` (the call names
+-- a press made), as a copy `{ event, addon, action, at }`, or nil; a row older than
+-- `since` is not returned, a row with no `at` is. It never fills: however many refusals
+-- other addons provoke, one of ours is still found.
+function BBB:OwnProtectionRefusal(actions, since)
+    if type(actions) ~= "table" then return nil end
+    local floor = tonumber(since)
+    local newest = nil
+    for i = 1, #actions do
+        local row = ownNewest[token(actions[i])]
+        local at = type(row) == "table" and row.at or nil
+        if type(row) == "table" and not (floor ~= nil and type(at) == "number" and at < floor)
+            and (newest == nil or (type(at) == "number" and (type(newest.at) ~= "number"
+                or at > newest.at))) then
+            newest = row
+        end
+    end
+    if newest == nil then return nil end
+    return { event = newest.event, addon = newest.addon, action = newest.action,
+        at = newest.at }
 end
 
 -- ── U1: which auction house is this realm actually running? ─────────────────

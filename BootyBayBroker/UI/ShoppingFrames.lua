@@ -85,6 +85,12 @@ local CAPTION = {
     ACK_CAP_STALE = function()
         return label("SHOP_ACK_CAP_STALE", "Use this older max price anyway")
     end,
+    ACK_CAP_OVER_HELD = function()
+        return label("SHOP_ACK_CAP_OVER_HELD", "Use this high max price anyway")
+    end,
+    ACK_CAP_UNHELD = function()
+        return label("SHOP_ACK_CAP_UNHELD", "Use this max price anyway")
+    end,
     -- The player's own lists: the header's presses and the line editor's.
     NEW_LIST = function() return label("SHOP_LIST_NEW", "New list") end,
     RENAME = function() return label("SHOP_LIST_RENAME", "Rename") end,
@@ -381,6 +387,18 @@ local function ackQuestion(prompt)
             local allowed = BBB.AgeSpanText(maxSeconds) or BBB.AgeAgoText(maxSeconds) or ""
             return TEXT.capStale(age, allowed)
         end
+    end
+    if prompt.kind == ACK.capOverHeld then
+        local held, figure = prompt.heldCopper, prompt.held
+        local multiple = prompt.multiple or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
+        return function()
+            return TEXT.capOverHeld(multiple, figure and figure.basis, held,
+                own.heldAgeText(figure))
+        end
+    end
+    if prompt.kind == ACK.capUnheld then
+        local cap = prompt.capCopper
+        return function() return TEXT.capUnheld(cap) end
     end
     return nil
 end
@@ -1018,7 +1036,11 @@ local function buildDetail(view, root)
     capRow.cap = UI.MoneyText(capRow, { mode = "table", justify = "LEFT", pad = false })
     -- The legend entry's source in the player's words and its age in the shared form,
     -- through the one renderer of a figure's attribution; no raw token reaches the screen.
-    capRow.capSource = UI.SourceAgeChip(capRow)
+    -- Said as the task list's, in Auctioning's words, so it never reads as the figure this
+    -- install holds for the item.
+    capRow.capSource = UI.SourceAgeChip(capRow, {
+        lead = function() return label("AUC_PLAN_TERMS", "set by your task list") end,
+    })
     -- The plan's ceiling on the whole purchase, on its own line under the cap each,
     -- where the block sets one: the most a stack may cost in all, which the lane
     -- refuses past however cheap each unit is.
@@ -1181,6 +1203,8 @@ local function buildDetail(view, root)
     fitPressToWords(detail.ack, 120, secondaryMax, {
         { "SHOP_ACK_OVER_DELIVERY", "Buy the whole stack anyway" },
         { "SHOP_ACK_CAP_STALE", "Use this older max price anyway" },
+        { "SHOP_ACK_CAP_OVER_HELD", "Use this high max price anyway" },
+        { "SHOP_ACK_CAP_UNHELD", "Use this max price anyway" },
     })
 
     -- Skip, the one tertiary, in the shared caption vocabulary.
@@ -3125,6 +3149,12 @@ local function paintStopOn(view, task)
     if current == nil or type(bar) ~= "table" then return false end
     if call(bar:Primary(), "Phase") ~= "review" then return false end
     if current.ack ~= nil then
+        -- The item's figure is a price on screen: it stands only while still held, and
+        -- it is retracted with the window that licensed it.
+        if current.ack == ACK.capOverHeld or current.ack == ACK.capUnheld then
+            if not own.heldStands(task.taskUid) then return false end
+            if current.ack == ACK.capOverHeld then view.marketShown = true end
+        end
         local question = ackQuestion(ackPromptLive())
         if question == nil then return false end
         -- A question is not a difference: the panel comes down and the question takes
@@ -3133,6 +3163,10 @@ local function paintStopOn(view, task)
         bar:SetState("guided", { becauseResolver = question })
         if current.ack == ACK.overDelivery then
             call(detail.ack, "SetKey", "SHOP_ACK_OVER_DELIVERY", "Buy the whole stack anyway")
+        elseif current.ack == ACK.capOverHeld then
+            call(detail.ack, "SetKey", "SHOP_ACK_CAP_OVER_HELD", "Use this high max price anyway")
+        elseif current.ack == ACK.capUnheld then
+            call(detail.ack, "SetKey", "SHOP_ACK_CAP_UNHELD", "Use this max price anyway")
         else
             call(detail.ack, "SetKey", "SHOP_ACK_CAP_STALE", "Use this older max price anyway")
         end

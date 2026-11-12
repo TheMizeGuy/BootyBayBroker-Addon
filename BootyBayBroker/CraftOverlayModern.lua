@@ -212,45 +212,68 @@ local function rowEntry(frame, elementData)
     return entry
 end
 
--- A row whose figure had no room says it on its own hover: hooked once, post-hook only.
+-- A row with a figure hands it to its own hover, which says it where the row had no room
+-- or the block is switched off (`CraftOverlayRowEnter`): a post-hook only. The game's
+-- row initializer sets the row's OnEnter anew on every initialization, which drops the
+-- hook, so a script is hooked again whenever its handler is no longer the one this hook
+-- left in place; a hook an earlier pass left behind says nothing.
 local hovered = setmetatable({}, { __mode = "k" })
+local HOVER_SCRIPTS = {
+    { script = "OnEnter", says = "CraftOverlayRowEnter" },
+    { script = "OnLeave", says = "CraftOverlayRowLeave" },
+}
 
-local function hoverRow(frame, model)
+local function hoverRow(frame, model, drawn)
     if not callable(BBB.CraftOverlayRowHover) then return end
-    pcall(BBB.CraftOverlayRowHover, BBB, frame, model)
-    if model == nil or hovered[frame] or type(frame) ~= "table"
-        or not callable(frame.HookScript) then
-        return
+    pcall(BBB.CraftOverlayRowHover, BBB, frame, model, drawn)
+    if model == nil or type(frame) ~= "table" or not callable(frame.HookScript) then return end
+    local held = hovered[frame]
+    if held == nil then
+        held = {}
+        hovered[frame] = held
     end
-    hovered[frame] = true
-    pcall(frame.HookScript, frame, "OnEnter", function(self)
-        if callable(BBB.CraftOverlayRowEnter) then pcall(BBB.CraftOverlayRowEnter, BBB, self) end
-    end)
-    pcall(frame.HookScript, frame, "OnLeave", function(self)
-        if callable(BBB.CraftOverlayRowLeave) then pcall(BBB.CraftOverlayRowLeave, BBB, self) end
-    end)
+    for _, hook in ipairs(HOVER_SCRIPTS) do
+        local readable, now = false, nil
+        if callable(frame.GetScript) then readable, now = pcall(frame.GetScript, frame, hook.script) end
+        local slot = held[hook.script]
+        if slot == nil or not readable or now ~= slot.handler then
+            slot = {}
+            held[hook.script] = slot
+            local mine = slot
+            pcall(frame.HookScript, frame, hook.script, function(self)
+                if (hovered[self] or {})[hook.script] ~= mine then return end
+                if callable(BBB[hook.says]) then pcall(BBB[hook.says], BBB, self) end
+            end)
+            if callable(frame.GetScript) then
+                local ok, left = pcall(frame.GetScript, frame, hook.script)
+                slot.handler = ok and left or nil
+            end
+        end
+    end
 end
 
--- Two phases, as the core asks: every row's money first, then every row's words.
+-- Two phases, as the core asks: every row's money first, then every row's words. Rows
+-- the player switched off are not worked out.
 local function drawRows(paint, entries)
     for _, entry in ipairs(entries) do
-        if entry.record then entry.math = paint:Math(entry.record) end
+        if entry.record and paint:ShowsRows() then entry.math = paint:Math(entry.record) end
     end
     for _, entry in ipairs(entries) do
         local model = entry.math and paint:Cell(entry.math) or nil
         local cell = rowCell(entry.frame, model ~= nil)
-        local dropped = nil
+        local hover, drawn = nil, false
         if cell then
             if model then
                 placeCell(cell, entry.frame)
                 -- The core sizes the cell's own frame to the figure it shows; one with no
                 -- room beside the row's words goes on the row's hover instead.
-                if not cell:SetFigure(model, rowRoom(entry.frame)) then dropped = model end
+                drawn = cell:SetFigure(model, rowRoom(entry.frame))
+                hover = model
             else
                 cell:Clear()
             end
         end
-        hoverRow(entry.frame, dropped)
+        hoverRow(entry.frame, hover, drawn)
     end
 end
 
@@ -717,10 +740,12 @@ local function paintForm(form)
     local held = detailHolder(form)
     if held == nil then return end
     local state = formState(form)
-    local record = readRecipe(state.recipeID, state.recipeID and formLevel(form) or nil)
     local paint = newPaint()
     local detail = nil
-    if paint and record then detail = paint:Detail(record, paint:Math(record)) end
+    if paint and paint:ShowsDetail() then
+        local record = readRecipe(state.recipeID, state.recipeID and formLevel(form) or nil)
+        if record then detail = paint:Detail(record, paint:Math(record)) end
+    end
     local height = held.block:SetDetail(detail)
     if height > 0 then
         if state.dirty or state.height ~= height or state.where == nil then
@@ -870,6 +895,15 @@ local function install(_, addonName)
     return any
 end
 
+-- The list and the form painted now, where they are on screen and hooked.
+local function repaint()
+    local page = part(rawget(_G, "ProfessionsFrame"), "CraftingPage")
+    local box = part(part(page, "RecipeList"), "ScrollBox")
+    local form = part(page, "SchematicForm")
+    if box and hooked[box] and isVisible(box) then paintList(box) end
+    if form and hooked[form] and isVisible(form) then paintForm(form) end
+end
+
 -- ── The capture hooks alone ─────────────────────────────────────────────────
 -- With `BBB.CRAFT_OVERLAY_ENABLED` off nothing is painted, but on WoW Forever the list
 -- showing is the crafting menu's only cue to fill its recipe index, so the list's
@@ -915,5 +949,5 @@ end
 
 if callable(BBB.CraftOverlayRegister) then
     BBB:CraftOverlayRegister({ id = "modern", addons = { BLIZZARD_ADDON },
-        install = install, capture = capture })
+        install = install, capture = capture, repaint = repaint })
 end

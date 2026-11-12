@@ -572,11 +572,20 @@ local function dockListsWarnings(opening)
     if not ok or type(dock) ~= "table" then return false end
     if callable(dock.IsOpen) and dock:IsOpen() then return true end
     if not opening or not (callable(dock.IsWired) and dock:IsWired()) then return false end
+    -- The player's Settings switch keeps the panel off this visit altogether.
+    if callable(UI.DockSwitchedOff) and UI.DockSwitchedOff("merchant") then return false end
     local read, state = pcall(UI.WindowState)
     if not read or type(state) ~= "table" then return false end
     local fields = UI.DOCK_OPEN_FIELD
     local field = type(fields) == "table" and fields.merchant or "merchantDockOpen"
     return state[field] ~= false
+end
+
+-- The player's Settings switch for the warnings in chat (Core.lua's `chat` profile cell).
+-- Off only on a stored `false`: an unreadable section is not "off".
+local function vendorChatSwitchedOff(self)
+    local ok, chat = pcall(self.ProfileTable, self, "chat")
+    return ok and type(chat) == "table" and chat.vendor == false
 end
 
 -- One proved sale. The visit's bookkeeping, the warning and the ledger row never hang on
@@ -608,8 +617,9 @@ local function recordSale(self, sale)
             warning.sale = made
             visit.warnings[#visit.warnings + 1] = warning
             -- In chat only where the merchant dock, whose callout says it with the same
-            -- Buyback pointer, is not on screen.
-            if callable(self.Print) and not dockListsWarnings(false) then
+            -- Buyback pointer, is not on screen, and the player's chat switch lets it.
+            if callable(self.Print) and not dockListsWarnings(false)
+                and not vendorChatSwitchedOff(self) then
                 local text = self:VendorWarningText(warning, true)
                 if text then pcall(self.Print, self, text) end
             end
@@ -1036,24 +1046,46 @@ end
 -- at the merchant's opening, one line per carried stack the warning fires for (largest
 -- profit first, at most BEFORE_LINES), then only for items arriving while it is open.
 -- Each item is valued once per visit and named in chat once per session; the history's
--- switch does not silence it.
+-- switch does not silence it, the player's chat switch (`vendorChatSwitchedOff`) does.
 local BEFORE_LINES = 3
 local looked = nil      -- the items valued at the merchant open now, or nil
 local toldInChat = {}   -- the items this session's chat has already warned about
 local worthMore         -- assigned with the reads below
 
+-- Whether a panel beside the merchant is there to list what chat leaves out: this install
+-- has one (UI/AHDock.lua) and the player has not switched it off.
+local function panelListsTheRest()
+    if not callable(UI.DockOffered) or not callable(UI.DockSwitchedOff) then return false end
+    local okOffered, offered = pcall(UI.DockOffered, "merchant")
+    local okOff, off = pcall(UI.DockSwitchedOff, "merchant")
+    return okOffered and offered == true and okOff and off == false
+end
+
 local function tellInChat(self, list)
+    if vendorChatSwitchedOff(self) then return end
     local fresh = {}
     for _, warning in ipairs(list) do
         if not toldInChat[warning.itemId] then fresh[#fresh + 1] = warning end
     end
-    for i = 1, math.min(#fresh, BEFORE_LINES) do
+    local named = math.min(#fresh, BEFORE_LINES)
+    for i = 1, named do
         local text = self:VendorWarningText(fresh[i], false)
         if text then pcall(self.Print, self, text) end
     end
-    for _, warning in ipairs(fresh) do toldInChat[warning.itemId] = true end
+    -- With no panel to list the rest, only the items named count as told, so the rest are
+    -- named at a later visit.
+    local panel = panelListsTheRest()
+    for i = 1, panel and #fresh or named do toldInChat[fresh[i].itemId] = true end
     local more = #fresh - BEFORE_LINES
-    if more == 1 then
+    if more > 0 and not panel then
+        if more == 1 then
+            pcall(self.Print, self, label("VENDOR_WARN_BEFORE_MORE_ONE_NO_PANEL",
+                "1 more item in your bags would bring far more on the auction house."))
+        else
+            pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_BEFORE_MORE_NO_PANEL",
+                "%d more items in your bags would bring far more on the auction house.", more))
+        end
+    elseif more == 1 then
         pcall(self.Print, self, label("VENDOR_WARN_BEFORE_MORE_ONE",
             "1 more item in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see it."))
     elseif more > 1 then
@@ -1364,12 +1396,37 @@ local function figureAge(self, quote, basis)
     return nil
 end
 
+-- The same figure with another player's left out, for a verdict that tells the player to
+-- do something with their goods: a guildmate's or groupmate's figure is shown and named
+-- (Bridge.lua ItemPriceQuote's `own*` fields), never what such a verdict stands on, so a
+-- peer-led buyout gives way to the player's own sources'. ItemUnitValue's answers, over a
+-- copy of the quote whose leading figure and provenance are those sources'.
+local function ownUnitValue(self, itemId)
+    local unit, basis, quote = self:ItemUnitValue(itemId)
+    if type(quote) ~= "table" or quote.fromPeer ~= true then return unit, basis, quote end
+    local own = {}
+    for key, value in pairs(quote) do own[key] = value end
+    local buyout = tonumber(quote.ownBuyout)
+    own.buyout = (buyout ~= nil and buyout > 0) and buyout or nil
+    own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
+    own.source, own.asOf = quote.ownSource, quote.ownAsOf
+    own.fromPeer, own.peerFrom = false, nil
+    if own.buyout then return own.buyout, "buyout", own end
+    if own.market then return own.market, "market", own end
+    return nil, nil, own
+end
+
 -- What `qty` of `itemId` would fetch at auction now through `BBB:ItemUnitValue`:
 -- `total, unit, basis, quote`, or nil where nothing prices it or its source and age
--- cannot be stated.
-local function auctionValue(self, itemId, qty)
+-- cannot be stated. `own` measures it off the player's own sources (ownUnitValue).
+local function auctionValue(self, itemId, qty, own)
     if not callable(self.ItemUnitValue) then return nil end
-    local unit, basis, quote = self:ItemUnitValue(itemId)
+    local unit, basis, quote
+    if own then
+        unit, basis, quote = ownUnitValue(self, itemId)
+    else
+        unit, basis, quote = self:ItemUnitValue(itemId)
+    end
     if unit == nil or figureAge(self, quote, basis) == nil then return nil, nil, nil, quote end
     return unit * math.max(1, math.floor(tonumber(qty) or 1)), unit, basis, quote
 end
@@ -1394,6 +1451,11 @@ function BBB:VendorWarnMinGain()
         if ok and value ~= nil and minGainValid(value) then return value, false end
     end
     return BBB.VENDOR_WARN_MIN_GAIN_DEFAULT, true
+end
+
+--- The shipped minimum profit, in copper: what the Settings page puts back.
+function BBB:VendorWarnMinGainDefault()
+    return BBB.VENDOR_WARN_MIN_GAIN_DEFAULT
 end
 
 local MIN_GAIN_REFUSAL = {
@@ -1440,6 +1502,25 @@ function BBB:SetVendorWarnMinGain(copper)
     return true
 end
 
+--- Put the minimum profit back to the shipped default by clearing the stored choice, so
+--- `BBB:VendorWarnMinGain` answers the default again and follows it if it changes.
+--- Answers true, or false where the vendor settings cannot be read.
+function BBB:ResetVendorWarnMinGain()
+    local db = self.db
+    local profileOk, profile = pcall(function() return db and db.profile end)
+    if not profileOk or type(profile) ~= "table" then return false end
+    local rawOk, raw = pcall(function() return profile.vendor end)
+    if not rawOk then return false end
+    if raw ~= nil then
+        local section = callable(self.ProfileTable) and self:ProfileTable("vendor") or nil
+        if section == nil or not pcall(function() section.warnMinGain = nil end) then
+            return false
+        end
+    end
+    announce()
+    return true
+end
+
 -- What the auction house keeps of a sale, in basis points: CraftQueue.lua's reading of
 -- this house (the neutral house's larger cut included), else the common cut.
 local function cutBps(self)
@@ -1463,7 +1544,7 @@ local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain)
     end
     vendorTotal = tonumber(vendorTotal)
     if vendorTotal == nil or vendorTotal <= 0 then return nil end
-    local total, _, basis, quote = auctionValue(self, id, qty)
+    local total, _, basis, quote = auctionValue(self, id, qty, true)
     if total == nil then return nil end
     local net = total - math.floor(total * bps / 10000)
     local profit = net - vendorTotal

@@ -15,6 +15,11 @@ local _, BBB = ...
 local ScreenExport = {}
 BBB.ScreenExport = ScreenExport
 
+-- The upload store's export-stored registry, from the scan files' load-time hand-off
+-- (ScanStore.lua `shared`), never from BBB: the listener is handed the stored envelope.
+local registerStored = type(BBB._scanShared) == "table"
+    and BBB._scanShared.registerExportStoredListener or nil
+
 -- One cell is one physical pixel, which the scale trick in `draw` makes exact.
 local CELL_PX = 1
 local STRIP_ROWS = 2
@@ -990,8 +995,8 @@ end
 
 -- The seam's `(nil)` is a withdrawal: the session's identity reset, or the exports it
 -- wrote under a key that turned out to be the wrong market. Nothing more is drawn.
-if type(BBB.RegisterExportStoredListener) == "function" then
-    BBB:RegisterExportStoredListener(function(key, envelope)
+if type(registerStored) == "function" then
+    registerStored(function(key, envelope)
         if key ~= nil then return onStored(key, envelope) end
         pending = {}
         leftToReload = {}
@@ -1013,6 +1018,11 @@ function ScreenExport.state()
     return { strip = strip, textures = cellTextures, active = active, pending = #pending,
         passes = drawn, preparing = preparing ~= nil, encodingHeld = encoded.payload ~= nil,
         pauses = { combat = pauses.combat, loading = pauses.loading } }
+end
+
+--- The player's switch as `/bbb screen` and the Settings page read it.
+function BBB:ScreenExportEnabled()
+    return toggleOn()
 end
 
 function BBB:SetScreenExportEnabled(on)

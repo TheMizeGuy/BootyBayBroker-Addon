@@ -226,6 +226,12 @@ TEXT.NOT_POSTED = {
         return label("AUC_NOT_POSTED_CHANGED",
             "Your change is set now. Press Post next to post with it.")
     end,
+    -- The task list changed the task under the row the click was over (AHPost.lua
+    -- `steps.checkChoke`): the row is drawn again from the new task first.
+    plan = function()
+        return label("AUC_NOT_POSTED_PLAN",
+            "Your task list changed this task. Check what it shows now, then press Post next.")
+    end,
     -- The click met the game's message gate shut (AHPost.lua BBB:AHPostGateOpen).
     busy = function()
         return label("AUC_NOT_POSTED_BUSY",
@@ -265,6 +271,11 @@ end
 -- the moved price (the confirmation catalog's own "Post at new price").
 function TEXT.acceptCount(count)
     return BBB.FormatLabel("AUC_ACCEPT_POST_COUNT", "Post %d", count)
+end
+
+-- The stop's own press over a task list's price under the vendor's or the market value.
+function TEXT.acceptLow()
+    return label("AUC_ACCEPT_LOW", "Post anyway")
 end
 
 -- The diff panel's press on this surface: it searches the item again.
@@ -342,6 +353,12 @@ local STATE_TEXT = {
     needs_price = function()
         return label("AUC_STATE_NEEDS_PRICE",
             "This item needs your price. Type one, or use the price on offer.")
+    end,
+    -- The same line over a row whose reading stands over its max price (the detail line
+    -- names both figures).
+    asks = function()
+        return label("AUC_STATE_ASKS",
+            "The lowest listing is over your max price. Type a price, or use the price on offer.")
     end,
     -- The same, where nothing was read to offer.
     needs_price_typed = function()
@@ -762,6 +779,10 @@ local function figureSource(model)
         return nil
     end
     if model.state == "deferred" and model.reason == "needs_price" then
+        -- A row asking over its max price says why; its focused line names the figures.
+        if type(model.asks) == "table" and model.fixedCopper == nil then
+            return label("AUC_SOURCE_ASKS", "over your max price"), nil
+        end
         return label("AUC_EDIT_PRICE_HINT", "type a price"), nil
     end
     -- A row with no figure yet says so in the lane's own words, so an empty cell is
@@ -1398,6 +1419,11 @@ local function pressPost(row)
     elseif row.state == "done" then
         -- No press is left on a task listed in full: the bar names what it listed.
         quantity = tonumber(row.posted) or 0
+    end
+    -- A stop over a task list's low price names the price its own press posts at.
+    if held == nil and diff ~= nil and diff.kind == "low_price" and tonumber(diff.now) ~= nil then
+        unit = diff.now
+        total = unit * (tonumber(quantity) or 0)
     end
     return quantity, unit, total, held
 end
@@ -2315,6 +2341,12 @@ local function refillQueue()
         if model.taskUid == selected and model.fixedCopper == nil and model.state == "deferred"
             and model.reason == "needs_price" and type(model.suggest) == "table" then
             local step = select(2, ageWords(model.suggest.ageSeconds))
+            if step ~= nil and (ticking == nil or step < ticking) then ticking = step end
+        end
+        -- So do the focused row's other ages: what its max price was measured off, and
+        -- the reading a row asking over that max price took.
+        if model.taskUid == selected then
+            local step = surface.focusedTick(model)
             if step ~= nil and (ticking == nil or step < ticking) then ticking = step end
         end
         -- A plan row says so where the figure's source is named, in every shape.
@@ -3485,6 +3517,8 @@ local STOP_CODES = {
     -- The game's message gate was shut: nothing was sent, and the press comes back when
     -- it reopens (surface.gateHeld).
     client_busy = true,
+    -- The task list changed the task under the row: it is drawn and priced again.
+    plan_changed = true,
 }
 
 -- THE GAME'S MESSAGE GATE. A press refused while it was shut (`client_busy`) holds its
@@ -3498,6 +3532,15 @@ function surface.gateHeld(row)
         return false
     end
     return true
+end
+
+-- Whether the task under a press is not the one it was armed over: the plan changed it
+-- under the same revision, and the read just drew it again. The lane's own confirm stops
+-- that press and says so (AHPost.lua `steps.checkChoke`), so the press is handed to it.
+function surface.replanned(ctx, row)
+    local opts = type(ctx) == "table" and type(ctx.opts) == "table" and ctx.opts or nil
+    return opts ~= nil and opts.shapeKey ~= nil and row.shapeKey ~= nil
+        and opts.shapeKey ~= row.shapeKey
 end
 
 -- The press's own words for the codes this lane refuses with before any call.
@@ -3858,6 +3901,9 @@ local function postOutcome(pressRef)
             elseif code == "price_stale" then
                 repriceFocused(uid)
                 surface.notPosted = { taskUid = uid, kind = "stale" }
+            elseif code == "plan_changed" then
+                repriceFocused(uid)
+                surface.notPosted = { taskUid = uid, kind = "plan" }
             elseif code == "revalidation_diff" and typed ~= nil and typed.taskUid == uid then
                 surface.notPosted = { taskUid = uid, kind = typed.price and "typed" or "changed" }
             end
@@ -3976,6 +4022,7 @@ local function mountPostConfirms(view)
             if unreadable ~= nil then return false, unreadable end
             local row = ask("AHPostRow", ctx and ctx.taskUid)
             if type(row) ~= "table" then return false, { reason = "plan_stale" } end
+            if surface.replanned(ctx, row) then return true end
             -- A latched difference is drawn, both figures, in the bar's diff panel: the
             -- stop the player reads names what moved and by how much.
             if type(row.diff) == "table" then return false, diffFor(row.diff) end
@@ -4043,6 +4090,7 @@ local function mountPostConfirms(view)
             if unreadable ~= nil then return false, unreadable end
             local row = ask("AHPostRow", ctx and ctx.taskUid)
             if type(row) ~= "table" then return false, { reason = "plan_stale" } end
+            if surface.replanned(ctx, row) then return true end
             -- The latch is the whole precondition. A difference that healed on its
             -- own leaves nothing to accept, and the Post press is the row's again.
             if type(row.diff) ~= "table" then
@@ -4064,7 +4112,7 @@ local function mountPostConfirms(view)
     bar.post, bar.accept = post, accept
     bar._acceptWordsKey = nil
     -- Every word the primary's slot can wear, so the press stands at one width.
-    local family = { surface.widestAcceptCount }
+    local family = { surface.widestAcceptCount, TEXT.acceptLow }
     if post ~= nil then family[#family + 1] = post end
     if accept ~= nil then family[#family + 1] = accept end
     call(bar, "SetPrimaryFamily", family)
@@ -5190,6 +5238,8 @@ local function readingKey(uid, row, sourceName, sourceAsOf)
     local diff = type(row.diff) == "table" and row.diff or nil
     return table.concat({
         tostring(uid), tostring(row.state), tostring(row.reason),
+        -- A task the plan changed under its uid is another post, whatever its figures.
+        tostring(row.itemId), tostring(row.shapeKey),
         tostring(live and live.unitCopper), tostring(live and live.totalCopper),
         tostring(live and live.lowestCopper), tostring(live and live.lowestScope),
         tostring(live and live.lowestAt),
@@ -5219,7 +5269,7 @@ end
 -- reading, or one the belt now judges stale (only `SetContext` decides that, so an aged
 -- context is always handed back). A fresh arm is left alone (re-arming would take down
 -- the difference beside it). `shownAt` is a handed-on press's first-shown instant.
-local function needsArm(press, uid, asOf, unit, acceptDiff, termsKey, shownAt)
+local function needsArm(press, uid, asOf, unit, acceptDiff, termsKey, shownAt, shapeKey)
     if call(press, "Phase") ~= "armed" then return true end
     local ctx = call(press, "Context")
     if type(ctx) ~= "table" or ctx.taskUid ~= uid or ctx.asOf ~= asOf then return true end
@@ -5231,6 +5281,8 @@ local function needsArm(press, uid, asOf, unit, acceptDiff, termsKey, shownAt)
     -- A bag row's terms the player edited are a different post: the press is armed
     -- again over them, and the lane stops a click that carries the old ones.
     if opts.termsKey ~= termsKey then return true end
+    -- So is a task-list row the plan has changed since: the lane stops the old arm.
+    if opts.shapeKey ~= shapeKey then return true end
     local now = frameNow()
     if asOf ~= nil and now ~= nil and (now - asOf) > (UI.CONFIRM_FRESHNESS_MAX or 30) then
         return true
@@ -5415,6 +5467,66 @@ function surface.needsPriceWhy(row)
     return label("AUC_NEEDS_PRICE_WHY", "Nothing prices this item yet.")
 end
 
+-- What a max price was measured off (AHPost.lua `steps.referenceOf`), as its age
+-- sentence and the seconds until those words move: the quote's own for a market value or
+-- a min buyout, the instant of the last post.
+function surface.maxFromAge(from)
+    if type(from) ~= "table" then return nil end
+    if from.kind == "last" then return sinceWords(from.at) end
+    return quoteAge(from.quote, from.kind == "market" and "market" or nil)
+end
+
+-- The seconds until an age only the focused row's detail line names next reads
+-- differently, or nil.
+function surface.focusedTick(model)
+    local live = type(model.live) == "table" and model.live or nil
+    local asks = type(model.asks) == "table" and model.asks or nil
+    local soonest = nil
+    local function take(step)
+        if step ~= nil and (soonest == nil or step < soonest) then soonest = step end
+    end
+    if live ~= nil and live.maxFrom ~= nil then take(select(2, surface.maxFromAge(live.maxFrom))) end
+    if asks ~= nil then
+        take(select(2, ageWords(asks.ageSeconds)))
+        if asks.maxFrom ~= nil then take(select(2, surface.maxFromAge(asks.maxFrom))) end
+    end
+    return soonest
+end
+
+-- The line a row asking over its max price says: the listing its reading found, less the
+-- undercut where that is the price on offer (`offer`, the row's own), at that reading's
+-- age; then the max price the listing stands over and what it was measured off, at its own
+-- source and age. Short facts, so the dock's column keeps each figure whole on a line. nil
+-- where the lane names neither figure.
+function surface.asksText(asks, offer)
+    local text = nil
+    local lowest = tonumber(asks.lowestCopper)
+    local listing = lowest ~= nil and surface.coins(lowest) or nil
+    local unit = type(offer) == "table" and tonumber(offer.unitCopper) or nil
+    if listing ~= nil and unit ~= nil and unit < lowest then
+        text = BBB.FormatLabel("AUC_SOURCE_LIVE_UNDERCUT",
+            "lowest listing %s, less your %s undercut · %s", listing,
+            surface.coins(lowest - unit) or "", (ageWords(asks.ageSeconds)))
+    elseif listing ~= nil then
+        text = BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s", listing,
+            (ageWords(asks.ageSeconds)))
+    end
+    local max = tonumber(asks.maxCopper) ~= nil and surface.coins(asks.maxCopper) or nil
+    local from = type(asks.maxFrom) == "table" and asks.maxFrom or nil
+    if max ~= nil and from ~= nil then
+        local said
+        if from.kind == "last" then
+            said = BBB.FormatLabel("AUC_SOURCE_MAX_LAST",
+                "your max price %s · from your last post · %s", max, (surface.maxFromAge(from)))
+        else
+            said = BBB.FormatLabel("AUC_SOURCE_MAX_BUYOUT",
+                "your max price %s · from min buyout · %s", max, (surface.maxFromAge(from)))
+        end
+        text = text ~= nil and metaText(text, said) or said
+    end
+    return text
+end
+
 -- A task-list row whose item has versions no search here tells apart is posted by hand
 -- in the house's own window: the tab that posts there (the Sell tab on the modern
 -- house, Auctions on the legacy one), and what the task asks for. nil without an item.
@@ -5462,20 +5574,60 @@ function surface.undercutLine(live)
         listing, under, (ageWords(live.ageSeconds)))
 end
 
+-- The focused row's figure where its max price decided it, in two answers: the listing
+-- it was held under, at that reading's age; then that the max price held it, and for a
+-- bag row what the max price was measured off, at its own age. nil where the max price
+-- decided nothing, or no listing was read.
+function surface.heldLine(live)
+    if type(live) ~= "table" or live.basis ~= "ceiling" then return nil end
+    local listing = tonumber(live.lowestCopper) ~= nil and surface.coins(live.lowestCopper) or nil
+    if listing == nil then return nil end
+    local read = BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s", listing,
+        (ageWords(live.ageSeconds)))
+    local from = type(live.maxFrom) == "table" and live.maxFrom or nil
+    if from ~= nil and from.kind == "market" then
+        return read, BBB.FormatLabel("AUC_SOURCE_CEILING_MARKET",
+            "held to your max price · from market value · %s", (surface.maxFromAge(from)))
+    end
+    return read, label("AUC_SOURCE_CEILING_HELD", "held to your max price")
+end
+
 -- The lane's sentence for a standing difference, its money in this surface's one
 -- spelling (surface.coins), as the difference row above it draws the same figure.
 function surface.diffText(latched)
     local text = ask("AHPostDiffText", latched) or ""
-    if type(latched) == "table" and latched.kind == "price_moved" then
-        local ok, spaced = pcall(BBB.FormatMoneyIcons, BBB, latched.now or 0)
-        local compact = surface.coins(latched.now or 0)
+    if type(latched) ~= "table" then return text end
+    local figures = (latched.kind == "price_moved" and { latched.now })
+        or (latched.kind == "low_price" and { latched.now, latched.was }) or {}
+    local from = 1
+    for _, copper in ipairs(figures) do
+        local ok, spaced = pcall(BBB.FormatMoneyIcons, BBB, copper or 0)
+        local compact = surface.coins(copper or 0)
         local at = (ok and type(spaced) == "string" and spaced ~= "")
-            and text:find(spaced, 1, true) or nil
+            and text:find(spaced, from, true) or nil
         if at ~= nil and compact ~= nil then
             text = text:sub(1, at - 1) .. compact .. text:sub(at + #spaced)
+            from = at + #compact
         end
     end
     return text
+end
+
+-- A task-list row's price under the vendor's or the market value's floor (the lane's
+-- `low`, in its stop's shape), as the facts of the detail line, on a bar whose post is the
+-- player's own in the game's window. Nil where it stands under neither, or a press of ours
+-- posts it (and stops on it).
+function surface.guidedLow(view, row)
+    local low = type(row) == "table" and type(row.low) == "table" and row.low or nil
+    local press = low ~= nil and type(view.bar) == "table" and view.bar.post or nil
+    if press == nil or call(press, "Mechanism") ~= "player-executes" then return nil end
+    local facts = {}
+    for line in (surface.diffText(low) .. "\n"):gmatch("(.-)\n") do
+        for _, fact in ipairs(surface.facts(line) or { line }) do
+            if fact ~= "" then facts[#facts + 1] = fact end
+        end
+    end
+    return #facts > 0 and facts or nil
 end
 
 -- A task-list row whose bags hold part of what it has left: each press lists one stack
@@ -5678,7 +5830,12 @@ local function paintDetail(view, row, name, asOf)
                 and row.fixedCopper == nil and type(row.suggest) == "table"
                 and row.suggest or nil
             local source = waiting and figureSource(row) or nil
-            if offer ~= nil then
+            local asks = (row.state == "deferred" and row.reason == "needs_price"
+                and row.fixedCopper == nil and type(row.asks) == "table")
+                and surface.asksText(row.asks, row.suggest) or nil
+            if asks ~= nil then
+                sentence = asks
+            elseif offer ~= nil then
                 sentence = offerText(offer)
             elseif row.state == "deferred" and row.reason == "needs_price" and visitOpen then
                 -- The bar asks for the price (sectionLine): the line says only why.
@@ -5728,10 +5885,17 @@ local function paintDetail(view, row, name, asOf)
     local function add(part)
         if part ~= nil and part ~= "" then parts[#parts + 1] = part end
     end
-    add(planTerms)
+    -- Where the player posts by hand, a task list's price under what this client holds for
+    -- the item is said first, in the stop's own words: no press of ours stops it there.
+    local low = surface.guidedLow(view, row)
+    for _, fact in ipairs(low or { planTerms }) do add(fact) end
     if deposit == nil and why == "unstaged" then add(TEXT.depositAtStaging()) end
     if view.mode == "compact" and not view.editorShown then add(pressLine(row)) end
-    add(surface.undercutLine(live) or source)
+    -- A figure its max price held down: the listing with its age stays one fact, as the
+    -- undercut line is, and what held it breaks between its own.
+    local read, held = surface.heldLine(live)
+    add(read or surface.undercutLine(live) or source)
+    for _, fact in ipairs(held ~= nil and (surface.facts(held) or { held }) or {}) do add(fact) end
     if source ~= nil and live.cheaperCopper ~= nil then add(cheaperText(live.cheaperCopper)) end
     add(surface.typedUnderText(row))
     add(surface.taskShortText(row))
@@ -5772,7 +5936,8 @@ local function sectionLine(bar, state, row)
         bar:SetState("review", {
             -- A short bag is not a changed quantity: the press lists what it always did,
             -- and the task (or the bag row) ends short of its count.
-            titleResolver = latched.kind == "shortfall" and TEXT.shortfallTitle or nil,
+            titleResolver = (latched.kind == "shortfall" and TEXT.shortfallTitle)
+                or (latched.kind == "low_price" and TEXT.typedLowTitle) or nil,
             becauseResolver = function() return surface.diffText(latched) end,
         })
         return true
@@ -5913,8 +6078,9 @@ local function sectionLine(bar, state, row)
     if primary == nil and row ~= nil and row.state == "deferred"
         and row.reason == "needs_price" then
         local offered = row.fixedCopper == nil and type(row.suggest) == "table"
-        bar:SetState("guided", { becauseResolver = offered and STATE_TEXT.needs_price
-            or STATE_TEXT.needs_price_typed })
+        local because = offered and STATE_TEXT.needs_price or STATE_TEXT.needs_price_typed
+        if offered and type(row.asks) == "table" then because = STATE_TEXT.asks end
+        bar:SetState("guided", { becauseResolver = because })
         return true
     end
     -- A focused row a press was refused on while an earlier post still lists: what it
@@ -6149,6 +6315,9 @@ local function paintBar(view, state)
             if row.diff.kind == "price_moved" then
                 key = "price"
                 words = function() return UI.ConfirmCaption("POST_NEW_PRICE") end
+            elseif row.diff.kind == "low_price" then
+                key = "low"
+                words = TEXT.acceptLow
             else
                 local count = math.floor(tonumber((pressPost(row))) or 0)
                 if count > 0 then
@@ -6225,8 +6394,9 @@ local function paintBar(view, state)
         local unit = select(2, pressPost(row))
         local acceptDiff = primary == bar.accept
         local shownAt = surface.settleFor(view, primary, key)
-        if needsArm(primary, uid, readAt, unit, acceptDiff, row.termsKey, shownAt) then
-            local opts = { unitCopper = unit, termsKey = row.termsKey }
+        if needsArm(primary, uid, readAt, unit, acceptDiff, row.termsKey, shownAt,
+            row.shapeKey) then
+            local opts = { unitCopper = unit, termsKey = row.termsKey, shapeKey = row.shapeKey }
             if acceptDiff then opts.acceptDiff = true end
             pcall(primary.SetContext, primary, { taskUid = uid, asOf = readAt, opts = opts,
                 -- When a press handed on by a click on the bar was first shown armed,

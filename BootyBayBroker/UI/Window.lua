@@ -196,7 +196,7 @@ local NAV_HINT = {
     end,
     settings = function()
         return label("UI_NAV_HINT_SETTINGS",
-            "The window's size and look, the auction house panel, and help.")
+            "What the addon shows in its window and in the game, scanning and sharing, and help.")
     end,
 }
 
@@ -265,7 +265,7 @@ local TEXT = {
     end,
     minimapLabel = function() return label("UI_SETTINGS_MINIMAP_LABEL", "Minimap") end,
     minimap = function() return label("UI_SETTINGS_MINIMAP", "Show the button") end,
-    dock = function() return label("UI_SETTINGS_DOCK", "Auction house") end,
+    dock = function() return label("UI_SETTINGS_DOCK", "Place") end,
     dockAuto = function()
         return label("UI_SETTINGS_DOCK_AUTO", "Dock into the auction house")
     end,
@@ -295,8 +295,7 @@ local TEXT = {
         return label("UI_SETTINGS_STATUS",
             "What the addon is doing on this realm, and anything switched off")
     end,
-    -- The two display switches are typed commands, never a control on this page: they
-    -- are toggles over an entitlement, not grants (the T-W9 fence).
+    -- The help rows of the commands that also have a control on the page.
     tooltip = function()
         return label("UI_SETTINGS_TOOLTIP", "Show or hide the BootyBayBroker line on item tooltips")
     end,
@@ -355,6 +354,33 @@ local TEXT = {
         return label("UI_SETTINGS_VENDOR_NOTE", "The panel beside a vendor names a carried"
             .. " item only when the auction house would pay at least this much more for it,"
             .. " after its cut.")
+    end,
+    -- The press at the tab row's end and the lines a registry control's hover adds
+    -- (BBB:PreferenceInfo's `needs` and `command`).
+    restore = function() return label("UI_SETTINGS_RESTORE", "Restore defaults") end,
+    restoreNone = function()
+        return label("UI_SETTINGS_RESTORE_NONE",
+            "Everything on this page is already at its default.")
+    end,
+    needs = function(parent)
+        return BBB.FormatLabel("UI_SETTINGS_NEEDS", "Turn this on first: %s", parent)
+    end,
+    also = function(command)
+        return BBB.FormatLabel("UI_SETTINGS_ALSO", "The same switch as %s.", command)
+    end,
+    account = function()
+        return label("UI_SETTINGS_ACCOUNT",
+            "Restoring defaults leaves this switch as you set it.")
+    end,
+    house = function() return label("PREF_GROUP_HOUSE", "Auction house window") end,
+    -- The game's own options list holds a door to this page, never a second copy of it.
+    gameOptions = function()
+        return label("UI_SETTINGS_GAME_OPTIONS",
+            "BootyBayBroker's settings are in its own window. Type /bbb settings, or"
+            .. " right-click the minimap button.")
+    end,
+    gameOptionsOpen = function()
+        return label("UI_SETTINGS_GAME_OPTIONS_OPEN", "Open the settings")
     end,
     -- The press under a section's error state: the one in-game step that reads
     -- everything again (house style: a press, never "/reload" as an instruction).
@@ -3160,14 +3186,40 @@ end
 
 -- ── The Settings section (spec 2026-09-22 section 3.12) ─────────────────────
 --
--- Built lazily on first selection. NO PRICE CONTROL EVER APPEARS HERE: in-game price
--- display is an ENTITLEMENT, and its two player-facing toggles are `/bbb tooltip` and
--- `/bbb bags`. The section header, then ONE CARD holding the page: headed groups in a
--- scrolling UI.Stack, each after the first under a rule. Window (scale, size reset,
--- sidebar, minimap button, the auction-house row), Display (row height, colour vision),
--- Auctioning (the door to the posting rules), Vendor and Help. Labelled rows share one
--- label column and every control one height, so the controls line up down the page; a
--- one-of choice is a UI.ChipGroup, a switch a check row. Every position is MEASURED.
+-- Built lazily on first selection. The section header, a row of tabs, then ONE CARD
+-- holding the page: headed groups in a scrolling UI.Stack, the shown tab's only, each
+-- after the first under a rule. Every setting the registry declares (Preferences.lua) has
+-- a control here, and the rows of its own groups are drawn from it (grid.prefs). A
+-- DISPLAY SWITCH ONLY HIDES: a price surface asks its switch after the kill switch and
+-- its sources, so no control here grants a price, and a switch is drawn only where its
+-- surface can draw (BBB:PreferenceOffered). Labelled rows share one label column per tab
+-- and every control one height, so the controls line up down the page; a one-of choice
+-- is a UI.ChipGroup, a switch a check row. Every position is MEASURED.
+
+-- The tabs in order, each with the registry page it holds (Help holds none) and its
+-- groups in order; a group is `section[name]`.
+grid.SETTINGS_TABS = {
+    { id = "general", page = "general", groups = { "window", "display", "sound", "chat" } },
+    { id = "game", page = "game",
+      groups = { "tooltip", "bags", "professions", "panels", "vendor" } },
+    { id = "auction", page = "auction",
+      groups = { "scan", "share", "house", "auctioning" } },
+    { id = "help", groups = { "help" } },
+}
+
+-- The groups whose rows are drawn from the registry, each with its heading.
+grid.PREF_GROUPS = {
+    sound = function() return label("PREF_GROUP_SOUND", "Sound") end,
+    chat = function() return label("PREF_GROUP_CHAT", "Chat") end,
+    tooltip = function() return label("PREF_GROUP_TOOLTIP", "Item tooltips") end,
+    bags = function() return label("PREF_GROUP_BAGS", "Bags") end,
+    professions = function() return label("PREF_GROUP_PROFESSIONS", "Profession window") end,
+    panels = function()
+        return label("PREF_GROUP_PANELS", "Panels beside the game's windows")
+    end,
+    scan = function() return label("PREF_GROUP_SCAN", "Scanning") end,
+    share = function() return label("PREF_GROUP_SHARE", "Sharing") end,
+}
 
 -- The page's measures: every control the window's press height (grid.controlHeight), an
 -- sm gap between rows, and the width the first control of a row is at least, so what
@@ -3176,17 +3228,20 @@ grid.FORM_CONTROL = 110
 
 -- A headed group: UI.Panel's own title takes a (key, fallback) pair the locale scanner
 -- cannot read, so the heading is a Label of ours fed a resolver, in the heading
--- register. `ruled` opens the group with a rule across its top. Unanchored: the stack
--- and the group's layout place it.
-local function titledPanel(parent, resolver, ruled)
+-- register. Its rule across the top shows while another group stands over it on the
+-- shown tab (`_ruled`, grid.prefs.showGroups). Unanchored: the stack and the group's
+-- layout place it.
+local function titledPanel(parent, resolver)
     local panel = UI.Frame(parent, {})
     if not panel then return nil end
     panel.heading = UI.Label(panel, { font = "head", color = "text.head" })
     if panel.heading then panel.heading:SetResolver(resolver) end
-    if ruled and type(UI.Divider) == "function" then
+    panel._heading = resolver
+    if type(UI.Divider) == "function" then
         panel.rule = UI.Divider(panel, { color = "line.hard", layer = "BORDER",
             point = { { "TOPLEFT", panel, "TOPLEFT", 0, 0 },
                       { "TOPRIGHT", panel, "TOPRIGHT", 0, 0 } } })
+        call(panel.rule, "Hide")
     end
     return panel
 end
@@ -3347,23 +3402,18 @@ local function settingsWidth(section)
     return width
 end
 
--- THE LABEL COLUMN, shared by every group: every labelled row starts its control at
--- the same x, the longest label's measured end plus a gutter, so the controls line up
--- down the page.
+-- THE LABEL COLUMN, shared by every group of the shown tab: every labelled row starts
+-- its control at the same x, the longest label's measured end plus a gutter, so the
+-- controls line up down the page. A row not offered holds no label and measures nothing.
 local function labelColumn(section)
-    local regions = {
-        section.scaleLabel, section.sidebarLabel, section.minimapLabel,
-        section.dock and section.dock.label, section.dockLabel,
-        section.density and section.density.label,
-        section.colour and section.colour.label,
-        section.vendor and section.vendor.gainLabel,
-    }
     local widest = 0
-    for i = 1, 8 do
-        local region = regions[i]
-        if region ~= nil then
-            local w = UI.TextWidth(region, 0)
-            if w > widest then widest = w end
+    for tab, regions in pairs(section.tabLabels or {}) do
+        -- With no tab bar every tab is on the one page, and shares its column.
+        if tab == section.tab or section.tabs == nil then
+            for i = 1, #regions do
+                local w = UI.TextWidth(regions[i], 0)
+                if w > widest then widest = w end
+            end
         end
     end
     return math.ceil(widest) + themeSpace("lg", 12)
@@ -3387,7 +3437,7 @@ end
 -- A group's rule and heading row; answers where its first row starts. The heading row
 -- is a header row tall, a step under the controls it names.
 function grid.groupHead(panel)
-    local y = panel.rule ~= nil and themeSpace("md", 8) or 0
+    local y = panel._ruled and themeSpace("md", 8) or 0
     local rowH = themeRow("header", 22)
     placeAt(panel.heading, "LEFT", panel, 0, y + rowH / 2)
     return y + rowH
@@ -3437,7 +3487,7 @@ end
 -- separate window back, on its line or a line of its own under it; with no choice it is
 -- the row's control. A press that does not apply (docked) is hidden and still anchored.
 local function layoutDockRow(section, column, right, y)
-    local panel = section.window
+    local panel = section.house
     local press = section.dockReset
     local choice = section.dock
     if choice == nil then
@@ -3462,8 +3512,8 @@ local function layoutDockRow(section, column, right, y)
     return y
 end
 
--- The Window group: the scale with its reset on the same row, the sidebar, the
--- minimap button and the auction house row. Answers its height.
+-- The Window group: the scale with its reset on the same row, the sidebar and the
+-- minimap button. Answers its height.
 local function layoutWindowPanel(section, width)
     local panel = section.window
     local gapY = themeSpace("sm", 4)
@@ -3491,9 +3541,6 @@ local function layoutWindowPanel(section, width)
     end
     if section.minimap then
         y = layoutCheck(panel, section.minimapLabel, section.minimap, column, width, y + gapY)
-    end
-    if section.dock or section.dockReset then
-        y = layoutDockRow(section, column, width, y + gapY)
     end
     return y
 end
@@ -3605,7 +3652,13 @@ function vendorGain.commit(win, panel)
         return false
     end
     if copper == panel.gainRefused then return false end
-    local ok, done, _, refusal = pcall(BBB.SetVendorWarnMinGain, BBB, copper)
+    -- Through the registry where it offers the entry, so every listener hears it.
+    local ok, done, refusal, _
+    if grid.prefs.ask("PreferenceOffered", "vendor.gain") == true then
+        ok, done, refusal = pcall(BBB.SetPreference, BBB, "vendor.gain", copper)
+    else
+        ok, done, _, refusal = pcall(BBB.SetVendorWarnMinGain, BBB, copper)
+    end
     if ok and done == true then
         panel.gainRefused = nil
         vendorGain.say(win, panel, nil)
@@ -3893,6 +3946,677 @@ local function buildHelpRows(help)
     end
 end
 
+-- The Auction house window group: where the lists open at the auction house (the mount
+-- choice, where the dock can embed) and the press that puts their separate window back.
+function grid.layoutHousePanel(section, width)
+    return layoutDockRow(section, labelColumn(section), width,
+        grid.groupHead(section.house))
+end
+
+-- ── The window's own settings ───────────────────────────────────────────────
+--
+-- Each persisted and then BROADCAST through UI.BroadcastThemeChange (fonts re-dressed on
+-- scale, lists re-pooled on density, badges, state views and bars repainted on colour),
+-- so frames built before the change follow it. One function per setting, called by the
+-- window's method and by the registry's write alike; `win` is nil while no window is
+-- built, and the stored cell and what stands outside the window are then all there is
+-- to move.
+grid.prefs = {}
+
+function grid.prefs.broadcast(kind)
+    local fn = UI.BroadcastThemeChange
+    if type(fn) ~= "function" then return 0 end
+    local ok, reached = pcall(fn, kind)
+    return ok and reached or 0
+end
+
+-- A window method wrote a cell of its own: the registry's other listeners hear it, and
+-- the page is refreshed here, in the caller's own call.
+function grid.prefs.changed(win, id)
+    if type(BBB.PreferenceChanged) == "function" then
+        local was = grid.prefs.quiet
+        grid.prefs.quiet = true
+        pcall(BBB.PreferenceChanged, BBB, id)
+        grid.prefs.quiet = was
+    end
+    if win ~= nil then win:RefreshSettings() end
+end
+
+-- Always a PLAYER write: nothing restores a stored scale through here (that is
+-- ApplyGeometry's job), so the future-build latch yields to it.
+function grid.prefs.scale(win, value)
+    local scale = clampScale(value)
+    if win == nil then
+        UI.SaveWindowState({ scale = scale }, true)
+        grid.prefs.broadcast("scale")
+        return scale
+    end
+    local g = grid.adopt(win)
+    call(win, "SetScale", scale)
+    -- RE-CLAMPED IN THE SAME CALL. A scale that pushes the frame past the screen bound
+    -- would otherwise strand it, and the drag handle goes with it. The frame takes the
+    -- bound, and its place, on the new scale's grid (a slide off the house kept); the
+    -- player's asked size, in whole units, is what is stored, so a press and its undo
+    -- give the window its size back.
+    local width = clampSize(math.floor(BBB.StoredBound(g and g.width
+        or call(win, "GetWidth"), UI.WINDOW_DEFAULT_WIDTH) + 0.5),
+        UI.WINDOW_MIN_WIDTH, nil)
+    local height = clampSize(math.floor(BBB.StoredBound(g and g.height
+        or call(win, "GetHeight"), UI.WINDOW_DEFAULT_HEIGHT) + 0.5),
+        UI.WINDOW_MIN_HEIGHT, nil)
+    if g ~= nil then
+        g.width, g.height = width, height
+        grid.apply(win)
+    else
+        local maxW, maxH = sizeCeiling(scale)
+        call(win, "SetSize", clampSize(width, UI.WINDOW_MIN_WIDTH, maxW),
+            clampSize(height, UI.WINDOW_MIN_HEIGHT, maxH))
+    end
+    UI.SaveWindowState({ scale = scale, width = width, height = height }, true)
+    -- The legibility floor is measured against this scale, so a step can rise or fall
+    -- with it: every dressed region is re-dressed before anything re-measures.
+    grid.prefs.broadcast("scale")
+    return scale
+end
+
+function grid.prefs.sidebar(win, expanded)
+    expanded = expanded and true or false
+    if win ~= nil then expanded = applySidebar(win, expanded) end
+    UI.SaveWindowState({ sidebar = expanded }, true)
+    return expanded
+end
+
+function grid.prefs.density(_, id)
+    local density = enumField(id, DENSITIES, "regular")
+    UI.SaveWindowState({ density = density }, true)
+    grid.prefs.broadcast("density")
+    return density
+end
+
+function grid.prefs.colour(win, id)
+    local mode = enumField(id, COLOR_VISION, "off")
+    UI.SaveWindowState({ colorblind = mode }, true)
+    if win ~= nil then paintNav(win) end
+    grid.prefs.broadcast("colour")
+    return mode
+end
+
+-- Choosing "Keep a separate window" is asking for that window: it opens, now at an open
+-- house and at the next visit, rather than taking the lists out of our tab into a window
+-- that starts closed (the legacy house's default).
+function grid.prefs.dock(_, id)
+    local mount = enumField(id, DOCK_MOUNTS, "auto")
+    local fields = { dockMount = mount }
+    if mount == "companion" then fields[UI.DOCK_OPEN_FIELD.auction] = true end
+    UI.SaveWindowState(fields, true)
+    remountOpenDock()
+    return mount
+end
+
+-- The launcher's only visibility edge: without the apply, the switch would persist a
+-- preference nothing acted on until the next /reload.
+function grid.prefs.minimap(_, shown)
+    local hide = not (shown and true or false)
+    UI.SaveWindowState({ minimapHide = hide }, true)
+    UI.ApplyLauncherVisibility()
+    return not hide
+end
+
+-- ── The registry's rows ─────────────────────────────────────────────────────
+--
+-- A row per declared entry (BBB:PreferenceIds order) on the group it names: a switch as
+-- a check row, a choice as a chip group with its hint under the track. What each shows
+-- is re-read on every refresh (grid.prefs.sync), offered or not included: a row not
+-- offered is hidden and holds no text, and a group with none is hidden with it.
+
+-- BBB's answer to one registry question, or nil where it has none.
+function grid.prefs.ask(method, ...)
+    local fn = BBB[method]
+    if type(fn) ~= "function" then return nil end
+    local ok, first, second = pcall(fn, BBB, ...)
+    if ok then return first, second end
+    return nil
+end
+
+-- An entry's hint as a line of its own, or nil.
+function grid.prefs.hint(def)
+    if type(def.hint) ~= "function" then return nil end
+    local ok, text = pcall(def.hint)
+    if not ok or type(text) ~= "string" or text == "" then return nil end
+    return UI.OpenOnCapital(text) or text
+end
+
+-- A control's hover under its words: the hint, that an account-wide cell is one for every
+-- character, then the command that sets the same cell.
+function grid.prefs.body(def)
+    local lines = {
+        grid.prefs.hint(def),
+        def.account == true and TEXT.account() or nil,
+        type(def.command) == "string" and TEXT.also(def.command) or nil,
+    }
+    local out = {}
+    for i = 1, 3 do
+        if lines[i] ~= nil then out[#out + 1] = lines[i] end
+    end
+    if #out == 0 then return nil end
+    return table.concat(out, "\n")
+end
+
+-- The hover of one control of a row. An entry with nothing to add to its own words
+-- speaks only while it has a reason (greyed under its parent, or a write refused).
+function grid.prefs.tip(row, control)
+    if control == nil or type(UI.AttachTooltip) ~= "function" then return end
+    local def = row.def
+    local quiet = type(def.hint) ~= "function" and type(def.command) ~= "string"
+        and def.account ~= true
+    UI.AttachTooltip(control, {
+        captionFn = (def.kind == "toggle" and def.text) or def.label,
+        bodyFn = function() return grid.prefs.body(def) end,
+        reasonFn = function() return row.reason end,
+        reasonOnly = quiet,
+    })
+end
+
+-- A choice's word for one member, from the registry's own list as it reads now.
+function grid.prefs.choiceWord(def, id)
+    local ok, choices = pcall(def.choices, BBB)
+    if ok and type(choices) == "table" then
+        for i = 1, #choices do
+            local choice = choices[i]
+            if type(choice) == "table" and choice.id == id and type(choice.text) == "string" then
+                return choice.text
+            end
+        end
+    end
+    return nil
+end
+
+-- A write the registry refused leaves the control on the value in force, with the
+-- refusal as its reason until the entry next changes.
+function grid.prefs.write(row, value)
+    local done, why = grid.prefs.ask("SetPreference", row.id, value)
+    if done == true then return true end
+    row.refusal = type(why) == "string" and why or nil
+    grid.prefs.paint(row)
+    return false
+end
+
+-- A choice entry's chips. False where its list cannot be read yet: it is asked again
+-- when the entry is next offered.
+function grid.prefs.choice(section, row)
+    local def = row.def
+    local ok, choices = pcall(def.choices, BBB)
+    if not ok or type(choices) ~= "table" then return false end
+    local options = {}
+    for i = 1, #choices do
+        local id = type(choices[i]) == "table" and choices[i].id or nil
+        if id ~= nil then
+            options[#options + 1] = { id = id,
+                text = function() return grid.prefs.choiceWord(def, id) end }
+        end
+    end
+    if #options == 0 then return false end
+    local choice = choiceRow(row.panel, row.id, def.label, options,
+        grid.prefs.ask("Preference", row.id), function(id) grid.prefs.write(row, id) end)
+    if choice.group == nil then
+        -- No chips to stand beside: the label goes too, and is not built again.
+        if choice.label ~= nil then
+            choice.label:Clear()
+            call(choice.label, "Hide")
+        end
+        row.chipless = true
+        return false
+    end
+    row.choice, row.label, row.words = choice, choice.label, options
+    for i = 1, #choice.boxes do grid.prefs.tip(row, choice.boxes[i]) end
+    row.hint = sentence(row.panel, nil, "text.low")
+    if row.hint then row.panel["hint:" .. row.id] = row.hint end
+    grid.prefs.addLabel(section, row.tab, row.label)
+    return true
+end
+
+function grid.prefs.addLabel(section, tab, region)
+    local labels = section.tabLabels[tab]
+    if region ~= nil and labels ~= nil then labels[#labels + 1] = region end
+end
+
+function grid.prefs.row(section, panel, tab, id, def)
+    local row = { id = id, def = def, panel = panel, section = section, tab = tab,
+        indent = def.needs ~= nil }
+    if def.kind == "toggle" then
+        row.label = rowLabel(panel, def.label)
+        row.check = checkRow(panel, def.text, false,
+            function(on) grid.prefs.write(row, on) end)
+        if row.check then
+            panel["pref:" .. id] = row.check
+            grid.prefs.tip(row, row.check)
+        end
+        grid.prefs.addLabel(section, tab, row.label)
+    else
+        grid.prefs.choice(section, row)
+    end
+    panel.prefRows[#panel.prefRows + 1] = row
+    section.prefRows[#section.prefRows + 1] = row
+    section.prefById[id] = row
+    return row
+end
+
+-- One registry group of a tab: its heading and a row per switch or choice the tab's
+-- page declares for it. nil where the registry declares none.
+function grid.prefs.group(section, canvas, tab, name)
+    local ids = grid.prefs.ask("PreferenceIds", tab.page)
+    if type(ids) ~= "table" then return nil end
+    local panel = nil
+    for i = 1, #ids do
+        local def = grid.prefs.ask("PreferenceInfo", ids[i])
+        if type(def) == "table" and def.group == name
+            and (def.kind == "toggle" or def.kind == "choice") then
+            if panel == nil then
+                panel = titledPanel(canvas, grid.PREF_GROUPS[name])
+                if panel == nil then return nil end
+                panel.prefRows = {}
+            end
+            grid.prefs.row(section, panel, tab.id, ids[i], def)
+        end
+    end
+    if panel ~= nil then
+        function panel:ContentHeight()
+            return grid.prefs.layout(section, self, settingsWidth(section))
+        end
+    end
+    return panel
+end
+
+-- A row's words in or out: one not offered holds no string a frame walk could read.
+function grid.prefs.fill(row, offered)
+    local def = row.def
+    if row.label ~= nil then
+        if offered then row.label:SetResolver(def.label) else row.label:Clear() end
+        call(row.label, offered and "Show" or "Hide")
+    end
+    if row.check ~= nil then
+        row.check:SetWords(offered and def.text or nil)
+        call(row.check, offered and "Show" or "Hide")
+    end
+    if row.choice ~= nil then
+        for i = 1, #row.choice.boxes do
+            local chip = row.choice.boxes[i]
+            chip:SetWords(offered and row.words[i].text or nil)
+        end
+        call(row.choice.group, offered and "Show" or "Hide")
+    end
+    if row.hint ~= nil then
+        if offered then
+            row.hint:SetResolver(function() return grid.prefs.hint(def) end)
+        else
+            row.hint:Clear()
+        end
+        call(row.hint, offered and "Show" or "Hide")
+    end
+end
+
+-- One row as the registry answers now: offered or not, the value in force set quietly,
+-- a switch that depends on another greyed with its reason while that one is off (its
+-- tick still its own stored choice). Answers whether the row shows.
+function grid.prefs.paint(row)
+    local id, def = row.id, row.def
+    local offered = grid.prefs.ask("PreferenceOffered", id) == true
+    if offered and row.check == nil and row.choice == nil and def.kind == "choice"
+        and row.section ~= nil and not row.chipless then
+        grid.prefs.choice(row.section, row)
+    end
+    -- A value that cannot be read has no tick or member to show, so it has no row.
+    local value = grid.prefs.ask("Preference", id)
+    offered = offered and value ~= nil and (row.check ~= nil or row.choice ~= nil)
+    if row.shown ~= offered then
+        row.shown = offered
+        grid.prefs.fill(row, offered)
+    end
+    row.reason = nil
+    if not offered then return false end
+    row.reason = row.refusal
+    if row.check ~= nil then
+        row.check:SetChecked(value == true)
+        local usable = grid.prefs.ask("PreferenceUsable", id) == true
+        row.check:SetUIEnabled(usable)
+        if not usable and def.needs ~= nil then
+            local parent = grid.prefs.ask("PreferenceInfo", def.needs)
+            local ok, words = pcall(type(parent) == "table" and parent.text or nil)
+            row.reason = TEXT.needs(ok and type(words) == "string" and words or def.needs)
+        end
+    else
+        row.choice:Choose(value)
+        if row.hint ~= nil then row.hint:Refresh() end
+    end
+    return true
+end
+
+-- A registry group's rows down the label column: a dependent switch one step in from
+-- the control column, a choice's hint under its track. Answers the group's height.
+function grid.prefs.layout(section, panel, width)
+    local gapY = themeSpace("sm", 4)
+    local column = labelColumn(section)
+    local step = themeSpace("lg", 12)
+    local y = grid.groupHead(panel)
+    local placed = 0
+    for i = 1, #panel.prefRows do
+        local row = panel.prefRows[i]
+        if row.shown then
+            if placed > 0 then y = y + gapY end
+            placed = placed + 1
+            if row.check ~= nil then
+                y = layoutCheck(panel, row.label, row.check,
+                    column + (row.indent and step or 0), width, y)
+            else
+                y = layoutChoices(panel, row.choice, column, width, y)
+                local h = placeBlock(row.hint, panel, row.choice._x or column, y + gapY, width)
+                if h > 0 then y = y + gapY + h end
+            end
+        end
+    end
+    return y
+end
+
+-- A tab's record by its id, or nil.
+function grid.prefs.tabOf(id)
+    for i = 1, #grid.SETTINGS_TABS do
+        if grid.SETTINGS_TABS[i].id == id then return grid.SETTINGS_TABS[i] end
+    end
+    return nil
+end
+
+-- The registry page a tab holds, or nil (Help).
+function grid.prefs.page(id)
+    local tab = grid.prefs.tabOf(id)
+    return tab and tab.page or nil
+end
+
+-- The shown tab's offered groups and no others, the first with no rule over it. With no
+-- tab bar to choose by, every tab's offered groups show, in tab order, as one page.
+function grid.prefs.showGroups(section)
+    local all = section.tabs == nil
+    local first = true
+    for i = 1, #grid.SETTINGS_TABS do
+        local tab = grid.SETTINGS_TABS[i]
+        if not all then first = true end
+        for j = 1, #tab.groups do
+            local panel = section[tab.groups[j]]
+            if panel ~= nil then
+                local shown = (all or tab.id == section.tab) and panel._offered ~= false
+                call(panel, shown and "Show" or "Hide")
+                if shown then
+                    panel._ruled = not first
+                    if panel.rule ~= nil then call(panel.rule, first and "Hide" or "Show") end
+                    first = false
+                end
+            end
+        end
+    end
+end
+
+-- Whether every offered setting of a page that Restore defaults puts back stands at its
+-- default (an account-wide switch is not one).
+function grid.prefs.pristine(page)
+    local ids = grid.prefs.ask("PreferenceIds", page)
+    if type(ids) ~= "table" then return true end
+    for i = 1, #ids do
+        if grid.prefs.ask("PreferenceResets", ids[i]) == true
+            and grid.prefs.ask("PreferenceOffered", ids[i]) == true
+            and grid.prefs.ask("PreferenceAtDefault", ids[i]) ~= true then
+            return false
+        end
+    end
+    return true
+end
+
+-- The Restore defaults press for the shown tab: away on Help, and with no tab bar (every
+-- tab on one page, so a press could not say which page it puts back); greyed with its
+-- reason while the page has nothing to put back, or while what it could not put back
+-- stands unchanged since the press.
+function grid.prefs.paintRestore(section)
+    local press = section.restore
+    if press == nil then return end
+    local page = grid.prefs.page(section.tab)
+    if page == nil or section.tabs == nil or type(BBB.ResetPreferences) ~= "function" then
+        call(press, "Hide")
+        return
+    end
+    call(press, "Show")
+    local held = section.restoreHeld
+    if grid.prefs.pristine(page) then
+        press:SetReason("UI_SETTINGS_RESTORE_NONE", TEXT.restoreNone())
+    elseif held ~= nil and held.page == page then
+        -- An already-resolved sentence: as its own key it resolves to itself.
+        press:SetReason(held.reason, held.reason)
+    else
+        press:SetReason(nil)
+    end
+end
+
+-- The shown tab's settings back at their defaults, the page refreshed once after. A box
+-- being typed in lets go first, so what it holds is committed and the reset then wins.
+-- A setting that refused keeps its row's reason, and the press carries the first.
+function grid.prefs.restore(win, section)
+    local page = grid.prefs.page(section.tab)
+    if page == nil then return false end
+    local box = section.vendor and section.vendor.gain
+    if box ~= nil and call(box, "HasFocus") == true then call(box, "ClearFocus") end
+    local was = grid.prefs.quiet
+    grid.prefs.quiet = true
+    local _, refusals = grid.prefs.ask("ResetPreferences", page)
+    grid.prefs.quiet = was
+    section.restoreHeld = nil
+    for i = 1, type(refusals) == "table" and #refusals or 0 do
+        local refusal = refusals[i]
+        if type(refusal) == "table" and type(refusal.reason) == "string" then
+            local row = section.prefById[refusal.id]
+            if row ~= nil then row.refusal = refusal.reason end
+            section.restoreHeld = section.restoreHeld or { page = page, reason = refusal.reason }
+        end
+    end
+    win:RefreshSettings()
+    return true
+end
+
+-- The room the tabs have on their row: its width less the press at its end.
+function grid.prefs.tabRoom(section)
+    local width = tonumber(section.tabRow and section.tabRow._width)
+    if width == nil then
+        width = tonumber(section:Width())
+        if width == nil then return nil end
+        width = width + 2 * themeSpace("sm", 4)
+    end
+    local press = section.restore
+    if press ~= nil and call(press, "IsShown") == true then
+        width = width - press:FitWidth() - themeSpace("lg", 12)
+    end
+    return width
+end
+
+-- A tab chosen: its groups, the press for its page, and the page back at its top.
+function grid.prefs.showTab(win, section, id)
+    if section.tab == id then return false end
+    section.tab = id
+    win._settingsTab = id
+    if section.syncing then return true end
+    grid.prefs.showGroups(section)
+    grid.prefs.paintRestore(section)
+    if section.tabs ~= nil then section.tabs:Layout() end
+    section:Reflow()
+    section:ScrollTo(0)
+    return true
+end
+
+-- Every registry row and group as the install stands now, then the tabs: one with no
+-- group to show leaves the bar, and the page falls back to General from a tab that
+-- left. Answers whether the shown tab moved.
+function grid.prefs.sync(section)
+    for i = 1, #section.prefRows do grid.prefs.paint(section.prefRows[i]) end
+    for name in pairs(grid.PREF_GROUPS) do
+        local panel = section[name]
+        if panel ~= nil then
+            local any = false
+            for i = 1, #panel.prefRows do any = any or panel.prefRows[i].shown == true end
+            if panel._offered ~= any then
+                panel._offered = any
+                local heading = panel.heading
+                if heading ~= nil then
+                    if any then heading:SetResolver(panel._heading) else heading:Clear() end
+                end
+            end
+        end
+    end
+    local tabs, moved = section.tabs, false
+    for i = 1, #grid.SETTINGS_TABS do
+        local tab = grid.SETTINGS_TABS[i]
+        local any = false
+        for j = 1, #tab.groups do
+            local panel = section[tab.groups[j]]
+            any = any or (panel ~= nil and panel._offered ~= false)
+        end
+        if section.tabOffered[tab.id] ~= any then
+            section.tabOffered[tab.id] = any
+            if tabs ~= nil then tabs:SetTabShown(tab.id, any) end
+        end
+    end
+    if not section.tabOffered[section.tab] and section.tab ~= "general" then
+        moved = true
+        if tabs ~= nil then
+            section.syncing = true
+            tabs:Select("general")
+            section.syncing = nil
+        end
+        section.tab = "general"
+    end
+    grid.prefs.showGroups(section)
+    grid.prefs.paintRestore(section)
+    if tabs ~= nil then tabs:Layout() end
+    return moved
+end
+
+-- The page's own control for a registry entry the window registers (the rest are rows).
+grid.prefs.OWN = {
+    ["window.scale"] = function(section) return section.scale end,
+    ["window.sidebar"] = function(section) return section.sidebar end,
+    ["window.minimap"] = function(section) return section.minimap end,
+    ["window.density"] = function(section) return section.density and section.density.group end,
+    ["window.colour"] = function(section) return section.colour and section.colour.group end,
+    ["window.dock"] = function(section) return section.dock and section.dock.group end,
+    ["vendor.gain"] = function(section) return section.vendor and section.vendor.gain end,
+}
+
+-- The control the page gives registry entry `id`, or nil.
+function grid.prefs.control(section, id)
+    local row = section.prefById[id]
+    if row ~= nil then return row.check or (row.choice and row.choice.group) or nil end
+    local own = grid.prefs.OWN[id]
+    return own and own(section) or nil
+end
+
+-- A setting changed by any route (a `/bbb` command, a reset, a control here): the built
+-- page follows at once, shown or not.
+function grid.prefs.heard(id)
+    local win = window
+    local section = win and win._sections and win._sections.settings
+    if type(section) ~= "table" then return end
+    local row = section.prefById and section.prefById[id]
+    if row ~= nil then row.refusal = nil end
+    section.restoreHeld = nil
+    if grid.prefs.quiet then return end
+    win:RefreshSettings()
+end
+
+if type(BBB.OnPreferenceChanged) == "function" then
+    BBB:OnPreferenceChanged(grid.prefs.heard)
+end
+
+-- The window's own settings in the registry, so the page's reset and every listener
+-- know them; their controls are the page's own (grid.prefs.OWN).
+function grid.prefs.register()
+    local function choices(list)
+        return function()
+            local out = {}
+            for i = 1, #list do out[i] = { id = list[i][1], text = list[i][2]() } end
+            return out
+        end
+    end
+    BBB:RegisterPreference({
+        id = "window.scale", page = "general", group = "window", kind = "number",
+        default = 1.0, label = TEXT.scale,
+        read = function() return UI.WindowState().scale end,
+        write = function(_, value) grid.prefs.scale(window, value) return true end,
+    })
+    BBB:RegisterPreference({
+        id = "window.sidebar", page = "general", group = "window", kind = "toggle",
+        default = true, label = TEXT.sidebarLabel, text = TEXT.sidebar,
+        read = function() return UI.WindowState().sidebar end,
+        write = function(_, on) grid.prefs.sidebar(window, on) return true end,
+    })
+    BBB:RegisterPreference({
+        id = "window.minimap", page = "general", group = "window", kind = "toggle",
+        default = true, label = TEXT.minimapLabel, text = TEXT.minimap,
+        read = function() return not UI.WindowState().minimapHide end,
+        write = function(_, on) grid.prefs.minimap(window, on) return true end,
+    })
+    BBB:RegisterPreference({
+        id = "window.density", page = "general", group = "display", kind = "choice",
+        default = "regular", label = TEXT.density,
+        choices = choices({ { "regular", TEXT.densityRegular },
+            { "compact", TEXT.densityCompact } }),
+        read = function() return UI.WindowState().density end,
+        write = function(_, id) grid.prefs.density(window, id) return true end,
+    })
+    BBB:RegisterPreference({
+        id = "window.colour", page = "general", group = "display", kind = "choice",
+        default = "off", label = TEXT.colour,
+        choices = choices({ { "off", TEXT.colourOff }, { "deuter", TEXT.colourDeuter },
+            { "protan", TEXT.colourProtan }, { "tritan", TEXT.colourTritan } }),
+        read = function() return UI.WindowState().colorblind end,
+        write = function(_, id) grid.prefs.colour(window, id) return true end,
+    })
+    BBB:RegisterPreference({
+        id = "window.dock", page = "auction", group = "house", kind = "choice",
+        default = "auto", label = TEXT.dock,
+        offered = function() return dockChoiceOffered() end,
+        choices = choices({ { "auto", TEXT.dockAuto }, { "companion", TEXT.dockCompanion } }),
+        read = function() return UI.WindowState().dockMount end,
+        write = function(_, id) grid.prefs.dock(window, id) return true end,
+    })
+    BBB:RegisterPreference({
+        id = "vendor.gain", page = "game", group = "vendor", kind = "money",
+        label = TEXT.vendorGain,
+        offered = function()
+            return vendorGain.offered() and type(BBB.VendorWarnMinGainDefault) == "function"
+        end,
+        default = function(self) return self:VendorWarnMinGainDefault() end,
+        read = function() return vendorGain.current() end,
+        write = function(self, copper)
+            local done, _, refusal = self:SetVendorWarnMinGain(copper)
+            if done == true then return true end
+            return false, refusal
+        end,
+        -- Where VendorHistory.lua can clear the stored amount, the shipped one applies
+        -- again and the setting says so itself; else the default is written back, and is
+        -- the default by value.
+        reset = function(self)
+            if type(self.ResetVendorWarnMinGain) == "function" then
+                return self:ResetVendorWarnMinGain() == true
+            end
+            local done, _, refusal = self:SetVendorWarnMinGain(self:VendorWarnMinGainDefault())
+            return done == true, refusal
+        end,
+        atDefault = function(self)
+            local copper, isDefault = self:VendorWarnMinGain()
+            if type(self.ResetVendorWarnMinGain) == "function" and type(isDefault) == "boolean" then
+                return isDefault
+            end
+            return copper == self:VendorWarnMinGainDefault()
+        end,
+    })
+end
+
+if type(BBB.RegisterPreference) == "function" then grid.prefs.register() end
+
 local function buildSettings(win, host)
     local state = UI.WindowState()
     local md = themeSpace("md", 8)
@@ -3905,11 +4629,21 @@ local function buildSettings(win, host)
                       { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
         })
     end
-    -- THE PAGE'S ONE SURFACE: a card filling the well under the title, the groups stacked
-    -- on it, so the page is one raised sheet and no group draws a box of its own.
-    local page = UI.Panel(host, {
+    -- THE TAB ROW, under the title and standing on the card it opens into: the tabs at
+    -- its left, the press that restores the shown tab's defaults at its right end.
+    local tabHeight = themeRow("header", 22)
+    local tabRow = UI.Frame(host, {
+        height = tabHeight,
         point = { { "TOPLEFT", header or host, header and "BOTTOMLEFT" or "TOPLEFT", 0,
                     header and -md or 0 },
+                  { "TOPRIGHT", header or host, header and "BOTTOMRIGHT" or "TOPRIGHT", 0,
+                    header and -md or 0 } },
+    })
+    if not tabRow then return nil end
+    -- THE PAGE'S ONE SURFACE: a card filling the well under the tabs, the groups stacked
+    -- on it, so the page is one raised sheet and no group draws a box of its own.
+    local page = UI.Panel(host, {
+        point = { { "TOPLEFT", tabRow, "BOTTOMLEFT", 0, 0 },
                   { "BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0 } },
     })
     if not page then return nil end
@@ -3926,7 +4660,11 @@ local function buildSettings(win, host)
                   { "BOTTOMRIGHT", page, "BOTTOMRIGHT", -inset, inset / 2 } },
     })
     if not section then return nil end
-    section.header, section.page = header, page
+    section.header, section.page, section.tabRow = header, page, tabRow
+    -- The page opens on General; the tab chosen since is the window's for the session.
+    section.tab = grid.prefs.tabOf(win._settingsTab) ~= nil and win._settingsTab or "general"
+    section.tabLabels = { general = {}, game = {}, auction = {}, help = {} }
+    section.prefRows, section.prefById, section.tabOffered = {}, {}, {}
     -- The scroll frame shows its canvas through a window the size of the stack; asked
     -- to clip, so a canvas taller than the card is cut inside the card's edge on every
     -- client rather than on the ones that clip scroll children by default.
@@ -3984,30 +4722,12 @@ local function buildSettings(win, host)
     section.minimapLabel = rowLabel(panel, TEXT.minimapLabel)
     section.minimap = checkRow(panel, TEXT.minimap, not state.minimapHide,
         function(on) win:SetMinimapShown(on) end)
-
-    if dockChoiceOffered() then
-        section.dock = choiceRow(panel, "dock", TEXT.dock, {
-            { id = "auto", text = TEXT.dockAuto },
-            { id = "companion", text = TEXT.dockCompanion },
-        }, state.dockMount, function(id) win:SetDockMount(id) end)
-    end
-    -- The way back for a dragged dock: the press that lets go of its dropped place, built
-    -- wherever a dock ships and shown only while the lists have a window to move
-    -- (RefreshSettings).
-    if type(UI.DockById) == "function" then
-        section.dockReset = UI.Button(panel, {
-            kind = "secondary", fit = true, height = grid.controlHeight(),
-            onClick = function() win:ResetDockPosition() end,
-        })
-        if section.dockReset then
-            section.dockReset:SetWords(TEXT.dockReset)
-            call(section.dockReset, dockIsWindow() and "Show" or "Hide")
-            if section.dock == nil then section.dockLabel = rowLabel(panel, TEXT.dock) end
-        end
-    end
+    grid.prefs.addLabel(section, "general", section.scaleLabel)
+    grid.prefs.addLabel(section, "general", section.sidebarLabel)
+    grid.prefs.addLabel(section, "general", section.minimapLabel)
 
     -- ── The Display group: how the window draws, apart from where it sits.
-    local display = titledPanel(canvas, TEXT.settingsDisplay, true)
+    local display = titledPanel(canvas, TEXT.settingsDisplay)
     if display then
         section.density = choiceRow(display, "density", TEXT.density, {
             { id = "regular", text = TEXT.densityRegular },
@@ -4020,14 +4740,50 @@ local function buildSettings(win, host)
             { id = "tritan", text = TEXT.colourTritan },
         }, state.colorblind, function(id) win:SetColorVision(id) end)
         section.access = sentence(display, TEXT.access, "text.low")
+        grid.prefs.addLabel(section, "general", section.density.label)
+        grid.prefs.addLabel(section, "general", section.colour.label)
     end
     section.display = display
+
+    -- ── The Auction house window group: where the lists open at the auction house.
+    -- The mount choice where the dock can embed, and the way back for a dragged dock:
+    -- the press that lets go of its dropped place, built wherever a dock ships and shown
+    -- only while the lists have a window to move (RefreshSettings).
+    local house = (dockChoiceOffered() or type(UI.DockById) == "function")
+        and titledPanel(canvas, TEXT.house) or nil
+    if house then
+        section.house = house
+        if dockChoiceOffered() then
+            section.dock = choiceRow(house, "dock", TEXT.dock, {
+                { id = "auto", text = TEXT.dockAuto },
+                { id = "companion", text = TEXT.dockCompanion },
+            }, state.dockMount, function(id) win:SetDockMount(id) end)
+            grid.prefs.addLabel(section, "auction", section.dock.label)
+        end
+        if type(UI.DockById) == "function" then
+            section.dockReset = UI.Button(house, {
+                kind = "secondary", fit = true, height = grid.controlHeight(),
+                onClick = function() win:ResetDockPosition() end,
+            })
+            if section.dockReset then
+                section.dockReset:SetWords(TEXT.dockReset)
+                call(section.dockReset, dockIsWindow() and "Show" or "Hide")
+                if section.dock == nil then
+                    section.dockLabel = rowLabel(house, TEXT.dock)
+                    grid.prefs.addLabel(section, "auction", section.dockLabel)
+                end
+            end
+        end
+        function house:ContentHeight()
+            return grid.layoutHousePanel(section, settingsWidth(section))
+        end
+    end
 
     -- ── The Auctioning group: the door to the posting rules. The rules are
     -- edited in ONE place, the Auctioning section's own panel, which reads and
     -- writes them through the lane; this press opens the section with them open,
     -- rather than a second copy of eight controls that could disagree with it.
-    local auctioning = titledPanel(canvas, TEXT.auctioning, true)
+    local auctioning = titledPanel(canvas, TEXT.auctioning)
     if auctioning then
         auctioning.rules = UI.Button(auctioning, {
             kind = "secondary", fit = true, minWidth = grid.FORM_CONTROL,
@@ -4056,9 +4812,10 @@ local function buildSettings(win, host)
     section.auctioning = auctioning
 
     -- ── The Vendor group: the least profit before the vendor's panel names an item.
-    local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor, true) or nil
+    local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor) or nil
     if vendor then
         vendor.gainLabel = rowLabel(vendor, TEXT.vendorGain)
+        grid.prefs.addLabel(section, "game", vendor.gainLabel)
         vendor.gain = UI.MoneyInput(vendor, {
             width = grid.FORM_CONTROL, height = grid.controlHeight(),
             onEnter = function() vendorGain.commit(win, vendor) end,
@@ -4099,7 +4856,7 @@ local function buildSettings(win, host)
     -- without. Titled as help, because that is what its standing lines are; the
     -- does-without heading is its own, over the client's differences, and shows only
     -- while there is one.
-    local help = titledPanel(canvas, TEXT.help, true)
+    local help = titledPanel(canvas, TEXT.help)
     if help then
         help.ah = sentence(help, TEXT.auctionHouse, "text.mid", "body")
         buildHelpRows(help)
@@ -4116,39 +4873,74 @@ local function buildSettings(win, host)
     -- Each group is MEASURED by the stack: its height is whatever its rows take at the
     -- width the section is laid out at.
     function panel:ContentHeight() return layoutWindowPanel(section, settingsWidth(section)) end
-    section:Add(panel, { measure = true })
     if display then
         function display:ContentHeight()
             return layoutDisplayPanel(section, settingsWidth(section))
         end
-        section:Add(display, { measure = true })
     end
     if auctioning then
         function auctioning:ContentHeight()
             return layoutAuctioningPanel(section, settingsWidth(section))
         end
-        section:Add(auctioning, { measure = true })
     end
     if vendor then
         function vendor:ContentHeight()
             return layoutVendorPanel(section, settingsWidth(section))
         end
-        section:Add(vendor, { measure = true })
     end
     if help then
         function help:ContentHeight() return layoutHelpPanel(section, settingsWidth(section)) end
-        section:Add(help, { measure = true })
     end
+    -- The groups in tab order, the registry's own built as they are reached.
+    for i = 1, #grid.SETTINGS_TABS do
+        local tab = grid.SETTINGS_TABS[i]
+        for j = 1, #tab.groups do
+            local name = tab.groups[j]
+            if section[name] == nil and grid.PREF_GROUPS[name] ~= nil then
+                section[name] = grid.prefs.group(section, canvas, tab, name)
+            end
+            if section[name] ~= nil then section:Add(section[name], { measure = true }) end
+        end
+    end
+
+    -- The press first: the tabs' room on the row is what it leaves them.
+    section.restore = UI.Button(tabRow, {
+        kind = "secondary", fit = true, height = tabHeight,
+        point = { "TOPRIGHT", tabRow, "TOPRIGHT", 0, 0 },
+        onClick = function() grid.prefs.restore(win, section) end,
+    })
+    if section.restore then section.restore:SetWords(TEXT.restore) end
+    section.tabs = UI.TabBar(tabRow, {
+        tabs = {
+            { id = "general", key = "UI_SETTINGS_TAB_GENERAL", fallback = "General" },
+            { id = "game", key = "UI_SETTINGS_TAB_GAME", fallback = "In game" },
+            { id = "auction", key = "UI_SETTINGS_TAB_AUCTION", fallback = "Auction house" },
+            { id = "help", key = "UI_SETTINGS_TAB_HELP", fallback = "Help" },
+        },
+        -- As wide as their words; the chosen tab wears the card it opens into.
+        fit = true, ground = "bg.card", selected = section.tab,
+        room = function() return grid.prefs.tabRoom(section) end,
+        point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
+        onSelect = function(id) grid.prefs.showTab(win, section, id) end,
+    })
+    call(tabRow, "SetScript", "OnSizeChanged", function(self, width)
+        self._width = tonumber(width)
+        if section.tabs ~= nil then section.tabs:Layout() end
+    end)
+
+    function section:PreferenceControl(id) return grid.prefs.control(self, id) end
 
     -- A font that moved (the scale stepper's own legibility floor, a locale arriving)
     -- moves every caption's measured width, so the section re-lays itself.
     function section:OnThemeChanged(kind)
         if kind ~= nil and kind ~= "scale" then return end
+        if self.tabs ~= nil then self.tabs:Layout() end
         self:Reflow()
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(section) end
 
     refreshHelp(section)
+    grid.prefs.sync(section)
     section:Reflow()
     return section
 end
@@ -4162,19 +4954,25 @@ holdSection("settings", {
         if win == nil then return nil end
         local panel = buildSettings(win, container)
         win._sections.settings = panel or false
-        -- And as a handle on the container, so T-W9's price-token walk actually
-        -- reads this section's cells: `_sections` is underscore-prefixed and the
-        -- derived walk skips it by design.
+        -- And as a handle on the container, so a frame walk reads this section's
+        -- cells: `_sections` is underscore-prefixed and the derived walk skips it by
+        -- design.
         container.panel = panel
         win:RefreshSettings()
         return panel
     end,
-    -- Each showing re-reads the help rows: a key bound in the game's menu while the
-    -- window was closed is named when it opens again.
+    -- Each showing re-reads the help rows and what the registry offers: a key bound in
+    -- the game's menu, or a setting whose surface came or went, while the window was
+    -- closed is as it stands when it opens again.
     activate = function()
         local panel = window and window._sections and window._sections.settings
         if type(panel) ~= "table" then return false end
         refreshHelp(panel)
+        if type(panel.prefRows) == "table" then
+            for i = 1, #panel.prefRows do panel.prefRows[i].refusal = nil end
+            panel.restoreHeld = nil
+            grid.prefs.sync(panel)
+        end
         if type(panel.Reflow) == "function" then panel:Reflow() end
         return true
     end,
@@ -4300,7 +5098,7 @@ local function buildWindow()
         name = UI.WINDOW_FRAME_NAME,
         width = state.width, height = state.height,
         bg = flat and "bg.window" or nil, border = flat and "line.hard" or nil,
-        strata = "MEDIUM",
+        strata = grid.WINDOW_STRATA,
     })
     if not win then return nil end
     grid.dress(win)
@@ -4487,49 +5285,11 @@ local function buildWindow()
         return true
     end
 
-    -- ── The settings, each persisted and then BROADCAST ───────────────────
-    --
-    -- Each setter tells every mounted widget through UI.BroadcastThemeChange (fonts
-    -- re-dressed on scale, lists re-pooled on density, badges, state views and bars
-    -- repainted on colour), so frames built before the change follow it.
-    local function broadcast(kind)
-        local fn = UI.BroadcastThemeChange
-        if type(fn) ~= "function" then return 0 end
-        local ok, reached = pcall(fn, kind)
-        return ok and reached or 0
-    end
+    -- ── The settings (grid.prefs holds each one's body) ───────────────────
 
-    -- Always a PLAYER write: nothing restores a stored scale through here (that is
-    -- ApplyGeometry's job), so every call to this method is a change the player
-    -- made and the future-build latch must yield to it.
     function win:SetWindowScale(value)
-        local scale = clampScale(value)
-        local g = grid.adopt(self)
-        call(self, "SetScale", scale)
-        -- RE-CLAMPED IN THE SAME CALL. A scale that pushes the frame past the
-        -- screen bound would otherwise strand it, and the drag handle goes with it.
-        -- The frame takes the bound, and its place, on the new scale's grid (a slide
-        -- off the house kept); the player's asked size, in whole units, is what is
-        -- stored, so a press and its undo give the window its size back.
-        local width = clampSize(math.floor(BBB.StoredBound(g and g.width
-            or call(self, "GetWidth"), UI.WINDOW_DEFAULT_WIDTH) + 0.5),
-            UI.WINDOW_MIN_WIDTH, nil)
-        local height = clampSize(math.floor(BBB.StoredBound(g and g.height
-            or call(self, "GetHeight"), UI.WINDOW_DEFAULT_HEIGHT) + 0.5),
-            UI.WINDOW_MIN_HEIGHT, nil)
-        if g ~= nil then
-            g.width, g.height = width, height
-            grid.apply(self)
-        else
-            local maxW, maxH = sizeCeiling(scale)
-            call(self, "SetSize", clampSize(width, UI.WINDOW_MIN_WIDTH, maxW),
-                clampSize(height, UI.WINDOW_MIN_HEIGHT, maxH))
-        end
-        UI.SaveWindowState({ scale = scale, width = width, height = height }, true)
-        -- The legibility floor is measured against this scale, so a step can rise or
-        -- fall with it: every dressed region is re-dressed before anything re-measures.
-        broadcast("scale")
-        self:RefreshSettings()
+        local scale = grid.prefs.scale(self, value)
+        grid.prefs.changed(self, "window.scale")
         return scale
     end
 
@@ -4549,50 +5309,33 @@ local function buildWindow()
     function win:SidebarExpanded() return sidebarExpanded(self) end
 
     function win:SetSidebarExpanded(expanded)
-        expanded = applySidebar(self, expanded)
-        UI.SaveWindowState({ sidebar = expanded }, true)
-        self:RefreshSettings()
+        expanded = grid.prefs.sidebar(self, expanded)
+        grid.prefs.changed(self, "window.sidebar")
         return expanded
     end
 
     function win:SetDensity(id)
-        local density = enumField(id, DENSITIES, "regular")
-        UI.SaveWindowState({ density = density }, true)
-        broadcast("density")
-        self:RefreshSettings()
+        local density = grid.prefs.density(self, id)
+        grid.prefs.changed(self, "window.density")
         return density
     end
 
     function win:SetColorVision(id)
-        local mode = enumField(id, COLOR_VISION, "off")
-        UI.SaveWindowState({ colorblind = mode }, true)
-        paintNav(self)
-        broadcast("colour")
-        self:RefreshSettings()
+        local mode = grid.prefs.colour(self, id)
+        grid.prefs.changed(self, "window.colour")
         return mode
     end
 
-    -- Choosing "Keep a separate window" is asking for that window: it opens, now at an
-    -- open house and at the next visit, rather than taking the lists out of our tab into
-    -- a window that starts closed (the legacy house's default).
     function win:SetDockMount(id)
-        local mount = enumField(id, DOCK_MOUNTS, "auto")
-        local fields = { dockMount = mount }
-        if mount == "companion" then fields[UI.DOCK_OPEN_FIELD.auction] = true end
-        UI.SaveWindowState(fields, true)
-        remountOpenDock()
-        self:RefreshSettings()
+        local mount = grid.prefs.dock(self, id)
+        grid.prefs.changed(self, "window.dock")
         return mount
     end
 
     function win:SetMinimapShown(shown)
-        local hide = not (shown and true or false)
-        UI.SaveWindowState({ minimapHide = hide }, true)
-        -- This row is the launcher's only visibility edge. Without the apply, the
-        -- switch would persist a preference nothing acted on until the next /reload.
-        UI.ApplyLauncherVisibility()
-        self:RefreshSettings()
-        return not hide
+        shown = grid.prefs.minimap(self, shown)
+        grid.prefs.changed(self, "window.minimap")
+        return shown
     end
 
     function win:ResetPosition()
@@ -4628,7 +5371,9 @@ local function buildWindow()
             call(panel.dockReset, dockIsWindow() and "Show" or "Hide")
         end
         refreshHelp(panel)
+        local moved = type(panel.prefRows) == "table" and grid.prefs.sync(panel)
         if type(panel.Reflow) == "function" then panel:Reflow() end
+        if moved then panel:ScrollTo(0) end
         return true
     end
 
@@ -4662,6 +5407,7 @@ local function buildWindow()
     call(win, hook, "OnHide", function(self)
         if self:IsShown() then return end
         grid.endMove(self)
+        grid.liftWindow(self, false)
         if self._open then
             self._open = nil
             grid.sound("windowClose")
@@ -4865,6 +5611,9 @@ function BBB:InitUIWindow()
     -- by the window itself: a player who has never typed /bbb still needs a door,
     -- and the window's own tree stays lazy. One frame, no timer, no event.
     UI.BuildLauncher()
+    -- And the door in the game's own options list, beside it; a raise there must not
+    -- cost the window the events below.
+    pcall(UI.RegisterGameOptions)
     if type(self.AddEventListener) ~= "function" then return false end
     -- Through the fan-out, never a bare RegisterEvent (rule 5), and each in its own
     -- pcall: AddEventListener ends in a bare AceEvent registration, which RAISES on
@@ -5362,6 +6111,104 @@ function UI.LauncherBorrowed() return broker.icon ~= nil end
 -- either, and the Settings line must not tell the player their client cannot do
 -- something this build simply did not offer.
 function UI.LauncherUnavailable() return launcherUnavailable end
+
+-- ── The game's own options list ─────────────────────────────────────────────
+--
+-- A DOOR, never a second settings page: one category named for the addon, whose canvas
+-- says where the settings are and holds the press that opens them. The canvas is a
+-- plain unnamed frame of ours: nothing is stored on a frame of the game's and no method
+-- of its settings panel is called, either of which would taint it. Registered once per
+-- session, through the modern Settings functions where the client has both, else the
+-- older InterfaceOptions_AddCategory; a client with neither has no door, and `/bbb
+-- settings` and the minimap button remain.
+
+-- The window's own strata, and the one it is lifted to for a showing asked from the
+-- game's options panel, which stands above the window's.
+grid.WINDOW_STRATA, grid.LIFTED_STRATA = "MEDIUM", "DIALOG"
+
+-- Lift the window over the game's panels, or put it back (the window's own hide does).
+function grid.liftWindow(win, lifted)
+    lifted = lifted and true or false
+    if win == nil or (win._lifted == true) == lifted then return false end
+    win._lifted = lifted or nil
+    call(win, "SetFrameStrata", lifted and grid.LIFTED_STRATA or grid.WINDOW_STRATA)
+    return true
+end
+
+-- The canvas: a heading, the sentence and the press, placed from its top-left so the
+-- game can size it as it likes.
+function grid.optionsCanvas()
+    if type(_G.CreateFrame) ~= "function" or not widgets() then return nil end
+    local ok, canvas = pcall(_G.CreateFrame, "Frame")
+    if not ok or type(canvas) ~= "table" then return nil end
+    local pad = themeSpace("lg", 12) + themeSpace("sm", 4)
+    canvas.heading = UI.Label(canvas, { font = "head", color = "text.head",
+        point = { "TOPLEFT", canvas, "TOPLEFT", pad, -pad } })
+    if canvas.heading then canvas.heading:SetResolver(TEXT.title) end
+    local above = canvas.heading or canvas
+    if type(UI.TextBlock) == "function" then
+        canvas.note = UI.TextBlock(canvas, { maxLines = 3, font = "body", color = "text.hi",
+            point = { { "TOPLEFT", above, above == canvas and "TOPLEFT" or "BOTTOMLEFT",
+                        above == canvas and pad or 0, -themeSpace("md", 8) },
+                      { "RIGHT", canvas, "RIGHT", -pad, 0 } } })
+        if canvas.note then canvas.note:SetResolver(TEXT.gameOptions) end
+    end
+    above = canvas.note or above
+    canvas.open = UI.Button(canvas, {
+        kind = "primary", fit = true, height = grid.controlHeight(),
+        point = { "TOPLEFT", above, above == canvas and "TOPLEFT" or "BOTTOMLEFT",
+            above == canvas and pad or 0, -themeSpace("lg", 12) },
+        -- The minimap button's right click, then over the panel the press stands on.
+        onClick = function()
+            if not launcherClick(nil, "RightButton") then return end
+            grid.liftWindow(window, true)
+            call(window, "Raise")
+        end,
+    })
+    if canvas.open then canvas.open:SetWords(TEXT.gameOptionsOpen) end
+    -- The game shows the canvas when its category is chosen, and asks a canvas to
+    -- commit, default and refresh settings it does not hold.
+    call(canvas, "Hide")
+    -- The game hides it when its panel closes or another category is chosen: the lift
+    -- was for standing over that panel, so it ends there. Our own frame's script.
+    call(canvas, "SetScript", "OnHide", function() grid.liftWindow(window, false) end)
+    canvas.OnCommit, canvas.OnDefault, canvas.OnRefresh = grid.noop, grid.noop, grid.noop
+    return canvas
+end
+
+function grid.noop() end
+
+function UI.RegisterGameOptions()
+    if not UI.ShellEnabled() then return false end
+    if grid.options ~= nil then return grid.options.registered end
+    local options = { registered = false }
+    grid.options = options
+    local settings = rawget(_G, "Settings")
+    local modern = type(settings) == "table"
+        and type(settings.RegisterCanvasLayoutCategory) == "function"
+        and type(settings.RegisterAddOnCategory) == "function"
+    local legacy = rawget(_G, "InterfaceOptions_AddCategory")
+    if not modern and type(legacy) ~= "function" then return false end
+    local canvas = grid.optionsCanvas()
+    if canvas == nil then return false end
+    options.canvas = canvas
+    local okName, name = pcall(TEXT.title)
+    if not okName or type(name) ~= "string" then return false end
+    if modern then
+        local made, category = pcall(settings.RegisterCanvasLayoutCategory, canvas, name)
+        if made and category ~= nil then
+            options.registered = (pcall(settings.RegisterAddOnCategory, category))
+        end
+    else
+        -- The older list reads the category's name off the panel it is handed.
+        canvas.name = name
+        options.registered = (pcall(legacy, canvas))
+    end
+    return options.registered
+end
+
+-- The canvas, for a walk; nil where no door was built.
+function UI.GameOptionsCanvas() return grid.options and grid.options.canvas or nil end
 
 -- ── The window's binding global ─────────────────────────────────────────────
 --

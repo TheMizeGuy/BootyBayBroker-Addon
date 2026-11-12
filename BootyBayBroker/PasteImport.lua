@@ -74,6 +74,18 @@ local function refuse(self, reason)
     return false, reason
 end
 
+local function wrongKind(self)
+    show(self, BBB.LocaleLabel("PASTE_WRONG_KIND",
+        "That text carries a scan rather than the desktop app's prices, so nothing was imported."))
+    return false, "wrong_kind"
+end
+
+local function wrongInstall(self)
+    show(self, BBB.LocaleLabel("PASTE_WRONG_INSTALL",
+        "That text was copied for another install of the desktop app, so nothing was imported."))
+    return false, "wrong_install"
+end
+
 -- Import a pasted string. Answers true, the number of realms whose prices it changed here
 -- (this realm's, so one) and that chunk's delivery stamp; or false and one word:
 -- kill_switch, empty, size, codec, Pack's own reason (prefix, base64, checksum, ...),
@@ -90,19 +102,6 @@ function BBB:ImportPastedText(text)
         or type(Pack.decodeAll) ~= "function" then
         return refuse(self, "codec")
     end
-    local okText, bytes, whyText = pcall(Pack.decodeText, text)
-    if not okText then return refuse(self, "codec") end
-    if not bytes then return refuse(self, whyText or "codec") end
-    local okAll, records, whyAll = pcall(Pack.decodeAll, bytes)
-    if not okAll then return refuse(self, "codec") end
-    if not records then return refuse(self, whyAll or "codec") end
-    for _, rec in ipairs(records) do
-        if rec.kind ~= Pack.KIND_PRICES then
-            show(self, BBB.LocaleLabel("PASTE_WRONG_KIND",
-                "That text carries a scan rather than the desktop app's prices, so nothing was imported."))
-            return false, "wrong_kind"
-        end
-    end
     -- Every record names the install that copied it, and it must be the one that writes
     -- this install's AppData.lua. No token here (a standalone install, or a desktop app
     -- that predates the lane) admits nothing.
@@ -110,12 +109,29 @@ function BBB:ImportPastedText(text)
     if type(self.HelperPasteToken) == "function" then
         okToken, want = pcall(self.HelperPasteToken, self)
     end
-    for _, rec in ipairs(records) do
-        if not okToken or type(want) ~= "string" or rec.token ~= want then
-            show(self, BBB.LocaleLabel("PASTE_WRONG_INSTALL",
-                "That text was copied for another install of the desktop app, so nothing was imported."))
-            return false, "wrong_install"
+    if not okToken or type(want) ~= "string" then want = nil end
+    -- The first record's kind and token off the head of the text, before anything else
+    -- is decoded: text this install did not copy costs a few hundred bytes, not its rows.
+    if type(Pack.peekText) == "function" then
+        local okPeek, kind, head = pcall(Pack.peekText, text)
+        if not okPeek then return refuse(self, "codec") end
+        if not kind then return refuse(self, head or "codec") end
+        if kind ~= Pack.KIND_PRICES then return wrongKind(self) end
+        if type(head) ~= "table" or want == nil or head.token ~= want then
+            return wrongInstall(self)
         end
+    end
+    local okText, bytes, whyText = pcall(Pack.decodeText, text)
+    if not okText then return refuse(self, "codec") end
+    if not bytes then return refuse(self, whyText or "codec") end
+    local okAll, records, whyAll = pcall(Pack.decodeAll, bytes)
+    if not okAll then return refuse(self, "codec") end
+    if not records then return refuse(self, whyAll or "codec") end
+    for _, rec in ipairs(records) do
+        if rec.kind ~= Pack.KIND_PRICES then return wrongKind(self) end
+    end
+    for _, rec in ipairs(records) do
+        if want == nil or rec.token ~= want then return wrongInstall(self) end
     end
     if type(self.AdmitPriceTable) ~= "function" then return refuse(self, "codec") end
     local okKey, here = false, nil

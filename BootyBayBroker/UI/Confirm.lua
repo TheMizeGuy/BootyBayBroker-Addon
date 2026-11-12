@@ -277,7 +277,7 @@ do
     end
 end
 
--- The eleven field labels the diff renders, and the ONLY keys a diff row may carry.
+-- The fourteen field labels the diff renders, and the ONLY keys a diff row may carry.
 -- A field a surface cannot name is a field the player cannot read.
 local DIFF_FIELD_LABELS = {
     unitPrice = function() return label("DIFF_FIELD_UNIT_PRICE", "Unit price") end,
@@ -294,6 +294,11 @@ local DIFF_FIELD_LABELS = {
     planFreshness = function() return label("DIFF_FIELD_PLAN_FRESHNESS", "Task list age") end,
     -- The current bid on one of the player's own listings (the cancel scan's stop).
     bid = function() return label("DIFF_FIELD_BID", "Bid") end,
+    -- A mail's own three (Logistics.lua `S.mailMoved`): who it goes to, under the task
+    -- list's column word for that, and the words it carries.
+    recipient = function() return label("UI_COL_FOR", "For") end,
+    subject = function() return label("DIFF_FIELD_SUBJECT", "Subject") end,
+    message = function() return label("DIFF_FIELD_MESSAGE", "Message") end,
 }
 
 -- How each field renders when a caller does not say. Money is the default for every
@@ -303,6 +308,7 @@ UI.DIFF_FIELD_KINDS = {
     unitPrice = "money", totalPrice = "money", funds = "money", cap = "money",
     bid = "money", qty = "count", planFreshness = "count",
     item = "text", variant = "text", realm = "text", slot = "text",
+    recipient = "text", subject = "text", message = "text",
 }
 
 -- The guided-manual instructions. The matrix recommends the checklist shape for
@@ -1101,11 +1107,12 @@ end
 local DIFF_REVIEW_WIDTH = 160
 local DIFF_SKIP_WIDTH = 120
 
--- A bar-layout row's place on the ledger: the ledger's pad under its top, a row a field.
+-- A bar-layout row's place on the ledger: the ledger's pad under its top, then the lines
+-- of the rows above it (one each, two for a row whose sides stand stacked).
 function confirmKit.placeBarDiffRow(panel, row, index)
     local pad = themeSpace("md", 8)
     local ledger = panel.ledger or panel
-    local top = -(panel._ledgerPad + (index - 1) * DIFF_ROW_HEIGHT)
+    local top = -(panel._ledgerPad + (row._line or (index - 1)) * DIFF_ROW_HEIGHT)
     call(row, "ClearAllPoints")
     call(row, "SetPoint", "TOPLEFT", ledger, "TOPLEFT", pad, top)
     call(row, "SetPoint", "TOPRIGHT", ledger, "TOPRIGHT", -pad, top)
@@ -1138,14 +1145,20 @@ end
 
 -- The changed figure's mark across a row's new value, `outset` wider each side and never
 -- past the row's own edges (`rowWidth`, where the panel knows it).
-local function placeDiffFlash(row, left, width, outset, rowWidth)
+-- `line` (0-based, nil: the row's only one) is the line of a stacked row it marks.
+local function placeDiffFlash(row, left, width, outset, rowWidth, line)
     local region = row.flash ~= nil and row.flash.regions[1] or nil
     if region == nil then return end
     local from, to = math.max(0, left - outset), left + width + outset
     if rowWidth ~= nil and to > rowWidth then to = rowWidth end
     call(region, "ClearAllPoints")
-    call(region, "SetPoint", "TOPLEFT", row, "TOPLEFT", from, 0)
-    call(region, "SetPoint", "BOTTOMRIGHT", row, "BOTTOMLEFT", to, 0)
+    if line == nil then
+        call(region, "SetPoint", "TOPLEFT", row, "TOPLEFT", from, 0)
+        call(region, "SetPoint", "BOTTOMRIGHT", row, "BOTTOMLEFT", to, 0)
+        return
+    end
+    call(region, "SetPoint", "TOPLEFT", row, "TOPLEFT", from, -line * DIFF_ROW_HEIGHT)
+    call(region, "SetPoint", "BOTTOMRIGHT", row, "TOPLEFT", to, -(line + 1) * DIFF_ROW_HEIGHT)
 end
 
 -- Flare the mark on every row a NEW difference drew; the same difference drawn again (a
@@ -1175,10 +1188,89 @@ local function shownDiffCell(row, side)
     return side == "was" and row.wasValue or row.nowValue
 end
 
-local function placeDiffCell(region, width, offset, row)
+-- How many ledger lines the bar layout draws under its cap.
+function confirmKit.diffLinesFit(panel)
+    local foot = panel._barFoot > 0 and (panel._barFoot + panel._footGap) or 0
+    return math.floor((DIFF_BAR_MAX - foot - 2 * panel._ledgerPad) / DIFF_ROW_HEIGHT)
+end
+
+-- `line` (0-based, nil: the row's only one) is where on a stacked row the cell stands.
+local function placeDiffCell(region, width, offset, row, line)
     call(region, "ClearAllPoints")
-    call(region, "SetPoint", "LEFT", row, "LEFT", offset, 0)
+    if line == nil then
+        call(region, "SetPoint", "LEFT", row, "LEFT", offset, 0)
+    else
+        call(region, "SetPoint", "LEFT", row, "TOPLEFT", offset,
+            -(line + 0.5) * DIFF_ROW_HEIGHT)
+    end
     call(region, "SetWidth", width)
+end
+
+-- One side of one row. `kind` decides which cell shows; the other is hidden, so a
+-- money value can never be left standing beside the count that replaced it. `bytes`
+-- bounds a text the field says may run longer than a cell's default admission.
+local function fillDiffCell(row, side, value, kind, bytes)
+    local money = side == "was" and row.wasMoney or row.nowMoney
+    local plain = side == "was" and row.wasValue or row.nowValue
+    if kind == "money" then
+        if plain then call(plain, "Hide") end
+        if not money then return false end
+        call(money, "Show")
+        return money:SetCopper(value)
+    end
+    if money then call(money, "Hide") end
+    if not plain then return false end
+    call(plain, "Show")
+    -- A figure ends on its column's right edge, so a column of figures lines up; a
+    -- word (an item's name) starts on its left, where a reader starts it.
+    call(plain, "SetJustifyH", kind == "count" and "RIGHT" or "LEFT")
+    if kind == "count" then return plain:SetNumber(value) end
+    -- Everything else is a STRING the plan or the client answered, so it takes the
+    -- sanitized route: an item name off a website-authored task is off-disk text.
+    return plain:SetRaw(value, bytes)
+end
+
+-- A WORDS ROW (a field carrying `changed`, the sentence for a change its row cannot
+-- show): one too long for the shared columns takes the room its sides need instead of
+-- being cut, so two sides never read alike while they differ. In order: its own split
+-- of the line ("split"), the two sides stacked at the ledger's width under the field's
+-- name ("stack", two lines), and the field's one sentence ("changed") where neither
+-- holds both whole, the shown sides read alike, or the ledger has no lines left.
+local function wordsShape(row, cap, region, arrowW, gap)
+    if row._words == nil then return "line" end
+    local _, wasText = call(row.wasValue, "GetText")
+    local _, nowText = call(row.nowValue, "GetText")
+    if wasText == nowText then return "changed" end
+    local was = math.ceil(UI.TextWidth(row.wasValue, 0))
+    local now = math.ceil(UI.TextWidth(row.nowValue, 0))
+    if was <= cap and now <= cap then return "line" end
+    if was + now + arrowW + 2 * gap <= region then return "split" end
+    if was <= region and now <= region - arrowW - gap then return "stack" end
+    return "changed"
+end
+
+-- A words row's cells for `shape`: the sides as the field carries them, or the field's
+-- one sentence across the was cell with the arrow and the now cell down.
+local function fillWords(row, shape)
+    local field = row._words
+    if field == nil then return end
+    local sentence = shape == "changed"
+    if row._wordsShown == sentence then return end
+    row._wordsShown = sentence
+    if sentence then
+        local text = field.changed
+        if type(text) == "function" then text = text() end
+        fillDiffCell(row, "was", text, "text")
+        -- Through its own setter, so the side it carried is written again when it
+        -- comes back.
+        call(row.nowValue, "SetRaw", nil)
+        call(row.nowValue, "Hide")
+        call(row.arrow, "Hide")
+        return
+    end
+    fillDiffCell(row, "was", field.was, "text", field.bytes)
+    fillDiffCell(row, "now", field.now, "text", field.bytes)
+    call(row.arrow, "Show")
 end
 
 local function layoutDiffColumns(panel)
@@ -1191,41 +1283,98 @@ local function layoutDiffColumns(panel)
     local nameW, valueW, arrowW = 0, 0, 0
     for i = 1, count do
         local row = panel.rows[i]
+        -- Every words row is measured on its own two sides.
+        fillWords(row, "line")
         local name = UI.TextWidth(row.name, 0)
         if name > nameW then nameW = name end
-        local was = UI.TextWidth(shownDiffCell(row, "was"), 0)
-        local now = UI.TextWidth(shownDiffCell(row, "now"), 0)
-        if was > valueW then valueW = was end
-        if now > valueW then valueW = now end
         local arrow = UI.TextWidth(row.arrow, 0)
         if arrow > arrowW then arrowW = arrow end
     end
-    nameW, valueW, arrowW = math.ceil(nameW), math.ceil(valueW), math.ceil(arrowW)
+    nameW, arrowW = math.ceil(nameW), math.ceil(arrowW)
     if nameW < DIFF_NAME_MIN then nameW = DIFF_NAME_MIN end
-    if valueW < 1 then valueW = 1 end
     local rowWidth = panel._rowWidth
+    local cap, region = math.huge, math.huge
     if rowWidth ~= nil then
         local nameCap = math.floor(rowWidth * 2 / 5)
         if nameCap < DIFF_NAME_MIN then nameCap = DIFF_NAME_MIN end
         if nameW > nameCap then nameW = nameCap end
-        local cap = math.floor((rowWidth - nameW - nameGap - arrowW - 2 * gap) / 2)
+        cap = math.floor((rowWidth - nameW - nameGap - arrowW - 2 * gap) / 2)
         if cap < 1 then cap = 1 end
-        if valueW > cap then valueW = cap end
+        region = rowWidth - nameW - nameGap
     end
+    -- Each row's shape, then the lines the ledger holds: a stacked row past them says
+    -- its one sentence instead, from the last up.
+    local lines = 0
+    for i = 1, count do
+        local row = panel.rows[i]
+        row._shape = rowWidth ~= nil and wordsShape(row, cap, region, arrowW, gap) or "line"
+        lines = lines + (row._shape == "stack" and 2 or 1)
+    end
+    local fits = confirmKit.diffLinesFit(panel)
+    for i = count, 1, -1 do
+        if lines <= fits then break end
+        local row = panel.rows[i]
+        if row._shape == "stack" then
+            row._shape = "changed"
+            lines = lines - 1
+        end
+    end
+    for i = 1, count do
+        local row = panel.rows[i]
+        if row._shape == "line" then
+            local was = UI.TextWidth(shownDiffCell(row, "was"), 0)
+            local now = UI.TextWidth(shownDiffCell(row, "now"), 0)
+            if was > valueW then valueW = was end
+            if now > valueW then valueW = now end
+        end
+    end
+    valueW = math.ceil(valueW)
+    if valueW < 1 then valueW = 1 end
+    if valueW > cap then valueW = cap end
     local wasLeft = nameW + nameGap
     local arrowLeft = wasLeft + valueW + gap
     local nowLeft = arrowLeft + arrowW + gap
+    local line, extra = 0, 0
     for i = 1, count do
         local row = panel.rows[i]
-        placeDiffCell(row.name, nameW, 0, row)
-        placeDiffCell(row.wasMoney, valueW, wasLeft, row)
-        placeDiffCell(row.wasValue, valueW, wasLeft, row)
-        placeDiffCell(row.arrow, arrowW, arrowLeft, row)
-        placeDiffCell(row.nowMoney, valueW, nowLeft, row)
-        placeDiffCell(row.nowValue, valueW, nowLeft, row)
-        placeDiffFlash(row, nowLeft, valueW, gap, rowWidth)
-
+        local shape = row._shape
+        fillWords(row, shape)
+        local tall = shape == "stack" and 2 or 1
+        row._line = line
+        call(row, "SetHeight", tall * DIFF_ROW_HEIGHT)
+        confirmKit.placeBarDiffRow(panel, row, i)
+        line, extra = line + tall, extra + tall - 1
+        placeDiffCell(row.name, nameW, 0, row, shape == "stack" and 0 or nil)
+        if shape == "stack" then
+            local nowW = region - arrowW - gap
+            placeDiffCell(row.wasValue, region, wasLeft, row, 0)
+            placeDiffCell(row.arrow, arrowW, wasLeft, row, 1)
+            placeDiffCell(row.nowValue, nowW, wasLeft + arrowW + gap, row, 1)
+            placeDiffFlash(row, wasLeft + arrowW + gap, nowW, gap, rowWidth, 1)
+        elseif shape == "changed" then
+            placeDiffCell(row.wasValue, region, wasLeft, row)
+            placeDiffFlash(row, wasLeft, region, gap, rowWidth)
+        elseif shape == "split" then
+            -- The arrow keeps the column where the was side fits it.
+            local was = math.ceil(UI.TextWidth(row.wasValue, 0))
+            local now = math.ceil(UI.TextWidth(row.nowValue, 0))
+            local at = (was <= valueW and now <= rowWidth - nowLeft) and arrowLeft
+                or (wasLeft + was + gap)
+            local nowAt = at + arrowW + gap
+            placeDiffCell(row.wasValue, at - gap - wasLeft, wasLeft, row)
+            placeDiffCell(row.arrow, arrowW, at, row)
+            placeDiffCell(row.nowValue, rowWidth - nowAt, nowAt, row)
+            placeDiffFlash(row, nowAt, rowWidth - nowAt, gap, rowWidth)
+        else
+            placeDiffCell(row.wasMoney, valueW, wasLeft, row)
+            placeDiffCell(row.wasValue, valueW, wasLeft, row)
+            placeDiffCell(row.arrow, arrowW, arrowLeft, row)
+            placeDiffCell(row.nowMoney, valueW, nowLeft, row)
+            placeDiffCell(row.nowValue, valueW, nowLeft, row)
+            placeDiffFlash(row, nowLeft, valueW, gap, rowWidth)
+        end
     end
+    panel._extraLines = extra
     return true
 end
 
@@ -1277,29 +1426,6 @@ local function diffRow(panel, index)
     end
     panel.rows[index] = row
     return row
-end
-
--- One side of one row. `kind` decides which cell shows; the other is hidden, so a
--- money value can never be left standing beside the count that replaced it.
-local function fillDiffCell(row, side, value, kind)
-    local money = side == "was" and row.wasMoney or row.nowMoney
-    local plain = side == "was" and row.wasValue or row.nowValue
-    if kind == "money" then
-        if plain then call(plain, "Hide") end
-        if not money then return false end
-        call(money, "Show")
-        return money:SetCopper(value)
-    end
-    if money then call(money, "Hide") end
-    if not plain then return false end
-    call(plain, "Show")
-    -- A figure ends on its column's right edge, so a column of figures lines up; a
-    -- word (an item's name) starts on its left, where a reader starts it.
-    call(plain, "SetJustifyH", kind == "count" and "RIGHT" or "LEFT")
-    if kind == "count" then return plain:SetNumber(value) end
-    -- Everything else is a STRING the plan or the client answered, so it takes the
-    -- sanitized route: an item name off a website-authored task is off-disk text.
-    return plain:SetRaw(value)
 end
 
 -- NAMED ShowDiff, not Show: `Show` is the client's own frame method, and shadowing one
@@ -1401,17 +1527,13 @@ function UI.DiffPanel(parent, opts)
     end
     call(frame, "Hide")
 
-    -- How many field rows the bar layout draws under its cap.
-    local function barFits(self)
-        local foot = self._barFoot > 0 and (self._barFoot + self._footGap) or 0
-        return math.floor((DIFF_BAR_MAX - foot - 2 * self._ledgerPad) / DIFF_ROW_HEIGHT)
-    end
+    local barFits = confirmKit.diffLinesFit
 
-    -- The ledger's own height for the rows it draws: zero for none.
+    -- The ledger's own height for the lines its rows draw: zero for none.
     function frame:LedgerHeight()
         local rows = self._rowCount or 0
         if rows <= 0 then return 0 end
-        return 2 * self._ledgerPad + DIFF_ROW_HEIGHT * rows
+        return 2 * self._ledgerPad + DIFF_ROW_HEIGHT * (rows + (self._extraLines or 0))
     end
 
     -- How tall the bar layout is for the diff it shows: the ledger of its fields, then
@@ -1423,8 +1545,8 @@ function UI.DiffPanel(parent, opts)
         if self._diff == nil then return 0 end
         local ledgerPad = self._ledgerPad
         if snug ~= nil then ledgerPad = snug and 0 or themeSpace("sm", 4) end
-        return confirmKit.diffHeight(self._fieldCount or 0, self._barFoot, self._footGap,
-            ledgerPad)
+        return confirmKit.diffHeight((self._fieldCount or 0) + (self._extraLines or 0),
+            self._barFoot, self._footGap, ledgerPad)
     end
 
     -- The owning bar's snug form: the ledger as tall as its rows, no room over or under
@@ -1433,7 +1555,11 @@ function UI.DiffPanel(parent, opts)
         local ledgerPad = snug == true and 0 or themeSpace("sm", 4)
         if not bar or self._ledgerPad == ledgerPad then return false end
         self._ledgerPad = ledgerPad
-        for index = 1, #self.rows do confirmKit.placeBarDiffRow(self, self.rows[index], index) end
+        if not layoutDiffColumns(self) then
+            for index = 1, #self.rows do
+                confirmKit.placeBarDiffRow(self, self.rows[index], index)
+            end
+        end
         local ledger = self.ledger
         if ledger ~= nil then
             call(ledger, "SetHeight", math.max(self:LedgerHeight(), 1))
@@ -1491,11 +1617,16 @@ function UI.DiffPanel(parent, opts)
                     drawn = drawn + 1
                     local kind = field.kind or UI.DIFF_FIELD_KINDS[field.key] or "text"
                     if row.name then row.name:SetResolver(DIFF_FIELD_LABELS[field.key]) end
-                    fillDiffCell(row, "was", field.was, kind)
+                    local bytes = tonumber(field.bytes)
+                    fillDiffCell(row, "was", field.was, kind, bytes)
                     if row.arrow then
                         applyText(row.arrow, label("UI_DIFF_WAS_TO_NOW", "to"))
+                        call(row.arrow, "Show")
                     end
-                    fillDiffCell(row, "now", field.now, kind)
+                    fillDiffCell(row, "now", field.now, kind, bytes)
+                    row._words = (kind == "text" and field.changed ~= nil) and field or nil
+                    row._wordsShown, row._line, row._shape = false, nil, nil
+                    call(row, "SetHeight", DIFF_ROW_HEIGHT)
                     call(row, "Show")
                 end
             end
@@ -1505,7 +1636,7 @@ function UI.DiffPanel(parent, opts)
         -- to be hidden: a row left standing is the PREVIOUS stop's numbers drawn
         -- beside this one's, with nothing saying so.
         for i = drawn + 1, #self.rows do call(self.rows[i], "Hide") end
-        self._rowCount = drawn
+        self._rowCount, self._extraLines = drawn, 0
         layoutDiffColumns(self)
         local ledger = self.ledger
         if ledger ~= nil then
@@ -1525,7 +1656,7 @@ function UI.DiffPanel(parent, opts)
     end
 
     function frame:Clear()
-        self._diff, self._rowCount, self._fieldCount = nil, 0, 0
+        self._diff, self._rowCount, self._fieldCount, self._extraLines = nil, 0, 0, 0
         self._flashed = nil
         for i = 1, #self.rows do
             local row = self.rows[i]
@@ -1545,7 +1676,19 @@ function UI.DiffPanel(parent, opts)
     function frame:LayoutColumns(width)
         local w = tonumber(width)
         self._rowWidth = w and (w - 2 * pad) or nil
-        return layoutDiffColumns(self)
+        local laid = layoutDiffColumns(self)
+        -- A width that stacks a words row or lets it go back to one line moves the
+        -- ledger's height with it; the owning bar reads BarHeight again.
+        local ledger = self.ledger
+        if laid and ledger ~= nil then
+            local h = math.max(self:LedgerHeight(), 1)
+            local _, was = call(ledger, "GetHeight")
+            if was ~= h then
+                call(ledger, "SetHeight", h)
+                if ledger.surface ~= nil then ledger.surface:Recut() end
+            end
+        end
+        return laid
     end
 
     -- The owning bar's row height for the panel's presses. Answers whether it moved.
@@ -2796,7 +2939,16 @@ function UI.ActionBar(parent, opts)
             return true
         end
         local width = self._w
-        if self.diffPanel ~= nil then self.diffPanel:LayoutColumns(width) end
+        local panel = self.diffPanel
+        if panel ~= nil then
+            panel:LayoutColumns(width)
+            -- A words row stacked or let back to one line at this width moves the
+            -- difference's height; the reheight at the end of this pass carries it.
+            if self._diffHeight > 0 and panel:BarHeight() ~= self._diffHeight then
+                self._diffHeight = panel:BarHeight()
+                call(panel, "SetHeight", self._diffHeight)
+            end
+        end
         -- THE CONTEXT LINE'S OWN ROW (the hugging form, outside a fixed pane and the snug
         -- form): where the line beside the presses is cut and a row of its own holds it
         -- whole, it takes the row over the presses, and they are laid out again with the
@@ -3777,8 +3929,16 @@ local function adapterOff(family)
 end
 
 -- The newest protection refusal the shipped listener recorded, or nil, read through
--- Probe.lua's accessor: a second listener would be a second answer to "whose refusal".
-local function lastRefusal(since)
+-- Probe.lua's accessors: a second listener would be a second answer to "whose refusal".
+-- Our own refusal of one of the press's `calls` first, from the record no other addon's
+-- refusals can fill; the shared newest row only where that accessor is absent.
+local function lastRefusal(since, calls)
+    local own = BBB.OwnProtectionRefusal
+    if type(own) == "function" then
+        local ok, row = pcall(own, BBB, calls, since)
+        if ok and type(row) == "table" then return row end
+        if ok then return nil end
+    end
     local fn = BBB.LastProtectionRefusal
     if type(fn) ~= "function" then return nil end
     local ok, row = pcall(fn, BBB, since)
@@ -4049,9 +4209,15 @@ function confirmKit.syncStopCaption(button, st, enabled)
     return setCaption(button, want)
 end
 
--- Hold a stopped press on a dead end, its reason on the hover.
-function confirmKit.holdDeadEnd(button, st, reason)
+-- Hold a stopped press on a dead end, its reason on the hover: the surface's own words
+-- for it where the difference carries them (`diff.hold`, a locale key and its fallback).
+function confirmKit.holdDeadEnd(button, st, reason, diff)
     if not confirmKit.REVIEW_DEAD_ENDS[reason] then return false end
+    local own = type(diff) == "table" and diff.hold or nil
+    if type(own) == "table" and type(own.key) == "string" then
+        confirmKit.holdPress(button, st, own.key, own.fallback)
+        return true
+    end
     confirmKit.holdPress(button, st, "UI_DIFF_REASON_" .. reason:upper(),
         UI.DiffReasonText(reason))
     return true
@@ -4202,7 +4368,7 @@ end
 local function probeRefusal(button, st, generation)
     if st.generation ~= generation then return false end
     if st.phase ~= "pending" and st.phase ~= "blizzard_confirm" then return false end
-    local row = lastRefusal(st.attemptedAt)
+    local row = lastRefusal(st.attemptedAt, st.calls)
     local ours = refusalIsOurs(row, st.calls)
     if ours then
         local at = tonumber(row.at)
@@ -4355,7 +4521,9 @@ local function enterReview(button, st, diff)
         confirmKit.reviewCaption(button, st, diff)
     end
     if type(button.SetUIEnabled) == "function" then button:SetUIEnabled(true) end
-    if not staged and not ownReview then confirmKit.holdDeadEnd(button, st, diff.reason) end
+    if not staged and not ownReview then
+        confirmKit.holdDeadEnd(button, st, diff.reason, diff)
+    end
     emitOutcome(st, ctx, "blocked", diff.reason)
     return true
 end

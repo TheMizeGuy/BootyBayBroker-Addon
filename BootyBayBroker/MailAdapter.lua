@@ -541,10 +541,12 @@ end
 
 -- A realm's comparison form: case-folded, without the spaces and hyphens the
 -- client's normalized spelling drops, so "Bloodsail Buccaneers" (the display form)
--- and "BloodsailBuccaneers" (the normalized one) name one realm.
+-- and "BloodsailBuccaneers" (the normalized one) name one realm. An apostrophe goes
+-- too: a task list may spell "Kel'Thuzad" with or without it, and no two realms
+-- differ by one alone.
 local function foldRealm(realm)
     if type(realm) ~= "string" then return nil end
-    local folded = realm:gsub("[%s%-]", ""):lower()
+    local folded = realm:gsub("[%s%-']", ""):lower()
     if folded == "" then return nil end
     return folded
 end
@@ -1031,7 +1033,7 @@ local function stacksFor(itemId, variant, want)
                     total = total + count
                     local pick = {
                         bag = bag, slot = slot, count = count,
-                        itemId = itemId, variant = variant,
+                        itemId = itemId, variant = variant, link = link,
                     }
                     candidates[#candidates + 1] = pick
                     -- The first-fit pass, kept as the CHEAP path: the ordinary bag
@@ -1166,11 +1168,67 @@ local function confirmDiff(was, now)
     if was.codCopper ~= now.codCopper then return "codCopper" end
     if was.attachMoneyCopper ~= now.attachMoneyCopper then return "attachMoneyCopper" end
     if was.subject ~= now.subject then return "subject" end
+    if was.bodyText ~= now.bodyText then return "bodyText" end
     if was.itemCount ~= now.itemCount then return "items" end
     for index, text in ipairs(was.items) do
         if now.items[index] ~= text then return "items" end
     end
     return nil
+end
+
+-- The client's own name for each version a prepare's staging picked, by variant key: the
+-- link text of the first stack it picked of that version.
+local function stagedNames(staging)
+    local names = {}
+    if type(staging) ~= "table" then return names end
+    for _, picks in ipairs(staging) do
+        local pick = type(picks) == "table" and picks[1] or nil
+        local link = type(pick) == "table" and pick.link or nil
+        if pick ~= nil and pick.variant ~= nil and type(link) == "string" then
+            local name = link:match("|h%[(.-)%]|h")
+            if name ~= nil and name ~= "" then
+                names[variantKey(pick.itemId, pick.variant)] = name
+            end
+        end
+    end
+    return names
+end
+
+--- What a mail carries, as its confirmation shows it and the press's re-check compares
+--- it: the recipient, the subject, the body, and one row per item and version in the
+--- task's order (`{ itemId, variant, qty, key, name }`, the entries of one key summed, as
+--- the staging plans them; `name` is the client's own for a version a prepare's staging
+--- picked). `source` is a `MailSendPrepare` record or a validated `action` block; one of
+--- these records is answered as itself, and anything else is nil.
+function BBB:MailSendContents(source)
+    if type(source) ~= "table" then return nil end
+    if type(source.attachments) == "table" then return source end
+    local items = source.items
+    if type(items) ~= "table" then return nil end
+    if type(items[1]) ~= "table" or items[1].itemId == nil then
+        items = readItems(source)
+        if not items then return nil end
+    end
+    local rows, byKey = {}, {}
+    local names = stagedNames(source.staging)
+    for _, item in ipairs(items) do
+        local key = variantKey(item.itemId, item.variant)
+        local row = byKey[key]
+        if row == nil then
+            row = { itemId = item.itemId, variant = item.variant, qty = 0, key = key,
+                name = names[key] }
+            byKey[key] = row
+            rows[#rows + 1] = row
+        end
+        row.qty = row.qty + (tonumber(item.qty) or 0)
+    end
+    local subject, body = source.subject, source.bodyText
+    return {
+        recipient = type(source.recipient) == "string" and source.recipient or nil,
+        subject = type(subject) == "string" and subject or nil,
+        bodyText = type(body) == "string" and body ~= "" and body or nil,
+        attachments = rows,
+    }
 end
 
 -- ── prepare: the adapter's own live revalidation ────────────────────────────
@@ -2216,6 +2274,25 @@ end
 -- MAIL_SEND_SUCCESS. Nothing is staged, cleared or called; a send that is not the task's
 -- mail leaves the watch waiting.
 
+-- Whether a standing hand-off still watches for the mail `prepared` reads: the same task,
+-- revision and recipient, and the same items in the same counts. A task list that moved
+-- the set gets a fresh watch, or the player's send of what the card now lists would read
+-- as another mail.
+local function watchesSameMail(held, prepared)
+    if held.taskUid ~= prepared.taskUid or held.taskRevision ~= prepared.taskRevision
+        or held.recipient ~= prepared.recipient then
+        return false
+    end
+    local was, now = BBB:MailSendContents(held), BBB:MailSendContents(prepared)
+    if was == nil or now == nil or #was.attachments ~= #now.attachments then return false end
+    local counts = {}
+    for _, entry in ipairs(now.attachments) do counts[entry.key] = entry.qty end
+    for _, entry in ipairs(was.attachments) do
+        if counts[entry.key] ~= entry.qty then return false end
+    end
+    return true
+end
+
 --- Arm the guided watch on `prepared` (a `MailSendPrepare` record), renewed on every
 --- paint with the standing record as `standing`. None stands while this file's own send
 --- is outstanding or away from a mailbox, and no other replaces a watch whose send the
@@ -2229,8 +2306,7 @@ function BBB:MailSendGuidedArm(prepared, standing)
         return false
     end
     local held = type(standing) == "table" and standing.handoff or nil
-    if type(held) == "table" and held.taskUid == prepared.taskUid
-        and held.recipient == prepared.recipient and not held.settled then
+    if type(held) == "table" and not held.settled and watchesSameMail(held, prepared) then
         prepared.handoff = held
     end
     local row = prepared.handoff

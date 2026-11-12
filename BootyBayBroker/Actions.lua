@@ -698,8 +698,10 @@ local function releaseOff(self, family)
 end
 
 --- Whether the website has switched `family` off for this addon release: the desktop
---- app carries the manifest's `disabledActionFamilies` into APP_INFO, and the newest
---- accepted APP_INFO decides, a live slot's included. Only ever takes a press away.
+--- app carries the manifest's `disabledActionFamilies` into APP_INFO. Any list the
+--- session read takes the family away, a refused payload's and a live slot's included,
+--- and only a strictly newer accepted policy gives it back (HelperActionFamilyDisabled's
+--- held set). Only ever takes a press away, and never on a standalone install.
 function BBB:ActionFamilyReleaseOff(family)
     return releaseOff(self, family)
 end

@@ -134,6 +134,17 @@ local function say(self, text)
     if type(self.Print) == "function" then pcall(self.Print, self, text) end
 end
 
+-- A line nobody typed for (a scan shared, or one arriving or dropped from a round the
+-- player did not ask for) is said only while the player's Settings switch lets it
+-- (Core.lua's `chat` profile cell); off only on a stored `false`. What `/bbb peers` says
+-- in answer always is.
+local function unaskedSaid(self, text)
+    local ok, chat = pcall(self.ProfileTable, self, "chat")
+    if ok and type(chat) == "table" and chat.peers == false then return false end
+    say(self, text)
+    return true
+end
+
 local function enumMember(enumName, member)
     local enum = rawget(_G, "Enum")
     if type(enum) ~= "table" then return nil end
@@ -771,9 +782,12 @@ stepSend = function(self)
         job.throttled = job.throttled + 1
         if job.throttled >= PEER_MAX_THROTTLES then
             lane.sending = nil
-            say(self, BBB.FormatLabel("PEER_SEND_STOPPED",
-                "Stopped sending your scan to %s: the game kept holding the messages back.",
-                displayName(job.to)))
+            -- Never the first word about sharing: only after the first send's line.
+            if lane.sendSaid then
+                unaskedSaid(self, BBB.FormatLabel("PEER_SEND_STOPPED",
+                    "Stopped sending your scan to %s: the game kept holding the messages back.",
+                    displayName(job.to)))
+            end
             return
         end
         job.slow = PEER_SLOW_PARTS
@@ -819,9 +833,9 @@ local function onTake(self, text, channel, sender)
             + PEER_DEADLINE_SLACK_SECONDS }
     -- The lane is on unless the player said off, so the first send of a session says
     -- so, and how to stop it, rather than leaving a throttle failure to be the first word.
+    -- Held back by the chat switch, it is still owed: the next send says it.
     if not lane.sendSaid then
-        lane.sendSaid = true
-        say(self, BBB.FormatLabel("PEER_SENDING",
+        lane.sendSaid = unaskedSaid(self, BBB.FormatLabel("PEER_SENDING",
             "Sharing your scan of this auction house with %s. /bbb peers off stops sharing.",
             displayName(sender)))
     end
@@ -835,14 +849,15 @@ local takeFrom
 local function abandon(self, job, reason)
     if lane.receiving ~= job then return end
     lane.receiving = nil
+    local tell = job.round and job.round.manual and say or unaskedSaid
     if reason == "timeout" then
-        say(self, BBB.FormatLabel("PEER_TIMED_OUT",
+        tell(self, BBB.FormatLabel("PEER_TIMED_OUT",
             "The scan %s was sending stopped arriving, so it was dropped.", job.from))
     elseif reason == "slow" then
-        say(self, BBB.FormatLabel("PEER_TOO_SLOW",
+        tell(self, BBB.FormatLabel("PEER_TOO_SLOW",
             "The scan %s was sending took too long, so it was dropped.", job.from))
     else
-        say(self, BBB.FormatLabel("PEER_REFUSED",
+        tell(self, BBB.FormatLabel("PEER_REFUSED",
             "The scan %s sent was not used: it did not check out.", job.from))
     end
 end
@@ -1010,11 +1025,12 @@ local function finish(self, job)
     if not count then return giveUp(self, job, "refused") end
     lane.receiving = nil
     lane.takenFrom[job.sender] = now
+    local tell = job.round and job.round.manual and say or unaskedSaid
     if count == 1 then
-        say(self, BBB.FormatLabel("PEER_RECEIVED_ONE",
+        tell(self, BBB.FormatLabel("PEER_RECEIVED_ONE",
             "Prices for this auction house arrived from %s's scan (1 item).", job.from))
     else
-        say(self, BBB.FormatLabel("PEER_RECEIVED",
+        tell(self, BBB.FormatLabel("PEER_RECEIVED",
             "Prices for this auction house arrived from %s's scan (%s items).",
             job.from, BBB.GroupDigits(("%d"):format(count))))
     end
@@ -1209,19 +1225,32 @@ local function offText()
     return BBB.LocaleLabel("PEER_STATUS_OFF", "Sharing auction scans with your guild and group is off.")
 end
 
+--- The player's switch as `/bbb peers` and the Settings page read it.
+function BBB:PeerLaneEnabled()
+    return toggledOn(self)
+end
+
+--- Set the player's switch; answers whether the choice was stored.
+function BBB:SetPeerLaneEnabled(on)
+    on = on and true or false
+    local global = globalSection(self)
+    local stored = global ~= nil and pcall(function() global[TOGGLE] = on end)
+    if not on then
+        lane.collecting, lane.receiving, lane.sending, lane.rosterAsk = nil, nil, nil, nil
+    end
+    -- Both ways: off takes a stored scan out of every surface, and on puts it back.
+    notifySurfaces(self)
+    return stored and true or false
+end
+
 function BBB:PeerSlashCommand(word)
     if not self:PeerLaneAvailable() or not self.IN_GAME_PRICE_DELIVERY_ENABLED then
         say(self, unavailableText(self))
         return true
     end
     if word == "on" or word == "off" then
-        local global = globalSection(self)
-        if global then pcall(function() global[TOGGLE] = word == "on" end) end
-        if word == "off" then
-            lane.collecting, lane.receiving, lane.sending, lane.rosterAsk = nil, nil, nil, nil
-        end
-        -- Both ways: off takes a stored scan out of every surface, and on puts it back.
-        notifySurfaces(self)
+        self:SetPeerLaneEnabled(word == "on")
+        if type(self.PreferenceChanged) == "function" then self:PreferenceChanged("peers") end
     elseif word == "ask" then
         if not toggledOn(self) then
             say(self, offText())

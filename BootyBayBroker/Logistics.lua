@@ -1611,6 +1611,16 @@ local BAR_TEXT = {
         return label("LOGISTICS_SKIPPED_TASK",
             "you skipped this task; it is offered again after a reload or the next task list.")
     end,
+    -- A mail of several items, on the guided row: the card over the bar lists the set.
+    mailSet = function(count)
+        return BBB.FormatLabel("LOGISTICS_GUIDED_MAIL_SET",
+            "open the mailbox, attach all %d items listed above and send it yourself.", count)
+    end,
+    -- The card cannot show the whole mail, so the one-press send is withheld.
+    mailCut = function()
+        return label("LOGISTICS_MAIL_CUT",
+            "this window is too small to show the whole mail; make it taller to send from here.")
+    end,
 }
 
 -- Each adapter's session-latch lift, taken when the player takes the try press: restoring
@@ -1643,6 +1653,7 @@ local REFUSAL_KIND = {
     -- Not mechanic_unavailable: that is refused at the prepare, so nothing is armed and it
     -- stands down as a blocked row. A fight is its own state.
     in_combat = "combat",
+    mail_cut = "guided",
     slot_locked = "pending", destroy_in_flight = "pending", send_in_flight = "pending",
     throttled = "pending", take_in_flight = "pending",
     plan_stale = "stale",
@@ -2670,10 +2681,238 @@ function S.layDetail(panel)
     end
 end
 
+-- ── The mail card: what the send carries ────────────────────────────────────
+-- Under a mail row's title: every attachment by the client's own name with its count,
+-- then the subject and the body the send carries, each folded to as many lines as it
+-- takes. The rows stand on a stack that scrolls only where the section cannot hold the
+-- card whole (`S.capMail`); the addon's own send stands only over a whole card
+-- (`S.mailWhole`), since its one press stages and sends everything listed.
+S.MAIL_FACTS = { "items", "subject", "message" }
+S.MAIL_FACT_NAME = {
+    items = function() return label("MAIL_HISTORY_COL_ITEMS", "Items") end,
+    subject = function() return label("DIFF_FIELD_SUBJECT", "Subject") end,
+    message = function() return label("DIFF_FIELD_MESSAGE", "Message") end,
+}
+-- The plan choke's byte bounds for a subject and a body, so neither is cut here, and
+-- room for twelve of the client's longest item names.
+S.MAIL_FACT_BYTES = { items = 4096, subject = 256, message = 800 }
+-- More lines than any text those bounds admit folds to in the narrowest card.
+S.MAIL_FACT_LINES = 60
+S.MAIL_ROW_GAP = 2
+
+-- A difference row whose two sides the stop cannot show whole: the card above it is
+-- repainted from the fresh reading, and no send is offered over a card cut short.
+function S.mailRowChanged()
+    return label("LOGISTICS_MAIL_ROW_CHANGED", "Changed; the mail above shows it as it now reads")
+end
+
+-- The stop over a mail whose attachments came or went, on the state line and on the
+-- greyed press: no second press passes it, and the row picked again reads the mail afresh.
+function S.mailChangedText()
+    return label("LOGISTICS_MAIL_CHANGED", "this mail changed since you read it; nothing was"
+        .. " sent. Pick its row again to read it as it is now.")
+end
+S.MAIL_HOLD = { key = "LOGISTICS_MAIL_CHANGED", fallback = "this mail changed since you read"
+    .. " it; nothing was sent. Pick its row again to read it as it is now." }
+
+-- One attachment in the card's words: the client's name for it, and its count. A version
+-- is named by the client's own name for that exact item where the bags showed it, and by
+-- its number always, so two versions of one item never read alike.
+function S.mailItemWords(entry)
+    local name = entry.variant ~= nil and entry.name or nil
+    if name == nil then
+        name = type(UI.ItemName) == "function"
+            and UI.ItemName(entry.itemId, S.mailNameArrived) or S.itemNameOf(entry.itemId)
+    end
+    if name == nil then
+        name = BBB.FormatLabel("MAIL_HISTORY_ITEM_FALLBACK", "Item %d", entry.itemId)
+    end
+    if entry.variant ~= nil then
+        name = BBB.FormatLabel("MAIL_ITEM_VERSION", "%s (version %d)", name, entry.variant)
+    end
+    return BBB.FormatLabel("MAIL_HISTORY_ITEM_QTY", "%s ×%d", name, entry.qty)
+end
+
+-- A name the client had not cached arrived: the card says it on the next frame.
+function S.mailNameArrived()
+    local timer = _G.C_Timer
+    if S.mailNamesDue or type(timer) ~= "table" or type(timer.After) ~= "function" then return end
+    S.mailNamesDue = pcall(timer.After, 0, function()
+        S.mailNamesDue = nil
+        local view = views.mail
+        if view ~= nil and view.mailShown ~= nil then BBB:RefreshLogisticsSection("mail") end
+    end) or nil
+end
+
+function S.buildMailFacts(panel)
+    local stack = UI.Stack(panel, { scroll = true, scrollBand = "auto", gap = S.MAIL_ROW_GAP })
+    if stack == nil then return nil end
+    for _, id in ipairs(S.MAIL_FACTS) do
+        local row = UI.Frame(stack:Host(), {})
+        if row == nil then return nil end
+        -- Placed and bounded with its value (`S.fitMail`).
+        row.name = UI.Label(row, { font = "body", color = "text.mid" })
+        if row.name then row.name:SetResolver(S.MAIL_FACT_NAME[id]) end
+        row.value = UI.TextBlock(row, { maxLines = S.MAIL_FACT_LINES, font = "body",
+            color = "text.hi" })
+        if row.value == nil then return nil end
+        function row.SetTextWidth(frame, width)
+            local w = tonumber(width)
+            if w == nil then return false end
+            return frame.value:SetTextWidth(math.max(1, w - (stack._valueLeft or 0)))
+        end
+        function row.ContentHeight(frame)
+            local h = frame.value:ContentHeight()
+            if h <= 0 then return 0 end
+            return math.max(DETAIL.LINE, h + 4)
+        end
+        stack:Add(row, { measure = true })
+        -- A handle per row on the stack, for the derived frame walk.
+        stack[id .. "Row"] = row
+        call(row, "Hide")
+    end
+    call(stack, "Hide")
+    panel.mail = stack
+    return stack
+end
+
+-- Lay the mail rows at the card's width, `panel._mailCap` tall at most (nil: whole).
+-- `_mailNeed` is what the rows need and `_mailHeight` what they stand in.
+function S.fitMail(panel)
+    local stack = panel.mail
+    if stack == nil then return end
+    if not panel._mailShown then
+        panel._mailNeed, panel._mailHeight = 0, 0
+        return
+    end
+    local width = tonumber(panel._cardWidth) or tonumber((call(panel, "GetWidth"))) or 0
+    width = width - 2 * DETAIL.INSET
+    if width <= 0 then
+        -- Not laid out yet: nothing is known to be on screen.
+        panel._mailNeed, panel._mailHeight = nil, nil
+        return
+    end
+    -- The values start one gap after the widest name shown, or where the card's figures
+    -- start while it shows any.
+    local left = 0
+    for _, id in ipairs(S.MAIL_FACTS) do
+        local row = stack[id .. "Row"]
+        if call(row, "IsShown") ~= false then
+            left = math.max(left, math.ceil(UI.TextWidth(row.name, 0)) + DETAIL.GAP)
+        end
+    end
+    if panel._shownRows > 0 and panel._nameWidth ~= nil then
+        left = math.max(left, panel._nameWidth + DETAIL.GAP)
+    end
+    if stack._valueLeft ~= left then
+        stack._valueLeft = left
+        for _, id in ipairs(S.MAIL_FACTS) do
+            local row = stack[id .. "Row"]
+            call(row.name, "ClearAllPoints")
+            call(row.name, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, -2)
+            call(row.name, "SetWidth", math.max(1, left - DETAIL.GAP))
+            call(row.value, "ClearAllPoints")
+            call(row.value, "SetPoint", "TOPLEFT", row, "TOPLEFT", left, -2)
+            call(row.value, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, -2)
+        end
+    end
+    -- Measured whole first, then laid at the height it gets: under a cap the stack takes
+    -- its scrollbar's band, which folds the rows again. With no room at all it is hidden.
+    local need = stack:LayAt(width, S.MAIL_FACT_LINES * 100)
+    local height, cap = need, panel._mailCap
+    if cap ~= nil and height > cap then height = cap end
+    local stands = height >= 1
+    if stands then need = stack:LayAt(width, height) else height = 0 end
+    panel._mailNeed, panel._mailHeight = need, height
+    call(stack, stands and "Show" or "Hide")
+    local top = DETAIL.TOP + DETAIL.TITLE + panel._shownRows * DETAIL.PITCH + 2
+    if stack._top ~= top then
+        stack._top = top
+        call(stack, "ClearAllPoints")
+        call(stack, "SetPoint", "TOPLEFT", panel, "TOPLEFT", DETAIL.INSET, -top)
+        call(stack, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -DETAIL.INSET, -top)
+    end
+    if stands then call(stack, "SetHeight", height) end
+end
+
+-- Write a mail's contents (`BBB:MailSendContents`) onto the card, or clear them (nil).
+-- The plan's own words go through the one sanitizer.
+function S.showMail(view, contents)
+    local panel = view.detail
+    local stack = panel and panel.mail or nil
+    if stack == nil then return false end
+    if type(contents) ~= "table" or type(contents.attachments) ~= "table" then contents = nil end
+    view.mailShown = contents
+    panel._mailShown = contents ~= nil
+    local words = {}
+    if contents ~= nil then
+        local items = {}
+        for index, entry in ipairs(contents.attachments) do
+            items[index] = S.mailItemWords(entry)
+        end
+        words.items = table.concat(items, ", ")
+        words.subject, words.message = contents.subject, contents.bodyText
+    end
+    for _, id in ipairs(S.MAIL_FACTS) do
+        local row = stack[id .. "Row"]
+        local text = words[id]
+        -- Cleared through the setter, as the card's figures are: the frame walk reads
+        -- hidden regions too, and a `Clear()` would leave the setter's latch behind.
+        row.value:SetUntrusted(text, S.MAIL_FACT_BYTES[id])
+        -- A row stands for every word the send carries: text the sanitizer leaves no
+        -- letter of still goes out, so its row says the missing-text mark.
+        local carried = type(text) == "string" and text ~= ""
+        local said = row.value:GetText()
+        if carried and (type(said) ~= "string" or not said:find("%S")) then
+            row.value:SetUntrusted(UI.MONEY_MISSING)
+        end
+        call(row, carried and "Show" or "Hide")
+    end
+    if contents == nil then call(stack, "Hide") end
+    S.fitMail(panel)
+    return contents ~= nil
+end
+
+-- Whether the card shows the whole of the mail it was handed: nothing scrolled out of
+-- sight and no line cut. A card that shows no mail is not whole.
+function S.mailWhole(view)
+    local panel = view.detail
+    local stack = panel and panel.mail or nil
+    if stack == nil or view.mailShown == nil or not panel._mailShown then return false end
+    if call(panel, "IsShown") == false then return false end
+    local need, height = panel._mailNeed, panel._mailHeight
+    if need == nil or height == nil or height <= 0 or need > height + 0.5 then return false end
+    for _, id in ipairs(S.MAIL_FACTS) do
+        local row = stack[id .. "Row"]
+        if call(row, "IsShown") ~= false and row.value:IsTruncated() then return false end
+    end
+    return true
+end
+
+-- The mail card's rows `short` units lower than their whole (nil: whole again). Answers
+-- whether they gave anything.
+function S.capMail(view, short)
+    local panel = view.detail
+    if panel == nil or panel.mail == nil then return false end
+    local width = tonumber((call(view.stack, "Width")))
+    if width ~= nil then panel._cardWidth = width end
+    if short == nil then
+        panel._mailCap = nil
+        S.fitMail(panel)
+        return false
+    end
+    local whole = panel._mailHeight or 0
+    if whole <= 0 then return false end
+    panel._mailCap = math.max(0, whole - short)
+    S.fitMail(panel)
+    return true
+end
+
 -- The one place this file builds a money region for a plan row (tier (ii)). Every row is
 -- cleared on deselection, since a stale figure under a new selection is a lie; its height
 -- is the title plus the rows shown. `list` is the section's, whose money form it spells.
-local function buildDetail(parent, list)
+-- `mail`: the Mail section's card, which also lists what the selected mail carries.
+local function buildDetail(parent, list, mail)
     local panel = UI.Panel(parent, {})
     if panel == nil then return nil end
     panel._list = list
@@ -2704,11 +2943,22 @@ local function buildDetail(parent, list)
     S.layDetail(panel)
     -- A new width can narrow the name column or turn the list's money form.
     call(panel, "HookScript", "OnSizeChanged", S.layDetail)
+    if mail and S.buildMailFacts(panel) ~= nil then
+        -- The section's stack tells the card its width before it measures it.
+        function panel.SetTextWidth(frame, width)
+            frame._cardWidth = tonumber(width) or frame._cardWidth
+            S.fitMail(frame)
+            return true
+        end
+    end
 
-    -- What a UI.Stack measures: the title and the rows this paint filled.
+    -- What a UI.Stack measures: the title, the rows this paint filled and, on a mail's
+    -- card, what the mail carries.
     function panel:ContentHeight()
         if type(self.IsShown) == "function" and not self:IsShown() then return 0 end
-        return DETAIL.TOP + DETAIL.TITLE + self._shownRows * DETAIL.PITCH + DETAIL.FOOT
+        local h = DETAIL.TOP + DETAIL.TITLE + self._shownRows * DETAIL.PITCH + DETAIL.FOOT
+        if self._mailShown then h = h + 2 + (self._mailHeight or 0) end
+        return h
     end
     return panel
 end
@@ -2735,6 +2985,7 @@ local function clearDetail(view)
         end
     end
     panel._shownRows = 0
+    S.showMail(view, nil)
     call(panel, "Hide")
 end
 
@@ -2784,6 +3035,7 @@ local function paintDetail(self, view, row)
     panel._shownRows = slot
     S.layDetail(panel)
     call(panel, "Show")
+    if row.kind == "mail" then S.showMail(view, ask(self, "MailSendContents", action)) end
     return true
 end
 
@@ -2903,6 +3155,8 @@ local function buildCollect(self, parent, opts)
                 return nil
             end,
             becauseResolver = function()
+                -- In a room too short for it the title says the state alone.
+                if pane.inboxTight ~= nil then return nil end
                 local word = pane.inboxState
                 if word == "shut" then return COLLECT_TEXT.shut() end
                 if word == "empty" then return COLLECT_TEXT.emptyNext() end
@@ -3616,6 +3870,9 @@ local function guidedSentence(self, family, prepared)
     if family == "vendor_sell" then return ask(self, "VendorGuidedText", "sell") end
     if family == "destroy" then return ask(self, "DestroyGuidedText", prepared) end
     if family == "mail" then
+        local contents = ask(self, "MailSendContents", prepared)
+        local several = contents ~= nil and #contents.attachments or 0
+        if several > 1 then return BAR_TEXT.mailSet(several) end
         return type(UI.GuidedText) == "function" and UI.GuidedText("MAIL_SEND") or nil
     end
     return nil
@@ -3630,12 +3887,32 @@ local function safe(value, bytes)
     return nil
 end
 
+-- How many different items a mail carries where it carries more than one, by `contents`
+-- (`BBB:MailSendContents`) or else the row's own keys; nil for a mail of one item.
+function S.mailSeveral(row, contents)
+    local count = 0
+    if contents ~= nil then
+        count = #contents.attachments
+    elseif type(row.itemKeys) == "table" then
+        local seen = {}
+        for _, key in ipairs(row.itemKeys) do
+            if not seen[key] then
+                seen[key] = true
+                count = count + 1
+            end
+        end
+    end
+    if count > 1 then return count end
+    return nil
+end
+
 -- The bar's context line for a row: item, count and a words-only note. Two exceptions name
 -- money from the row's own facts: a raised-confirm destroy names the stack's value and
 -- expected gain, and a vendor purchase names the merchant's live price for one and the lot
 -- (read by this paint's prepare, which the click revalidates against in `factsDiff`).
 local function contextFor(self, view, row, prepared, family)
     local qty = tonumber(row.qty)
+    local item = itemIdOf(row.itemKey)
     local unit, total = nil, nil
     if family == "vendor_buy" and type(prepared) == "table"
         and tonumber(prepared.buyQty) ~= nil then
@@ -3655,9 +3932,23 @@ local function contextFor(self, view, row, prepared, family)
                 safe(from, 64) or "?", safe(to, 64) or "?")
         end
     elseif view.sectionId == "mail" then
-        local recipient = safe(row.recipient, 128)
+        -- From this paint's own reading where there is one, else the row's. A mail of
+        -- several items names none of them here: the card over the bar lists them all.
+        local contents = ask(self, "MailSendContents", prepared)
+        local several = S.mailSeveral(row, contents)
+        if several ~= nil then
+            item, qty = nil, nil
+        elseif contents ~= nil and contents.attachments[1] ~= nil then
+            item, qty = contents.attachments[1].itemId, contents.attachments[1].qty
+        end
+        local recipient = safe(contents ~= nil and contents.recipient or row.recipient, 128)
         if recipient ~= nil then
             note = BBB.FormatLabel("LOGISTICS_NOTE_MAIL", "to %s", recipient)
+        end
+        if several ~= nil then
+            local count = BBB.FormatLabel("MAIL_HISTORY_ITEMS", "%d items", several)
+            note = note ~= nil and BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", count, note)
+                or count
         end
     elseif view.sectionId == "vendor" then
         if family == "vendor_sell" then
@@ -3701,7 +3992,7 @@ local function contextFor(self, view, row, prepared, family)
         end
     end
     return {
-        item = itemIdOf(row.itemKey),
+        item = item,
         qtyResolver = qty and function()
             return BBB.FormatLabel("LOGISTICS_CONTEXT_QTY", "×%d", qty)
         end or nil,
@@ -3779,6 +4070,50 @@ local function bindSeam(self, view, family, prepared, token)
     return false
 end
 
+-- What two readings of one mail differ in, written onto `fields`: each attachment only
+-- one of them carries or whose count moved (by item and version), the recipient, the
+-- subject and the body. Answers the stop's reason, or nil where they are one mail: an
+-- attachment that came or went is another item, which no second press sends.
+function S.mailMoved(was, now, fields)
+    local a, b = ask(BBB, "MailSendContents", was), ask(BBB, "MailSendContents", now)
+    if a == nil or b == nil then return "revalidation_raised" end
+    local reason = nil
+    -- A side with nothing on it draws the dash a table writes for a missing figure.
+    local none = UI.MONEY_MISSING or "-"
+    local function moved(key, before, after, why)
+        if before == after then return end
+        -- The words the card carries are rows that take the room they need, or say
+        -- that the card shows them as they now read (UI/Confirm.lua `wordsShape`).
+        local words = key ~= "recipient"
+        fields[#fields + 1] = { key = key, was = before or none, now = after or none,
+            kind = "text", bytes = S.MAIL_FACT_BYTES[key == "item" and "items" or key],
+            changed = words and S.mailRowChanged or nil }
+        if reason ~= "item_changed" and (reason == nil or why ~= "qty_changed") then
+            reason = why
+        end
+    end
+    local later, seen = {}, {}
+    for _, entry in ipairs(b.attachments) do later[entry.key] = entry end
+    for _, entry in ipairs(a.attachments) do
+        seen[entry.key] = true
+        local other = later[entry.key]
+        if other == nil then
+            moved("item", S.mailItemWords(entry), nil, "item_changed")
+        elseif other.qty ~= entry.qty then
+            moved("item", S.mailItemWords(entry), S.mailItemWords(other), "qty_changed")
+        end
+    end
+    for _, entry in ipairs(b.attachments) do
+        if not seen[entry.key] then
+            moved("item", nil, S.mailItemWords(entry), "item_changed")
+        end
+    end
+    moved("recipient", a.recipient, b.recipient, "plan_stale")
+    moved("subject", a.subject, b.subject, "plan_stale")
+    moved("message", a.bodyText, b.bodyText, "plan_stale")
+    return reason
+end
+
 -- The facts a confirmation showed, compared with a fresh prepare taken inside the
 -- click. Answers nil where nothing the player read has moved, or the diff to draw.
 local function factsDiff(family, was, now)
@@ -3793,14 +4128,7 @@ local function factsDiff(family, was, now)
         end
     end
     if family == "mail" then
-        local wc, nc = was.confirm or {}, now.confirm or {}
-        if wc.recipient ~= nc.recipient then reason = "plan_stale" end
-        local function total(record)
-            local sum = 0
-            for _, item in ipairs(record.items or {}) do sum = sum + (tonumber(item.qty) or 0) end
-            return sum
-        end
-        moved("qty", total(was), total(now), "count", "qty_changed")
+        reason = S.mailMoved(was, now, fields)
     else
         moved("item", was.itemKey, now.itemKey, "text", "item_changed")
         if family == "vendor_buy" then
@@ -3909,6 +4237,21 @@ end
 
 local refreshSection, scheduleObserve
 
+-- A mail that is no longer the one the player read: the card and the bar's line show it
+-- as it reads now, under the adapter's own sentence for the stop, so what a later press
+-- would send is what stands on screen.
+function S.mailStopped(self, view, fresh, reason)
+    view.stop = { family = "mail", word = "revalidation_diff",
+        sentence = reason == "item_changed" and S.mailChangedText or nil }
+    S.showMail(view, ask(self, "MailSendContents", fresh))
+    local row = view.provider ~= nil and view.armedKey ~= nil
+        and view.provider:RowFor(view.armedKey) or nil
+    if row ~= nil and view.bar ~= nil then
+        view.bar:SetContext(contextFor(self, view, row, fresh, "mail"))
+    end
+    call(view.stack, "Reflow")
+end
+
 -- The click-time half, per family: re-prepare inside the click, stop on anything
 -- the player read that moved, and bind the fresh record through the adapter's
 -- binder. Cache-only reads: nothing here issues a query.
@@ -3931,14 +4274,28 @@ local function revalidateFor(self, view, family, ctx)
         }
     end
     local moved = factsDiff(family, ctx and ctx.prepared, fresh)
+    -- A mail is also held to what the card shows, whichever paint wrote it.
+    if moved == nil and family == "mail" and view.mailShown ~= nil then
+        moved = factsDiff(family, view.mailShown, fresh)
+    end
     if moved ~= nil then
         view.stop = nil
+        if family == "mail" then
+            if moved.reason == "item_changed" then moved.hold = S.MAIL_HOLD end
+            S.mailStopped(self, view, fresh, moved.reason)
+        end
         moved.context = { taskUid = uid, localKey = localKey, prepared = fresh,
             asOf = frameNow() }
         return false, moved
     end
     local token = nil
     if family == "mail" then
+        -- One press stages and sends everything the card lists, so it is made only
+        -- over a card that shows all of it.
+        if view.mechanism == "insecure-call" and not S.mailWhole(view) then
+            view.stop = { family = family, word = "mail_cut", sentence = BAR_TEXT.mailCut }
+            return false, { reason = "revalidation_raised", fields = {}, context = ctx }
+        end
         local armed, refusal = ask(self, "ArmAction", "mail", fresh)
         if not armed then
             view.stop = { family = family, word = refusal }
@@ -4071,7 +4428,8 @@ local function onOutcome(self, view, family, ctx, result, code)
         view.combineStop = nil
         if stop == nil or stop.word == nil then return end
         local word = stop.word
-        local sentence = refusalSentence(self, stop.family, word, stop.diff)
+        local sentence = type(stop.sentence) == "function" and stop.sentence()
+            or refusalSentence(self, stop.family, word, stop.diff)
         if DIFF_WORDS[word] ~= nil then
             -- A difference: the review stands, under the adapter's own sentence.
             if view.bar ~= nil and sentence ~= nil then
@@ -4516,6 +4874,10 @@ function S.paintBarNow(self, view, row, sequence)
         prepared, word, diff = prepareFor(self, family, row.taskUid, row.localKey)
     end
     bar:SetContext(contextFor(self, view, row, prepared, family))
+    -- The card shows the very reading the press is armed over.
+    if family == "mail" and prepared ~= nil then
+        S.showMail(view, ask(self, "MailSendContents", prepared))
+    end
 
     if prepared == nil then
         dropHandoff()
@@ -4876,6 +5238,8 @@ end
 local function mailSplit(view, height)
     local spec = view.planSpec
     if spec == nil or type(height) ~= "number" or height <= 0 then return end
+    -- The selected mail's card is measured whole before anything is laid around it.
+    S.capMail(view, nil)
     -- The Opened or Sent list stands where the inbox pane does, and splits as a listing one.
     local listing = S.mailListing(view)
     local pane = listing or view.collect
@@ -4906,6 +5270,17 @@ local function mailSplit(view, height)
             lists = listRoom()
         end
     end
+    -- Last to give, where the bar as it stands leaves the two lists less than their
+    -- floors under a mail's card: the inbox list goes whole, its header with it, and then
+    -- the card's rows scroll in what is left, so the bar keeps the section's foot.
+    local head = S.INBOX_HEAD
+    local short = FIT_LIST_MIN + (listing ~= nil and INBOX_LIST_MIN or head) - (lists - grown)
+    local card = view.detail
+    local level = nil
+    if short > 0 and listing == nil and card ~= nil and card._mailShown then
+        level, head, short = "none", 0, short - head
+    end
+    if short > 0 and S.capMail(view, short) then lists = listRoom() end
     local cap = inboxEmpty and (lists - inboxMin) or math.floor(lists * 0.45)
     local plan = math.min(S.listNeed(view, 1), cap)
     if plan < FIT_LIST_MIN then plan = FIT_LIST_MIN end
@@ -4913,9 +5288,19 @@ local function mailSplit(view, height)
     -- What the grown bar leaves the inbox's list: it gives up its rows from the foot (down
     -- to its header) before anything over it moves; past that the plan list gives.
     local left = lists - grown - plan
-    if left < S.INBOX_HEAD then plan = math.max(FIT_LIST_MIN, lists - grown - S.INBOX_HEAD) end
-    local rows = math.max(S.INBOX_HEAD, math.min(INBOX_LIST_MIN, lists - grown - plan))
+    if left < head then plan = math.max(FIT_LIST_MIN, lists - grown - head) end
+    local rows = math.max(head, math.min(INBOX_LIST_MIN, lists - grown - plan))
     spec.height = plan
+    -- An inbox list that says a state, in a room too short for it: under the three rows
+    -- the state is laid out for its title stands alone, and under one row it goes too.
+    if listing == nil and pane ~= nil then
+        local room = lists - grown - plan
+        if level == nil and inboxEmpty and room < S.INBOX_STATE_MIN then
+            level = room < INBOX_LIST_MIN and "none" or "title"
+        end
+        S.tightenInbox(pane, level)
+        if level == "none" then rows = 0 end
+    end
     -- One fill child at a time: the inbox pane, or the Opened or Sent list in its place.
     local inbox = view.inboxSpec
     if inbox ~= nil and listing == nil then
@@ -4927,6 +5312,63 @@ local function mailSplit(view, height)
         view.historySpec.min = paneFixed + INBOX_LIST_MIN
         view.historySpec.fill = listing ~= nil or nil
     end
+end
+
+-- How much of itself the inbox list keeps (`mailSplit`): all (nil), its state's title
+-- without the sentence ("title"), or nothing ("none"), the pane's own lines staying.
+function S.tightenInbox(pane, level)
+    if pane.inboxTight == level then
+        -- The folded heading says the state as it reads at this split.
+        if level == "none" then call(pane.heading, "Refresh") end
+        return false
+    end
+    pane.inboxTight = level
+    call(pane.list, level == "none" and "Hide" or "Show")
+    call(pane.list, "Refresh")
+    -- With no room for its list the pane is its heading alone: the heading says the state
+    -- the list would ("Mailbox empty"), and the chips that switch the list step aside.
+    call(pane.kinds, level == "none" and "Hide" or "Show")
+    if pane.heading ~= nil then
+        pane.heading:SetResolver(level == "none" and function()
+            local word = pane.inboxState
+            local state = (word == "shut" and COLLECT_TEXT.shutTitle)
+                or (word == "empty" and COLLECT_TEXT.emptyTitle)
+                or (word == "reading" and COLLECT_TEXT.readingTitle) or COLLECT_TEXT.heading
+            return state()
+        end or COLLECT_TEXT.heading)
+    end
+    return true
+end
+
+-- The addon's own send stands only over a card that shows the whole mail: one the
+-- section cut short greys the press and says how to get it back. Read after the section
+-- is laid out, and noted so a resize that changes the answer repaints (`S.regateMail`).
+function S.gateMail(view)
+    view.gateHeight = tonumber((call(view.stack, "Height")))
+    view.gateCut = view.mailShown ~= nil and not S.mailWhole(view)
+    local primary = view.primary
+    if not view.gateCut or view.mechanism ~= "insecure-call"
+        or primaryPhase(primary) ~= "armed" then
+        return false
+    end
+    standDown(view, primary, "guided", BAR_TEXT.mailCut)
+    call(view.stack, "Reflow")
+    return true
+end
+
+function S.regateMail(view, height)
+    if view.gateHeight == nil or view.gateHeight == height then return end
+    view.gateHeight = height
+    local cut = view.mailShown ~= nil and not S.mailWhole(view)
+    local timer = _G.C_Timer
+    if cut == view.gateCut or view.regateDue or type(timer) ~= "table"
+        or type(timer.After) ~= "function" then
+        return
+    end
+    view.regateDue = pcall(timer.After, 0, function()
+        view.regateDue = nil
+        BBB:RefreshLogisticsSection("mail")
+    end) or nil
 end
 
 -- The Opened or Sent list where it stands in the inbox pane's place, else nil.
@@ -5285,6 +5727,7 @@ function BBB:RefreshLogisticsSection(sectionId)
     if sectionId == "mail" and S.deriveMailList(view) then S.showMailList(view) end
     if view.collect ~= nil then self:RefreshMailCollect() end
     reflow(view)
+    if sectionId == "mail" then S.gateMail(view) end
     return true
 end
 
@@ -5297,8 +5740,36 @@ function BBB:SelectLogisticsRow(sectionId, key)
     local sequence = self:LogisticsPlanSequence()
     S.setSelected(sectionId, key, sequence)
     -- The player's own pick is a press they chose to see.
-    if views[sectionId] ~= nil then views[sectionId].handOn = nil end
+    local view = views[sectionId]
+    if view ~= nil then
+        view.handOn = nil
+        S.repickMail(view, key)
+    end
     self:RefreshLogisticsSection(sectionId)
+    return true
+end
+
+-- A mail's row picked again over its own stop: the stop goes, and the paint reads the
+-- mail afresh and arms over it as the card then shows it, held the settle time before a
+-- click acts, as a press the list moved on to is.
+function S.repickMail(view, key)
+    if view.sectionId ~= "mail" or key == nil or view.armedKey ~= key then return false end
+    if primaryPhase(view.primary) ~= "review" then return false end
+    call(view.primary, "Disarm")
+    view.handOn = { key = key }
+    return true
+end
+
+-- A click on the selected row lets it go; over a mail's stop it is the row picked again.
+-- Answers whether the click was taken so.
+function S.repickClicked(self, view, list, ordinal)
+    local row = ordinal ~= nil and view.provider and view.provider:RowAtOrdinal(ordinal) or nil
+    if row == nil or view.sectionId ~= "mail" or row.key ~= view.armedKey then return false end
+    if primaryPhase(view.primary) ~= "review" then return false end
+    view.mirroring = true
+    call(list, "SetSelection", { ordinal })
+    view.mirroring = nil
+    self:SelectLogisticsRow(view.sectionId, row.key)
     return true
 end
 
@@ -5960,10 +6431,24 @@ local function buildSection(self, sectionId, container, win)
             end
             local row = ordinal ~= nil and view.provider
                 and view.provider:RowAtOrdinal(ordinal) or nil
+            if row == nil and S.repickClicked(self, view, list, view.clicked) then return end
             self:SelectLogisticsRow(sectionId, row and row.key or nil)
         end,
     })
     view.list = container.list
+    -- Which row a click toggled, for the handler above: a click on the selected row is
+    -- the one deselection that can be a pick again.
+    local toggle = sectionId == "mail" and container.list ~= nil
+        and container.list.ToggleSelection or nil
+    if type(toggle) == "function" then
+        function container.list.ToggleSelection(list, id)
+            view.clicked = id
+            local ok, answer = pcall(toggle, list, id)
+            view.clicked = nil
+            if not ok then error(answer, 0) end
+            return answer
+        end
+    end
     -- The search hint is the kit's (UI.SearchBox). A search changes the Mail and Destroy
     -- sections' splits (each follows the row count), so the list paints now and the
     -- section re-flows over what it shows.
@@ -5986,7 +6471,7 @@ local function buildSection(self, sectionId, container, win)
     if search ~= nil then call(titleRow, "Mount", "search", search, SEARCH_WIDTH) end
 
     if sectionId ~= "warehouse" then
-        container.detail = buildDetail(planParent, container.list)
+        container.detail = buildDetail(planParent, container.list, sectionId == "mail")
         view.detail = container.detail
         if view.detail then clearDetail(view) end
     else
@@ -6139,6 +6624,7 @@ local function buildSection(self, sectionId, container, win)
             -- grew.
             S.layPane(frame, view.collect)
             S.layPane(frame, view.mailHistory)
+            S.regateMail(view, frame:Height())
             return answer
         end
     elseif tabbed then

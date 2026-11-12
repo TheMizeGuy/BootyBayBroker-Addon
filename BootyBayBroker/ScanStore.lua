@@ -13,9 +13,9 @@
 local _, BBB = ...
 
 -- What the scan files share, filled in by each in load order: the writers, the listener
--- registry and ScanPrices.lua's bookkeeping. On BBB only while those files load: the last
--- of them takes it off (ReplicateScan.lua, or ScreenExport.lua's registration where a
--- manifest lists no replicate lane). Not an API: no other file names it.
+-- registry and ScanPrices.lua's bookkeeping. On BBB only while those files load:
+-- ScanSeal.lua, listed after every one of them wherever this file loads, takes it off. Not
+-- an API: no other file names it.
 local shared = {}
 BBB._scanShared = shared
 
@@ -112,8 +112,7 @@ end
 --
 -- (key, envelope) after each upload-store write, (nil) on withdrawal: the snapshot seam
 -- installs only when a sweep priced something. A listener is handed the stored envelope
--- itself, so only the addon's own files register: through `shared`, or through the one
--- call below.
+-- itself, so only the addon's own files register, through `shared` while they load.
 local exportStoredListeners = {}
 local function registerExportStoredListener(fn)
     if type(fn) ~= "function" then return false end
@@ -121,15 +120,6 @@ local function registerExportStoredListener(fn)
     return true
 end
 shared.registerExportStoredListener = registerExportStoredListener
-
--- ScreenExport.lua's registration, which runs as that file loads, after every scan file:
--- it takes the one listener that file needs, then leaves BBB and ends the hand-off, so
--- no later caller registers and none finds the writers.
-function BBB:RegisterExportStoredListener(fn)
-    BBB.RegisterExportStoredListener = nil
-    BBB._scanShared = nil
-    return registerExportStoredListener(fn)
-end
 
 -- ── The standalone store: the player's own prices, never an upload ─────────
 --
@@ -654,14 +644,23 @@ function BBB:GetLastScanOutcome()
     }
 end
 
+-- The player's Settings switch for the automatic scan's chat line (Core.lua's `chat`
+-- profile cell). Off only on a stored `false`: an unreadable section is not "off".
+local function scanChatSwitchedOff()
+    local ok, chat = pcall(BBB.ProfileTable, BBB, "chat")
+    return ok and type(chat) == "table" and chat.scan == false
+end
+
 -- Both finishers report through here, so "captured but not stored" is never announced as
--- complete. A stored result is announced on both triggers (automatic only with rows);
--- every refusal stays manual-only. The formatters are feature-detected: a raise in a
--- timer closure would cost the capture rather than the sentence.
+-- complete. A stored result is announced on both triggers (automatic only with rows, and
+-- only while the player's switch lets it); every refusal stays manual-only. The
+-- formatters are feature-detected: a raise in a timer closure would cost the capture
+-- rather than the sentence.
 local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual,
                                   seen, listingsTotal, house)
     if stored then
         if not (manual or (count and count > 0)) then return end
+        if not manual and scanChatSwitchedOff() then return end
         -- Chat names the action the player still owes; the panel names a status. `seen`
         -- and `listingsTotal` (raw listings walked, the house's advertised total) let a
         -- stopped sweep say how much of the house it read; `house` the market it went to.

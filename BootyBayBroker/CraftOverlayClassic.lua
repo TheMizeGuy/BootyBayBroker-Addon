@@ -172,12 +172,13 @@ local function cellEdge(button, name, width)
     return button, "RIGHT", -ROW.CELL_INSET, width - ROW.CELL_INSET
 end
 
--- A row whose figure had no room says it on its own hover: hooked once, post-hook only.
+-- A row with a figure hands it to its own hover, which says it where the row had no room
+-- or the block is switched off (`CraftOverlayRowEnter`): hooked once, post-hook only.
 local hovered = setmetatable({}, { __mode = "k" })
 
-local function hoverRow(frame, model)
+local function hoverRow(frame, model, drawn)
     if not callable(BBB.CraftOverlayRowHover) then return end
-    pcall(BBB.CraftOverlayRowHover, BBB, frame, model)
+    pcall(BBB.CraftOverlayRowHover, BBB, frame, model, drawn)
     if model == nil or hovered[frame] or type(frame) ~= "table"
         or not callable(frame.HookScript) then
         return
@@ -212,7 +213,7 @@ local function paintRow(entry, model)
     extra = reach(global(name .. "SubText"))
     if extra > 0 then right = right + ROW.SUBTEXT_GAP + extra end
     -- The core sizes the cell's own frame to the figure it shows.
-    hoverRow(button, (not cell:SetFigure(model, edge - right - ROW.GAP)) and model or nil)
+    hoverRow(button, model, cell:SetFigure(model, edge - right - ROW.GAP))
 end
 
 -- ── The detail block ────────────────────────────────────────────────────────
@@ -290,7 +291,8 @@ local function paintWindow(key)
     local paint = BBB:CraftOverlayPaint()
     local total = tonumber(ask(spec.count)) or 0
 
-    -- Every row's money first, then the selected recipe's: one memo, one verdict.
+    -- Every row's money first, then the selected recipe's: one memo, one verdict. A part
+    -- the player switched off is not worked out.
     local rows = {}
     local displayed = tonumber(global(spec.displayed)) or 8
     for i = 1, displayed do
@@ -299,7 +301,8 @@ local function paintWindow(key)
         if type(button) == "table" then
             local entry = { button = button, name = name }
             local index = measure(button, "GetID")
-            if shown(button) and index ~= nil and index >= 1 and index <= total then
+            if paint:ShowsRows() and shown(button) and index ~= nil and index >= 1
+                and index <= total then
                 entry.result = paint:Math(BBB:CraftReadRecipe(spec.family, index))
             end
             rows[#rows + 1] = entry
@@ -307,7 +310,7 @@ local function paintWindow(key)
     end
     local record, result
     local selected = tonumber(ask(spec.selection))
-    if selected ~= nil and selected >= 1 and selected <= total then
+    if paint:ShowsDetail() and selected ~= nil and selected >= 1 and selected <= total then
         record = BBB:CraftReadRecipe(spec.family, selected)
         result = paint:Math(record)
     end
@@ -339,6 +342,11 @@ local function hookOnce(name, handler)
 end
 
 local adapter = { id = "classic", addons = { "Blizzard_TradeSkillUI", "Blizzard_CraftUI" } }
+
+-- Both windows painted now; a window not on screen paints nothing (paintWindow).
+function adapter.repaint()
+    for key in pairs(WINDOWS) do repaints[key]() end
+end
 
 function adapter.install(_, addonName)
     local key = WINDOW_OF_ADDON[addonName]

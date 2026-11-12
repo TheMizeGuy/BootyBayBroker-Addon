@@ -214,7 +214,9 @@ end
 
 -- ── decoders ──────────────────────────────────────────────────────────────────
 
-local function decodePrices(s, pos, len)
+-- A PRICES pack up to and including its token, ahead of the fields and rows, so a
+-- reader can refuse a record by what it names before paying for what it carries.
+local function decodePricesHead(s, pos, len)
     local rec = { kind = Pack.KIND_PRICES }
     rec.key, pos = getString(s, pos, len)
     if not rec.key then return nil, "key" end
@@ -234,6 +236,13 @@ local function decodePrices(s, pos, len)
     if observedAt > 0 then rec.observedAt = observedAt end
     rec.token, pos = getString(s, pos, len)
     if not rec.token then return nil, "token" end
+    return rec, pos
+end
+
+local function decodePrices(s, pos, len)
+    local rec
+    rec, pos = decodePricesHead(s, pos, len)
+    if not rec then return nil, pos end
     local fieldCount
     fieldCount, pos = getVarint(s, pos, len)
     if not fieldCount or fieldCount < 1 or fieldCount > Pack.MAX_FIELDS then
@@ -403,19 +412,53 @@ function Pack.encodeText(bytes)
     return Pack.TEXT_PREFIX .. base64Encode(bytes)
 end
 
--- The pasted string back to pack bytes: prefix required, ASCII whitespace ignored.
--- The six bytes are spelled out rather than `%s`, which follows the C locale, so the
--- helper's mirror (pack.rs `decode_text`) can accept exactly this set.
-function Pack.decodeText(text)
+-- The pasted string's base64 body: prefix required, ASCII whitespace ignored. The six
+-- bytes are spelled out rather than `%s`, which follows the C locale, so the helper's
+-- mirror (pack.rs `decode_text`) can accept exactly this set.
+local function textBody(text)
     if type(text) ~= "string" then return nil, "type" end
     local body = text:gsub("[ \t\n\v\f\r]+", "")
     if body:sub(1, #Pack.TEXT_PREFIX) ~= Pack.TEXT_PREFIX then return nil, "prefix" end
     body = body:sub(#Pack.TEXT_PREFIX + 1)
     if #body > Pack.MAX_BYTES * 2 then return nil, "size" end
+    return body
+end
+
+-- The pasted string back to pack bytes.
+function Pack.decodeText(text)
+    local body, why = textBody(text)
+    if not body then return nil, why end
     local bytes = base64Decode(body)
     if not bytes then return nil, "base64" end
     if #bytes == 0 then return nil, "empty" end
     return bytes
+end
+
+-- The longest a pack can run before a PRICES record's fields: the magic, the kind
+-- byte, four strings and three varints, a varint at the nine bytes the reader allows.
+local HEAD_MAX_BYTES = #MAGIC + 1 + 4 * (9 + Pack.MAX_STRING) + 3 * 9
+
+-- The pasted string's FIRST pack by its head alone: its kind and, for a PRICES pack,
+-- the record up to its token (decodePricesHead), with no field or row read and no
+-- checksum proved; or nil and the reason Pack.decodeAll would give for that head. What
+-- a paste is refused by before the rest is decoded.
+function Pack.peekText(text)
+    local body, why = textBody(text)
+    if not body then return nil, why end
+    -- The decoder skips `=` wherever it sits, so it is dropped before the cut.
+    if body:find("=", 1, true) then body = body:gsub("=+", "") end
+    local head = base64Decode(body:sub(1, math.ceil(HEAD_MAX_BYTES / 3) * 4))
+    if not head then return nil, "base64" end
+    local len = #head
+    if len == 0 then return nil, "empty" end
+    if len < #MAGIC + 1 + 4 then return nil, "short" end
+    if head:sub(1, #MAGIC) ~= MAGIC then return nil, "magic" end
+    local kind = byte(head, #MAGIC + 1)
+    if kind == Pack.KIND_SCAN then return kind end
+    if kind ~= Pack.KIND_PRICES then return nil, "kind" end
+    local rec, failed = decodePricesHead(head, #MAGIC + 2, len)
+    if not rec then return nil, failed end
+    return kind, rec
 end
 
 -- ── the addon-message form ────────────────────────────────────────────────────

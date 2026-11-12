@@ -37,6 +37,23 @@ local function overlayOff()
     return BBB.CRAFT_OVERLAY_ENABLED == false
 end
 
+-- The player's two display switches, `rows` (each recipe row's figure) and `detail` (the
+-- selected recipe's block), read as the Settings page reads them (Preferences.lua): a
+-- cell is on when it holds a true value, and an unreadable section hides both, as every
+-- price surface fails closed. They only hide what the gates below would show.
+local function readParts(addon)
+    local section = addon:ProfileTable("craftOverlay")
+    if type(section) ~= "table" then return false, false end
+    return section.rows and true or false, section.detail and true or false
+end
+
+local function overlayParts(addon)
+    if not callable(addon.ProfileTable) then return false, false end
+    local ok, rows, detail = pcall(readParts, addon)
+    if not ok then return false, false end
+    return rows, detail
+end
+
 -- A FontString's whole string width through UI.TextWidth where the kit is loaded (a
 -- modern client answers GetStringWidth with the width a region was cut to); the region's
 -- own read otherwise. 0 for no text.
@@ -246,10 +263,12 @@ local function runeforging()
     return ok and (answer == true or answer == 1)
 end
 
---- A fresh paint: one memo, one read of whose window this is.
+--- A fresh paint: one memo, one read of whose window this is and of the player's two
+--- switches over what it draws.
 function BBB:CraftOverlayPaint()
     local paint = setmetatable({ foreign = false, ticking = false, drew = false,
         off = overlayOff() }, Paint)
+    paint.rows, paint.detail = overlayParts(self)
     if callable(self.CraftQuoteMemo) then
         local ok, memo = pcall(self.CraftQuoteMemo, self)
         if ok and type(memo) == "table" then paint.memo = memo end
@@ -262,11 +281,18 @@ function BBB:CraftOverlayPaint()
     return paint
 end
 
+--- Whether this paint draws the recipe rows' figures, and the selected recipe's block:
+--- an adapter asks before it works out the money for a part that is switched off.
+function Paint:ShowsRows() return self.rows == true end
+
+function Paint:ShowsDetail() return self.detail == true end
+
 --- One recipe record's money for ONE craft (`BBB:CraftMathForRecord`), or nil where
---- the record shows nothing: absent, not learnt, not a craft from a material list, or
---- a window that is not this character's.
+--- the record shows nothing: absent, not learnt, not a craft from a material list, a
+--- window that is not this character's, or a paint with both parts switched off.
 function Paint:Math(record)
     if self.off or self.foreign or self.memo == nil then return nil end
+    if not (self.rows or self.detail) then return nil end
     if type(record) ~= "table" or not callable(BBB.CraftMathForRecord) then return nil end
     local ok, result = pcall(BBB.CraftMathForRecord, BBB, record, self.memo)
     if not ok or type(result) ~= "table" then return nil end
@@ -292,11 +318,12 @@ function Paint:Drew() return self.drew == true end
 --- A recipe row's compact figure `{ text, tone, copper, source }` (tone "profit", "loss"
 --- or "cost"), or nil. Cost only for a recipe with nothing to sell; nothing where the
 --- profit is unknown, since a cost there would read as one. The cell draws `text` with no
---- source or age (the row cell is the one carve-out; the selected recipe's block names
---- them); `source` is the oldest price behind it, in the block's words, for the row's own
---- hover, which is a tooltip and names it (`CraftOverlayRowEnter`).
+--- source or age, which the selected recipe's block names, or with the block switched off
+--- the row's own hover; `source` is the oldest price behind it, in the block's words, for
+--- that hover (`CraftOverlayRowEnter`). Nil while the rows are switched off, and with the
+--- block off for a figure with no source words, which nothing would name.
 function Paint:Cell(result)
-    if type(result) ~= "table" or not self:Usable() then return nil end
+    if not self.rows or type(result) ~= "table" or not self:Usable() then return nil end
     local copper, tone
     if type(result.profit) == "number" then
         if result.profit < 0 then
@@ -325,6 +352,7 @@ function Paint:Cell(result)
     else
         source = oldestWords(result)
     end
+    if not self.detail and (type(source) ~= "string" or source == "") then return nil end
     self.drew = true
     return { text = text, tone = tone, copper = copper, source = source }
 end
@@ -363,10 +391,11 @@ end
 
 --- The selected recipe's block `{ title, lines }`; each line is a figure (`kind` cost,
 --- value, cut, profit or loss, with `money`, `source`, `age`, `stamp`), a missing price
---- (`missing = true`, never a zero) or a `note`; nil where the recipe shows nothing.
---- The verdict comes first: the legacy pane is 176 tall, so it must sit above the fold.
+--- (`missing = true`, never a zero) or a `note`; nil where the recipe shows nothing or
+--- the block is switched off. The verdict comes first: the legacy pane is 176 tall, so
+--- it must sit above the fold.
 function Paint:Detail(record, result)
-    if self.off or self.foreign then return nil end
+    if self.off or self.foreign or not self.detail then return nil end
     if type(record) ~= "table" or record.learned ~= true or record.produces == "none" then
         return nil
     end
@@ -645,10 +674,12 @@ function BBB:CraftOverlayRowCell(host, opts)
     return cell
 end
 
--- ── A dropped row figure, on the row's own hover ────────────────────────────
+-- ── A row figure, on the row's own hover ────────────────────────────────────
 -- A figure with no room beside a long name (a translated client's, mostly) is not drawn
--- over the game's words; the row's hover says it instead. Each adapter hooks its own rows
--- once and hands their hover here; the figure is kept in a weak table.
+-- over the game's words; the row's hover says it instead. With the block switched off,
+-- the hover of a row whose figure is drawn says it too, since nothing else names its
+-- source and age. Each adapter hooks its own rows once and hands their hover here; the
+-- figure is kept in a weak table and the switches are read at hover time.
 
 local hoverFigures = setmetatable({}, { __mode = "k" })
 
@@ -657,14 +688,20 @@ local function gameTooltip()
     return type(tip) == "table" and tip or nil
 end
 
---- A game row's hover began: add the figure it had no room for, where it has one, and
---- under it the source and age behind it. A figure with no source words is not shown:
---- off the row cell, every figure names them.
+--- A game row's hover began: add its figure, where the row had no room for it or the
+--- block is switched off, and under it the source and age behind it. A figure with no
+--- source words is not shown: off the row cell, every figure names them. Nothing while
+--- the rows are switched off.
 function BBB:CraftOverlayRowEnter(frame)
-    local model = type(frame) == "table" and hoverFigures[frame] or nil
+    local held = type(frame) == "table" and hoverFigures[frame] or nil
     local tip = gameTooltip()
-    if type(model) ~= "table" or tip == nil then return end
+    if held == nil or tip == nil then return end
+    held.said = false
+    local model = held.model
     if type(model.source) ~= "string" or model.source == "" then return end
+    local rows, detail = overlayParts(self)
+    if not rows or (held.drawn and detail) then return end
+    held.said = true
     local okOwned, owned = call(tip, "IsOwned", frame)
     if not (okOwned and owned) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
     -- The item tooltip's own register: the branded label in the game's gold, the figure
@@ -679,17 +716,21 @@ end
 
 --- A game row's hover ended: take down a tooltip the figure opened.
 function BBB:CraftOverlayRowLeave(frame)
-    if type(frame) ~= "table" or hoverFigures[frame] == nil then return end
+    local held = type(frame) == "table" and hoverFigures[frame] or nil
+    if held == nil or not held.said then return end
+    held.said = false
     local tip = gameTooltip()
     local okOwned, owned = call(tip, "IsOwned", frame)
     if okOwned and owned then call(tip, "Hide") end
 end
 
---- Say `model` (a `paint:Cell` answer the row had no room for) on the game row `frame`'s
---- own hover (`CraftOverlayRowEnter`), or nothing for nil.
-function BBB:CraftOverlayRowHover(frame, model)
+--- Say `model` (a `paint:Cell` answer) on the game row `frame`'s own hover
+--- (`CraftOverlayRowEnter`), or nothing for nil. `drawn` is true where the row's cell
+--- shows the figure: its hover then says it only while the block is switched off.
+function BBB:CraftOverlayRowHover(frame, model, drawn)
     if type(frame) ~= "table" then return false end
-    hoverFigures[frame] = type(model) == "table" and model or nil
+    hoverFigures[frame] = type(model) == "table" and { model = model, drawn = drawn == true }
+        or nil
     return true
 end
 
@@ -1005,15 +1046,18 @@ function BBB:CraftOverlaySweep(name)
     for _, id in ipairs(order) do sweepAdapter(adapters[id], name) end
 end
 
---- Register a window adapter: `{ id, addons, install, capture? }` (see the header).
---- A second registration under the same id replaces the first and keeps what it
---- installed.
+--- Register a window adapter: `{ id, addons, install, capture?, repaint? }` (see the
+--- header; `repaint` paints its windows on screen now, `CraftOverlayRepaint`). A second
+--- registration under the same id replaces the first and keeps what it installed.
 function BBB:CraftOverlayRegister(adapter)
     if type(adapter) ~= "table" then return false, "not_a_table" end
     if type(adapter.id) ~= "string" or adapter.id == "" then return false, "no_id" end
     if not callable(adapter.install) then return false, "no_install" end
     if adapter.capture ~= nil and not callable(adapter.capture) then
         return false, "bad_capture"
+    end
+    if adapter.repaint ~= nil and not callable(adapter.repaint) then
+        return false, "bad_repaint"
     end
     if type(adapter.addons) ~= "table" or #adapter.addons == 0 then
         return false, "no_addons"
@@ -1037,6 +1081,18 @@ BBB._seams.CraftOverlayAdapters = function()
     local out = {}
     for index, id in ipairs(order) do out[index] = id end
     return out
+end
+
+--- Repaint every profession window on screen now, through each adapter that installed
+--- its painting (Preferences.lua, after a switch over the overlay changed). Safe with no
+--- window open and in combat: a paint touches only the addon's own frames.
+function BBB:CraftOverlayRepaint()
+    for _, id in ipairs(order) do
+        local adapter = adapters[id]
+        if callable(adapter.repaint) and next(installed[id]) ~= nil then
+            pcall(adapter.repaint, adapter)
+        end
+    end
 end
 
 --- Core.lua's OnInitialize wiring: the load watcher (built only when an adapter has

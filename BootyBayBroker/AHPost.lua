@@ -1627,8 +1627,9 @@ BBB.AH_POST_LOWEST_SCOPES = { "market", "partial", "owner_unknown", "empty" }
 BBB.AH_POST_OUTCOMES = { "confirmed", "failed", "unknown" }
 
 -- What a revalidation can have found changed. Each is a difference the player
--- confirms on its own fresh click, never a substitution.
-BBB.AH_POST_DIFF_KINDS = { "shortfall", "price_moved", "cap_reduced" }
+-- confirms on its own fresh click, never a substitution. `low_price` is not a change:
+-- a task list's price under what this client holds for the item (steps.checkValue).
+BBB.AH_POST_DIFF_KINDS = { "shortfall", "price_moved", "cap_reduced", "low_price" }
 
 -- Every word a ROW can carry, over the three sets above: the adapter's wire
 -- vocabulary, the choke's, the floor's skip word and this lane's own waiting
@@ -1746,6 +1747,25 @@ function BBB:AHPostDiffText(diff)
     elseif diff.kind == "cap_reduced" then
         return BBB.FormatLabel("AH_POST_DIFF_CAP_REDUCED",
             "your posting cap allows %d more", diff.now or 0)
+    elseif diff.kind == "low_price" then
+        -- Both figures, a line each so neither folds, each named for whose it is: the
+        -- task list's price, then the vendor's or the market value at its own age.
+        local okNow, now = pcall(BBB.FormatMoneyIcons, BBB, diff.now or 0)
+        local okWas, was = pcall(BBB.FormatMoneyIcons, BBB, diff.was or 0)
+        now = (okNow and type(now) == "string") and now or ""
+        was = (okWas and type(was) == "string") and was or ""
+        local held
+        if diff.basis == "market" then
+            local okAge, age = pcall(self.PriceAgeText, self, diff.quote, "market", true)
+            if not okAge or type(age) ~= "string" or age == "" then
+                age = label("AUC_SOURCE_AGE_UNKNOWN", "age unknown")
+            end
+            held = BBB.FormatLabel("AH_POST_DIFF_MARKET_VALUE", "Market value %s · %s", was, age)
+        else
+            held = BBB.FormatLabel("AH_POST_DIFF_VENDOR_PAYS", "The vendor pays %s each", was)
+        end
+        return BBB.FormatLabel("AH_POST_DIFF_LOW_PRICE", "Your task list posts at %s each", now)
+            .. "\n" .. held
     end
     return nil
 end
@@ -2383,6 +2403,9 @@ local function rowModel(row)
         commodity = row.commodity,
         pricing = row.pricing,
         termsKey = termsKeyOf(row),
+        -- A task-list row's block as it was minted (steps.shapeOf): a press hands it back,
+        -- and the confirm stops one armed over a task that has changed since.
+        shapeKey = row.shape,
         fixedCopper = row.fixedCopper,
         -- What the row would post at by the price sources and the player's own
         -- figures, re-read at every call so it goes with the price window (see
@@ -2411,7 +2434,19 @@ local function rowModel(row)
         -- How old the reading behind the live figure is, in whole seconds: the age a
         -- figure names beside its source ("lowest listing · 4 s ago").
         live.ageSeconds = ageOf(live.lowestAt)
+        -- A bag row held to its max price: what that max price was measured off.
+        if live.basis == "ceiling" and isLocalUid(row.taskUid) then
+            live.maxFrom = steps.referenceOf(BBB, row)
+        end
         model.live = live
+        -- A task list's price under what this client holds for the item, in the stop's own
+        -- shape (steps.checkValue), so a house where the player posts by hand says it first.
+        local under = not isLocalUid(row.taskUid) and positiveInt(live.unitCopper)
+            and steps.standsUnder(BBB, row, live.unitCopper) or nil
+        if under ~= nil then
+            model.low = { kind = "low_price", basis = under.basis, was = under.copper,
+                now = live.unitCopper, quote = under.quote }
+        end
         -- A latched shortfall offers a different post from the priced one, and its
         -- acceptance lists THAT post: its own total rides with the difference, so the
         -- bar never shows the total of the post the difference replaced.
@@ -2429,6 +2464,16 @@ local function rowModel(row)
             unitCopper = row.suggest.unitCopper,
             lowestCopper = row.suggest.lowestCopper,
             ageSeconds = ageOf(row.suggest.at),
+        }
+    end
+    -- A row asking over its max price: the listing its reading found, that max price and
+    -- what it was measured off, so a surface can say why the row asks.
+    if type(row.overMax) == "table" then
+        model.asks = {
+            lowestCopper = row.overMax.lowestCopper,
+            maxCopper = row.overMax.maxCopper,
+            ageSeconds = ageOf(row.overMax.at),
+            maxFrom = steps.referenceOf(BBB, row),
         }
     end
     -- A bag row skipped under the player's lowest price: the reading's lowest and
@@ -2826,6 +2871,36 @@ local function normalizeAction(action)
         unitBuyoutCopper = leafCopper(action.unitBuyoutCopper),
         undercutCopper = leafCopper(action.undercutCopper),
     }
+end
+
+-- What a task-list row was minted and painted from, as one comparable key: everything a
+-- normalized block carries that the row shows or the post lists. The plan may change a
+-- task's content without moving its revision, so the keep rule and the press compare this.
+steps.SHAPE_FIELDS = { "stackSize", "numStacks", "qty", "keepQty", "durationCode", "character",
+    "postCapQty", "minUnitCopper", "maxUnitCopper", "normalUnitCopper", "unitBuyoutCopper",
+    "undercutCopper" }
+
+function steps.shapeOf(action)
+    if type(action) ~= "table" or type(action.itemKey) ~= "table" then return nil end
+    local key = action.itemKey
+    local parts = { tostring(key.itemId), tostring(key.variant),
+        tostring(key.battlePetSpeciesID) }
+    for _, field in ipairs(steps.SHAPE_FIELDS) do parts[#parts + 1] = tostring(action[field]) end
+    local block = action.variantBlock
+    if type(block) == "table" then
+        local named = {}
+        for name, value in pairs(block) do
+            if type(value) == "table" then
+                local list = {}
+                for index, entry in ipairs(value) do list[index] = tostring(entry) end
+                value = "{" .. table.concat(list, ",") .. "}"
+            end
+            named[#named + 1] = tostring(name) .. "=" .. tostring(value)
+        end
+        table.sort(named)
+        for _, entry in ipairs(named) do parts[#parts + 1] = entry end
+    end
+    return table.concat(parts, "|")
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -3331,6 +3406,17 @@ referenceKeyOf = function(self, row)
     return kind .. ":" .. tostring(reference)
 end
 
+-- What a bag row's floor and max price are measured off right now, for a surface that
+-- names it by source and age: `{ kind, quote }` for a market value or a min buyout,
+-- `{ kind, at }` for the last post, nil where nothing measures them.
+function steps.referenceOf(self, row)
+    local quote, remembered = steps.rowQuote(self, row), rememberedPrice(self, row)
+    local reference, kind = localReference(quote, remembered)
+    if not reference then return nil end
+    if kind == "last" then return { kind = kind, at = remembered.at } end
+    return { kind = kind, quote = quote }
+end
+
 -- The price the competing lowest less the player's undercut comes to, offered to a
 -- row nothing else prices: `{ unitCopper, lowestCopper, at }`, or nil. Only off a
 -- reading that can support an undercut (the whole listing, own listings excluded —
@@ -3634,6 +3720,15 @@ local function syncLocalRows(self)
             row.houseKey = group.houseKey
             row.have, row.bagTotal, row.largest = free, group.total, group.largest
             row.planHold = holds[key] or 0
+            -- A plan that came to hold more of the item since this row reserved keeps it:
+            -- the bag row's share of the ledger shrinks to what it now has free.
+            local over = (tonumber(row.reservedUnits) or 0) - free
+            if over > 0 then
+                local id = identityKey(row.itemId, row.variant)
+                reservations[id] = math.max(0, (reservations[id] or 0) - over)
+                if reservations[id] == 0 then reservations[id] = nil end
+                row.reservedUnits = free
+            end
             local facts = itemFacts(group.itemId)
             row.maxStack = facts and facts.maxStack or nil
             row.commodity = nil
@@ -3933,7 +4028,8 @@ applySnapshot = function(self, row, snap, fromSearch)
             -- figure is OFFERED, as it is to a row nothing prices, and the row posts only
             -- what the player takes or types.
             setState(self, row, "deferred", "needs_price")
-            row.overMax = true
+            row.overMax = { lowestCopper = positiveInt(lowest), at = snap.at,
+                maxCopper = positiveInt(row.action.maxUnitCopper) }
             row.suggest = suggestionFor(self, row, snap)
             return
         end
@@ -4247,7 +4343,7 @@ end
 -- Every `post` task the plan carries reaches the queue: the ones the choke will not
 -- arm reach it BLOCKED, with the choke's own word and a sentence, because a row that
 -- vanished is a row the player cannot ask about. `keep` (uid -> row) carries a row
--- over unchanged where its task survives at the same revision, so a plan refresh does
+-- over unchanged where its task survives as it was (steps.keeps), so a plan refresh does
 -- not throw away a row mid-post. `lazy` is a read between builds: a task the choke
 -- refuses only because the auction house is shut is left out rather than shown
 -- blocked — away from the house the list is a preview of the bags — and the second
@@ -4267,6 +4363,22 @@ local function displayIdentity(self, row, taskUid)
     if row.qty == nil then row.qty = positiveInt(tonumber(identity.qty)) end
 end
 
+-- Whether a row carried over still shows the task the plan now holds: its revision, and
+-- its content, which a re-delivered plan can change under the same revision. A row minted
+-- from a block is kept only while the choke still hands one of the same shape.
+function steps.keeps(self, kept, task)
+    if kept == nil or kept.preview or kept.taskRevision ~= task.revision then return false end
+    if kept.title ~= task.title or kept.scopeKind ~= task.scopeKind
+        or kept.scopeValue ~= task.scopeValue then
+        return false
+    end
+    if kept.shape == nil then return true end
+    local block = self:WorkflowActionTask(task.taskUid)
+    local action = block and normalizeAction(block) or nil
+    return action ~= nil and steps.shapeOf(action) == kept.shape
+        and (task.requestedQty or action.qty) == kept.qty
+end
+
 local function mintPlanRows(self, keep, lazy)
     local rows, complete = {}, true
     if not callable(self.WorkflowTasks) then return rows, complete end
@@ -4276,7 +4388,7 @@ local function mintPlanRows(self, keep, lazy)
     for _, task in ipairs(tasks) do
         if task.kind == "post" then
             local kept = keep and keep[task.taskUid] or nil
-            if kept ~= nil and kept.taskRevision == task.revision and not kept.preview then
+            if steps.keeps(self, kept, task) then
                 rows[#rows + 1] = kept
             else
                 local row = {
@@ -4335,6 +4447,7 @@ local function mintPlanRows(self, keep, lazy)
                         setState(self, row, "blocked", reason or "validation_failed")
                     else
                         row.action = action
+                        row.shape = steps.shapeOf(action)
                         row.itemId = action.itemKey.itemId
                         row.variant = action.itemKey.variant
                         row.stackSize = action.stackSize
@@ -4376,7 +4489,11 @@ ensureSynced = function(self)
         local out, changed = {}, false
         for _, row in ipairs(plan) do
             out[#out + 1] = row
-            if keep[row.taskUid] ~= row then changed = true end
+            if keep[row.taskUid] ~= row then
+                changed = true
+                -- A row minted in its place gives back the stock the old one held.
+                if keep[row.taskUid] ~= nil then releaseRow(keep[row.taskUid]) end
+            end
             rowsByUid[row.taskUid] = row
             keep[row.taskUid] = nil
         end
@@ -5777,6 +5894,18 @@ function steps.checkChoke(self, row, opts, press)
     end
     local action = normalizeAction(block)
     if not action then return false, "validation_failed" end
+    -- A block that is not the one the row was minted and painted from (the plan changed the
+    -- task under the same revision), or a press armed over another one, posts nothing: the
+    -- row drops its reading and its yes, and the next read mints it afresh, so a press
+    -- lists only what is on screen.
+    if steps.shapeOf(action) ~= row.shape
+        or (opts.shapeKey ~= nil and opts.shapeKey ~= row.shape) then
+        row.live, row.snap, row.diff, row.lowAck = nil, nil, nil, nil
+        setState(self, row, "deferred", "not_priced")
+        mintedSequence = false
+        receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
+        return false, "plan_changed"
+    end
     row.action = action
     press.action = action
     return true
@@ -5842,6 +5971,63 @@ function steps.checkPrice(self, row, opts, press)
     end
     press.price = price
     return true
+end
+
+-- What this client itself holds for a task's item that `price` stands under: the vendor's
+-- price, or the player's own floor percent of the delivered market value (never another
+-- player's figure, and none for a version of the item: steps.rowQuote). The larger of the
+-- two where it stands under both. Weighed for the item `action` lists (the row's own block
+-- where none is given). Answers `{ basis, copper, quote? }`, or nil with nothing held to
+-- compare.
+function steps.standsUnder(self, row, price, action)
+    action = action or row.action
+    local key = type(action) == "table" and type(action.itemKey) == "table" and action.itemKey
+        or nil
+    if key == nil or type(price) ~= "number" then return nil end
+    local under, bound = nil, 0
+    local facts = itemFacts(key.itemId)
+    local vendor = facts and facts.sellPrice or nil
+    if vendor and price < vendor then
+        under, bound = { basis = "vendor", copper = vendor }, vendor
+    end
+    local quote = steps.rowQuote(self, { itemId = key.itemId, variant = key.variant,
+        action = action })
+    local market = quote and positiveInt(quote.market) or nil
+    if market then
+        local floor = math.floor(market * self:AuctioningDefaults().floorPercent / 100)
+        if price < floor and floor > bound then
+            under = { basis = "market", copper = market, quote = quote }
+        end
+    end
+    return under
+end
+
+-- A task list's price, against what this client holds for the item. The list's own floor
+-- and ceiling are the list's, so a list that is wrong about an item's worth is wrong about
+-- both: a price under the vendor's, or under the floor the player's own rules would set
+-- off the market value, stops here with both figures, and posts on its own acknowledgement.
+-- That yes is for this task at this revision, this item and quantity (the block's shape),
+-- exactly this price and exactly that figure, and it stands while all of them do, so
+-- another difference met after it never asks for it again.
+function steps.checkValue(self, row, opts, press)
+    if press.localRow then return true end
+    local under = steps.standsUnder(self, row, press.price, press.action)
+    if under == nil then return true end
+    local yes = { uid = press.taskUid, revision = press.stamps and press.stamps.taskRevision,
+        shape = steps.shapeOf(press.action), basis = under.basis, was = under.copper,
+        now = press.price }
+    local ack = row.lowAck
+    if type(ack) == "table" and ack.uid == yes.uid and ack.revision == yes.revision
+        and ack.shape == yes.shape and ack.basis == yes.basis and ack.was == yes.was
+        and ack.now == yes.now then
+        return true
+    end
+    if accepts(row, opts, "low_price", under.copper, press.price) then
+        row.lowAck = yes
+        return true
+    end
+    return stopWithDiff(self, row, "low_price", under.copper, press.price,
+        { basis = under.basis, quote = under.quote })
 end
 
 -- The bags, at this row's exact variant identity. A short stack stops
@@ -6013,7 +6199,8 @@ end
 -- The revalidation issues no query, so a row whose figure aged past the arming window is
 -- disarmed here and re-priced. `opts` is `{ unitCopper, acceptDiff }`: `unitCopper` is
 -- the price the player agreed to, and a recomputation that disagrees stops;
--- `acceptDiff` accepts the latched difference (kind and both figures) and nothing wider.
+-- `acceptDiff` accepts the latched difference (kind and both figures) and nothing wider;
+-- `shapeKey`, where given, is the task-list row's block the press was armed over.
 -- Answers whether the call was issued, the result or the refusal word, and the diff.
 function BBB:AHPostConfirm(taskUid, opts)
     opts = opts or {}
@@ -6051,6 +6238,7 @@ function BBB:AHPostConfirm(taskUid, opts)
     end
     if passed then passed, word, diff = steps.checkFreshness(self, row, opts, press) end
     if passed then passed, word, diff = steps.checkPrice(self, row, opts, press) end
+    if passed then passed, word, diff = steps.checkValue(self, row, opts, press) end
     if passed then passed, word, diff = steps.checkBags(self, row, opts, press) end
     if passed then passed, word, diff = steps.checkCap(self, row, opts, press) end
     if not passed then

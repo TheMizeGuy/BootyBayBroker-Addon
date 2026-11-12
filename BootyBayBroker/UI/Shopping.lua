@@ -749,6 +749,32 @@ function TEXT.capStale(ageText, allowedText)
         "your max price was read %s, past the %s this task allows.", ageText, allowedText)
 end
 
+-- Check 8c's question: the max price (on the cap line above, set by the task list) over
+-- the item's own figure, named as the player's in-game one with its source and age. The
+-- first line holds no figure, so a long max price never pushes it past the bar's two
+-- lines, and the figure is a line of its own, so no line end splits its coins.
+function TEXT.capOverHeld(multiple, basis, held, ageText)
+    local age = ageText or BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "age unknown")
+    local why
+    if basis == "buyout" then
+        why = BBB.FormatLabel("SHOP_ACK_CAP_OVER_BUYOUT_WHY",
+            "your max price is over %d times your in-game min buyout:", multiple)
+    else
+        why = BBB.FormatLabel("SHOP_ACK_CAP_OVER_MARKET_WHY",
+            "your max price is over %d times your in-game market value:", multiple)
+    end
+    return why .. "\n" .. BBB.FormatLabel("SHOP_ACK_CAP_HELD_FIGURE", "%s (%s).",
+        moneyText(held) or "", age)
+end
+
+-- The same check's question where nothing prices the item: the max price alone, on its
+-- own line.
+function TEXT.capUnheld(cap)
+    return BBB.LocaleLabel("SHOP_ACK_CAP_UNHELD_WHY",
+        "nothing here prices this item, so your max price is unchecked:") .. "\n"
+        .. BBB.FormatLabel("SHOP_ACK_CAP_UNHELD_FIGURE", "%s each.", moneyText(cap) or "")
+end
+
 -- THE COMMODITY LINE SAYS WHOSE FIGURE IT IS: between click one and the server's answer
 -- the lane holds only our ESTIMATE of the fill; the server's COMMODITY_PRICE_UPDATED
 -- total is the QUOTE, the only figure click two may pay. Different words, so an estimate
@@ -1282,11 +1308,50 @@ end
 
 -- The market figure a line's editor shows, read through the one quote the in-game
 -- menus may read (Bridge.lua `ItemPriceQuote`), for the ONE item the pane is about.
--- nil when no price source is open — the kill switch, a closed window.
+-- nil when no price source is open — the kill switch, a closed window. Every figure
+-- here can become a saved max price, so where another player's scan leads the min
+-- buyout this answers a copy carrying the min buyout, source and age the delivery and
+-- the player's own sweep give without it (`peerLed` marks the copy).
 function own.quote(itemId)
     local quote = ask("ItemPriceQuote", itemId)
     if type(quote) ~= "table" then return nil end
-    return quote
+    if not quote.fromPeer then return quote end
+    local copy = {}
+    for key, value in pairs(quote) do copy[key] = value end
+    local buyout = tonumber(quote.ownBuyout)
+    copy.buyout = (buyout ~= nil and buyout > 0) and buyout or nil
+    copy.fromScan = copy.buyout ~= nil and quote.ownFromScan == true
+    copy.source, copy.asOf = quote.ownSource, quote.ownAsOf
+    copy.fromPeer, copy.peerFrom, copy.peerLed = false, nil, true
+    return copy
+end
+
+-- The figure a max price nobody typed is held against at the press (AHBuy.lua check
+-- 8c): the item's market value, else its min buyout, never another player's, with what
+-- names its source and age. nil where nothing open prices the item.
+function own.heldFigure(itemId)
+    local id = tonumber(itemId)
+    local quote = id and own.quote(id) or nil
+    if quote == nil then return nil end
+    if quote.market then
+        return { copper = quote.market, basis = "market", source = quote.marketSource,
+            asOf = quote.marketAsOf, fetchedAt = quote.fetchedAt }
+    end
+    if quote.buyout then
+        return { copper = quote.buyout, basis = "buyout", source = quote.source,
+            asOf = quote.asOf, fromScan = quote.fromScan, fetchedAt = quote.fetchedAt }
+    end
+    return nil
+end
+
+-- A held figure's source and age, in the tooltip's words, from what the press read.
+function own.heldAgeText(held)
+    if type(held) ~= "table" then return nil end
+    local words = ask("PriceAgeText", { source = held.source, asOf = held.asOf,
+        fromScan = held.fromScan == true, marketSource = held.source,
+        marketAsOf = held.asOf, fetchedAt = held.fetchedAt },
+        held.basis == "market" and "market" or nil, true)
+    return type(words) == "string" and words or nil
 end
 
 -- What an edit of the SELECTED line does to the pane: a press standing over the old
@@ -1587,6 +1652,12 @@ function TEXT.slashBadPrice(example)
         "That max price could not be read. Type it like %s.", example)
 end
 
+function TEXT.slashVariant(itemName)
+    return BBB.FormatLabel("SHOP_SLASH_ADD_VARIANT",
+        "%s comes in versions a shopping list cannot tell apart, so it was not added.",
+        itemName)
+end
+
 -- An item link, or a bare item id, at the head of `text`; answers the id and what
 -- follows it. The link is removed WHOLE and in ANY colour form — the classic
 -- `|cffRRGGBB`, the modern engine's named quality colour (`|cnIQ4:`), or none — with
@@ -1608,6 +1679,23 @@ function own.parseItem(text)
         return tonumber(digits), rest
     end
     return nil, text
+end
+
+-- Whether the item link at the head of `text` names a random suffix: its item string's
+-- seventh field, after the id, the enchant and the four gems. A line keeps only the id,
+-- so such an item cannot be put on a list as itself. Bonus ids are not read.
+function own.linkNamesSuffix(text)
+    local payload = text:match("|Hitem:([^|]*)")
+    if payload == nil then return false end
+    local index = 0
+    for field in (payload .. ":"):gmatch("([^:]*):") do
+        index = index + 1
+        if index == 7 then
+            local suffix = tonumber(field)
+            return suffix ~= nil and suffix ~= 0
+        end
+    end
+    return false
 end
 
 --- `/bbb shop add <item link or id> [quantity] [max price]`: the chat half of the
@@ -1647,6 +1735,10 @@ function BBB:ShoppingSlashAdd(text)
     if itemId == nil or itemId <= 0 then
         say(TEXT.slashUsage())
         return nil, "usage"
+    end
+    if own.linkNamesSuffix(text) then
+        say(TEXT.slashVariant(own.itemName(itemId)))
+        return nil, "item_key_ambiguous"
     end
     rest = rest:match("^%s*(.-)%s*$") or ""
     local qty = 1
@@ -1723,6 +1815,7 @@ end
 --- Save the line's max price from the market figure the editor shows — "market"
 --- (the market value) or "buyout" (the lowest buyout) — as a FIXED copper figure
 --- with that basis. The player saves a number; nothing re-reads the market later.
+--- The figure is own.quote's, so another player's scan is never the one saved.
 function BBB:ShoppingFillCap(key, figure)
     local row = taskByUid(key)
     if not isLocal(row) then return nil, "line_missing" end
@@ -3282,10 +3375,16 @@ end
 
 ACK.overDelivery = "over_delivery"
 ACK.capStale = "cap_stale"
+ACK.capOverHeld = "cap_over_held"
+ACK.capUnheld = "cap_unheld"
 
 -- Which acknowledgement a refusal asks for, or nil for a refusal that is a stop.
 local function ackKindFor(reason, refusal)
     if reason == "over_delivery_unconfirmed" then return ACK.overDelivery end
+    if reason == "cap_over_held" then
+        if type(refusal) == "table" and refusal.unheld == true then return ACK.capUnheld end
+        return ACK.capOverHeld
+    end
     if reason == "cap_stale" then
         -- Past the hard multiple AHBuy.lua disarms outright and no acknowledgement
         -- reopens it, so a press offered there is a press that never works.
@@ -3306,7 +3405,15 @@ local function noteAckPrompt(taskUid, row, kind, refusal)
         remaining = tonumber(refusal and refusal.remaining),
         ageSeconds = tonumber(refusal and refusal.ageSeconds),
         maxAgeSeconds = tonumber(refusal and refusal.maxAgeSeconds),
+        itemId = tonumber(type(row) == "table" and row.itemId),
+        capCopper = tonumber(refusal and refusal.capCopper),
+        heldCopper = tonumber(refusal and refusal.heldCopper),
+        multiple = tonumber(refusal and refusal.multiple),
     }
+    if kind == ACK.capOverHeld and type(refusal) == "table" then
+        ackPrompt.held = { basis = refusal.basis, source = refusal.source,
+            asOf = refusal.asOf, fromScan = refusal.fromScan, fetchedAt = refusal.fetchedAt }
+    end
     return ackPrompt
 end
 
@@ -3323,6 +3430,13 @@ end
 -- onto the request the confirm button carries. The flags only repeat a press the
 -- player made, and AHBuy.lua asks its own two questions again against them.
 local function withAcks(task, row, request)
+    -- The yes over a max price nothing here prices is the task's, at that revision, for
+    -- every listing of the visit: it is about the max price, which the lane holds it to.
+    local unheld = own.unheldYes
+    if type(unheld) == "table" and unheld.taskUid == task.taskUid
+        and unheld.revision == task.revision then
+        request.capUnheldAck = unheld.cap
+    end
     if type(ack) ~= "table" then return request end
     if ack.taskUid ~= task.taskUid or ack.row ~= row
         or ack.revision ~= task.revision then
@@ -3330,27 +3444,67 @@ local function withAcks(task, row, request)
     end
     if ack[ACK.overDelivery] then request.overDeliveryAck = true end
     if ack[ACK.capStale] then request.capStaleAck = true end
+    -- The figure and the max price the player said yes over, which check 8c holds the
+    -- yes to.
+    if ack[ACK.capOverHeld] then request.capOverHeldAck = ack[ACK.capOverHeld] end
     return request
 end
 
---- The acknowledgement press, the explicit yes checks 7 and 8a ask for. It BUYS NOTHING:
---- it records a yes bound to the listing table and task revision the refusal named; the
---- review standing over the request WITHOUT it is abandoned so the affordance re-arms over
---- one carrying it. Answers whether a standing question was answered.
+--- The acknowledgement press, the explicit yes checks 7, 8a and 8c ask for. It BUYS
+--- NOTHING: it records a yes bound to the listing table and task revision the refusal
+--- named (check 8c's with nothing held: to the task, its revision and the max price, for
+--- the visit); the review standing over the request WITHOUT it is abandoned so the
+--- affordance re-arms over one carrying it. Answers whether a standing question was answered.
 function BBB:ShoppingAcknowledgeListing()
     local prompt = ackPromptLive()
     if prompt == nil then return false end
     local task = taskByUid(prompt.taskUid)
     if task == nil then return false end
+    if prompt.kind == ACK.capUnheld then
+        if prompt.capCopper == nil then return false end
+        own.unheldYes = { taskUid = prompt.taskUid, revision = task.revision,
+            cap = prompt.capCopper }
+        ackPrompt = nil
+        abandonReviews(prompt.taskUid)
+        BBB:ShoppingRefresh()
+        return true
+    end
     if type(ack) ~= "table" or ack.taskUid ~= prompt.taskUid
         or ack.row ~= prompt.row or ack.revision ~= task.revision then
         ack = { taskUid = prompt.taskUid, row = prompt.row, revision = task.revision }
     end
-    ack[prompt.kind] = true
+    if prompt.kind == ACK.capOverHeld then
+        if prompt.heldCopper == nil or prompt.capCopper == nil then return false end
+        ack[prompt.kind] = { held = prompt.heldCopper, cap = prompt.capCopper }
+    else
+        ack[prompt.kind] = true
+    end
     ackPrompt = nil
     abandonReviews(prompt.taskUid)
     BBB:ShoppingRefresh()
     return true
+end
+
+-- Whether the figure a standing check-8c question names is still the item's own, read
+-- again for that item. Under the kill switch, past its window or moved, the question
+-- describes nothing on screen: it goes, the press stands down, and the next press reads
+-- the figure again.
+function own.heldStands(taskUid)
+    local prompt = ackPromptLive()
+    if prompt == nil then return false end
+    local held = own.heldFigure(prompt.itemId)
+    if prompt.kind == ACK.capOverHeld then
+        if held ~= nil and held.copper == prompt.heldCopper then return true end
+    elseif prompt.kind == ACK.capUnheld then
+        -- A figure that arrived takes the question over (the multiple's own).
+        if held == nil then return true end
+    else
+        return false
+    end
+    ackPrompt = nil
+    abandonReviews(taskUid)
+    own.scheduleRefresh()
+    return false
 end
 
 -- ── Refresh plumbing, declared before the views that call it ────────────────
@@ -3732,6 +3886,17 @@ mountBuyConfirm = function(view)
             request.taskRevision = stop.line.rev
             request.lineQty, request.lineCap = stop.line.qty, stop.line.capCopper
         end
+        -- The item's own figure, read now, inside the click: what the lane holds a max
+        -- price nobody typed against (AHBuy.lua check 8c).
+        if type(request) == "table" then
+            request.held = own.heldFigure(type(request.row) == "table" and request.row.itemId)
+                or false
+            -- A figure held now ends the yes given while nothing priced the item.
+            local unheld = own.unheldYes
+            if request.held and type(unheld) == "table" and unheld.taskUid == request.taskUid then
+                own.unheldYes, request.capUnheldAck = nil, nil
+            end
+        end
         local prepared, reason, refusal = ask("AHBuyRevalidate", request)
         if prepared ~= nil then return true end
         local uid = ctx and ctx.taskUid
@@ -3874,6 +4039,9 @@ mountBuyConfirm = function(view)
                         row = request.row,
                         overDeliveryAck = request.overDeliveryAck,
                         capStaleAck = request.capStaleAck,
+                        held = request.held,
+                        capOverHeldAck = request.capOverHeldAck,
+                        capUnheldAck = request.capUnheldAck,
                         quantity = shown.quantity,
                         totalCopper = shown.totalCopper,
                     })
@@ -4358,7 +4526,9 @@ function own.paintEditor(detail, task)
             end
         end
         setShown(market, shownFigure)
-        if not shownFigure then
+        -- Another player's figure alone is held but not one to save, so nothing claims
+        -- the item has no price.
+        if not shownFigure and not quote.peerLed then
             setResolver(detail.noMarket, TEXT.noMarket)
             setShown(detail.noMarket, true)
         end
@@ -5661,6 +5831,7 @@ local function ensureListener()
         if event == "AUCTION_HOUSE_CLOSED" then
             visitEpoch = visitEpoch + 1
             own.runRefusal = nil
+            own.unheldYes = nil
             -- The game's refusal of Buy next was this visit's: the next one offers the
             -- try press again.
             if type(UI.ForgetMechanismRefusal) == "function" then

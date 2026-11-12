@@ -252,6 +252,35 @@ function TEXT.failedNext(words)
         "%s. Skip it, or press Rescan to read your listings again.", words)
 end
 
+-- A cancel press stopped on a market reading too old to cancel on: the listing's market
+-- is read again, and the press comes back over what that reading finds. The posting
+-- surface's own sentence for its re-price.
+function TEXT.repricing()
+    return label("AUC_STATE_REPRICE", "re-checking the price.")
+end
+
+-- The guided row over a market reading too old to cancel on: the instruction waits for
+-- the player's own press of Check the price, after "Numbers out of date".
+function TEXT.guidedAged()
+    return label("AUC_CANCEL_GUIDED_AGED",
+        "press Check the price before you cancel this listing.")
+end
+
+-- A re-read that took the listing out of the proposals, after the title "Left alone",
+-- naming the listing: the bar's context already shows the next one.
+function TEXT.leftAloneTitle()
+    return label("AUC_CANCEL_SKIPPED", "Left alone")
+end
+
+function TEXT.recheckLed(verdict, name)
+    if verdict == "top_listed" then
+        return BBB.FormatLabel("AUC_CANCEL_RECHECK_LOWEST",
+            "the price was checked again, and your %s is the lowest now.", name)
+    end
+    return BBB.FormatLabel("AUC_CANCEL_RECHECK_LEFT",
+        "the price was checked again, and your %s is no longer on the list to cancel.", name)
+end
+
 -- A legacy row "Check the new numbers" could not find again on the owner list: never
 -- pointed at another listing, so the way on is a rescan.
 function TEXT.moved()
@@ -524,6 +553,13 @@ local afterStop = nil
 -- Whether the player's last Rescan press started nothing while checked rows were on
 -- screen: the bar says why until the player does something else.
 local rescanRefused = false
+-- THE RE-READ of one listing's market (AHCancelRecheck), this file's private table for
+-- it. `current` is the listing a stale cancel press, or the guided row's Check the price,
+-- asked the market again for: { index, pending, refusal, led, itemId }, the refusal word
+-- where the re-read did not go out or read nothing, and the verdict a reading that took
+-- the listing out of the proposals reached. The bar says either until the player does
+-- something else.
+local rereads = { current = nil }
 -- The sweep search a repaint is already booked for at the stall bound, so a search the
 -- game holds is said without anything polling (CancelScanState).
 local stallBooked = nil
@@ -789,6 +825,7 @@ local function selectRow(index, fromList)
     if at ~= selected then
         standDownPresses()
         rescanRefused = false
+        rereads.current = nil
     end
     selected = at
     for _, view in ipairs(views) do view.mirror = not fromList end
@@ -816,6 +853,7 @@ function BBB:CancelScanRescan()
     selected = nil
     lastEnding = nil
     afterStop = nil
+    rereads.current = nil
     standDownPresses()
     local started, reason = ask("AHCancelScanStart", uid)
     -- A press the lane refused over rows it had already checked leaves those rows on
@@ -1153,6 +1191,103 @@ local function selectedMoved()
     return false
 end
 
+-- Ask the market again for the listing at owned-list index `at`. `press` is the cancel
+-- press a stale stop came from, whose next listing acts only once it has stood on screen
+-- (settleFor); nil for the guided row's own press. The record is made first: the lane
+-- may answer inside the call.
+function rereads.ask(press, uid, at)
+    -- One out at a time: its own answer settles it.
+    local previous = rereads.current
+    if previous ~= nil and previous.pending then
+        if press ~= nil then afterStop = { press = press } end
+        return false
+    end
+    local asking = { index = at, pending = true }
+    for _, row in ipairs(queueRows()) do
+        if row.index == at then asking.itemId = row.itemId end
+    end
+    rereads.current = asking
+    local asked, why = ask("AHCancelRecheck", uid, at, function(read, flipped)
+        rereads.settled(asking, read, flipped)
+    end)
+    if asked ~= true then
+        asking.pending = nil
+        asking.refusal = why or asking.refusal or "throttled"
+    end
+    if press ~= nil then afterStop = { press = press } end
+    return asked == true
+end
+
+-- The lane's answer to a re-read, however it ended (a timer included, which no event
+-- repaints on). A picked listing the answer took out of the proposals is let go, so no
+-- press arms on a listing the reading found needs no cancel; an answer that read nothing
+-- says so, and the press is the way to ask again.
+function rereads.settled(asking, read, flipped)
+    asking.pending = nil
+    flipped = type(flipped) == "table" and flipped or {}
+    if selected ~= nil and flipped[selected] ~= nil then selected = nil end
+    if rereads.current == asking then
+        if read ~= true then
+            if asking.refusal == nil then asking.refusal = "price_unread" end
+        elseif flipped[asking.index] ~= nil then
+            asking.led = flipped[asking.index]
+        end
+    end
+    scheduleRefresh()
+end
+
+-- The "Left alone" sentence for the listing the last re-read took out of the proposals.
+function rereads.ledText()
+    local current = rereads.current
+    if current == nil or current.led == nil then return "" end
+    local itemId = tonumber(current.itemId)
+    local name = itemId ~= nil and type(UI.ItemName) == "function"
+        and UI.ItemName(itemId, scheduleRefresh) or nil
+    if type(name) ~= "string" or name == "" then
+        name = itemId ~= nil and TEXT.itemFallback(itemId) or ""
+    end
+    return TEXT.recheckLed(current.led, name)
+end
+
+-- THE GUIDED ROW IS NEVER AN INSTRUCTION TO CANCEL OVER A READING PAST THE PRESS'S
+-- WINDOW (AHCancelReadingMaxAge): there the bar holds Check the price in the slot Cancel
+-- next takes, and the market is read again only on the player's press of it, so a window
+-- left open spends no search. Answers that press, or nil.
+function rereads.guidedCheck(bar, press, model, reviewing)
+    if model == nil or reviewing or type(bar) ~= "table" or bar.check == nil then return nil end
+    if call(press, "Mechanism") ~= "player-executes" then return nil end
+    if ask("AHCancelReadingAged", currentTaskUid(), model.index) ~= true then return nil end
+    return bar.check
+end
+
+-- The guided row's own press: one search for the listing it stands on.
+function rereads.check()
+    local armed = BBB:CancelScanArmable()
+    local uid = currentTaskUid()
+    if armed ~= nil and not armed.rechecking
+        and ask("AHCancelReadingAged", uid, armed.index) == true then
+        rereads.ask(nil, uid, armed.index)
+    end
+    BBB:CancelScanRefresh()
+end
+
+-- One repaint booked for the instant the guided row's reading ages past the press's
+-- window, so its instruction steps down with nothing polling. The timer only repaints.
+function rereads.bookAge(view, model)
+    local age = BBB:CancelScanLowestAge(model.index)
+    local window = ask("AHCancelReadingMaxAge")
+    local timer = _G.C_Timer
+    if age == nil or type(window) ~= "number" or type(timer) ~= "table"
+        or type(timer.After) ~= "function" then
+        return false
+    end
+    local key = tostring(model.index) .. ":" .. tostring(model.lowestAt)
+    if view.ageBooked == key then return false end
+    view.ageBooked = key
+    pcall(timer.After, math.max(0, window - age) + 1, scheduleRefresh)
+    return true
+end
+
 -- How old the licensed row's market reading is, in whole seconds, for the row at the
 -- owned-list index, or nil. Published because the detail line renders it and a fence
 -- must be able to derive it.
@@ -1394,6 +1529,7 @@ local function mountCancelConfirm(view)
             if result == "attempted" then
                 afterStop = nil
                 rescanRefused = false
+                rereads.current = nil
                 if call(press, "Mechanism") == "insecure-call" then
                     cancelWatch = { press = press, before = ask("AHCancelOutcome"),
                         index = type(ctx) == "table" and ctx.index or nil }
@@ -1408,6 +1544,18 @@ local function mountCancelConfirm(view)
                     from = type(ctx) == "table" and ctx.index or nil }
                 -- The detail is repainted for the stop: it prices the listing the stop
                 -- shows (paintView).
+                scheduleRefresh()
+                return
+            end
+            -- A MARKET READING TOO OLD TO CANCEL ON IS A STOP, NOT AN ENDING (AHCancel.lua
+            -- AHCancelConfirm check 3b): nothing was called. The press stands down, the
+            -- listing's market is read again, and the press comes back over the verdict
+            -- that reading reaches, standing on screen before it acts (settleFor).
+            if result == "failed" and code == "price_stale" then
+                local at = type(ctx) == "table" and ctx.index or nil
+                rereads.ask(press, currentTaskUid(), at)
+                if cancelWatch ~= nil and cancelWatch.press == press then cancelWatch = nil end
+                call(press, "Disarm")
                 scheduleRefresh()
                 return
             end
@@ -1464,9 +1612,13 @@ local function mountCancelConfirm(view)
             return true
         end,
         -- A stale press's click asks the client for the list again, and the answer's
-        -- own event re-arms the press on the new read.
-        onRefresh = function()
+        -- own event re-arms the press on the new read. A market reading past the
+        -- cancel's own window is asked for in the same click, so the press comes back
+        -- over both, standing on screen before it acts.
+        onRefresh = function(ctx)
             ask("AHOwnedRead", { force = true })
+            local uid, at = currentTaskUid(), type(ctx) == "table" and ctx.index or nil
+            if ask("AHCancelReadingAged", uid, at) == true then rereads.ask(press, uid, at) end
             scheduleRefresh()
         end,
         perform = function(ctx)
@@ -1485,8 +1637,13 @@ local function mountCancelConfirm(view)
     bar.cancel = press
     if press ~= nil then call(press, "Hide") end
     if bar:Primary() ~= nil and bar:Primary() ~= press then bar:SetPrimary(nil) end
-    -- The slot at one width under every word the press wears.
-    call(bar, "SetPrimaryFamily", press ~= nil and { press } or nil)
+    -- The slot at one width under every word the press wears; on the guided row, the
+    -- width Cancel next would take, for Check the price.
+    local family = press ~= nil and { press } or nil
+    if call(press, "Mechanism") == "player-executes" and bar.check ~= nil then
+        family = { bar.check, "CANCEL_NEXT", UI.DiffReviewCaption, UI.DiffNextListingCaption }
+    end
+    call(bar, "SetPrimaryFamily", family)
     return press ~= nil
 end
 
@@ -1533,6 +1690,20 @@ local function startRefusalText()
         if type(text) == "string" and text ~= "" and text ~= catchAll then return text end
     end
     return nil
+end
+
+-- Why the re-read a stale cancel stop asked for did not go out or read nothing, in its
+-- home's words: the re-read's own, the lane's, the coordinator's, else the write half's.
+local function recheckRefusalText()
+    local current = rereads.current
+    local word = current ~= nil and current.refusal or nil
+    if type(word) ~= "string" then return "" end
+    for _, resolver in ipairs({ "AHCancelRecheckText", "AHCancelRefusalText", "AHReadyText",
+        "AHCancelBlockText" }) do
+        local text = ask(resolver, word)
+        if type(text) == "string" and text ~= "" then return text end
+    end
+    return ask("AHReadyText", "throttled") or ""
 end
 
 -- Is the press's refusal THIS house being a neutral one (said before or after a press)?
@@ -1945,6 +2116,15 @@ local function buildView(container, host)
             bar.pause = UI.SweepHold.press(slots.tertiary or bar, function() return true end,
                 scheduleRefresh)
         end
+        -- The guided row's re-read of an aged market (rereads.guidedCheck), in the slot
+        -- Cancel next takes: a search on the player's press, so a plain button.
+        bar.check = UI.Button(slots.primary or bar, {
+            kind = "primary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
+            key = "AUC_CANCEL_CHECK_PRICE", fallback = "Check the price",
+            onClick = function() rereads.check() end,
+        })
+        call(bar.check, "Refresh")
+        call(bar.check, "Hide")
         mountCancelConfirm(view)
         -- The bar keeps the stack's foot and hugs what it shows; the list above takes
         -- what it gives back, in the stack's own reflow.
@@ -2711,6 +2891,7 @@ local function paintView(view)
     if reviewing then model = reviewed end
     local press = bar.cancel
     local phase = call(press, "Phase")
+    local checking = rereads.guidedCheck(bar, press, model, reviewing)
     local confirmedLast = type(lastEnding) == "table" and lastEnding.press == press
         and lastEnding.result == "confirmed"
     -- A cancel that ENDED WITH ITS LISTING OFF THE QUEUE hands the press on to the next
@@ -2730,8 +2911,9 @@ local function paintView(view)
         or (reviewing and not hard)) then
         primary = press
     end
-    if primary == nil and not cleared and press ~= nil and phase ~= "idle"
-        and not inFlight(press) then
+    if checking ~= nil then primary = checking end
+    if (primary == nil or primary == checking) and not cleared and press ~= nil
+        and phase ~= "idle" and not inFlight(press) then
         call(press, "Disarm")
     end
     if bar:Primary() ~= primary then bar:SetPrimary(primary) end
@@ -2794,8 +2976,12 @@ local function paintView(view)
     paintDetail(view, model, notice, gone)
 
     -- Arm the press on the mount the player is looking at, against the owned read
-    -- this bar is showing (never the arm: the belt bounds the read's age).
-    if model ~= nil and press ~= nil and not inFlight(press) and (phase ~= "done" or handOn) then
+    -- this bar is showing (never the arm: the belt bounds the read's age). Never over a
+    -- listing whose market is being read again: its verdict is not settled yet.
+    local rechecking = model ~= nil and model.rechecking == true
+    if rechecking and phase == "armed" then call(press, "Disarm") end
+    if model ~= nil and press ~= nil and not inFlight(press) and (phase ~= "done" or handOn)
+        and not rechecking and checking == nil then
         local asOf = ownedReadingAsOf()
         local ctx = call(press, "Context")
         local shownCost = view.shownCostCopper or 0
@@ -2825,7 +3011,10 @@ local function paintView(view)
                 shownAt = shownAt,
             })
         end
-        if call(press, "Mechanism") == "player-executes" then call(press, "Refresh") end
+        if call(press, "Mechanism") == "player-executes" then
+            call(press, "Refresh")
+            rereads.bookAge(view, model)
+        end
     end
 
     -- The state line, for whatever the press is not saying itself.
@@ -2845,6 +3034,20 @@ local function paintView(view)
             -- held press and a search past the bound.
             bar:SetState("pending", { becauseResolver = stateResolver(state),
                 titleResolver = state == "scanning" and TEXT.scanningTitle or nil })
+        elseif rowBearing and rechecking then
+            -- The posting surface's own register for the same stop (UI/Auctioning.lua's
+            -- `armed_stale`).
+            bar:SetState("stale", { becauseResolver = TEXT.repricing })
+        elseif rowBearing and model ~= nil and rereads.current ~= nil
+            and rereads.current.index == model.index and rereads.current.refusal ~= nil then
+            -- The re-read did not go out or read nothing: the press is the player's way to
+            -- ask again.
+            bar:SetState("disarmed", { becauseResolver = recheckRefusalText })
+        elseif rowBearing and rereads.current ~= nil and rereads.current.led ~= nil then
+            bar:SetState("disarmed", { titleResolver = TEXT.leftAloneTitle,
+                becauseResolver = rereads.ledText, tone = "info" })
+        elseif checking ~= nil then
+            bar:SetState("stale", { becauseResolver = TEXT.guidedAged })
         elseif rescanRefused and rowBearing and startRefusalText() ~= nil then
             -- A Rescan the lane refused over the rows it already checked: those rows
             -- stay armed, and the bar says why the press did not scan again rather
@@ -2893,6 +3096,19 @@ local function paintView(view)
         -- The plain press greyed for the fight over the kept list says the fight too,
         -- as Shopping's and Auctioning's bars do.
         bar:SetState("combat", {})
+    end
+    -- Check the price stands where it stood through its re-read, greyed while one is out
+    -- and through a fight.
+    if checking ~= nil then
+        if fighting or BBB.ActionKit.inCombat("open") then
+            call(checking, "SetReason", "IN_COMBAT")
+            bar:SetState("combat", {})
+        elseif rechecking then
+            call(checking, "SetReason", "AH_POST_DEFER_PRICE_STALE", "re-checking the price")
+        else
+            call(checking, "SetReason", nil)
+        end
+        call(checking, "Refresh")
     end
 
     -- The head and the detail measure against the width the stack lays them out at, so
@@ -3163,6 +3379,7 @@ local function ensureListener()
             lastEnding = nil
             afterStop = nil
             rescanRefused = false
+            rereads.current = nil
             -- The game's refusal of Cancel next was this visit's: the next one offers the
             -- try press again.
             if type(UI.ForgetMechanismRefusal) == "function" then
