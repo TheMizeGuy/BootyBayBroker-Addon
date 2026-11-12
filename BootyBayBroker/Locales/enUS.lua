@@ -85,6 +85,29 @@ L["TOOLTIP_MARKET_AGED"] = "market value · %s"
 -- the newest scan". Lowercase fragments like the other age rows.
 L["TOOLTIP_LAST_SEEN"] = "last seen %s"
 L["TOOLTIP_NOT_IN_NEWEST_SCAN"] = "not in the newest scan"
+-- Two muted rows under the market value (Retail and WoW Forever, from the prices the
+-- desktop app delivers), each a label with its figure on the right. TOOLTIP_SOLD_PER_DAY
+-- labels how many of the item are ESTIMATED to sell in a day: keep it marked as an
+-- estimate ("est."), never a count of sales. TOOLTIP_SOLD_PER_DAY_RANGE is its figure:
+-- the estimate, then the low and high ends of its likely range ("120 (80-200)"); the
+-- three %s are already-written numbers, keep all three in that order of meaning.
+-- TOOLTIP_CHANGE_* labels how far the item's price moved over the span the player picked
+-- in Settings, with a signed percentage on the right ("+4.2%"); keep each as short as
+-- the English.
+L["TOOLTIP_SOLD_PER_DAY"] = "est. sold per day"
+L["TOOLTIP_SOLD_PER_DAY_RANGE"] = "%s (%s-%s)"
+L["TOOLTIP_CHANGE_1D"] = "price change, 24 hours"
+L["TOOLTIP_CHANGE_3D"] = "price change, 3 days"
+L["TOOLTIP_CHANGE_7D"] = "price change, 7 days"
+-- The age row under those two rows when the leading figure has another source (the
+-- player's own scan, a guildmate's) and no market value row is drawn: %s is the delivered
+-- figures' own age sentence, as in TOOLTIP_MARKET_AGED ("updated 2 h ago"). "sales and
+-- trend" names the two rows above it, as the Settings page's switch does.
+L["TOOLTIP_TREND_AGED"] = "sales and trend · %s"
+-- The same age row when the market value row AND either of the two rows above are drawn
+-- under the other source's figure: one age dates all of them, so the row names them all.
+-- Compose it from TOOLTIP_MARKET_AGED's and TOOLTIP_TREND_AGED's own words, in that order.
+L["TOOLTIP_MARKET_TREND_AGED"] = "market value, sales and trend · %s"
 -- The four units the age above is written in, two at a time ("3 d 2 h", "2 m 14 s").
 -- READ ONLY ON A CLIENT THAT PUBLISHES NONE: the game's own DAY_ONELETTER_ABBR,
 -- HOUR_ONELETTER_ABBR, MINUTE_ONELETTER_ABBR and SECOND_ONELETTER_ABBR win wherever
@@ -171,6 +194,46 @@ L["BAG_NONE_PRICED_MANY"] = "no prices for %d items"
 -- leading " · ", which joins it to the line; inside the backpack it stands on a line of
 -- its own and the " · " is dropped there.
 L["BAG_OLDEST_PRICE"] = " · oldest price %s"
+-- The bag value line's hover (Retail and WoW Forever), where the figure has two parts: a
+-- title, then two rows, each a label with its money figure at the tooltip's right edge.
+-- "Auction house" is the part priced at auction figures (the carried items an auction
+-- house could list); "Vendor" is the part counted at what a vendor pays (bound items, and
+-- items a vendor pays more for). Keep both labels short: each shares a row with a figure.
+L["BAG_HOVER_TITLE"] = "Bag value"
+L["BAG_HOVER_AUCTION"] = "Auction house"
+L["BAG_HOVER_VENDOR"] = "Vendor"
+-- Under the two rows, only when some carried items an auction house could list have no
+-- auction price on this realm and so were counted at what a vendor pays. %d counts
+-- DISTINCT ITEMS, never bag slots; the singular is drawn only for a count of 1.
+L["BAG_HOVER_VENDOR_ONLY_ONE"] = "%d item has no auction price here and is counted at vendor price."
+L["BAG_HOVER_VENDOR_ONLY_MANY"] = "%d items have no auction price here and are counted at vendor price."
+-- The bag highlight (BagHighlight.lua; Retail and WoW Forever). A PROFILE is a named pair
+-- of amounts: the least auction price, and the least an item must bring over its vendor
+-- price after the auction house's cut. "Default" names the first profile until the player
+-- renames it, and "Profile %d" (%d its place in the list) every later one. Keep both short:
+-- they are drawn in a dropdown.
+L["BAG_HIGHLIGHT_PROFILE_DEFAULT"] = "Default"
+L["BAG_HIGHLIGHT_PROFILE_NUMBERED"] = "Profile %d"
+-- The rule in force as one sentence, on the hover of the tickbox and under the profile's
+-- amounts in Settings. Both %s are money amounts ("10s 0c"). "after the auction house's
+-- cut" belongs to the second amount: the first is the price as the tooltip shows it.
+L["BAG_HIGHLIGHT_RULE"] = "Marks an item priced at %s or more that brings at least %s more than a vendor pays, after the auction house's cut."
+-- The hover of the tickbox beside the bag value: a title saying what ticking it does,
+-- then the rule above, then "Profile" as the label of a row whose value is the name of
+-- the profile in force, then where the rule is changed. "Settings" and "Auction house" are
+-- the addon window's own section and tab: spell them as UI_NAV_SETTINGS and
+-- UI_SETTINGS_TAB_AUCTION do, and keep "/bbb" as typed.
+L["BAG_HIGHLIGHT_TICK_TITLE"] = "Highlight items worth auctioning"
+L["BAG_HIGHLIGHT_TICK_PROFILE"] = "Profile"
+L["BAG_HIGHLIGHT_TICK_WHERE"] = "Change the rule or pick another profile in the /bbb window: Settings, Auction house."
+-- What a change to the profiles could not do, drawn under the control that asked. %d is
+-- how many profiles may be kept.
+L["BAG_HIGHLIGHT_UNREADABLE"] = "Your bag settings could not be read. Nothing was changed. Type /reload, then try again."
+L["BAG_HIGHLIGHT_NAME_REFUSED"] = "A profile needs a name. Nothing was changed."
+L["BAG_HIGHLIGHT_NAME_TAKEN"] = "Another profile already has that name. Nothing was changed."
+L["BAG_HIGHLIGHT_FULL"] = "You can keep %d profiles. Delete one to add another."
+L["BAG_HIGHLIGHT_LAST"] = "This is your only profile, so it cannot be deleted."
+L["BAG_HIGHLIGHT_MISSING"] = "That profile no longer exists."
 
 -- Auction-house tab (AuctionTab.lua, Classic legacy AH only). AH_TAB_LABEL is the
 -- tab caption itself and is sized to fit beside Blizzard's three, so keep any
@@ -2024,6 +2087,25 @@ L["UI_SETTINGS_AUTOSCAN"] = "Set on to scan the auction house when it opens, or 
 -- the vendor sentences state.
 L["UI_SETTINGS_VENDOR_GAIN"] = "Minimum profit"
 L["UI_SETTINGS_VENDOR_NOTE"] = "The panel beside a vendor names a carried item only when the auction house would pay at least this much more for it, after its cut."
+-- The Bag highlight group of Settings, on the Auction house tab (Retail and WoW Forever):
+-- the player's profiles for the marks on carried items (BAG_HIGHLIGHT_PROFILE_DEFAULT
+-- above says what a profile is). _PROFILE labels the list of them, with the New and
+-- Delete presses beside it; _NAME labels the box that renames the chosen one. _PRICE and
+-- _GAIN label its two amounts, typed as money, in the label column, so keep all four as
+-- short as the English; each _NOTE is that amount's hover. Use the words of
+-- BAG_HIGHLIGHT_RULE, which is drawn under them.
+L["UI_SETTINGS_HIGHLIGHT"] = "Bag highlight"
+L["UI_SETTINGS_HIGHLIGHT_PROFILE"] = "Profile"
+L["UI_SETTINGS_HIGHLIGHT_NEW"] = "New"
+L["UI_SETTINGS_HIGHLIGHT_DELETE"] = "Delete"
+L["UI_SETTINGS_HIGHLIGHT_NAME"] = "Name"
+L["UI_SETTINGS_HIGHLIGHT_PRICE"] = "Minimum price"
+L["UI_SETTINGS_HIGHLIGHT_PRICE_NOTE"] = "An item is marked only when its auction price is at least this much."
+L["UI_SETTINGS_HIGHLIGHT_GAIN"] = "Minimum profit"
+L["UI_SETTINGS_HIGHLIGHT_GAIN_NOTE"] = "An item is marked only when the auction house would pay at least this much more for it than a vendor does, after its cut."
+-- Under the rule while the highlight's switch (PREF_BAGS_HIGHLIGHT) is off. "Bags" is
+-- PREF_GROUP_BAGS and "In game" is UI_SETTINGS_TAB_GAME: use those translations.
+L["UI_SETTINGS_HIGHLIGHT_OFF"] = "The highlight is off, so nothing is marked. Its switch is under Bags, on the In game tab."
 L["UI_SETTINGS_KEYBINDING_LABEL"] = "Key bindings"
 -- The two key bindings by the names the game's Key Bindings menu shows for them
 -- (BINDING_NAME_BBB_TOGGLE_WINDOW, BINDING_NAME_BBB_PRESS_AUCTION_BAR: use those
@@ -2111,9 +2193,28 @@ L["PREF_TOOLTIP_STACK"] = "Add the total for the whole stack"
 L["PREF_TOOLTIP_MARKET_LABEL"] = "Market value"
 L["PREF_TOOLTIP_MARKET"] = "Show the market value under the lowest buyout"
 L["PREF_TOOLTIP_MARKET_HINT"] = "An item with no buyout to show still shows its market value."
+-- The tooltip's two delivered rows under the prices: how many of the item sell per day
+-- (an estimate with its range) and how far its price moved over one span the player picks.
+-- The three spans are the choice's members: keep them as short as the English.
+-- _CHANGE_LABEL reads on into the span picked ("Change over 3 days"); keep it no longer
+-- than the page's other labels, since the widest one sets the column for the whole tab.
+L["PREF_TOOLTIP_TREND_LABEL"] = "Sales and trend"
+L["PREF_TOOLTIP_TREND"] = "Show units sold per day and the price change"
+L["PREF_TOOLTIP_TREND_HINT"] = "Both come with the prices the desktop app delivers. An item without them shows neither."
+L["PREF_TOOLTIP_CHANGE_LABEL"] = "Change over"
+L["PREF_TOOLTIP_CHANGE_1D"] = "24 hours"
+L["PREF_TOOLTIP_CHANGE_3D"] = "3 days"
+L["PREF_TOOLTIP_CHANGE_7D"] = "7 days"
 L["PREF_BAGS_LABEL"] = "Value"
 L["PREF_BAGS"] = "Show the bag value line"
 L["PREF_BAGS_HINT"] = "One line on the bag window: what the items in your bags would sell for."
+-- The switch for the marks on carried items (the tickbox beside the bag value sets the
+-- same thing). "Marks" are the highlight drawn on an item's button in the bag window.
+-- "Bag highlight" is UI_SETTINGS_HIGHLIGHT and "Auction house" is UI_SETTINGS_TAB_AUCTION:
+-- use those translations.
+L["PREF_BAGS_HIGHLIGHT_LABEL"] = "Highlight"
+L["PREF_BAGS_HIGHLIGHT"] = "Mark items worth selling on the auction house"
+L["PREF_BAGS_HIGHLIGHT_HINT"] = "The same switch as the tickbox beside the bag value. Marks show on the game's own bag window. Choose what is marked under Bag highlight, on the Auction house tab."
 -- The game's profession window: the figure beside each recipe in its list, and the block
 -- of figures under the recipe that is selected.
 L["PREF_CRAFT_ROWS_LABEL"] = "Recipe list"

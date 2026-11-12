@@ -315,6 +315,55 @@ declare({
     end,
 }, cell("tooltip", "market"))
 
+-- The delivered row's units sold per day and price change (Tooltip.lua), where this
+-- client's prices carry them: a row with neither draws nothing either way.
+declare({
+    id = "tooltip.trend", page = "game", group = "tooltip", kind = "toggle", default = true,
+    needs = "tooltip", apply = refillPinned,
+    offered = function(self)
+        return self:PreferenceOffered("tooltip") and answers(self, "TooltipTrendOffered")
+    end,
+    label = function() return label("PREF_TOOLTIP_TREND_LABEL", "Sales and trend") end,
+    text = function()
+        return label("PREF_TOOLTIP_TREND", "Show units sold per day and the price change")
+    end,
+    hint = function()
+        return label("PREF_TOOLTIP_TREND_HINT",
+            "Both come with the prices the desktop app delivers. An item without them"
+            .. " shows neither.")
+    end,
+}, cell("tooltip", "trend"))
+
+local TREND_SPANS = { "1d", "3d", "7d" }
+
+declare({
+    id = "tooltip.change", page = "game", group = "tooltip", kind = "choice", default = "3d",
+    apply = refillPinned,
+    offered = function(self) return self:PreferenceOffered("tooltip.trend") end,
+    read = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return nil end
+        for _, span in ipairs(TREND_SPANS) do
+            if t.change == span then return span end
+        end
+        return "3d"
+    end,
+    write = function(self, span)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        t.change = span
+        return true
+    end,
+    choices = function()
+        return {
+            { id = "1d", text = label("PREF_TOOLTIP_CHANGE_1D", "24 hours") },
+            { id = "3d", text = label("PREF_TOOLTIP_CHANGE_3D", "3 days") },
+            { id = "7d", text = label("PREF_TOOLTIP_CHANGE_7D", "7 days") },
+        }
+    end,
+    label = function() return label("PREF_TOOLTIP_CHANGE_LABEL", "Change over") end,
+})
+
 declare({
     id = "bags", page = "game", group = "bags", kind = "toggle", default = true,
     command = "/bbb bags",
@@ -331,6 +380,28 @@ declare({
             "One line on the bag window: what the items in your bags would sell for.")
     end,
 }, cell("bags", "enabled", true))
+
+-- The marks on carried items worth auctioning (BagHighlight.lua): the same cell as the
+-- tickbox beside the bag value line. The rules themselves are edited in their own group.
+declare({
+    id = "bags.highlight", page = "game", group = "bags", kind = "toggle", default = false,
+    offered = function(self)
+        return priceLines(self) and callable(self.SetBagHighlightEnabled)
+            and self:ProfileTable("bags") ~= nil
+    end,
+    read = function(self) return self:BagHighlightEnabled() end,
+    write = function(self, on) return self:SetBagHighlightEnabled(on) == true end,
+    label = function() return label("PREF_BAGS_HIGHLIGHT_LABEL", "Highlight") end,
+    text = function()
+        return label("PREF_BAGS_HIGHLIGHT", "Mark items worth selling on the auction house")
+    end,
+    hint = function()
+        return label("PREF_BAGS_HIGHLIGHT_HINT",
+            "The same switch as the tickbox beside the bag value. Marks show on the game's"
+            .. " own bag window. Choose what is marked under Bag highlight, on the Auction"
+            .. " house tab.")
+    end,
+})
 
 local function overlayOffered(self)
     return self.CRAFT_OVERLAY_ENABLED ~= false and callable(self.CraftOverlayPaint)

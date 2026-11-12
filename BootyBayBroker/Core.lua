@@ -22,7 +22,7 @@ local DB_DEFAULTS = {
     profile = {
         -- Toggled by `/bbb tooltip`. AceDB persists the profile, so the choice
         -- survives a reload.
-        tooltip = { enabled = true, stack = true, market = true },
+        tooltip = { enabled = true, stack = true, market = true, trend = true, change = "3d" },
         -- Toggled by `/bbb bags` (Bags.lua). Its own sub-table: a corrupt scalar in one
         -- surface's settings must not close the other.
         bags = { enabled = true },

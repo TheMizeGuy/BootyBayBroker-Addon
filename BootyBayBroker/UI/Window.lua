@@ -355,6 +355,42 @@ local TEXT = {
             .. " item only when the auction house would pay at least this much more for it,"
             .. " after its cut.")
     end,
+    -- The Bag highlight group: the player's profiles for the marks on carried items
+    -- (BagHighlight.lua), each a name and two amounts typed as money.
+    highlight = function() return label("UI_SETTINGS_HIGHLIGHT", "Bag highlight") end,
+    highlightProfile = function() return label("UI_SETTINGS_HIGHLIGHT_PROFILE", "Profile") end,
+    highlightNew = function() return label("UI_SETTINGS_HIGHLIGHT_NEW", "New") end,
+    highlightDelete = function() return label("UI_SETTINGS_HIGHLIGHT_DELETE", "Delete") end,
+    highlightName = function() return label("UI_SETTINGS_HIGHLIGHT_NAME", "Name") end,
+    highlightPrice = function()
+        return label("UI_SETTINGS_HIGHLIGHT_PRICE", "Minimum price")
+    end,
+    highlightPriceNote = function()
+        return label("UI_SETTINGS_HIGHLIGHT_PRICE_NOTE",
+            "An item is marked only when its auction price is at least this much.")
+    end,
+    highlightGain = function()
+        return label("UI_SETTINGS_HIGHLIGHT_GAIN", "Minimum profit")
+    end,
+    highlightGainNote = function()
+        return label("UI_SETTINGS_HIGHLIGHT_GAIN_NOTE", "An item is marked only when the"
+            .. " auction house would pay at least this much more for it than a vendor"
+            .. " does, after its cut.")
+    end,
+    highlightOff = function()
+        return label("UI_SETTINGS_HIGHLIGHT_OFF", "The highlight is off, so nothing is"
+            .. " marked. Its switch is under Bags, on the In game tab.")
+    end,
+    -- Why New and Delete are greyed, in the words BagHighlight.lua refuses with.
+    highlightFull = function()
+        return BBB.FormatLabel("BAG_HIGHLIGHT_FULL",
+            "You can keep %d profiles. Delete one to add another.",
+            BBB.StoredBound(BBB.BAG_HIGHLIGHT_MAX_PROFILES, 8))
+    end,
+    highlightLast = function()
+        return label("BAG_HIGHLIGHT_LAST",
+            "This is your only profile, so it cannot be deleted.")
+    end,
     -- The press at the tab row's end and the lines a registry control's hover adds
     -- (BBB:PreferenceInfo's `needs` and `command`).
     restore = function() return label("UI_SETTINGS_RESTORE", "Restore defaults") end,
@@ -3203,7 +3239,7 @@ grid.SETTINGS_TABS = {
     { id = "game", page = "game",
       groups = { "tooltip", "bags", "professions", "panels", "vendor" } },
     { id = "auction", page = "auction",
-      groups = { "scan", "share", "house", "auctioning" } },
+      groups = { "scan", "share", "house", "auctioning", "highlight" } },
     { id = "help", groups = { "help" } },
 }
 
@@ -3583,6 +3619,46 @@ local function layoutAuctioningPanel(section, width)
     return foot
 end
 
+-- A sentence block a row gap under what stands above it; one that says nothing takes
+-- no room and stands at that foot, inside its group. Answers the foot of what it took.
+function grid.placeUnder(block, panel, x, y, width)
+    local gapY = themeSpace("sm", 4)
+    local h = placeBlock(block, panel, x, y + gapY, width)
+    if h > 0 then return y + gapY + h end
+    placeBlock(block, panel, x, y, width)
+    return y
+end
+
+-- The amount a money box's hint and its refusal show as an example.
+function grid.moneyExample()
+    local ok, example = pcall(BBB.FormatMoney, BBB, 124005)
+    return ok and type(example) == "string" and example or "12g 40s 5c"
+end
+
+-- The kit's own sentence for an amount a money box cannot read (UI.MoneyInput's echo,
+-- which the page keeps off).
+function grid.moneyUnreadable()
+    return BBB.FormatLabel("UI_MONEY_INPUT_INVALID",
+        "That is not an amount this box can read. Type it like %s.", grid.moneyExample())
+end
+
+-- What a control's last entry could not do, under it in its own column: the mark, then
+-- the sentence. Answers the foot of what it took, `y` while it says nothing.
+function grid.placeRefusal(panel, status, mark, column, y, width)
+    if status == nil or call(status, "IsShown") ~= true then return y end
+    local gapY = themeSpace("sm", 4)
+    local lead = mark ~= nil and (grid.BADGE_WIDTH + gapY) or 0
+    local said = placeBlock(status, panel, column + lead, y + gapY, width)
+    if said <= 0 then return y end
+    if mark ~= nil then
+        -- Centred on the sentence's first line.
+        local line = tonumber(call(status.text, "GetLineHeight"))
+        if line == nil or line <= 0 or line > said then line = said end
+        placeAt(mark, "LEFT", panel, column, y + gapY + line / 2)
+    end
+    return y + gapY + said
+end
+
 -- THE VENDOR PANEL, built only where VendorHistory.lua publishes the setting
 -- (`BBB:VendorWarnMinGain`, `BBB:SetVendorWarnMinGain`): the money box in the label
 -- column with what the amount decides beside it, and under the row what the last entry
@@ -3638,11 +3714,7 @@ function vendorGain.commit(win, panel)
     if box == nil or panel.gainPainting then return false end
     local copper, valid = box:Reparse()
     if not valid then
-        -- The kit's own sentence and example amount (UI.MoneyInput's echo, kept off here).
-        local okExample, example = pcall(BBB.FormatMoney, BBB, 124005)
-        vendorGain.say(win, panel, BBB.FormatLabel("UI_MONEY_INPUT_INVALID",
-            "That is not an amount this box can read. Type it like %s.",
-            okExample and type(example) == "string" and example or "12g 40s 5c"))
+        vendorGain.say(win, panel, grid.moneyUnreadable())
         return false
     end
     if copper == nil or copper == vendorGain.current() then
@@ -3685,7 +3757,6 @@ end
 
 local function layoutVendorPanel(section, width)
     local panel = section.vendor
-    local gapY = themeSpace("sm", 4)
     local column = labelColumn(section)
     local y = grid.groupHead(panel)
     if panel.gain then
@@ -3695,23 +3766,385 @@ local function layoutVendorPanel(section, width)
         placeAt(panel.gainLabel, "LEFT", panel, 0, middle)
         placeAt(panel.gain, "LEFT", panel, column, middle)
     end
-    if panel.gainStatus and call(panel.gainStatus, "IsShown") == true then
-        -- Under the box, in the box's own column: the mark, then the sentence.
-        local mark = panel.gainMark
-        local lead = mark ~= nil and (grid.BADGE_WIDTH + gapY) or 0
-        local said = placeBlock(panel.gainStatus, panel, column + lead, y + gapY, width)
-        if said > 0 then
-            if mark ~= nil then
-                -- Centred on the sentence's first line.
-                local line = tonumber(call(panel.gainStatus.text, "GetLineHeight"))
-                if line == nil or line <= 0 or line > said then line = said end
-                placeAt(mark, "LEFT", panel, column, y + gapY + line / 2)
-            end
-            y = y + gapY + said
+    return grid.placeRefusal(panel, panel.gainStatus, panel.gainMark, column, y, width)
+end
+
+-- THE BAG HIGHLIGHT GROUP, built only where BagHighlight.lua loaded (Retail and WoW
+-- Forever) and shown while the registry offers the highlight's switch: the player's
+-- profiles in a list with New and Delete beside it, the name and the two amounts of the
+-- one in force, and under them the rule in force in the model's own sentence. Every
+-- change goes to the model, which validates it; what one could not do is said under the
+-- control that asked. The profiles are what the player wrote, not settings with a
+-- default: no registry entry holds them, so Restore defaults never reaches them.
+grid.highlight = {
+    -- The group's boxes in order, and the profile field each one edits.
+    BOXES = { "name", "price", "gain" },
+    FIELD = { name = "name", price = "minPrice", gain = "minGain" },
+    -- The list's width and the name box's under it: the longest name a profile keeps,
+    -- whole, at a translated client's wider letters too.
+    WIDTH = 216,
+}
+
+-- The tab whose groups name this one: its labels join that tab's column.
+function grid.highlight.tab()
+    for i = 1, #grid.SETTINGS_TABS do
+        local tab = grid.SETTINGS_TABS[i]
+        for j = 1, #tab.groups do
+            if tab.groups[j] == "highlight" then return tab.id end
         end
     end
-    return y
+    return nil
 end
+
+-- The profiles and the one in force, or nil where the group has nothing to show.
+function grid.highlight.read()
+    if grid.prefs.ask("PreferenceOffered", "bags.highlight") ~= true then return nil end
+    local list, activeId = grid.prefs.ask("BagHighlightProfiles")
+    if type(list) ~= "table" then return nil end
+    for i = 1, #list do
+        if list[i].id == activeId then return list, list[i] end
+    end
+    return nil
+end
+
+-- One change asked of the model: true, or false and the sentence to show.
+function grid.highlight.ask(method, ...)
+    local ok, done, _, refusal = pcall(BBB[method], BBB, ...)
+    if ok and done then return true end
+    return false, ok and type(refusal) == "string" and refusal
+        or label("AUC_DEFAULT_REFUSED_INVALID",
+            "That is not a value this setting takes. Nothing was changed.")
+end
+
+function grid.highlight.rule()
+    return (grid.prefs.ask("BagHighlightRuleText"))
+end
+
+-- The line under one control (`at`: "profile", or a box), or none.
+function grid.highlight.said(panel, at, text)
+    local status = panel.status
+    if status == nil then return end
+    local said = type(text) == "string" and text ~= ""
+    if said then status:SetUntrusted(text) else status:Clear() end
+    call(status, said and "Show" or "Hide")
+    -- The refusal's mark goes with its sentence.
+    if panel.mark ~= nil then call(panel.mark, said and "Show" or "Hide") end
+    panel._saidAt = said and at or nil
+end
+
+-- The same from a control's own handler: the page re-lays itself, since the line takes
+-- a row while it shows.
+function grid.highlight.say(panel, at, text)
+    grid.highlight.said(panel, at, text)
+    local section = panel._section
+    if type(section.Reflow) == "function" then pcall(section.Reflow, section) end
+end
+
+-- One box reading back what the profile holds; an entry kept in it goes.
+function grid.highlight.fill(panel, kind, profile)
+    local box = panel[kind]
+    if kind == "name" then
+        box:SetContents(profile.name)
+    else
+        pcall(box.SetCopper, box, profile[grid.highlight.FIELD[kind]])
+    end
+    panel._held[kind] = nil
+end
+
+-- Enter, or leaving a box: what it holds, where that differs from what the profile in
+-- force holds, goes to the model. What the box cannot read, and what the model refused,
+-- stays in the box with the reason under it and is not asked again until it is edited;
+-- an empty box changes nothing and reads back what is in force.
+function grid.highlight.commit(panel, kind)
+    local H = grid.highlight
+    local box = panel[kind]
+    if panel._quiet then return false end
+    local _, profile = H.read()
+    if profile == nil then return false end
+    local field = H.FIELD[kind]
+    local text = box:GetContents()
+    local value = text:match("%S") and text or nil
+    if kind ~= "name" then
+        local copper, valid = box:Reparse()
+        if not valid then
+            panel._held[kind] = text
+            H.say(panel, kind, grid.moneyUnreadable())
+            return false
+        end
+        value = copper
+    end
+    if value == nil or value == profile[field] then
+        if value == nil then H.fill(panel, kind, profile) end
+        panel._held[kind] = nil
+        if panel._saidAt == kind then H.say(panel) end
+        return false
+    end
+    if panel._held[kind] == text then return false end
+    local done, refusal = H.ask("UpdateBagHighlightProfile", profile.id, { [field] = value })
+    if not done then
+        panel._held[kind] = text
+        H.say(panel, kind, refusal)
+        return false
+    end
+    -- The box reads back what was kept, which may be the entry trimmed.
+    local _, now = H.read()
+    if now ~= nil then H.fill(panel, kind, now) end
+    if panel._saidAt == kind then H.say(panel) end
+    return true
+end
+
+-- A box being typed in lets go before the list changes under it, so what it holds is
+-- kept for the profile it was typed for; with `drop` it is let go of instead, its
+-- profile being the one that goes.
+function grid.highlight.settle(panel, drop)
+    panel._quiet = drop or nil
+    for i = 1, #grid.highlight.BOXES do
+        local box = panel[grid.highlight.BOXES[i]]
+        if call(box, "HasFocus") == true then call(box, "ClearFocus") end
+    end
+    panel._quiet = nil
+end
+
+-- The three presses. A change the model made reaches the group through the registry's
+-- notice, as one made anywhere else does; one it refused is said under the list, which
+-- reads back the profile in force.
+function grid.highlight.choose(panel, id)
+    local H = grid.highlight
+    H.settle(panel)
+    local done, refusal = H.ask("SelectBagHighlightProfile", id)
+    if done then return true end
+    H.paint(panel)
+    H.say(panel, "profile", refusal)
+    return false
+end
+
+function grid.highlight.add(panel)
+    local H = grid.highlight
+    H.settle(panel)
+    local done, refusal = H.ask("AddBagHighlightProfile")
+    if not done then H.say(panel, "profile", refusal) end
+    return done
+end
+
+function grid.highlight.remove(panel)
+    local H = grid.highlight
+    H.settle(panel, true)
+    local _, profile = H.read()
+    if profile == nil then return false end
+    local done, refusal = H.ask("RemoveBagHighlightProfile", profile.id)
+    if done then return true end
+    H.paint(panel)
+    H.say(panel, "profile", refusal)
+    return false
+end
+
+-- The group's words in or out: one not offered holds no string a frame walk could read.
+function grid.highlight.words(panel, shown)
+    local H = grid.highlight
+    local function word(region, resolver)
+        if region == nil then return end
+        if shown then region:SetResolver(resolver) else region:Clear() end
+    end
+    word(panel.heading, panel._heading)
+    word(panel.profileLabel, TEXT.highlightProfile)
+    word(panel.nameLabel, TEXT.highlightName)
+    word(panel.priceLabel, TEXT.highlightPrice)
+    word(panel.gainLabel, TEXT.highlightGain)
+    word(panel.sentence, H.rule)
+    word(panel.price.placeholder, grid.moneyExample)
+    word(panel.gain.placeholder, grid.moneyExample)
+    panel.add:SetWords(shown and TEXT.highlightNew or nil)
+    panel.remove:SetWords(shown and TEXT.highlightDelete or nil)
+    if shown then return end
+    panel._held, panel._sig, panel._on = {}, {}, nil
+    H.said(panel)
+    if panel.off ~= nil then panel.off:Clear() end
+    panel.profile:SetItems({})
+    local rows = panel.profile.popup and panel.profile.popup.rows or {}
+    for i = 1, #rows do rows[i]:SetUntrusted(nil) end
+    for i = 1, #H.BOXES do panel[H.BOXES[i]]:SetContents("") end
+end
+
+-- The group as the model stands now, whoever changed it: the list and the profile in
+-- force, New and Delete greyed with their reasons at the list's two limits, and each box
+-- reading back its amount unless the player is typing in it or it holds an entry that
+-- was refused for the value still in force. Answers whether the group shows.
+function grid.highlight.paint(panel)
+    local H = grid.highlight
+    local list, profile = H.read()
+    local shown = profile ~= nil
+    if panel._offered ~= shown then
+        panel._offered = shown
+        H.words(panel, shown)
+    end
+    if not shown then return false end
+    local bytes = BBB.StoredBound(BBB.BAG_HIGHLIGHT_MAX_NAME_BYTES, 24)
+    local items = {}
+    for i = 1, #list do
+        items[i] = { id = list[i].id, untrusted = list[i].name, maxBytes = bytes }
+    end
+    panel.profile:SetItems(items, profile.id)
+    if #list >= BBB.StoredBound(BBB.BAG_HIGHLIGHT_MAX_PROFILES, 8) then
+        -- An already-resolved sentence: as its own key it resolves to itself.
+        local full = TEXT.highlightFull()
+        panel.add:SetReason(full, full)
+    else
+        panel.add:SetReason(nil)
+    end
+    if #list <= 1 then
+        panel.remove:SetReason("BAG_HIGHLIGHT_LAST", TEXT.highlightLast())
+    else
+        panel.remove:SetReason(nil)
+    end
+    if panel._saidAt == "profile" then H.said(panel) end
+    for i = 1, #H.BOXES do
+        local kind = H.BOXES[i]
+        local sig = profile.id .. ":" .. tostring(profile[H.FIELD[kind]])
+        if call(panel[kind], "HasFocus") ~= true
+            and (panel._held[kind] == nil or panel._sig[kind] ~= sig) then
+            H.fill(panel, kind, profile)
+            if panel._saidAt == kind then H.said(panel) end
+        end
+        panel._sig[kind] = sig
+    end
+    if panel.sentence ~= nil then panel.sentence:Refresh() end
+    -- While the switch is off nothing is marked, whatever the rule: the group says so.
+    local on = grid.prefs.ask("BagHighlightEnabled") == true
+    if panel.off ~= nil and panel._on ~= on then
+        panel._on = on
+        if on then panel.off:Clear() else panel.off:SetResolver(TEXT.highlightOff) end
+    end
+    return true
+end
+
+-- The line under the control it was said for; answers the foot of what it took.
+function grid.highlight.placeSaid(panel, at, column, y, width)
+    if panel._saidAt ~= at then return y end
+    return grid.placeRefusal(panel, panel.status, panel.mark, column, y, width)
+end
+
+function grid.highlight.layout(section, width)
+    local H = grid.highlight
+    local panel = section.highlight
+    local gapY, gapX = themeSpace("sm", 4), themeSpace("md", 8)
+    local rowH = grid.controlHeight()
+    local column = labelColumn(section)
+    local y = grid.groupHead(panel)
+    -- The list and the name box share a width, cut to the group's where the label
+    -- column leaves less.
+    local wide = math.max(math.min(H.WIDTH, width - column), UI.WINDOW_HIT_TARGET)
+    if panel._wide ~= wide then
+        panel._wide = wide
+        call(panel.profile, "SetWidth", wide)
+        call(panel.name, "SetWidth", wide)
+    end
+    placeAt(panel.profileLabel, "LEFT", panel, 0, y + rowH / 2)
+    placeAt(panel.profile, "LEFT", panel, column, y + rowH / 2)
+    -- New and Delete beside the list, or on a line of their own under it where the row
+    -- has no room.
+    local addW, removeW = panel.add:FitWidth(), panel.remove:FitWidth()
+    local x = column + wide + gapX
+    if x + addW + gapX + removeW > width then
+        y = y + rowH + gapY
+        x = column
+    end
+    placeAt(panel.add, "LEFT", panel, x, y + rowH / 2)
+    placeAt(panel.remove, "LEFT", panel, x + addW + gapX, y + rowH / 2)
+    y = H.placeSaid(panel, "profile", column, y + rowH, width)
+    for i = 1, #H.BOXES do
+        local kind = H.BOXES[i]
+        y = layoutRow(panel, panel[kind .. "Label"], panel[kind], column, y + gapY)
+        y = H.placeSaid(panel, kind, column, y, width)
+    end
+    -- The rule, and that nothing is marked while the switch is off, in the control
+    -- column under the amounts they are about.
+    y = grid.placeUnder(panel.sentence, panel, column, y, width)
+    return grid.placeUnder(panel.off, panel, column, y, width)
+end
+
+-- The group, or nil where this client has no bag highlight or the kit cannot make one
+-- of its controls: half a group could not be used.
+function grid.highlight.build(section, canvas)
+    local H = grid.highlight
+    local tab = H.tab()
+    if tab == nil or type(BBB.BagHighlightProfiles) ~= "function" then return nil end
+    local panel = titledPanel(canvas, TEXT.highlight)
+    if not panel then return nil end
+    local height = grid.controlHeight()
+    local bytes = BBB.StoredBound(BBB.BAG_HIGHLIGHT_MAX_NAME_BYTES, 24)
+    panel._section, panel._held, panel._sig = section, {}, {}
+    panel.profile = UI.Dropdown(panel, {
+        dynamic = true, width = H.WIDTH, height = height,
+        onSelect = function(id) H.choose(panel, id) end,
+    })
+    panel.add = UI.Button(panel, { kind = "secondary", fit = true, height = height,
+        onClick = function() H.add(panel) end })
+    panel.remove = UI.Button(panel, { kind = "secondary", fit = true, height = height,
+        onClick = function() H.remove(panel) end })
+    panel.name = UI.EditBox(panel, {
+        width = H.WIDTH, height = height, maxLetters = bytes, maxBytes = bytes,
+        onEnter = function()
+            H.commit(panel, "name")
+            call(panel.name, "ClearFocus")
+        end,
+    })
+    panel.price = UI.MoneyInput(panel, { width = grid.FORM_CONTROL, height = height,
+        onEnter = function() H.commit(panel, "price") end })
+    panel.gain = UI.MoneyInput(panel, { width = grid.FORM_CONTROL, height = height,
+        onEnter = function() H.commit(panel, "gain") end })
+    if not (panel.profile and panel.add and panel.remove and panel.name and panel.price
+        and panel.gain) then
+        call(panel, "Hide")
+        return nil
+    end
+    panel.profileLabel = rowLabel(panel, TEXT.highlightProfile)
+    panel.nameLabel = rowLabel(panel, TEXT.highlightName)
+    panel.priceLabel = rowLabel(panel, TEXT.highlightPrice)
+    panel.gainLabel = rowLabel(panel, TEXT.highlightGain)
+    grid.prefs.addLabel(section, tab, panel.profileLabel)
+    for i = 1, #H.BOXES do
+        local kind = H.BOXES[i]
+        local box = panel[kind]
+        grid.prefs.addLabel(section, tab, panel[kind .. "Label"])
+        call(box, "HookScript", "OnEditFocusLost", function() H.commit(panel, kind) end)
+        if kind ~= "name" then
+            -- No coin echo, as the Vendor group's box has none: the box reads back what
+            -- it holds, and what it cannot read is said under its row.
+            call(box.echo, "Hide")
+            box.echo = nil
+            if type(UI.AttachTooltip) == "function" then
+                UI.AttachTooltip(box, {
+                    captionFn = kind == "price" and TEXT.highlightPrice or TEXT.highlightGain,
+                    bodyFn = kind == "price" and TEXT.highlightPriceNote
+                        or TEXT.highlightGainNote,
+                })
+            end
+        end
+    end
+    -- Tab moves down the three boxes; the one left commits as it lets go.
+    if type(UI.ChainFocus) == "function" then
+        UI.ChainFocus({ panel.name, panel.price, panel.gain })
+    end
+    panel.sentence = UI.TextBlock(panel, { maxLines = 4, font = "small", color = "text.mid" })
+    panel.off = UI.TextBlock(panel, { maxLines = 3, font = "small", color = "text.low" })
+    -- What the last change could not do, in the refusal's register: the kit's danger
+    -- mark, then the sentence at full strength.
+    panel.status = sentence(panel, nil, "text.hi")
+    if panel.status then
+        call(panel.status, "Hide")
+        if type(UI.Badge) == "function" then
+            panel.mark = UI.Badge(panel, { width = grid.BADGE_WIDTH })
+        end
+        if panel.mark then
+            panel.mark:SetState("danger")
+            call(panel.mark, "Hide")
+        end
+    end
+    function panel:ContentHeight() return H.layout(section, settingsWidth(section)) end
+    H.paint(panel)
+    return panel
+end
+
 
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
 -- in a column after the longest. Each entry is [key region, meaning block], under
@@ -4309,8 +4742,7 @@ function grid.prefs.layout(section, panel, width)
                     column + (row.indent and step or 0), width, y)
             else
                 y = layoutChoices(panel, row.choice, column, width, y)
-                local h = placeBlock(row.hint, panel, row.choice._x or column, y + gapY, width)
-                if h > 0 then y = y + gapY + h end
+                y = grid.placeUnder(row.hint, panel, row.choice._x or column, y, width)
             end
         end
     end
@@ -4851,6 +5283,7 @@ local function buildSettings(win, host)
         vendorGain.paint(win, vendor)
     end
     section.vendor = vendor
+    section.highlight = grid.highlight.build(section, canvas)
 
     -- ── The help group: how to reach this window, and what this client does
     -- without. Titled as help, because that is what its standing lines are; the
@@ -5366,6 +5799,7 @@ local function buildWindow()
         if panel.colour then panel.colour:Choose(st.colorblind) end
         if panel.dock then panel.dock:Choose(st.dockMount) end
         if panel.vendor then vendorGain.paint(self, panel.vendor) end
+        if panel.highlight then grid.highlight.paint(panel.highlight) end
         -- The reset press follows the mount in force: a window to move, or none.
         if panel.dockReset then
             call(panel.dockReset, dockIsWindow() and "Show" or "Hide")

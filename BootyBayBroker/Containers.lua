@@ -271,25 +271,40 @@ function Containers.numSlots(bag)
     return (type(gNum) == "function" and tonumber(gNum(bag))) or 0
 end
 
--- What one slot holds: itemID, stackCount and isBound, or nil for an empty slot.
--- `isBound` is returned as the client gave it, nil included, because readers fail it
--- in opposite directions (Inventory.lua's upload count toward bound, the bag line's
--- unpriced count toward counting).
+-- A link a caller may parse and keep, or nil: a value the client marks secret is one
+-- tainted code cannot compare, and an empty string names nothing.
+local function plainLink(value)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, flagged = pcall(isSecret, value)
+        if not ok or flagged then return nil end
+    end
+    if type(value) ~= "string" or value == "" then return nil end
+    return value
+end
+
+-- What one slot holds: itemID, stackCount, isBound, hasNoValue (no vendor buys the
+-- stack) and the slot's own link (plainLink's, nil where it cannot be read), or nil for an
+-- empty slot. `isBound` and `hasNoValue` are returned as the client gave them, nil
+-- included, because readers fail them in opposite directions (Inventory.lua's upload
+-- count toward bound, the bag line's unpriced count toward counting).
 function Containers.slotItem(bag, slot)
     local C = _G.C_Container
     if type(C) == "table" and type(C.GetContainerItemInfo) == "function" then
         local info = C.GetContainerItemInfo(bag, slot)
         if type(info) ~= "table" then return nil end
-        return info.itemID, info.stackCount, info.isBound
+        return info.itemID, info.stackCount, info.isBound, info.hasNoValue,
+            plainLink(info.hyperlink)
     end
     local gInfo = _G.GetContainerItemInfo
     if type(gInfo) ~= "function" then return nil end
     -- icon,count,locked,quality,readable,lootable,link,isFiltered,noValue,itemID,isBound
-    local _, count, _, _, _, _, link, _, _, itemID, isBound = gInfo(bag, slot)
-    if not itemID and type(link) == "string" then
+    local _, count, _, _, _, _, link, _, noValue, itemID, isBound = gInfo(bag, slot)
+    link = plainLink(link)
+    if not itemID and link then
         itemID = tonumber(link:match("item:(%d+)"))
     end
-    return itemID, count, isBound
+    return itemID, count, isBound, noValue, link
 end
 
 -- ── The contained read ──────────────────────────────────────────────────────
@@ -322,18 +337,6 @@ function Containers.slotCountOf(api, bag, ceiling)
     if not n or n ~= n or n < 0 or n >= math.huge then return 0 end
     if ceiling ~= nil and n > ceiling then return 0 end
     return math.floor(n)
-end
-
--- A link a caller may parse and keep, or nil: a value the client marks secret is one
--- tainted code cannot compare, and an empty string names nothing.
-local function plainLink(value)
-    local isSecret = rawget(_G, "issecretvalue")
-    if type(isSecret) == "function" then
-        local ok, flagged = pcall(isSecret, value)
-        if not ok or flagged then return nil end
-    end
-    if type(value) ~= "string" or value == "" then return nil end
-    return value
 end
 
 -- One slot, both generations normalized into one record; nil for an empty slot (the

@@ -440,8 +440,9 @@ end
 -- The delivered market value's own age, when the leading figure came from the player's
 -- sweep: the two figures have different sources and ages. In the delivered forms' words,
 -- static (the tooltip's one ticker belongs to the leading row); unstateable draws nothing.
+-- `dates` names the rows it dates: "market", "trend" (the sales and trend rows) or "both".
 local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt,
-    deliveredContinuous)
+    deliveredContinuous, dates)
     local age
     if deliveredContinuous then
         age = itemAgeText(itemObservedAt, false, true)
@@ -454,7 +455,14 @@ local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedA
         age = deliveredAgeText(stamp, fetched)
     end
     if type(age) ~= "string" then return end
-    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age))
+    if dates == "both" then
+        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_TREND_AGED",
+            "market value, sales and trend · %s", age))
+    elseif dates == "trend" then
+        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_TREND_AGED", "sales and trend · %s", age))
+    else
+        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age))
+    end
 end
 
 -- Whether a guildmate's scan outlives the delivered close for this item, as the player's
@@ -585,15 +593,16 @@ local function noteWindowClosed()
 end
 
 -- The player's tooltip switches: the price line, then the stack row and the market row
--- under a buyout, which only hide within it. All false for every way the preference
--- cannot be read: Bridge:ProfileTable contains AceDB's raising section read and the
--- index, and the containment at the call covers the cell dereferences. An unset stack
--- or market cell is on, as the Settings page reads it. A file-local function, so the
--- containment allocates nothing on Retail's re-dispatch path.
+-- under a buyout and the sales and trend rows, which only hide within it, and the trend's
+-- span. All false for every way the preference cannot be read: Bridge:ProfileTable
+-- contains AceDB's raising section read and the index, and the containment at the call
+-- covers the cell dereferences. An unset row cell is on, as the Settings page reads it. A
+-- file-local function, so the containment allocates nothing on Retail's re-dispatch path.
 local function tooltipSwitches(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
-    if not preference or not preference.enabled then return false, false, false end
-    return true, preference.stack ~= false, preference.market ~= false
+    if not preference or not preference.enabled then return false, false, false, false end
+    return true, preference.stack ~= false, preference.market ~= false,
+        preference.trend ~= false, preference.change
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -842,6 +851,118 @@ local function addLastSeenLine(tooltip, fields, row, itemObservedAt)
         .. age .. " · " .. label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
 end
 
+-- THE SALES AND TREND ROWS (Retail and WoW Forever). Six optional delivered columns, read
+-- by name off the row the draw already holds: `soldPerDay` and its `soldPerDayLow` and
+-- `soldPerDayHigh` in hundredths of a unit, and `trend1d`, `trend3d`, `trend7d`, the price
+-- now as permille of the price that long ago. Display only: no accessor, quote or total
+-- reads them. A cell that is not a whole number in range is absent and costs only its row.
+function BBB:TooltipTrendOffered()
+    local getVersion = self.GetGameVersion
+    if type(getVersion) ~= "function" then return false end
+    local ok, version = pcall(getVersion, self)
+    return ok and (version == "retail" or version == "forever")
+end
+
+local MAX_TREND_PERMILLE = 100000
+
+local function wholeCell(fields, row, name)
+    local column = columnOf(fields, name)
+    local value = column and row[column]
+    if type(value) ~= "number" or value ~= value or value < 0 or value >= 2 ^ 53
+        or value ~= math.floor(value) then
+        return nil
+    end
+    return value
+end
+
+-- The client's decimal mark, else "."; a value carrying a digit is not a mark.
+local function decimalMark()
+    local mark = rawget(_G, "DECIMAL_SEPERATOR")
+    if type(mark) ~= "string" or mark == "" or #mark > 4 or mark:find("%d") then return "." end
+    return mark
+end
+
+local function groupedWhole(n)
+    local text = ("%.0f"):format(n)
+    if type(BBB.GroupDigits) ~= "function" then return text end
+    local ok, grouped = pcall(BBB.GroupDigits, text)
+    if ok and type(grouped) == "string" then return grouped end
+    return text
+end
+
+-- Units a day from hundredths: whole and grouped from 10 up, else one decimal with a
+-- trailing zero dropped; a positive figure under that decimal is "<0.1", never a 0.
+local function perDayText(hundredths)
+    if hundredths >= 1000 then return groupedWhole(math.floor((hundredths + 50) / 100)) end
+    local tenths = math.floor((hundredths + 5) / 10)
+    if tenths == 0 and hundredths > 0 then return ("<0%s1"):format(decimalMark()) end
+    local whole, tenth = math.floor(tenths / 10), tenths % 10
+    if tenth == 0 then return ("%d"):format(whole) end
+    return ("%d%s%d"):format(whole, decimalMark(), tenth)
+end
+
+-- A signed percentage from permille: one decimal under 100, whole from 100 up.
+local function changeText(permille)
+    local delta = permille - 1000
+    if delta == 0 then return "0%" end
+    local sign = delta > 0 and "+" or "-"
+    local size = delta > 0 and delta or -delta
+    if size >= 1000 then return sign .. groupedWhole(math.floor((size + 5) / 10)) .. "%" end
+    return ("%s%d%s%d%%"):format(sign, math.floor(size / 10), decimalMark(), size % 10)
+end
+
+-- The sales row's figure, or nil: drawn only with a positive high end and the point inside
+-- its range, since three zeros mean "not known".
+local function soldPerDayText(fields, row)
+    local high = wholeCell(fields, row, "soldPerDayHigh")
+    if not high or high <= 0 then return nil end
+    local point = wholeCell(fields, row, "soldPerDay")
+    local low = wholeCell(fields, row, "soldPerDayLow")
+    if not (point and low) or low > point or point > high then return nil end
+    local pointText = perDayText(point)
+    local lowText, highText = perDayText(low), perDayText(high)
+    if lowText == pointText and highText == pointText then return pointText end
+    return BBB.FormatLabel("TOOLTIP_SOLD_PER_DAY_RANGE", "%s (%s-%s)", pointText, lowText,
+        highText)
+end
+
+-- The change row's label and figure over the player's span, or nil.
+local function changeRow(fields, row, span)
+    local column, rowLabel
+    if span == "1d" then
+        column = "trend1d"
+        rowLabel = label("TOOLTIP_CHANGE_1D", "price change, 24 hours")
+    elseif span == "7d" then
+        column = "trend7d"
+        rowLabel = label("TOOLTIP_CHANGE_7D", "price change, 7 days")
+    else
+        column = "trend3d"
+        rowLabel = label("TOOLTIP_CHANGE_3D", "price change, 3 days")
+    end
+    local permille = wholeCell(fields, row, column)
+    if not permille or permille <= 0 or permille > MAX_TREND_PERMILLE then return nil end
+    return rowLabel, changeText(permille)
+end
+
+-- Both rows' figures off the delivered row, each independent; nothing on a client without
+-- the feature.
+local function trendRows(fields, row, span)
+    if type(fields) ~= "table" or type(row) ~= "table" or not BBB:TooltipTrendOffered() then
+        return nil
+    end
+    local sold = soldPerDayText(fields, row)
+    local changeLabel, change = changeRow(fields, row, span)
+    return sold, changeLabel, change
+end
+
+local function addTrendRows(tooltip, sold, changeLabel, change)
+    if sold then
+        addFigureRow(tooltip, layout.block,
+            label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"), sold)
+    end
+    if change then addFigureRow(tooltip, layout.block, changeLabel, change) end
+end
+
 local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be refilled with another item with no clear dispatch: stop any
@@ -854,7 +975,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- unless a source is open.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     -- The player's switches, resolved whole inside one containment; unreadable fails closed.
-    local readable, enabled, showStack, showMarket = pcall(tooltipSwitches, BBB)
+    local readable, enabled, showStack, showMarket, showTrend, span =
+        pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
     -- ONE bucket resolution for the whole draw: per figure, a window closing between them
     -- drew the buyout row and dropped the market row, and Retail re-dispatches about ten
@@ -884,14 +1006,17 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- The market row under a buyout is the player's to hide, and the block then has one
     -- provenance; a market value with no buyout above it is the only figure and stays.
     if minBuyout and not showMarket then marketValue = nil end
+    -- The delivered row's sales and trend figures, drawn after the market row.
+    local sold, changeLabel, change
+    if showTrend and row then sold, changeLabel, change = trendRows(fields, row, span) end
     -- A variant is priced at its base item, and the labels say so.
     local variant = showsVariantOf(tooltip, itemId)
     -- The stack on show, or nil (see shownStack) — asked only now that a row draws, and
     -- only where the player shows the stack row.
     local stack = showStack and shownStack(tooltip, itemId, slotOf) or nil
-    -- Two provenances (the sweep leads, a delivered market value under it): each age sits
-    -- under the figure it dates. With one provenance the age row comes last for the block.
-    local twoSources = (fromScan or fromPeer) and minBuyout and marketValue
+    -- Two provenances (the sweep leads, delivered rows under it): each age sits under the
+    -- figures it dates. With one provenance the age row comes last for the block.
+    local twoSources = (fromScan or fromPeer) and minBuyout and (marketValue or sold or change)
     local itemAge
     if minBuyout then
         -- The branded row: the metric this figure is, per unit.
@@ -932,6 +1057,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
         -- itself the listing the line would deny.
         addLastSeenLine(tooltip, fields, row, itemObservedAt)
     end
+    addTrendRows(tooltip, sold, changeLabel, change)
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true
     if not twoSources then
@@ -939,9 +1065,11 @@ local function addPriceLine(tooltip, itemId, slotOf)
             fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
             fromPeer, peerAt, peerFrom, peerEndsAt)
     end
-    -- The delivered market value's own age, under its row.
+    -- The delivered rows' own age, under them.
     if twoSources then
-        addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous)
+        local dates = not marketValue and "trend" or (sold or change) and "both" or "market"
+        addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous,
+            dates)
     end
     -- Re-run the frame's layout: on Classic the vendor price is a MoneyFrame anchored to
     -- the LAST line when it was attached, so appended rows could overlap it. Show() is

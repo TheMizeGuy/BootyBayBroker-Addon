@@ -13,6 +13,12 @@
 -- recomputed on a bag window's show or hide, BAG_UPDATE_DELAYED, /bbb bags, a change of
 -- the player's own sweep, and that one instant. Slots are read through Containers.lua,
 -- never Inventory.lua (an upload collector).
+--
+-- Where BagHighlight.lua loaded (Retail and WoW Forever) the line's figure is SPLIT: each
+-- carried stack counts at its auction figure, or at what a vendor pays, or nowhere
+-- (`tallySplit`); the row inside the window shows both parts on hover and carries the
+-- tickbox for the marks BagHighlight.lua paints. BBB:ValueItemCounts and every other
+-- client keep the one total.
 
 local _, BBB = ...
 
@@ -236,8 +242,13 @@ end
 -- running tally fed one counted row at a time, by the bag walk slot by slot or by
 -- BBB:ValueItemCounts from a list.
 
-local function newTally()
+local function newTally(split)
     return {
+        -- The bag line's two parts where the figure is split, else nil: `vendorUnit` is
+        -- what a vendor pays per item (false while unread), `lacking` the items a
+        -- listable stack of which no source prices, `added` those counted in a part.
+        split = split and { auction = 0, vendor = 0, vendorUnit = {}, lacking = {},
+            added = {}, addedItems = 0 } or nil,
         total = 0,
         -- Item id -> true, for every carried item and every priced one.
         carried = {}, priced = {},
@@ -264,13 +275,68 @@ local function figureStamp(addon, basis, quote)
     return at
 end
 
+-- What a vendor pays for one of the stack (VendorHistory.lua, resolved at call time; the
+-- slot's own `link` where there is one), or nil while the client has not cached the item.
+local function vendorUnit(addon, itemId, link)
+    if type(addon.VendorSellValue) ~= "function" then return nil end
+    local ok, value = pcall(addon.VendorSellValue, addon, itemId, link)
+    if not ok or type(value) ~= "number" or value ~= value or value < 0
+        or value == math.huge then
+        return nil
+    end
+    return math.floor(value)
+end
+
+-- Whether the last split walk met a vendor value the client had not cached; Blizzard's
+-- next paint pass then walks again (`afterItemsPainted`).
+local walkMetUnread = false
+
+-- One stack of the split figure, an exact partition: at its AUCTION figure where it can
+-- be listed, a source prices it and that is no less than a vendor pays; else at what a
+-- VENDOR pays; else nowhere. A stack the client says no vendor buys, and an unread vendor
+-- value, count as a vendor paying nothing. The oldest stamp is over the auction part only.
+-- The vendor figure is the stack's own, so it is remembered by the slot's link.
+local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
+                          unit, basis, quote)
+    local split = tally.split
+    local priced = type(unit) == "number" and unit > 0
+    local listable = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
+    local vendor = 0
+    if noValue ~= true then
+        local key = link or itemId
+        vendor = split.vendorUnit[key]
+        if vendor == nil then
+            vendor = vendorUnit(addon, itemId, link) or false
+            split.vendorUnit[key] = vendor
+        end
+        if not vendor then walkMetUnread = true end
+        vendor = vendor or 0
+    end
+    local counted = true
+    if listable and priced and unit >= vendor then
+        split.auction = split.auction + unit * count
+        local at = figureStamp(addon, basis, quote)
+        if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
+    elseif vendor > 0 then
+        split.vendor = split.vendor + vendor * count
+    else
+        counted = false
+    end
+    if listable and not priced then split.lacking[itemId] = true end
+    if counted and not split.added[itemId] then
+        split.added[itemId] = true
+        split.addedItems = split.addedItems + 1
+    end
+    return true
+end
+
 -- Add one counted row to the tally, or answer false when the WHOLE total must be refused.
 -- The open sources are re-asked on every row and never held: EACH source open at the first
 -- row must still be open, or a lapse mid-walk would mix delivered and scanned figures into
 -- a total wrong about the bag. The unit is the distinct ITEM, never the row: six stacks of
 -- one unlisted item are one unpriced item. An unpriced item is not carried when every
 -- stack is positively never listable; a priced one always is.
-local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
+local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue, link)
     local unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote)
     if not quote then return false end
     local open = tally.openSources
@@ -282,6 +348,10 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
         or (open.peer and not quote.peerOpen)
     then
         return false
+    end
+    if tally.split then
+        return tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
+            unit, basis, quote)
     end
     -- A zero unit is no price either; counting it would add nothing yet take the item out
     -- of the unpriced count.
@@ -306,10 +376,27 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
 end
 
 -- The three answers every valuation gives: total copper, unpriced items, counted items;
--- then the oldest priced figure's stamp, which only the bag line reads.
+-- then the oldest priced figure's stamp, which only the bag line reads. A split figure
+-- answers its parts as a fifth, `{ auction, vendor, vendorOnly }`: an item no source
+-- prices is unpriced where it added nothing to either part, and one of `vendorOnly`
+-- (carried at vendor price for want of an auction one) where it did.
 local function tallyResult(tally)
-    return tally.total, tally.carriedItems - tally.pricedItems, tally.carriedItems,
-        tally.oldestAt
+    local split = tally.split
+    if not split then
+        return tally.total, tally.carriedItems - tally.pricedItems, tally.carriedItems,
+            tally.oldestAt
+    end
+    local unpriced, vendorOnly = 0, 0
+    for itemId in pairs(split.lacking) do
+        if split.added[itemId] then
+            vendorOnly = vendorOnly + 1
+        else
+            unpriced = unpriced + 1
+        end
+    end
+    return split.auction + split.vendor, unpriced, split.addedItems + unpriced,
+        tally.oldestAt,
+        { auction = split.auction, vendor = split.vendor, vendorOnly = vendorOnly }
 end
 
 -- Can this client value anything? A missing or clobbered accessor costs the figure,
@@ -354,7 +441,8 @@ end
 -- The whole carried total, unpriced items and carried items, or nil when no source is
 -- open. A slot whose read finds no open source ends the walk in nil (the silence /bbb
 -- status explains), so an unpriced item is one an open source does not price. A bag of
--- only what no house lists carries 0 items and draws no line.
+-- only what no house lists carries 0 items and draws no line. Split where the bag
+-- highlight's model loaded (`tallySplit`), with the parts as a fifth answer.
 local function carriedValue(addon)
     if not canValue(addon) then return nil end
     -- Containers.lua's slot reads, resolved at call time and type-tested.
@@ -362,17 +450,19 @@ local function carriedValue(addon)
     if type(containers) ~= "table" then return nil end
     local numSlots, slotItem = containers.numSlots, containers.slotItem
     if type(numSlots) ~= "function" or type(slotItem) ~= "function" then return nil end
-    local tally = newTally()
+    local tally = newTally(type(addon.BagHighlightVerdict) == "function")
+    walkMetUnread = false
     for _, bag in ipairs(bagsToScan()) do
         local slots = tonumber(numSlots(bag)) or 0
         if slots ~= slots or slots < 0 then slots = 0 end
         if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
         for slot = 1, math.floor(slots) do
-            local rawId, rawCount, isBound = slotItem(bag, slot)
+            local rawId, rawCount, isBound, noValue, link = slotItem(bag, slot)
             local itemId = tonumber(rawId)
             local stack = itemId and stackOf(rawCount)
             if itemId and stack then
-                if not tallyRow(addon, tally, itemId, stack, isBound, bag, slot) then
+                if not tallyRow(addon, tally, itemId, stack, isBound, bag, slot, noValue,
+                    type(link) == "string" and link or nil) then
                     return nil
                 end
             end
@@ -471,9 +561,11 @@ end
 -- the stacked form for the row inside the backpack, a third (with an unpriced count) the
 -- short form; the row takes the first that fits (footerForm); a fourth the instant the
 -- oldest-price clause next reads differently; a fifth and sixth the oldest-price line the
--- stacked forms end on and its broken twin (nil where there is none to break). Total by
--- construction: this runs from frame scripts with errors hidden, so the pcall is what
--- makes it safe anywhere.
+-- stacked forms end on and its broken twin (nil where there is none to break); a seventh,
+-- beside a split figure only, its parts `{ auction, vendor, vendorOnly, oldest }`: the
+-- first two sum to the figure, and `oldest` is the oldest-price words the line ends on,
+-- nil where it names none. Total by construction: this runs from frame scripts with errors
+-- hidden, so the pcall is what makes it safe anywhere.
 -- The only entry point this file publishes for a figure; the frame plumbing is file-local.
 function BBB:BagValueText()
     -- KILL SWITCH, read at call time; it grants nothing. Constants.lua loads first, so an
@@ -483,7 +575,7 @@ function BBB:BagValueText()
     local readable, enabled = pcall(bagLineEnabled, self)
     if not (readable and enabled) then return nil end
     -- No open source, no line: /bbb status explains a closed window.
-    local ok, total, unpriced, carried, oldestAt = pcall(carriedValue, self)
+    local ok, total, unpriced, carried, oldestAt, parts = pcall(carriedValue, self)
     if not ok or type(total) ~= "number" or total ~= total then return nil end
     if type(unpriced) ~= "number" or type(carried) ~= "number" then return nil end
     -- Nothing carried, nothing to say.
@@ -525,21 +617,24 @@ function BBB:BagValueText()
     if okAge and type(clause) == "string" then
         local ageGap, ageWords = clause:match("^(%s*)(.-)$")
         ageSuffix = ageGap .. bagInk.note(ageWords)
-        ageOwnLine = "|n" .. bagInk.note((ageWords:gsub("^·%s*", "")))
+        local own = ageWords:gsub("^·%s*", "")
+        ageOwnLine = "|n" .. bagInk.note(own)
         ageSplit = split
+        -- The hover names the same age under the parts it qualifies.
+        if type(parts) == "table" then parts.oldest = own end
     end
     local okNext, ageAt = pcall(oldestClauseChangesAt, self, oldestAt)
     if not okNext then ageAt = nil end
     if not count then
         return line .. ageSuffix, stackedLine(text) .. ageOwnLine, nil, ageAt, ageOwnLine,
-            ageSplit
+            ageSplit, parts
     end
     -- The joining space stays outside the colour, keeping a translation's own spacing.
     local gap, words = count:match("^(%s*)(.-)$")
     line = line .. gap .. bagInk.note(words) .. ageSuffix
     local short = bagInk.note(BBB.FormatLabel("BAG_UNPRICED_SHORT", " · %d unpriced", unpriced))
     return line, stackedLine(text, bagInk.note(words)) .. ageOwnLine,
-        stackedLine(text, nil, short) .. ageOwnLine, ageAt, ageOwnLine, ageSplit
+        stackedLine(text, nil, short) .. ageOwnLine, ageAt, ageOwnLine, ageSplit, parts
 end
 
 -- ── The line itself ─────────────────────────────────────────────────────────
@@ -551,6 +646,12 @@ local FRAME_NAME = "BootyBayBrokerBagValue"
 local line = nil     -- our frame, once built; nil while it has not been
 local built = false  -- one build attempt per session, whatever its outcome
 local refresh        -- forward declaration: the OnEvent script closes over it
+
+-- Ask BagHighlight.lua to repaint its marks, where it loaded (Retail and WoW Forever).
+local function requestMarks()
+    local request = BBB.RequestBagMarks
+    if type(request) == "function" then pcall(request, BBB) end
+end
 local hookLayoutGlobals  -- and so does its ADDON_LOADED arm (`onLineEvent`)
 
 -- Pooled container frames to consider (Classic ships 13, Retail fewer), bounded because the
@@ -577,6 +678,250 @@ local lastDraw = nil
 -- lays nothing out again. Blizzard's own passes redo the row through hookLayout; any hide
 -- forgets it.
 local lastPlaced = nil
+
+-- ── The row's tickbox and hover (Retail and WoW Forever) ────────────────────
+--
+-- Where the figure is split, the row INSIDE the window takes the pointer: hovering it
+-- shows the two parts the walk produced, and a tickbox at its left end turns the bag
+-- highlight on and off through the Settings registry's own cell. Never on the line hung
+-- beneath a bag: that band holds the action bars, and a frame taking the mouse there
+-- would take their clicks. A client that cannot build the box draws the row without it.
+local foot = {
+    -- The box's frame. Blizzard's own check art (UICheckButtonArtTemplate's) draws the
+    -- box in about two thirds of it, so the art's clear margin is the gap to the text and
+    -- the drawn box stays inside a one-line row. The frame is the window's child, not the
+    -- row's: it is taller than a one-line row, and goes with the window all the same.
+    BOX = 20,
+    -- What the box takes from the text's width: its frame ends that far past the text's
+    -- inset, so in the tightest row the drawn box stands on the money row's left edge.
+    ROOM = 14,
+    -- Each state's setter and its file.
+    STATES = {
+        { "SetNormalTexture", "Interface\\Buttons\\UI-CheckBox-Up" },
+        { "SetPushedTexture", "Interface\\Buttons\\UI-CheckBox-Down" },
+        { "SetHighlightTexture", "Interface\\Buttons\\UI-CheckBox-Highlight", "ADD" },
+        { "SetCheckedTexture", "Interface\\Buttons\\UI-CheckBox-Check" },
+    },
+    -- The palette token and fallback channels of each tooltip role, for a client where
+    -- the kit's writer (UI/Widgets.lua TooltipLine) did not load.
+    INK = {
+        title = { "tip.body", 1, 1, 1 }, line = { "tip.head", 1, 0.82, 0 },
+        pair = { "text.mid", 0.73, 0.71, 0.66 }, note = { "text.low", 0.58, 0.56, 0.52 },
+    },
+    button = nil,    -- the box once built; false where the client could not build it
+    mounted = false, -- whether the row shows the box now
+    wired = false,   -- whether the line's frame carries the hover's scripts
+    parts = nil,     -- the drawn figure's parts (BagValueText's seventh), or nil
+    tipOwner = nil,  -- which of our two frames last filled the shared tooltip
+    recount = false, -- a walk is queued for an item Blizzard's pass found loaded
+}
+
+function foot.split()
+    return type(BBB.BagHighlightVerdict) == "function"
+end
+
+function foot.room()
+    return foot.mounted and foot.ROOM or 0
+end
+
+function foot.tipLine(tip, role, text, figure)
+    if type(text) ~= "string" or text == "" then return end
+    local kit = BBB.UI
+    if type(kit) == "table" and type(kit.TooltipLine) == "function" then
+        local ok, wrote = pcall(kit.TooltipLine, tip, role, text, figure)
+        if ok and wrote then return end
+    end
+    local ink = foot.INK[role]
+    local r, g, b = BBB.PaletteRGB("token", ink[1], ink[2], ink[3], ink[4])
+    if figure and type(tip.AddDoubleLine) == "function" then
+        pcall(tip.AddDoubleLine, tip, text, figure, r, g, b, 1, 1, 1)
+    else
+        pcall(tip.AddLine, tip, text, r, g, b, true)
+    end
+end
+
+-- The shared tooltip, handed to `owner` and emptied, or nil where it cannot be filled.
+function foot.openTip(owner)
+    local tip = rawget(_G, "GameTooltip")
+    if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
+        or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
+        return nil
+    end
+    if not pcall(tip.SetOwner, tip, owner, "ANCHOR_LEFT") then return nil end
+    return tip
+end
+
+-- Is the shared tooltip up and `owner`'s? The tooltip's own answer where it gives one:
+-- another addon may have taken it since this file filled it.
+function foot.tipIsOurs(owner)
+    if owner == nil or foot.tipOwner ~= owner then return false end
+    local tip = rawget(_G, "GameTooltip")
+    if type(tip) ~= "table" then return false end
+    if type(tip.GetOwner) == "function" then
+        local ok, current = pcall(tip.GetOwner, tip)
+        if ok and current ~= owner then return false end
+    end
+    return true
+end
+
+-- Hide the tooltip where `owner` (either of our frames for nil) still holds it.
+function foot.hideTip(owner)
+    owner = owner or foot.tipOwner
+    if not foot.tipIsOurs(owner) then return end
+    foot.tipOwner = nil
+    local tip = rawget(_G, "GameTooltip")
+    if type(tip.Hide) == "function" then pcall(tip.Hide, tip) end
+end
+
+-- The row's hover: the two parts of the figure on screen, as the walk answered them.
+function foot.fillParts(owner)
+    local parts = foot.parts
+    if not parts or type(BBB.FormatMoneyIcons) ~= "function" then return end
+    local auction = BBB:FormatMoneyIcons(parts.auction)
+    local vendor = BBB:FormatMoneyIcons(parts.vendor)
+    if not auction or not vendor then return end
+    local tip = foot.openTip(owner)
+    if not tip then return end
+    foot.tipLine(tip, "title", BBB.LocaleLabel("BAG_HOVER_TITLE", "Bag value"))
+    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
+    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
+    if type(parts.oldest) == "string" then foot.tipLine(tip, "note", parts.oldest) end
+    if parts.vendorOnly == 1 then
+        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_ONE",
+            "%d item has no auction price here and is counted at vendor price.",
+            parts.vendorOnly))
+    elseif parts.vendorOnly > 1 then
+        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_MANY",
+            "%d items have no auction price here and are counted at vendor price.",
+            parts.vendorOnly))
+    end
+    pcall(tip.Show, tip)
+    foot.tipOwner = owner
+end
+
+-- The tickbox's hover: what it does, the rule in force, its profile, and where the
+-- rule is changed.
+function foot.fillRule(owner)
+    local tip = foot.openTip(owner)
+    if not tip then return end
+    foot.tipLine(tip, "title",
+        BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_TITLE", "Highlight items worth auctioning"))
+    if type(BBB.BagHighlightRuleText) == "function" then
+        foot.tipLine(tip, "line", BBB:BagHighlightRuleText())
+    end
+    local profile = type(BBB.BagHighlightProfile) == "function" and BBB:BagHighlightProfile()
+    if type(profile) == "table" then
+        foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_PROFILE", "Profile"),
+            profile.name)
+    end
+    foot.tipLine(tip, "note", BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_WHERE",
+        "Change the rule or pick another profile in the /bbb window: Settings, Auction house."))
+    pcall(tip.Show, tip)
+    foot.tipOwner = owner
+end
+
+-- The box shows the setting, never its own last click.
+function foot.sync()
+    local box = foot.button
+    if not box then return end
+    local on = type(BBB.BagHighlightEnabled) == "function" and BBB:BagHighlightEnabled()
+    pcall(box.SetChecked, box, on == true)
+end
+
+-- The press: through the registry where it offers the switch, so the Settings page
+-- hears it; the box then shows what was stored, so a refused write unticks itself.
+function foot.click()
+    local want = not (type(BBB.BagHighlightEnabled) == "function" and BBB:BagHighlightEnabled())
+    if type(BBB.PreferenceOffered) == "function" and type(BBB.SetPreference) == "function"
+        and BBB:PreferenceOffered("bags.highlight") then
+        BBB:SetPreference("bags.highlight", want)
+    elseif type(BBB.SetBagHighlightEnabled) == "function" then
+        BBB:SetBagHighlightEnabled(want)
+    end
+    foot.sync()
+end
+
+-- The box, built on first need (`foot.anchor` hands it to the window).
+function foot.build(frame)
+    if foot.button ~= nil then return foot.button or nil end
+    foot.button = false
+    local create = rawget(_G, "CreateFrame")
+    if type(create) ~= "function" then return nil end
+    local ok, box = pcall(create, "CheckButton", nil, frame)
+    if not ok or type(box) ~= "table" then return nil end
+    for _, method in ipairs({ "SetChecked", "SetScript", "SetPoint", "ClearAllPoints",
+        "SetSize", "Show", "Hide", "SetNormalTexture", "SetCheckedTexture" }) do
+        if type(box[method]) ~= "function" then
+            if type(box.Hide) == "function" then pcall(box.Hide, box) end
+            return nil
+        end
+    end
+    pcall(box.SetSize, box, foot.BOX, foot.BOX)
+    for _, state in ipairs(foot.STATES) do
+        if type(box[state[1]]) == "function" then
+            pcall(box[state[1]], box, state[2], state[3])
+        end
+    end
+    pcall(box.SetScript, box, "OnClick", function() pcall(foot.click) end)
+    pcall(box.SetScript, box, "OnEnter", function(self) pcall(foot.fillRule, self) end)
+    pcall(box.SetScript, box, "OnLeave", function(self) pcall(foot.hideTip, self) end)
+    pcall(box.Hide, box)
+    foot.button = box
+    return box
+end
+
+-- Give the row inside a window its hover and its box, or (`on` false) take both away.
+-- The row takes the pointer's motion only: a click falls through to the window.
+function foot.mount(frame, on)
+    on = on and foot.split() and true or false
+    if on and not foot.wired and type(frame.SetScript) == "function"
+        and type(frame.EnableMouse) == "function" then
+        foot.wired = pcall(frame.SetScript, frame, "OnEnter", function(self)
+            pcall(foot.fillParts, self)
+        end) and pcall(frame.SetScript, frame, "OnLeave", function(self)
+            pcall(foot.hideTip, self)
+        end)
+    end
+    if foot.wired then
+        pcall(frame.EnableMouse, frame, on)
+        if on and type(frame.SetMouseClickEnabled) == "function" then
+            pcall(frame.SetMouseClickEnabled, frame, false)
+        end
+    end
+    local box = on and foot.build(frame) or foot.button
+    foot.mounted = on and box and true or false
+    if foot.mounted then
+        foot.sync()
+        pcall(box.Show, box)
+    else
+        if box then pcall(box.Hide, box) end
+        foot.hideTip()
+    end
+end
+
+-- The box in `host`, ending where the text's room begins (`inset` from the row's left
+-- edge, and ROOM past it), `lift` above the row's own centre and one level over the row.
+function foot.anchor(frame, host, inset, lift)
+    local box = foot.button
+    if not (box and foot.mounted) then return end
+    if type(box.SetParent) == "function" then pcall(box.SetParent, box, host) end
+    if type(frame.GetFrameLevel) == "function" and type(box.SetFrameLevel) == "function" then
+        local ok, level = pcall(frame.GetFrameLevel, frame)
+        level = ok and tonumber(level) or nil
+        if level and level >= 0 and level < math.huge then
+            pcall(box.SetFrameLevel, box, level + 1)
+        end
+    end
+    pcall(box.ClearAllPoints, box)
+    pcall(box.SetPoint, box, "LEFT", frame, "LEFT", inset + foot.ROOM - foot.BOX, lift or 0)
+end
+
+-- The box goes with the line: it is the window's child, so the line's own hide does not
+-- take it.
+function foot.conceal()
+    local box = foot.button
+    if box then pcall(box.Hide, box) end
+end
 
 local function containerFrameCount()
     local published = tonumber(_G.NUM_CONTAINER_FRAMES)
@@ -918,18 +1263,20 @@ end
 -- measured with the hanging string (no width, so exactly its text). Re-asked on every
 -- layout, since the client shows a backpack before sizing it. Where none fits, the stacked
 -- form that wraps into the least height on the row's own string (the one-line form is
--- left out: it would wrap through the figure). Unmeasurable: stacked.
+-- left out: it would wrap through the figure). Unmeasurable: stacked. A form that fits
+-- answers its widest line too.
 local function footerForm(frame, textWidth)
     local forms = frame.footForms
     if type(forms) ~= "table" then return nil end
     local stacked = forms[3] or forms[1]
     local probe = frame.hangText
     if type(probe) ~= "table" or type(probe.SetText) ~= "function" then return stacked end
-    local chosen
+    local chosen, widest
     for i = 1, FOOTER_FORMS do
         local form = forms[i]
         if type(form) == "string" then
             local fits = true
+            widest = 0
             for part in (form .. "|n"):gmatch("(.-)|n") do
                 setText(probe, part)
                 local width = stringWidth(probe)
@@ -937,6 +1284,7 @@ local function footerForm(frame, textWidth)
                     fits = false
                     break
                 end
+                if width > widest then widest = width end
             end
             if fits then
                 chosen = form
@@ -945,7 +1293,7 @@ local function footerForm(frame, textWidth)
         end
     end
     setText(probe, "")
-    if chosen then return chosen end
+    if chosen then return chosen, widest end
     local fs = frame.footText
     if type(fs) ~= "table" or type(fs.SetText) ~= "function" then return stacked end
     local best, bestHeight = stacked, nil
@@ -983,10 +1331,26 @@ local function layoutFooter(frame, host, fresh)
     local style = footerStyle(host)
     if textWidth <= 0 then return false end
     if type(fs.SetWidth) == "function" then pcall(fs.SetWidth, fs, textWidth) end
-    local form = footerForm(frame, textWidth)
-    if form then setText(fs, form) end
+    local form, widest = footerForm(frame, textWidth)
     -- Recorded by every layout, Blizzard's passes included, since the form fits this width.
     frame.footWidth = textWidth
+    -- The tickbox stands in the row's left margin where the form leaves it one, hard
+    -- against the text, and the row reads as it does without a box. A form too wide for
+    -- that is chosen again in the room beside the box, and drawn centred in that room.
+    -- `gap` is how far the box stands from the text's own inset.
+    local shift, gap = 0, 0
+    local room = foot.room()
+    if room > 0 then
+        if widest and widest <= textWidth - 2 * room then
+            gap = math.floor((textWidth - widest) / 2 - room)
+        else
+            if textWidth - room <= 0 then return false end
+            if type(fs.SetWidth) == "function" then pcall(fs.SetWidth, fs, textWidth - room) end
+            form = footerForm(frame, textWidth - room)
+            shift = room / 2
+        end
+    end
+    if form then setText(fs, form) end
     local textHeight = measure(fs, "GetStringHeight") or FALLBACK_TEXT_HEIGHT
 
     if type(frame.SetParent) == "function" then pcall(frame.SetParent, frame, host) end
@@ -1013,7 +1377,8 @@ local function layoutFooter(frame, host, fresh)
         pcall(frame.SetPoint, frame, "BOTTOMRIGHT", host, "BOTTOMRIGHT",
             -PANEL_INSET_X, PANEL_INSET_BOTTOM)
         pcall(frame.SetHeight, frame, row)
-        pcall(fs.SetPoint, fs, "CENTER", frame, "CENTER", 0, 0)
+        pcall(fs.SetPoint, fs, "CENTER", frame, "CENTER", shift, 0)
+        foot.anchor(frame, host, PANEL_TEXT_INSET + gap)
         showStripArt(frame, false)
         pad = row + PANEL_ROW_GAP
     else
@@ -1022,7 +1387,8 @@ local function layoutFooter(frame, host, fresh)
         pcall(frame.SetPoint, frame, "BOTTOMLEFT", host, "BOTTOMLEFT", STRIP_X, 0)
         if type(frame.SetWidth) == "function" then pcall(frame.SetWidth, frame, STRIP_WIDTH) end
         pcall(frame.SetHeight, frame, height)
-        pcall(fs.SetPoint, fs, "CENTER", frame, "BOTTOM", 0, STRIP_BOTTOM + bar / 2)
+        pcall(fs.SetPoint, fs, "CENTER", frame, "BOTTOM", shift, STRIP_BOTTOM + bar / 2)
+        foot.anchor(frame, host, STRIP_TEXT_INSET + gap, (STRIP_BOTTOM - STRIP_TOP) / 2)
         if stripArt(frame) then showStripArt(frame, true) end
         pad = height - STRIP_OVERLAP
     end
@@ -1059,6 +1425,10 @@ local function hideLine(bagsClosed)
     standDownRetraction()
     lastDraw = nil
     lastPlaced = nil
+    -- The hover goes with the figure it itemises, and the tickbox with the row.
+    foot.parts = nil
+    foot.hideTip()
+    foot.conceal()
     if not bagsClosed then shrinkHost() end
     if not line then return end
     stopTick(line)
@@ -1157,6 +1527,7 @@ end
 -- action bars on a default layout, which is why this is only the fallback.
 local function hangBeneath(frame, anchor, text)
     shrinkHost()
+    foot.mount(frame, false)
     showStripArt(frame, false)
     useText(frame, frame.hangText, text)
     if type(frame.SetParent) == "function" then pcall(frame.SetParent, frame, anchor) end
@@ -1187,6 +1558,7 @@ local function place(frame, anchor, inside, text, stacked, short, ageOwn, ageSpl
                 ageBroken(forms[5], ageOwn, ageSplit)
             frame.footForms = forms
             useText(frame, fs, stacked or text)
+            foot.mount(frame, true)
             if layoutFooter(frame, anchor, false) then return true end
         end
     end
@@ -1290,16 +1662,21 @@ end
 -- show or hide in the same instant re-anchors the last figure. `ensureLine` runs before
 -- the walk, so a client with nowhere to draw walks nothing.
 refresh = function(force)
+    -- Whatever moves the line can move a mark; the marks do not need the line.
+    requestMarks()
     local anchor, inside = bagAnchor()
     if not anchor then return hideLine(true) end
     local frame = ensureLine()
     if not (frame and frame.text) then return end
-    local text, stacked, short, ageAt, ageOwn, ageSplit
+    local text, stacked, short, ageAt, ageOwn, ageSplit, parts
     if not force then text, stacked, short, ageOwn, ageSplit = reusableText(frame) end
     local walked = text == nil
     if walked then
-        text, stacked, short, ageAt, ageOwn, ageSplit = BBB:BagValueText()
+        text, stacked, short, ageAt, ageOwn, ageSplit, parts = BBB:BagValueText()
         if not text then return hideLine() end
+        foot.parts = type(parts) == "table" and type(parts.auction) == "number"
+            and type(parts.vendor) == "number" and type(parts.vendorOnly) == "number"
+            and parts or nil
         local frameTime, serverNow = drawInstant()
         lastDraw = frameTime and { text = text, stacked = stacked, short = short,
             ageOwn = ageOwn, ageSplit = ageSplit,
@@ -1320,7 +1697,14 @@ refresh = function(force)
         placed.text, placed.stacked, placed.short = text, stacked, short
         lastPlaced = placed
     end
-    if walked then armRetraction(frame, ageAt) end
+    if walked then
+        -- A hover left open follows the figure, or goes where there are no parts.
+        foot.sync()
+        if foot.tipIsOurs(frame) then
+            if foot.parts then foot.fillParts(frame) else foot.hideTip(frame) end
+        end
+        armRetraction(frame, ageAt)
+    end
 end
 
 -- ── A bag addon in place of Blizzard's window ───────────────────────────────
@@ -1406,10 +1790,25 @@ function BBB:OnScanSnapshotChanged()
             refresh(true)
         end)
     end
+    -- The marks stand on the same sources, with or without a line.
+    requestMarks()
     -- The pinned item window is the other surface left standing (Tooltip.lua).
     if type(BBB.RefreshPinnedItemWindow) == "function" then
         pcall(BBB.RefreshPinnedItemWindow, BBB)
     end
+end
+
+-- Blizzard's paint pass over a window's item buttons. Its window runs it once the items
+-- it shows have loaded, so a figure walked while a vendor value was unread is walked
+-- again after it: once, on the next frame, and only then.
+local function afterItemsPainted()
+    requestMarks()
+    if not walkMetUnread or foot.recount or not line or not bagAnchor() then return end
+    walkMetUnread = false
+    foot.recount = BBB.ClientAfter(0, function()
+        foot.recount = false
+        refresh(true)
+    end) and true or false
 end
 
 -- Hooks landed, per frame and script. HookScript CHAINS, so a second pass would run twice
@@ -1479,7 +1878,17 @@ local function hookAnchor(frame)
             landed.OnHide = pcall(frame.HookScript, frame, "OnHide", onBagFrameHidden) or nil
         end
     end
-    if type(_G.hooksecurefunc) == "function" then hookLayout(frame, landed) end
+    if type(_G.hooksecurefunc) == "function" then
+        hookLayout(frame, landed)
+        -- Blizzard's own paint pass over a window's item buttons (Mainline's
+        -- ContainerFrameMixin:UpdateItems): the marks follow it, where they are painted,
+        -- and so does a figure walked before an item loaded (`afterItemsPainted`).
+        if not landed.UpdateItems and type(frame.UpdateItems) == "function"
+            and type(BBB.RequestBagMarks) == "function" then
+            landed.UpdateItems = pcall(_G.hooksecurefunc, frame, "UpdateItems",
+                afterItemsPainted) or nil
+        end
+    end
 end
 
 -- Blizzard's bag-open functions, each followed by a reading (readBagWindow), keyed like
@@ -1521,7 +1930,7 @@ onBagFrameHidden = function()
     bagWindowHid = true
     -- Not ensureLine: a hide draws nothing. It still refreshes, since the line may move to
     -- a lower-indexed sibling still on screen.
-    if line then refresh() end
+    if line then refresh() else requestMarks() end
 end
 
 function BBB:InitBags()
@@ -1531,6 +1940,16 @@ function BBB:InitBags()
     -- Every candidate is hooked: retail switches between the merged bag and the pool
     -- without a reload, and on Classic any pooled frame can hold a bag.
     hookBagFrames()
+    -- The bag highlight's switch and rules, changed from the tickbox or the Settings
+    -- page: the box shows the setting and the marks follow it.
+    if foot.split() and type(self.OnPreferenceChanged) == "function" then
+        self:OnPreferenceChanged(function(id)
+            if id == "bags.highlight" or id == "bags.highlight.profiles" then
+                foot.sync()
+                requestMarks()
+            end
+        end)
+    end
     -- Enabled mid-session with the bags already open: no OnShow is coming, and the
     -- player would see nothing until they closed and reopened them.
     if bagAnchor() then onBagFrameShown() end
