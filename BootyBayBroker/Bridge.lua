@@ -2099,6 +2099,44 @@ local function marketCopper(cell)
     return nil
 end
 
+-- The least an item's vendor bound can be, in copper, in the delivery's two tiers: a
+-- figure at or under it is never the listing a row calls above its bound.
+local SOFT_BOUND_FLOOR, HARD_BOUND_FLOOR = 10000, 2000
+-- The listings the delivery takes as a whole market on their count alone.
+local WHOLE_MARKET_LISTINGS = 5
+
+-- A WoW Forever row's own verdict on its figures, off its confidence, valueFlags and
+-- auction count: `boundFloor`, where a listing is above the item's vendor bound (bit 4),
+-- the least that bound can be, so a figure above it may be that listing: every listing
+-- at confidence 0, where the row carries no figure, and the dearest at confidence 1; and
+-- `disagrees`, where at confidence 1 no listing is corroborated and the row's price is
+-- beyond the house's own recent level or the other houses' (bits 8, 16). A whole market
+-- that disagrees with nothing is held to no bound: only its dearest listing is over it.
+-- Any other row has neither.
+local function rowVerdict(confidence, flags, auctions)
+    if type(flags) ~= "number" or flags < 0 or flags >= 2 ^ 31 or flags ~= math.floor(flags) then
+        return nil, false
+    end
+    local above = math.floor(flags / 4) % 2 == 1
+    if confidence == 0 then return above and HARD_BOUND_FLOOR or nil, false end
+    if confidence ~= 1 then return nil, false end
+    local disagrees = math.floor(flags / 8) % 4 ~= 0
+    if above and not disagrees and type(auctions) == "number"
+        and auctions >= WHOLE_MARKET_LISTINGS then
+        above = false
+    end
+    return above and SOFT_BOUND_FLOOR or nil, disagrees
+end
+
+-- May `buyout` value the item under that verdict? Not where it may be the listing above
+-- the bound; and not, under a listed row that disagrees, above the market value the row
+-- publishes in the listings' place, or where it publishes none.
+local function buyoutUnsupported(buyout, market, boundFloor, disputed)
+    if not buyout then return false end
+    if boundFloor and buyout > boundFloor then return true end
+    return disputed and (market == nil or buyout > market)
+end
+
 -- A stamp a quote may carry: `validExpiry`'s shape (a positive safe integer of epoch
 -- seconds), which is the class every price stamp in this file is held to.
 local function quoteStamp(stamp)
@@ -2150,6 +2188,16 @@ end
 --- * `auctions` — the delivered row's auction count, a whole number in [0, 2^31) (zero
 ---   is a count), else nil;
 --- * `notListed` — a WoW Forever row carries the not-listed verdict (valueFlags bit 32);
+--- * `buyoutUnsupported` / `ownBuyoutUnsupported`, `marketUnsupported` — the delivered
+---   row's own verdict (rowVerdict) says nothing supports `buyout` (`ownBuyout`), or
+---   `market`, as what the item is worth. A buyout: one that may be the listing above
+---   the item's vendor bound, or, under a listed row that disagrees with the house's
+---   level, one above the market value published in the listings' place (any, where
+---   none is). A market value: one that may be that listing, or the last figure of a
+---   disagreeing row nothing lists now, which is the figure in dispute. Both figures
+---   stay on the quote as what the house showed, which a tooltip draws and a post
+---   undercuts; ItemUnitValue is what reads these, and a copy that leads with
+---   `ownBuyout` values by `ownBuyoutUnsupported`;
 --- * `lastSeen` — that row's last-seen buyout in copper, only where the tooltip draws its
 ---   last-seen line: the verdict, a figure of at least one copper, a confidence above
 ---   zero, no buyout leading, a market value, and the row's own stamp at or before now.
@@ -2177,6 +2225,8 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.auctions, quote.rowSource, quote.rowAsOf, quote.lastSeen = nil, nil, nil, nil
         quote.notListed = false
         quote.ownBuyout, quote.ownFromScan, quote.ownSource, quote.ownAsOf = nil, false, nil, nil
+        quote.buyoutUnsupported, quote.ownBuyoutUnsupported = false, false
+        quote.marketUnsupported = false
     else
         quote = {
             deliveredOpen = deliveredOpen and true or false,
@@ -2186,10 +2236,14 @@ function BBB:ItemPriceQuote(itemId, into)
             fromPeer = false,
             notListed = false,
             ownFromScan = false,
+            buyoutUnsupported = false,
+            ownBuyoutUnsupported = false,
+            marketUnsupported = false,
         }
     end
     if type(buyout) == "number" and buyout > 0 then quote.buyout = buyout end
     local confidenceCol, seenCol
+    local boundFloor, disagrees = nil, false
     if type(row) == "table" and type(fields) == "table" then
         local marketCol, auctionsCol, flagsCol
         marketCol, auctionsCol, confidenceCol, flagsCol, seenCol = quoteColumns(fields)
@@ -2204,6 +2258,10 @@ function BBB:ItemPriceQuote(itemId, into)
         end
         quote.notListed = deliveredContinuous and notListedFlags(flagsCol and row[flagsCol])
             or false
+        if deliveredContinuous then
+            boundFloor, disagrees = rowVerdict(confidenceCol and row[confidenceCol],
+                flagsCol and row[flagsCol], quote.auctions)
+        end
     end
     if quote.market then
         quote.marketSource = deliveredContinuous and "continuous" or "delivered"
@@ -2241,6 +2299,17 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.ownBuyout, quote.ownFromScan = quote.buyout, quote.fromScan
         quote.ownSource, quote.ownAsOf = quote.source, quote.asOf
     end
+    if boundFloor or disagrees then
+        local market = quote.market
+        quote.marketUnsupported = market ~= nil and ((disagrees and quote.notListed)
+            or (boundFloor ~= nil and market > boundFloor))
+        -- A row nothing lists now judged listings that are gone: a buyout beside it is a
+        -- newer reading of the house, held to the bound alone.
+        local disputed = disagrees and not quote.notListed
+        quote.buyoutUnsupported = buyoutUnsupported(quote.buyout, market, boundFloor, disputed)
+        quote.ownBuyoutUnsupported = buyoutUnsupported(quote.ownBuyout, market, boundFloor,
+            disputed)
+    end
     -- Tooltip.lua's addLastSeenLine rule, arm for arm (a seeded case holds the two
     -- equal): only under a promoted market value, since a buyout that leads is itself
     -- the listing the figure would deny. itemObservedAt is the row's own stamp,
@@ -2277,15 +2346,19 @@ function BBB:QuoteFigureStamp(quote, basis)
 end
 
 --- What one of this item is WORTH in copper, and which figure said so: the arbitrated
---- min buyout above zero, else the delivered market value above zero, else nil. Returns
+--- min buyout above zero, else the delivered market value above zero, each unless the
+--- delivered row's own verdict says nothing supports it (`buyoutUnsupported`,
+--- `marketUnsupported`), else nil. Returns
 --- `copper, basis, quote` (basis "buyout" or "market"); `nil, nil, quote` when an open
 --- source prices neither. The one value rule: the bag total and every menu value read
 --- it. `into` is ItemPriceQuote's.
 function BBB:ItemUnitValue(itemId, into)
     local quote = self:ItemPriceQuote(itemId, into)
     if not quote then return nil end
-    if quote.buyout then return quote.buyout, "buyout", quote end
-    if quote.market then return quote.market, "market", quote end
+    if quote.buyout and not quote.buyoutUnsupported then
+        return quote.buyout, "buyout", quote
+    end
+    if quote.market and not quote.marketUnsupported then return quote.market, "market", quote end
     return nil, nil, quote
 end
 

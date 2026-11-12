@@ -1428,8 +1428,9 @@ local function ownUnitValue(self, itemId)
     own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
     own.source, own.asOf = quote.ownSource, quote.ownAsOf
     own.fromPeer, own.peerFrom = false, nil
-    if own.buyout then return own.buyout, "buyout", own end
-    if own.market then return own.market, "market", own end
+    own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
+    if own.buyout and not own.buyoutUnsupported then return own.buyout, "buyout", own end
+    if own.market and not own.marketUnsupported then return own.market, "market", own end
     return nil, nil, own
 end
 

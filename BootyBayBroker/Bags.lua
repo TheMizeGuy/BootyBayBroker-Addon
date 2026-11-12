@@ -216,9 +216,11 @@ local function stackOf(count)
 end
 
 -- What one of an item is worth is BBB:ItemUnitValue's (Bridge.lua): the arbitrated min
--- buyout above zero, else the delivered market value above zero. Buyout first, as the
--- tooltip leads; the buyout arrives arbitrated between delivery and the player's sweep, so
--- this surface and the tooltip cannot disagree about one item.
+-- buyout above zero, else the delivered market value above zero, less a figure the
+-- delivered row's own verdict leaves unsupported. Buyout first, as the tooltip leads; the
+-- buyout arrives arbitrated between delivery and the player's sweep, so this surface and
+-- the tooltip read one figure, and differ only where the tooltip shows a listing that
+-- values nothing.
 
 -- The largest count one VALUED ROW may carry: a row handed to ValueItemCounts can be a
 -- total (a bank's worth, an alt's snapshot), and a count multiplies a price.

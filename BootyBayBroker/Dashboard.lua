@@ -2057,6 +2057,18 @@ local function marketOf(c, here, me)
     return "here"
 end
 
+-- The quote a valued item is sourced and dated by. Where the value is the market value
+-- under a buyout the value rule refused, a copy led by the market value, so the figure's
+-- sentence and the oldest-price pick name the figure that was used.
+local function valuedQuote(quote, basis)
+    if basis ~= "market" or type(quote) ~= "table" or quote.buyout == nil then return quote end
+    local led = {}
+    for key, value in pairs(quote) do led[key] = value end
+    led.buyout, led.fromScan, led.fromPeer, led.peerFrom = nil, false, false, nil
+    led.source, led.asOf = quote.marketSource, quote.marketAsOf
+    return led
+end
+
 -- The quote among `quotes` whose figure is oldest, plus `spread` (not all read at one
 -- instant) and `mixed` (more than one source): a total states an age no price in it is
 -- older than.
@@ -2198,6 +2210,7 @@ local function itemsBlock(chars)
     for _, held in ipairs(merged) do
         local copper, basis, quote = answer("ItemUnitValue", held.itemId)
         if type(copper) == "number" and copper > 0 then
+            quote = valuedQuote(quote, basis)
             unit[held.itemId] = copper
             quotes[held.itemId] = quote
             valued[#valued + 1] = quote
