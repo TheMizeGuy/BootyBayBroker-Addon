@@ -208,16 +208,18 @@ L["BAG_HOVER_VENDOR"] = "Vendor"
 L["BAG_HOVER_VENDOR_ONLY_ONE"] = "%d item has no auction price here and is counted at vendor price."
 L["BAG_HOVER_VENDOR_ONLY_MANY"] = "%d items have no auction price here and are counted at vendor price."
 -- The bag highlight (BagHighlight.lua; Retail and WoW Forever). A PROFILE is a named pair
--- of amounts: the least auction price, and the least an item must bring over its vendor
--- price after the auction house's cut. "Default" names the first profile until the player
+-- of amounts, both for ALL THE PLAYER CARRIES of an item (every stack of it in the bags
+-- that could be listed, together, never one of it): the least auction price, and the least
+-- they must bring over their vendor price after the auction house's cut. "Default" names the first profile until the player
 -- renames it, and "Profile %d" (%d its place in the list) every later one. Keep both short:
 -- they are drawn in a dropdown.
 L["BAG_HIGHLIGHT_PROFILE_DEFAULT"] = "Default"
 L["BAG_HIGHLIGHT_PROFILE_NUMBERED"] = "Profile %d"
 -- The rule in force as one sentence, on the hover of the tickbox and under the profile's
 -- amounts in Settings. Both %s are money amounts ("10s 0c"). "after the auction house's
--- cut" belongs to the second amount: the first is the price as the tooltip shows it.
-L["BAG_HIGHLIGHT_RULE"] = "Marks an item priced at %s or more that brings at least %s more than a vendor pays, after the auction house's cut."
+-- cut" belongs to the second amount: the first is the auction price before the cut, for
+-- all of them together.
+L["BAG_HIGHLIGHT_RULE"] = "Marks an item when all you carry of it is priced at %s or more and brings at least %s more than a vendor pays, after the auction house's cut."
 -- The hover of the tickbox beside the bag value: a title saying what ticking it does,
 -- then the rule above, then "Profile" as the label of a row whose value is the name of
 -- the profile in force, then where the rule is changed. "Settings" and "Auction house" are
@@ -2100,9 +2102,9 @@ L["UI_SETTINGS_HIGHLIGHT_NEW"] = "New"
 L["UI_SETTINGS_HIGHLIGHT_DELETE"] = "Delete"
 L["UI_SETTINGS_HIGHLIGHT_NAME"] = "Name"
 L["UI_SETTINGS_HIGHLIGHT_PRICE"] = "Minimum price"
-L["UI_SETTINGS_HIGHLIGHT_PRICE_NOTE"] = "An item is marked only when its auction price is at least this much."
+L["UI_SETTINGS_HIGHLIGHT_PRICE_NOTE"] = "An item is marked only when all you carry of it is priced at least this much at auction."
 L["UI_SETTINGS_HIGHLIGHT_GAIN"] = "Minimum profit"
-L["UI_SETTINGS_HIGHLIGHT_GAIN_NOTE"] = "An item is marked only when the auction house would pay at least this much more for it than a vendor does, after its cut."
+L["UI_SETTINGS_HIGHLIGHT_GAIN_NOTE"] = "An item is marked only when the auction house would pay at least this much more than a vendor for all you carry of it, after its cut."
 -- Under the rule while the highlight's switch (PREF_BAGS_HIGHLIGHT) is off. "Bags" is
 -- PREF_GROUP_BAGS and "In game" is UI_SETTINGS_TAB_GAME: use those translations.
 L["UI_SETTINGS_HIGHLIGHT_OFF"] = "The highlight is off, so nothing is marked. Its switch is under Bags, on the In game tab."

@@ -1592,20 +1592,24 @@ function BBB:VendorSellValue(itemId, link)
     return stackSellValue(itemId, link)
 end
 
---- One of `itemId` at auction against a vendor, measured as the warning measures it (the
---- player's own sources, the house's cut): `unit, net, vendor`, the auction figure a
---- surface shows, the same after the cut, and what a vendor pays. nil where nothing
---- prices the item, its source and age cannot be stated, or its vendor value is unread.
---- With `link`, the vendor figure is that stack's (BBB:VendorSellValue); the auction figure
---- stays the item id's, since every source keys by the base item.
-function BBB:AuctionOverVendor(itemId, link)
+--- `count` of `itemId` (one where none is given) at auction against a vendor, measured as
+--- the warning measures a sale (the player's own sources, the house's cut taken on the
+--- whole): `total, net, vendor`, the auction figure a surface shows for that many, the same
+--- after the cut, and what a vendor pays for them. nil where nothing prices the item, its
+--- source and age cannot be stated, or its vendor value is unread. With `link`, the vendor
+--- figure is that stack's (BBB:VendorSellValue); the auction figure stays the item id's,
+--- since every source keys by the base item.
+function BBB:AuctionOverVendor(itemId, link, count)
     local id = tonumber(itemId)
     if id == nil then return nil end
+    local qty = tonumber(count) or 1
+    if qty ~= qty or qty < 1 then qty = 1 end
+    qty = math.floor(qty)
     local vendor = stackSellValue(id, link)
     if vendor == nil then return nil end
-    local total, unit = auctionValue(self, id, 1, true)
-    if total == nil or unit == nil then return nil end
-    return unit, unit - math.floor(unit * cutBps(self) / 10000), vendor
+    local total = auctionValue(self, id, qty, true)
+    if total == nil then return nil end
+    return total, total - math.floor(total * cutBps(self) / 10000), vendor * qty
 end
 
 -- The carried bags as they stand: the open visit's own reading, since every bag change at

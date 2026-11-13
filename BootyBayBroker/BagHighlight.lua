@@ -3,11 +3,11 @@
 -- `_Mainline.toc` alone lists this file, and Bags.lua draws the tickbox and the split
 -- total, and asks for the marks, only where it loaded.
 --
--- A RULE is two amounts: an item is marked when it can be listed, its auction figure is
--- at least the first, and after the auction house's cut it brings at least the second
--- more than a vendor pays. The measurement is VendorHistory.lua's (BBB:AuctionOverVendor),
--- so the mark and the vendor warning cannot disagree about one item. This file reads no
--- price itself.
+-- A RULE is two amounts, measured on what the player carries of an item in the stacks that
+-- can be listed: its stacks are marked when their auction figure together is at least the
+-- first, and after the auction house's cut they bring at least the second more than a
+-- vendor pays for them. The measurement is VendorHistory.lua's (BBB:AuctionOverVendor), so
+-- the mark and the vendor warning measure a sale alike. This file reads no price itself.
 --
 -- The rules are kept in the `bags` settings table: `highlight` (the tickbox),
 -- `highlightProfile` (the rule in force, by id) and `highlightProfiles` (the list, written
@@ -314,30 +314,104 @@ function BBB:RemoveBagHighlightProfile(id)
     return true
 end
 
--- Does `profile` mark this stack? The verdict BBB:BagHighlightVerdict states, with the
--- profile already read, so a walk reads it once.
-local function judge(profile, itemId, link, isBound, bag, slot, memo)
-    if callable(BBB.SlotNeverListable)
-        and BBB:SlotNeverListable(bag, slot, itemId, isBound, memo) then
-        return false
+-- Ceilings on what the client may claim, as Bags.lua bounds its own walk.
+local MAX_CONTAINER_SLOTS, MAX_STACK = 400, 10000
+
+-- One carried slot's place in a per-walk table: no bag holds MAX_CONTAINER_SLOTS + 1.
+local function slotIndex(bag, slot)
+    return bag * (MAX_CONTAINER_SLOTS + 1) + slot
+end
+
+-- What a stack is counted under: its item id, or its own link where that names a version
+-- of the item (a suffix, bonus ids, or a link this file cannot read into the base item),
+-- since a vendor pays differently for one of those. A plain item's link carries fields no
+-- price reads, and stacks of it must not count apart for them.
+local function countKey(itemId, link)
+    if type(link) ~= "string" then return itemId end
+    local parse = BBB.Containers.ParseItemLink
+    if not callable(parse) then return link end
+    local ok, id, variant, representable = pcall(parse, link)
+    if ok and id == itemId and variant == nil and representable == true then return itemId end
+    return link
+end
+
+-- What the carried bags hold in stacks that can be listed: how many of each, by countKey,
+-- into `counts`, with each such slot's key into `slotKeys` and a link's item id into
+-- `keyItems` where those are given. `memo` is BBB:SlotNeverListable's.
+local function carriedCounts(counts, memo, slotKeys, keyItems)
+    local containers = BBB.Containers
+    if type(containers) ~= "table" or not callable(containers.carriedBags)
+        or not callable(containers.numSlots) or not callable(containers.slotItem)
+        or not callable(BBB.SlotNeverListable) then
+        return counts
     end
-    local ok, unit, net, vendor = pcall(BBB.AuctionOverVendor, BBB, itemId, link)
-    if not ok or type(unit) ~= "number" or type(net) ~= "number"
+    for _, bag in ipairs(containers.carriedBags()) do
+        local okSlots, slots = pcall(containers.numSlots, bag)
+        slots = okSlots and tonumber(slots) or 0
+        if slots ~= slots or slots < 0 then slots = 0 end
+        if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
+        for slot = 1, math.floor(slots) do
+            local ok, itemId, stack, isBound, _, link = pcall(containers.slotItem, bag, slot)
+            itemId = ok and whole(tonumber(itemId), 1, 2 ^ 31 - 1) or nil
+            stack = itemId and tonumber(stack) or nil
+            stack = stack and stack == stack and whole(math.floor(stack), 1, MAX_STACK) or nil
+            if itemId and stack and not BBB:SlotNeverListable(bag, slot, itemId, isBound, memo) then
+                local key = countKey(itemId, link)
+                counts[key] = (counts[key] or 0) + stack
+                if slotKeys then slotKeys[slotIndex(bag, slot)] = key end
+                if keyItems and key ~= itemId then keyItems[key] = itemId end
+            end
+        end
+    end
+    return counts
+end
+
+-- Does `profile` mark `count` of this item, carried in stacks that can be listed? Both
+-- amounts are measured on the count: what that many are priced at, and what they bring
+-- over a vendor once the house took its cut of the whole sale.
+local function measure(profile, itemId, link, count)
+    if type(count) ~= "number" or count < 1 then return false end
+    local ok, total, net, vendor = pcall(BBB.AuctionOverVendor, BBB, itemId, link, count)
+    if not ok or type(total) ~= "number" or type(net) ~= "number"
         or type(vendor) ~= "number" then
         return false
     end
-    return unit >= profile.minPrice and net - vendor >= profile.minGain
+    return total >= profile.minPrice and net - vendor >= profile.minGain
 end
 
 --- Does the rule in force mark this stack? True only on a positive reading: the stack
 --- can be listed (BBB:SlotNeverListable; `memo` is the caller's per-walk table), a source
---- of the player's own prices it, and both amounts are met, against what a vendor pays for
---- the stack `link` names where there is one. A boolean and nothing else: the figures are
+--- of the player's own prices it, and both amounts are met by `count` of the item, against
+--- what a vendor pays for the stack `link` names where that is a version of the item.
+--- `count` left out is what the carried bags hold of it in stacks that can be listed, read
+--- here by one walk: of the stack in (bag, slot) where that slot holds this item, else of
+--- `link`, else of the plain item. A boolean and nothing else: the figures are
 --- BBB:AuctionOverVendor's to give.
-function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link)
+function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count)
     local profile = self:BagHighlightProfile()
     if not profile or not callable(self.AuctionOverVendor) then return false end
-    return judge(profile, itemId, link, isBound, bag, slot, memo) == true
+    if type(memo) ~= "table" then memo = {} end
+    if type(link) ~= "string" then link = nil end
+    local ok, marked = pcall(function()
+        if callable(self.SlotNeverListable)
+            and self:SlotNeverListable(bag, slot, itemId, isBound, memo) then
+            return false
+        end
+        local id = tonumber(itemId)
+        local key = id and countKey(id, link)
+        if count == nil then
+            -- The slot's own key where it holds this item, so a caller with no link asks
+            -- about the stack it named.
+            local slotKeys, keyItems = {}, {}
+            local counts = carriedCounts({}, memo, slotKeys, keyItems)
+            local held = type(bag) == "number" and type(slot) == "number"
+                and slotKeys[slotIndex(bag, slot)] or nil
+            if held ~= nil and (held == id or keyItems[held] == id) then key = held end
+            count = counts[key]
+        end
+        return measure(profile, id, type(key) == "string" and key or nil, count)
+    end)
+    return ok and marked == true
 end
 
 --- The rule in force as one sentence for a hover, or nil where it cannot be read. Its
@@ -351,8 +425,8 @@ function BBB:BagHighlightRuleText()
         return nil
     end
     return BBB.FormatLabel("BAG_HIGHLIGHT_RULE",
-        "Marks an item priced at %s or more that brings at least %s more than a vendor pays,"
-            .. " after the auction house's cut.",
+        "Marks an item when all you carry of it is priced at %s or more and brings at least"
+            .. " %s more than a vendor pays, after the auction house's cut.",
         price, gain)
 end
 
@@ -371,7 +445,8 @@ end
 -- CreateTexture and kept here, keyed weakly by the button.
 --
 -- A mark stands on a price, so it is withdrawn as the bag line's figure is. One walk per
--- repaint: Bags.lua asks for one on every trigger that can change an answer
+-- repaint, over the carried bags and not the buttons, since the rule counts what a shut
+-- bag holds too: Bags.lua asks for one on every trigger that can change an answer
 -- (BBB:RequestBagMarks), coalesced to one a frame, and one callback is armed for the
 -- earliest instant a source closes by the clock. A mark that could not be withdrawn
 -- then is not drawn.
@@ -390,11 +465,12 @@ local marks = {
     walk = 0,
     pending = false,   -- a repaint is queued for the next frame
     retraction = nil,  -- the one withdrawal pending, `{ deadline }`
-    -- Per walk, emptied at its start: the windows, the carried containers, and the
-    -- stack-level answers by link (else id), the rule's for an unbound stack and for a
-    -- bound one, and BBB:SlotNeverListable's own memo; `ink` is the plate's colour, then
-    -- the star's; `profile` the rule in force, read once.
-    windows = {}, carried = {}, verdicts = {}, boundVerdicts = {}, listable = {},
+    -- Per walk, emptied at its start: the windows; what the carried bags hold in stacks
+    -- that can be listed (carriedCounts: the count by link else id, each such slot's key,
+    -- a link's item id); the rule's answer by that key; and BBB:SlotNeverListable's own
+    -- memo. `ink` is the plate's colour, then the star's; `profile` the rule in force,
+    -- read once.
+    windows = {}, counts = {}, slotKeys = {}, keyItems = {}, verdicts = {}, listable = {},
     ink = {}, profile = nil,
 }
 
@@ -491,18 +567,16 @@ function marks.texture(button)
     return mark
 end
 
--- Does the rule in force mark this stack? Judged once per link (else item) per walk, and
--- once more for a bound stack of it: two copies of one item a vendor pays differently for
--- are two answers.
-function marks.verdict(itemId, link, isBound, bag, slot)
-    local memo = isBound == true and marks.boundVerdicts or marks.verdicts
-    local key = link or itemId
-    local known = memo[key]
+-- Does the rule in force mark the stacks `key` names (carriedCounts)? Judged once per
+-- walk.
+function marks.verdict(key)
+    local known = marks.verdicts[key]
     if known == nil then
-        local ok, marked = pcall(judge, marks.profile, itemId, link, isBound, bag, slot,
-            marks.listable)
+        local link = type(key) == "string" and key or nil
+        local ok, marked = pcall(measure, marks.profile, link and marks.keyItems[key] or key,
+            link, marks.counts[key])
         known = ok and marked == true
-        memo[key] = known
+        marks.verdicts[key] = known
     end
     return known
 end
@@ -514,13 +588,12 @@ function marks.paintButton(button, ink)
     end
     local okBag, bag = pcall(button.GetBagID, button)
     local okSlot, slot = pcall(button.GetID, button)
-    if not okBag or not okSlot or not marks.carried[bag] or type(slot) ~= "number" then
+    if not okBag or not okSlot or type(bag) ~= "number" or type(slot) ~= "number" then
         return
     end
-    local ok, itemId, _, isBound, _, link = pcall(BBB.Containers.slotItem, bag, slot)
-    itemId = ok and tonumber(itemId) or nil
-    if type(link) ~= "string" then link = nil end
-    if not itemId or not marks.verdict(itemId, link, isBound, bag, slot) then return end
+    -- A slot with a key is a carried stack that can be listed.
+    local key = marks.slotKeys[slotIndex(bag, slot)]
+    if key == nil or not marks.verdict(key) then return end
     local mark = marks.texture(button)
     if not mark then return end
     -- Painted at every lighting: the palette can change under a mark.
@@ -574,10 +647,8 @@ function marks.paint()
     marks.profile = marks.wanted() and marks.rule() or nil
     if marks.profile and marks.findWindows() > 0 then
         emptied(marks.verdicts)
-        emptied(marks.boundVerdicts)
-        emptied(marks.listable)
-        local carried = emptied(marks.carried)
-        for _, bag in ipairs(BBB.Containers.carriedBags()) do carried[bag] = true end
+        carriedCounts(emptied(marks.counts), emptied(marks.listable), emptied(marks.slotKeys),
+            emptied(marks.keyItems))
         -- The plate's accent, then the ink the palette pairs with it.
         local ink = marks.ink
         ink[1], ink[2], ink[3] = BBB.PaletteRGB("token", "accent", 0.91, 0.69, 0.29)

@@ -367,15 +367,16 @@ local TEXT = {
     end,
     highlightPriceNote = function()
         return label("UI_SETTINGS_HIGHLIGHT_PRICE_NOTE",
-            "An item is marked only when its auction price is at least this much.")
+            "An item is marked only when all you carry of it is priced at least this much"
+                .. " at auction.")
     end,
     highlightGain = function()
         return label("UI_SETTINGS_HIGHLIGHT_GAIN", "Minimum profit")
     end,
     highlightGainNote = function()
         return label("UI_SETTINGS_HIGHLIGHT_GAIN_NOTE", "An item is marked only when the"
-            .. " auction house would pay at least this much more for it than a vendor"
-            .. " does, after its cut.")
+            .. " auction house would pay at least this much more than a vendor for all you"
+            .. " carry of it, after its cut.")
     end,
     highlightOff = function()
         return label("UI_SETTINGS_HIGHLIGHT_OFF", "The highlight is off, so nothing is"
