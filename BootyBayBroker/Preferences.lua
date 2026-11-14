@@ -456,6 +456,23 @@ declare({
     end,
 })
 
+-- Whether a full-bags error while looting brings the bag space list up
+-- (UI/BagSpaceFrame.lua); `/bbb space` opens it either way.
+declare({
+    id = "bags.space", page = "game", group = "bags", kind = "toggle", default = true,
+    offered = function(self)
+        return callable(self.SetBagSpaceAutoShown) and self:ProfileTable("bags") ~= nil
+    end,
+    read = function(self) return self:BagSpaceAutoShown() end,
+    write = function(self, on) return self:SetBagSpaceAutoShown(on) == true end,
+    label = function() return label("PREF_BAGS_SPACE_LABEL", "Bag space") end,
+    text = function() return label("PREF_BAGS_SPACE", "Bags full: show what to give up") end,
+    hint = function()
+        return label("PREF_BAGS_SPACE_HINT",
+            "Lists what costs least to give up. Nothing is deleted unless you press Delete.")
+    end,
+})
+
 local function overlayOffered(self)
     return self.CRAFT_OVERLAY_ENABLED ~= false and callable(self.CraftOverlayPaint)
         and priceLines(self) and self:ProfileTable("craftOverlay") ~= nil

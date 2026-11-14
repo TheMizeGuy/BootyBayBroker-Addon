@@ -10,7 +10,8 @@
 
 local _, BBB = ...
 
--- In-memory price index, keyed by data key ("US/Atiesh-Alliance") then itemId. A
+-- In-memory price index, keyed by data key ("US/Atiesh-Alliance") then itemId (a WoW
+-- Forever bucket also holds each item's packed variant rows, decoded on first read). A
 -- FILE-LOCAL, not a BBB field: BBB is registered with AceAddon where any addon can read
 -- it, and a public index would let a read skip currentBucket's read-time expiry check.
 -- No other shipped file may even name it (test_locales' INDEX_INTERNALS). Every read is
@@ -249,6 +250,16 @@ local function applyPrices(key, payload)
         -- A disk-borne 0/0 id would raise "table index is NaN".
         if itemId and itemId == itemId then index[itemId] = row end
     end
+    local variants, variantMemo = nil, nil
+    if payload.deliveryMode == "continuous" and payload.gameVersion == "forever" then
+        if type(payload.variants) == "table" then
+            variants, variantMemo = payload.variants, {}
+        elseif payload.variants == nil and priceIndex[key] then
+            -- A payload with no variants key (the paste record carries none) keeps the
+            -- realm's resident table; each variant figure is dated by its own observedAt.
+            variants, variantMemo = priceIndex[key].variants, priceIndex[key].variantMemo
+        end
+    end
     priceIndex[key] = {
         downloadTime = payload.downloadTime,
         -- When the MARKET was observed (downloadTime is when the desktop fetched it).
@@ -265,6 +276,10 @@ local function applyPrices(key, payload)
         -- numbers, so lookup is direct and does not allocate tostring(itemId) on the
         -- tooltip and bag hot paths. Values remain untrusted until read.
         itemObservedAt = type(payload.itemObservedAt) == "table" and payload.itemObservedAt or nil,
+        -- A continuous WoW Forever chunk's packed variant rows, one string per item id,
+        -- kept undecoded: GetPriceRow decodes an item's string the first time a link asks.
+        variants = variants,
+        variantMemo = variantMemo,
         -- The delivery window, unvalidated here: checked at read time (currentBucket),
         -- because a bucket decoded once is read for hours.
         expiresAt = payload.expiresAt,
@@ -1425,13 +1440,17 @@ local function continuousDelivery(self, bucket)
     return ok and version == "forever"
 end
 
-local function deliveredItemStamp(self, bucket, itemId)
-    local stamps = type(bucket) == "table" and bucket.itemObservedAt or nil
-    local stamp = type(stamps) == "table" and stamps[itemId] or nil
+-- A per-item or per-variant observation instant held to the stamp shape and to the clock.
+local function observedStamp(self, stamp)
     if not validExpiry(stamp) then return nil end
     local now = self:ServerNow()
     if type(now) ~= "number" or now ~= now or now <= 0 or stamp > now then return nil end
     return stamp
+end
+
+local function deliveredItemStamp(self, bucket, itemId)
+    local stamps = type(bucket) == "table" and bucket.itemObservedAt or nil
+    return observedStamp(self, type(stamps) == "table" and stamps[itemId] or nil)
 end
 
 -- A copper amount a surface would actually render, or nil. Local and numeric rather than
@@ -1901,6 +1920,75 @@ function BBB:PriceIndexResidency(key)
     return isResident, heldType, resident, pending
 end
 
+-- ── WoW Forever price variants ───────────────────────────────────────────────
+-- A continuous WoW Forever chunk may carry `variants = { [itemId] = "<variantId>:
+-- <minBuyout>:<marketValue>:<numAuctions>:<observedAt>;..." }`, variants ascending, an
+-- empty cell for an absent value. An item's string decodes into rows under these column
+-- names, so a reader finds the market value and auction count by name as on a base row,
+-- and finds no confidence, flags, last-seen or trend column: the server's value gate is
+-- the only verdict on a variant figure, and those columns describe the item.
+local VARIANT_FIELDS = { "itemId", "suffixId", "minBuyout", "marketValue", "numAuctions",
+    "observedAt" }
+local VARIANT_BUYOUT_COL, VARIANT_MARKET_COL, VARIANT_STAMP_COL = 3, 4, 6
+local MAX_PRICE_VARIANT = 99999
+-- Far past the largest variant set a house holds for one item; a longer string is not one
+-- the helper writes.
+local MAX_VARIANT_TEXT = 32768
+
+local function variantCell(text)
+    if text == "" then return nil end
+    return tonumber(text)
+end
+
+-- One item's packed string as `{ [variantId] = row }`, or false for no string and for any
+-- text that is not exactly the form above: a malformed string prices no variant at all.
+local function decodeVariants(itemId, text)
+    if type(text) ~= "string" or text == "" or #text > MAX_VARIANT_TEXT then return false end
+    local rows, last, pos = {}, 0, 1
+    while true do
+        local stop = string.find(text, ";", pos, true)
+        local id, buyout, market, auctions, at = text:sub(pos, (stop or #text + 1) - 1)
+            :match("^(%d+):(%d*):(%d*):(%d*):(%d*)$")
+        id = tonumber(id)
+        if not id or id <= last or id > MAX_PRICE_VARIANT then return false end
+        last = id
+        rows[id] = { itemId, id, variantCell(buyout), variantCell(market),
+            variantCell(auctions), variantCell(at) }
+        if not stop then return rows end
+        pos = stop + 1
+    end
+end
+
+local function priceVariantId(variant)
+    return type(variant) == "number" and variant >= 1 and variant <= MAX_PRICE_VARIANT
+        and variant == math.floor(variant)
+end
+
+-- The delivered row of one price variant, its min buyout (validated copper above zero,
+-- else nil) and its own observation instant: only on a continuous WoW Forever bucket that
+-- carries the item's base row, else nil. A row with neither figure (the server's value
+-- gate emptied both) is nil too, so the base item answers it. The bucket is
+-- currentBucket's, so the variant read inherits every read-time choke the base read has.
+local function variantReading(self, bucket, itemId, variant)
+    local memo = bucket.variantMemo
+    if not memo or not listableItemId(itemId) or bucket.rows[itemId] == nil
+        or not continuousDelivery(self, bucket) then
+        return nil
+    end
+    local rows = memo[itemId]
+    if rows == nil then
+        local ok, decoded = pcall(decodeVariants, itemId, bucket.variants[itemId])
+        rows = ok and decoded or false
+        memo[itemId] = rows
+    end
+    local row = rows and rows[variant]
+    if not row then return nil end
+    local buyout = drawableCopper(row[VARIANT_BUYOUT_COL])
+    if buyout == 0 then buyout = nil end
+    if not buyout and (drawableCopper(row[VARIANT_MARKET_COL]) or 0) == 0 then return nil end
+    return row, buyout, observedStamp(self, row[VARIANT_STAMP_COL])
+end
+
 -- The current realm's price read, in one resolution per draw. Returns, in order:
 --   row, fields                  the delivered row and fields map (nil when no bucket);
 --   expiresAt                    the finite window's close (nil for continuous);
@@ -1915,11 +2003,18 @@ end
 --   deliveredContinuous, scanContinuous   the open-ended provenance bits;
 --   fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom   the peer source's half;
 --   ownBuyout, ownFromScan       the min buyout arbitrated with the peer source left
---                                out, and whether it is the player's own sweep.
+--                                out, and whether it is the player's own sweep;
+--   variantExact                 the answer is the price variant `variant` names.
 -- The window returns come back even when this item has no row ("no window" differs
 -- from "not in the data"). A scan- or peer-only draw has no delivered half. An item no
 -- figure can describe (UNPRICEABLE_ITEM_IDS) answers like an unlisted one.
-function BBB:GetPriceRow(itemId)
+-- `variant`, optional: a WoW Forever price variant (Containers.PriceVariantOf). Where the
+-- delivery holds a figure for that variant, the answer is that variant's row: its min buyout, its market
+-- value and auction count by name, its own observation instant as `itemObservedAt`, and
+-- no sweep or peer figure, since both are keyed by the base item and describe any
+-- variant; a newer any-variant sweep of the player's never displaces it. Anywhere else
+-- the answer is exactly the base item's.
+function BBB:GetPriceRow(itemId, variant)
     local bucket = currentBucket(self)
     local scanBuyout, scanAt, scanEndsAt, scanOpen, scanContinuous = scanSource(self, itemId)
     local peerBuyout, peerAt, peerEndsAt, peerOpen, peerFrom = peerSource(self, itemId)
@@ -1932,7 +2027,16 @@ function BBB:GetPriceRow(itemId)
             itemId, scanBuyout, scanAt, peerBuyout, peerAt)
         return nil, nil, nil, nil, nil, buyout, fromScan, scanAt, scanEndsAt,
             false, scanOpen and true or false, nil, false, scanContinuous and true or false,
-            fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, ownBuyout, ownFromScan
+            fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, ownBuyout, ownFromScan, false
+    end
+    if not unpriceable and priceVariantId(variant) then
+        local exact, exactBuyout, exactAt = variantReading(self, bucket, itemId, variant)
+        if exact then
+            return exact, VARIANT_FIELDS, nil, bucket.downloadTime, bucket.observedAt,
+                exactBuyout, false, scanAt, scanEndsAt, true, scanOpen and true or false,
+                exactAt, true, scanContinuous and true or false, false, peerAt, peerEndsAt,
+                peerOpen, peerFrom, exactBuyout, false, true
+        end
     end
     local buyout, fromScan, fromPeer, row = nil, false, false, nil
     local ownBuyout, ownFromScan = nil, false
@@ -1950,7 +2054,7 @@ function BBB:GetPriceRow(itemId)
         bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
-        ownBuyout, ownFromScan
+        ownBuyout, ownFromScan, false
 end
 
 -- When the current realm's delivered prices were observed, or nil: the stamp a peer ask
@@ -2247,19 +2351,24 @@ end
 ---   `ownBuyout` values by `ownBuyoutUnsupported`;
 --- * `lastSeen` — that row's last-seen buyout in copper, only where the tooltip draws its
 ---   last-seen line: the verdict, a figure of at least one copper, a confidence above
----   zero, no buyout leading, a market value, and the row's own stamp at or before now.
+---   zero, no buyout leading, a market value, and the row's own stamp at or before now;
+--- * `variantExact` — the figures are the delivered row of the price variant `variant`
+---   names (GetPriceRow's rule), dated by that row's own instant and judged by no row
+---   verdict; false where the quote is the base item's.
 --- NIL EXACTLY WHEN NO SOURCE IS OPEN; an open source that prices neither figure
 --- answers a quote with both nil ("no price for this item" differs from "no prices
 --- here now").
 --- `into`, optional: a caller-owned table refilled and answered instead of a new one,
 --- for a walk that reads each quote before asking for the next (Bags.lua's tally).
-function BBB:ItemPriceQuote(itemId, into)
+--- `variant`, optional: a WoW Forever price variant (Containers.PriceVariantOf).
+function BBB:ItemPriceQuote(itemId, into, variant)
     -- The kill switch first: a switched-off client makes no price call at all.
     if not priceDeliveryEnabled(self) then return nil end
     if type(self.GetPriceRow) ~= "function" then return nil end
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
-        fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan = self:GetPriceRow(itemId)
+        fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan, variantExact =
+        self:GetPriceRow(itemId, variant)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     local quote = into
     if type(quote) == "table" then
@@ -2271,6 +2380,7 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.fetchedAt, quote.source, quote.asOf, quote.peerFrom = nil, nil, nil, nil
         quote.auctions, quote.rowSource, quote.rowAsOf, quote.lastSeen = nil, nil, nil, nil
         quote.notListed = false
+        quote.variantExact = variantExact == true
         quote.ownBuyout, quote.ownFromScan, quote.ownSource, quote.ownAsOf = nil, false, nil, nil
         quote.buyoutUnsupported, quote.ownBuyoutUnsupported = false, false
         quote.marketUnsupported = false
@@ -2282,6 +2392,7 @@ function BBB:ItemPriceQuote(itemId, into)
             fromScan = false,
             fromPeer = false,
             notListed = false,
+            variantExact = variantExact == true,
             ownFromScan = false,
             buyoutUnsupported = false,
             ownBuyoutUnsupported = false,
@@ -2394,9 +2505,9 @@ end
 --- `marketUnsupported`), else nil. Returns
 --- `copper, basis, quote` (basis "buyout" or "market"); `nil, nil, quote` when an open
 --- source prices neither. The one value rule: the bag total and every menu value read
---- it. `into` is ItemPriceQuote's.
-function BBB:ItemUnitValue(itemId, into)
-    local quote = self:ItemPriceQuote(itemId, into)
+--- it. `into` and `variant` are ItemPriceQuote's.
+function BBB:ItemUnitValue(itemId, into, variant)
+    local quote = self:ItemPriceQuote(itemId, into, variant)
     if not quote then return nil end
     if quote.buyout and not quote.buyoutUnsupported then
         return quote.buyout, "buyout", quote

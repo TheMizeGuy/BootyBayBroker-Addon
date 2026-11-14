@@ -185,10 +185,11 @@ local function displayedItemId(tooltip)
     return tooltipItemId(tooltip)
 end
 
--- VARIANTS ARE PRICED AT THEIR BASE ITEM: every source keys by base item id, so a suffix
--- or bonus-id variant draws the cheapest of ANY variant, and the labels say so. A link
--- names a variant when its own id is `itemId` and it carries a nonzero suffix (field 7)
--- or any bonus id (field 13's count), in the link format every client shares:
+-- A WoW Forever link naming one price variant (Containers.PriceVariantOf) is priced at
+-- that variant wherever the delivery holds its row, under the plain labels. Every other
+-- variant draws its base item's figure, the cheapest of ANY variant, and the labels say
+-- so. A link names a variant when its own id is `itemId` and it carries a nonzero suffix
+-- (field 7) or any bonus id (field 13's count), in the link format every client shares:
 -- item:id:enchant:gem1:gem2:gem3:gem4:suffix:unique:level:spec:modifiers:context:numBonusIDs
 -- Field `n` (1-based) of a colon-separated body, as a number or nil, by position: no
 -- table and no substring per field.
@@ -213,28 +214,42 @@ local function linkNamesVariantOf(link, itemId)
     return bonusCount ~= nil and bonusCount > 0
 end
 
-local function showsVariantOf(tooltip, itemId)
-    local getItem = methodOf(tooltip, "GetItem")
-    if not getItem then return false end
-    local ok, _, link = pcall(getItem, tooltip)
-    link = ok and readableString(link) or nil
+local function namesVariantOf(link, itemId)
     if not link then return false end
     local parsed, variant = pcall(linkNamesVariantOf, link, itemId)
     return parsed and variant == true
 end
 
+-- The link the tooltip shows, or nil.
+local function shownLink(tooltip)
+    local getItem = methodOf(tooltip, "GetItem")
+    if not getItem then return nil end
+    local ok, _, link = pcall(getItem, tooltip)
+    return ok and readableString(link) or nil
+end
+
+-- The WoW Forever price variant `link` names for `itemId`, or nil.
+local function priceVariantOf(link, itemId)
+    local containers = BBB.Containers
+    local read = type(containers) == "table" and containers.PriceVariantOf or nil
+    if not link or type(read) ~= "function" then return nil end
+    local ok, variant, linkId = pcall(read, link)
+    if ok and linkId == itemId then return variant end
+    return nil
+end
+
 -- Re-fill the pinned window from its own link, drawing what the sources answer NOW; only
--- while it is still up showing `itemId` (any item for nil). Answers whether it ran.
-local function refillPinned(tooltip, itemId)
+-- while it is still up showing `itemId` and its price variant `variant` (any item for
+-- nil). Answers whether it ran.
+local function refillPinned(tooltip, itemId, variant)
     local shown = tooltip and tooltip.IsShown
     local okShown, isShown = false, false
     if type(shown) == "function" then okShown, isShown = pcall(shown, tooltip) end
     if not okShown or not isShown then return nil end
     local displayed = displayedItemId(tooltip)
     if displayed == nil or (itemId ~= nil and displayed ~= itemId) then return nil end
-    local okItem, _, link = false, nil, nil
-    if type(tooltip.GetItem) == "function" then okItem, _, link = pcall(tooltip.GetItem, tooltip) end
-    link = okItem and readableString(link) or nil
+    local link = shownLink(tooltip)
+    if itemId ~= nil and priceVariantOf(link, itemId) ~= variant then return nil end
     local refill = tooltip.SetHyperlink
     return link ~= nil and type(refill) == "function" and pcall(refill, tooltip, link)
 end
@@ -243,7 +258,7 @@ end
 -- no refill route the window is closed rather than left showing a closed price.
 local function retractRefPrice(state)
     local tooltip = state.tooltip
-    if refillPinned(tooltip, state.itemId) ~= false then return end
+    if refillPinned(tooltip, state.itemId, state.variant) ~= false then return end
     if type(tooltip.Hide) == "function" then pcall(tooltip.Hide, tooltip) end
 end
 
@@ -264,7 +279,7 @@ function BBB:RefreshPinnedItemWindow()
     end)
 end
 
-local function armRefRetraction(tooltip, itemId)
+local function armRefRetraction(tooltip, itemId, variant)
     if tooltip == nil or tooltip ~= rawget(_G, "ItemRefTooltip") then return end
     if type(BBB.PriceSurfaceExpiresAt) ~= "function" then return end
     local okDeadline, deadline, openEnded = pcall(BBB.PriceSurfaceExpiresAt, BBB)
@@ -275,10 +290,11 @@ local function armRefRetraction(tooltip, itemId)
     if delay ~= delay or delay <= 0 then return end
     local pending = activeRefRetraction[tooltip]
     if pending and pending.deadline <= deadline then
-        pending.live, pending.itemId = true, itemId
+        pending.live, pending.itemId, pending.variant = true, itemId, variant
         return
     end
-    local state = { tooltip = tooltip, itemId = itemId, deadline = deadline, live = true }
+    local state = { tooltip = tooltip, itemId = itemId, variant = variant, deadline = deadline,
+        live = true }
     if BBB.ClientAfter(delay, function()
         -- Spent whether or not it was live, so no later fill revives it.
         if activeRefRetraction[tooltip] == state then activeRefRetraction[tooltip] = nil end
@@ -293,7 +309,7 @@ end
 
 -- Arm the refill at the next instant the words just drawn change, on the pinned window
 -- only; the retraction still takes it down at the close.
-local function armRefWords(tooltip, itemId)
+local function armRefWords(tooltip, itemId, variant)
     local at = wordsChangeAt
     if at == nil or tooltip == nil or tooltip ~= rawget(_G, "ItemRefTooltip") then return end
     local now = BBB:ServerNow()
@@ -302,15 +318,15 @@ local function armRefWords(tooltip, itemId)
     if delay ~= delay or delay <= 0 then return end
     local pending = activeRefWords[tooltip]
     if pending and pending.at <= at then
-        pending.live, pending.itemId = true, itemId
+        pending.live, pending.itemId, pending.variant = true, itemId, variant
         return
     end
-    local state = { tooltip = tooltip, itemId = itemId, at = at, live = true }
+    local state = { tooltip = tooltip, itemId = itemId, variant = variant, at = at, live = true }
     if BBB.ClientAfter(delay, function()
         if activeRefWords[tooltip] == state then activeRefWords[tooltip] = nil end
         if not state.live then return end
         state.live = false
-        refillPinned(state.tooltip, state.itemId)
+        refillPinned(state.tooltip, state.itemId, state.variant)
     end) then
         stopRefWords(tooltip)
         activeRefWords[tooltip] = state
@@ -357,7 +373,8 @@ refreshItemAge = function(state)
     local shown = state.tooltip and state.tooltip.IsShown
     local okShown, isShown = false, false
     if type(shown) == "function" then okShown, isShown = pcall(shown, state.tooltip) end
-    if not okShown or not isShown or displayedItemId(state.tooltip) ~= state.itemId then
+    if not okShown or not isShown or displayedItemId(state.tooltip) ~= state.itemId
+        or priceVariantOf(shownLink(state.tooltip), state.itemId) ~= state.variant then
         stopItemAge(state.tooltip)
         return
     end
@@ -374,7 +391,7 @@ refreshItemAge = function(state)
     armItemAge(state)
 end
 
-local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan)
+local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan, variant)
     local text, tickable = itemAgeText(stamp, fromScan)
     addAgeRow(tooltip, text)
     if not tickable then return nil end
@@ -383,13 +400,15 @@ local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan)
     fromScan = fromScan and true or false
     local state = retiredItemAge[tooltip]
     retiredItemAge[tooltip] = nil
-    if state and state.itemId == itemId and state.stamp == stamp and state.fromScan == fromScan then
+    if state and state.itemId == itemId and state.variant == variant and state.stamp == stamp
+        and state.fromScan == fromScan then
         state.active, state.line = true, line
     else
         state = {
             active = true,
             tooltip = tooltip,
             itemId = itemId,
+            variant = variant,
             stamp = stamp,
             fromScan = fromScan,
             line = line,
@@ -482,18 +501,20 @@ end
 -- the verb stays "updated", never "priced".
 local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
     fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
-    fromPeer, peerAt, peerFrom, peerEndsAt)
+    fromPeer, peerAt, peerFrom, peerEndsAt, variant)
     local now = BBB:ServerNow()
     if type(now) ~= "number" then return end
     if fromPeer then return addPeerMetadataLine(tooltip, peerAt, peerFrom, now) end
     -- The row is about the LEADING figure: a buyout from the player's sweep gets the scan
     -- form even over a delivered market value.
     if fromScan then
-        if scanContinuous then return addContinuousItemMetadataLine(tooltip, itemId, scanAt, true) end
+        if scanContinuous then
+            return addContinuousItemMetadataLine(tooltip, itemId, scanAt, true, variant)
+        end
         return addScanMetadataLine(tooltip, scanAt, now)
     end
     if deliveredContinuous then
-        return addContinuousItemMetadataLine(tooltip, itemId, itemObservedAt, false)
+        return addContinuousItemMetadataLine(tooltip, itemId, itemObservedAt, false, variant)
     end
     -- Unreachable from a draw (a non-scan leading figure implies an open window), but
     -- everything below does arithmetic on this stamp.
@@ -1026,13 +1047,17 @@ local function addPriceLine(tooltip, itemId, slotOf)
     local readable, enabled, showStack, showMarket, showTrend, span, apartOnly =
         pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
+    -- The hovered link, and the WoW Forever price variant it names for this item.
+    local link = shownLink(tooltip)
+    local priceVariant = priceVariantOf(link, itemId)
     -- ONE bucket resolution for the whole draw: per figure, a window closing between them
     -- drew the buyout row and dropped the market row, and Retail re-dispatches about ten
     -- times a second.
     local row, fields, expiresAt, downloadTime, observedAt,
         buyout, fromScan, scanAt, scanEndsAt, deliveredOpen, scanOpen,
         itemObservedAt, deliveredContinuous, scanContinuous,
-        fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom = BBB:GetPriceRow(itemId)
+        fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, _, _, variantExact =
+        BBB:GetPriceRow(itemId, priceVariant)
     -- The stamps come back whenever a source is OPEN, item or not, which separates "nothing
     -- open" from "nothing priced for this item" for the once-per-session cue.
     if not (deliveredOpen or scanOpen or peerOpen) then
@@ -1061,8 +1086,9 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- The delivered row's sales and trend figures, drawn after the market row.
     local sold, changeLabel, change
     if showTrend and row then sold, changeLabel, change = trendRows(fields, row, span) end
-    -- A variant is priced at its base item, and the labels say so.
-    local variant = showsVariantOf(tooltip, itemId)
+    -- A variant priced at its base item says so; an exact variant figure is that
+    -- variant's, under the plain labels.
+    local variant = not variantExact and namesVariantOf(link, itemId)
     -- The stack on show, or nil (see shownStack) — asked only now that a row draws, and
     -- only where the player shows the stack row.
     local stack = showStack and shownStack(tooltip, itemId, slotOf) or nil
@@ -1083,7 +1109,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
             windowSeen = true
             itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
                 fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous,
-                scanContinuous, fromPeer, peerAt, peerFrom, peerEndsAt)
+                scanContinuous, fromPeer, peerAt, peerFrom, peerEndsAt, priceVariant)
         end
         if marketValue then
             -- Muted secondary row, indented here rather than in the locale value; per unit.
@@ -1115,7 +1141,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
     if not twoSources then
         itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
             fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
-            fromPeer, peerAt, peerFrom, peerEndsAt)
+            fromPeer, peerAt, peerFrom, peerEndsAt, priceVariant)
     end
     -- The delivered rows' own age, under them.
     if twoSources then
@@ -1128,8 +1154,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- idempotent and does not re-fire OnTooltipSetItem; a no-op on Retail.
     if type(tooltip.Show) == "function" then tooltip:Show() end
     if itemAge then armItemAge(itemAge) end
-    armRefRetraction(tooltip, itemId)
-    armRefWords(tooltip, itemId)
+    armRefRetraction(tooltip, itemId, priceVariant)
+    armRefWords(tooltip, itemId, priceVariant)
 end
 
 -- The item's public id->name mapping for the desktop's name index (Names.lua); a showing

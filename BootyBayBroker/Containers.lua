@@ -180,36 +180,39 @@ local MAX_ITEM_VARIANT = 99999
 
 -- Field positions in an `item:` payload, the id as field 1 (warcraft.wiki.gg ItemLink):
 --   1   itemID
---   7   suffixID     — the Classic carrier: positive a random SUFFIX (representable),
---                      negative a random PROPERTY id (not).
+--   7   suffixID     — the Classic carrier: positive a random PROPERTY id, negative a
+--                      random SUFFIX id; the key grammar carries only the positive form.
 --   13  numBonusIDs  — the Retail carrier: any non-zero count is unrepresentable.
--- Both are read on every client: the parser branches on the LINK, never the flavor.
--- The grammar is documented, not observed live, so every unreadable component fails
--- toward "not representable".
-local ITEM_ID_FIELD, SUFFIX_FIELD, BONUS_COUNT_FIELD = 1, 7, 13
+--   14  bonusID1     — read only by PriceVariantOf.
+-- Both carriers are read on every client: the parser branches on the LINK, never the
+-- flavor. The grammar is documented, not observed live, so every unreadable component
+-- fails toward "not representable".
+local ITEM_ID_FIELD, SUFFIX_FIELD, BONUS_COUNT_FIELD, FIRST_BONUS_FIELD = 1, 7, 13, 14
 
--- The three fields above, or nil for a field the payload does not reach. Stops at
--- field 13 and allocates only the fields it keeps.
-local function itemLinkFields(payload)
-    local id, suffix, bonusCount
+-- The fields above, or nil for a field the payload does not reach. Stops at field
+-- `last` (13 for ParseItemLink) and allocates only the fields it keeps.
+local function itemLinkFields(payload, last)
+    local id, suffix, bonusCount, firstBonus
     local pos, index = 1, 0
-    while index < BONUS_COUNT_FIELD do
+    while index < last do
         index = index + 1
         local sep = string.find(payload, ":", pos, true)
-        if index == ITEM_ID_FIELD or index == SUFFIX_FIELD or index == BONUS_COUNT_FIELD then
+        if index == ITEM_ID_FIELD or index == SUFFIX_FIELD or index >= BONUS_COUNT_FIELD then
             local field = sep and payload:sub(pos, sep - 1) or payload:sub(pos)
             if index == ITEM_ID_FIELD then
                 id = field
             elseif index == SUFFIX_FIELD then
                 suffix = field
-            else
+            elseif index == BONUS_COUNT_FIELD then
                 bonusCount = field
+            else
+                firstBonus = field
             end
         end
         if not sep then break end
         pos = sep + 1
     end
-    return id, suffix, bonusCount
+    return id, suffix, bonusCount, firstBonus
 end
 
 -- Three answers, because collapsing two turns an unreadable variant into a silent base
@@ -227,7 +230,7 @@ end
 --   id            the base item id, or nil when this is not a link the key grammar
 --                 can name at all (not a string, no `item:` component, an id
 --                 outside the grammar's seven digits).
---   variant       the random-suffix id when there is one the grammar can carry,
+--   variant       the positive field-7 id when there is one the grammar can carry,
 --                 else nil. NEVER a guess: a caller that gets nil here and
 --                 `representable = false` reports the base key as ambiguous.
 --   representable whether `i:<id>[:<variant>]` faithfully names what is in the
@@ -241,7 +244,7 @@ local function ParseItemLink(link)
     local payload = link:match("item:([^|%[%]]*)")
     if not payload then return nil, nil, false end
 
-    local idField, suffixField, bonusField = itemLinkFields(payload)
+    local idField, suffixField, bonusField = itemLinkFields(payload, BONUS_COUNT_FIELD)
     local id = linkNumber(idField)
     if not id or id < 1 or id > MAX_ITEM_ID then return nil, nil, false end
 
@@ -255,6 +258,40 @@ local function ParseItemLink(link)
     if not suffix or suffix == 0 then return id, nil, true end
     if suffix < 1 or suffix > MAX_ITEM_VARIANT then return id, nil, false end
     return id, suffix, true
+end
+
+local function onWowForever()
+    local getVersion = BBB.GetGameVersion
+    if type(getVersion) ~= "function" then return false end
+    local ok, version = pcall(getVersion, BBB)
+    return ok and version == "forever"
+end
+
+-- PriceVariantOf(link) -> variant, id
+--
+-- The id a WoW Forever price variant is delivered under, and the link's own item id, or
+-- nil on any other client and for any link that does not name exactly one. Forever has
+-- no random-property tables: a suffix ("of the Bear") is a bonus list, and its auction
+-- feed carries it as that list's one id. So the variant is the bonus id when the link
+-- carries exactly one, else a positive field 7 on a link with no bonus ids. Separate
+-- from ParseItemLink because a bonus id is not a key the stack lanes may move by.
+local function PriceVariantOf(link)
+    if type(link) ~= "string" or not onWowForever() then return nil end
+    local payload = link:match("item:([^|%[%]]*)")
+    if not payload then return nil end
+    local idField, suffixField, bonusField, bonusIdField =
+        itemLinkFields(payload, FIRST_BONUS_FIELD)
+    local id = linkNumber(idField)
+    if not id or id < 1 or id > MAX_ITEM_ID then return nil end
+    local bonusCount = linkNumber(bonusField)
+    local variant
+    if bonusCount == nil or bonusCount == 0 then
+        variant = linkNumber(suffixField)
+    elseif bonusCount == 1 then
+        variant = linkNumber(bonusIdField)
+    end
+    if not variant or variant < 1 or variant > MAX_ITEM_VARIANT then return nil end
+    return variant, id
 end
 
 -- ── The raw slot read (Bags.lua, Tooltip.lua, Inventory.lua) ────────────────
@@ -401,6 +438,7 @@ Containers.reagentBagIndex = reagentBagIndex
 Containers.carriedBags = carriedBags
 Containers.bankContainersToScan = bankContainersToScan
 Containers.ParseItemLink = ParseItemLink
+Containers.PriceVariantOf = PriceVariantOf
 -- MoveAdapter.lua and Locations.lua bound their own container walks by this ceiling;
 -- Tooltip.lua reads both bounds for its stack-row bag index.
 Containers.MIN_CONTAINER_INDEX = MIN_CONTAINER_INDEX

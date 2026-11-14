@@ -433,12 +433,10 @@ end
 -- ── The marks ───────────────────────────────────────────────────────────────
 --
 -- On Blizzard's own bag windows (the merged ContainerFrameCombinedBags and the pooled
--- ContainerFrameN), each item button whose stack the rule marks carries a tag in its top
--- right corner: a plate in the palette's accent with the auction house's own favourite
--- star on it in the accent's text ink. A shape, in the one corner Blizzard's button
--- leaves empty (its junk coin, upgrade arrow and quality pip stand top left, the stack
--- count bottom right), so it reads on any icon without its colour and is neither the
--- quality border nor the new-item glow.
+-- ContainerFrameN), each item button whose stack the rule marks is ringed in the
+-- palette's accent: four bars along the button's own edges, inside them, so the icon,
+-- its count and every glyph Blizzard draws on it stay in view, and nothing stands in a
+-- corner or over the icon's centre.
 --
 -- NOTHING IS WRITTEN ONTO A BLIZZARD FRAME: a key set from addon code taints the button
 -- the player's clicks use items through. Each texture is made by the button's own
@@ -451,15 +449,12 @@ end
 -- earliest instant a source closes by the clock. A mark that could not be withdrawn
 -- then is not drawn.
 local marks = {
-    ATLAS = "auctionhouse-icon-favorite",
-    -- The plate, one unit inside the button's corner and narrow enough to clear the
-    -- glyphs Blizzard's button draws from its top left; the star on it keeps the atlas's
-    -- own 40 by 36.
-    PLATE_WIDTH = 15, PLATE_HEIGHT = 14, INSET = 1,
-    STAR_WIDTH = 13, STAR_HEIGHT = 11.7,
+    -- Each bar's thickness: the stack count is inked two units above the bottom edge, so
+    -- a bar this thick ends where the count begins.
+    EDGE = 2,
     -- Ceilings on what the client may claim, as Bags.lua bounds its own walk.
     FRAMES_DEFAULT = 13, MAX_FRAMES = 32, MAX_BUTTONS = 400,
-    textures = setmetatable({}, { __mode = "k" }),  -- button -> { plate, star }, or false
+    textures = setmetatable({}, { __mode = "k" }),  -- button -> its four bars, or false
     lit = setmetatable({}, { __mode = "k" }),       -- button -> true while its mark shows
     stamp = setmetatable({}, { __mode = "k" }),     -- button -> the walk that last lit it
     walk = 0,
@@ -468,8 +463,7 @@ local marks = {
     -- Per walk, emptied at its start: the windows; what the carried bags hold in stacks
     -- that can be listed (carriedCounts: the count by link else id, each such slot's key,
     -- a link's item id); the rule's answer by that key; and BBB:SlotNeverListable's own
-    -- memo. `ink` is the plate's colour, then the star's; `profile` the rule in force,
-    -- read once.
+    -- memo. `ink` is the ring's colour; `profile` the rule in force, read once.
     windows = {}, counts = {}, slotKeys = {}, keyItems = {}, verdicts = {}, listable = {},
     ink = {}, profile = nil,
 }
@@ -520,8 +514,7 @@ local function hideMark(button)
     marks.lit[button] = nil
     local mark = marks.textures[button]
     if mark then
-        pcall(mark[1].Hide, mark[1])
-        pcall(mark[2].Hide, mark[2])
+        for _, bar in ipairs(mark) do pcall(bar.Hide, bar) end
     end
 end
 
@@ -529,40 +522,47 @@ function marks.clear()
     for button in pairs(marks.lit) do hideMark(button) end
 end
 
--- One of the mark's two textures on `button`, hidden, at `sublevel` of the overlay: over
--- the icon and its border, under the search's dimming (sublevel 4) and the item-context
--- overlay (5), so a stack a bag search filters out dims its mark with it. Nil where the
--- client cannot make it whole.
-local function markTexture(button, sublevel, paint)
-    local ok, made = pcall(button.CreateTexture, button, nil, "OVERLAY", nil, sublevel)
+-- One bar of the ring on `button`, hidden, at sublevel 2 of the overlay: over the icon
+-- and its border, under the search's dimming (sublevel 4) and the item-context overlay
+-- (5), so a stack a bag search filters out dims its mark with it. Nil where the client
+-- cannot make it whole.
+local function markBar(button)
+    local ok, made = pcall(button.CreateTexture, button, nil, "OVERLAY", nil, 2)
     if not ok or type(made) ~= "table" then return nil end
-    for _, method in ipairs({ paint, "SetSize", "SetPoint", "Show", "Hide" }) do
+    for _, method in ipairs({ "SetColorTexture", "SetPoint", "SetWidth", "SetHeight", "Show",
+        "Hide" }) do
         if not callable(made[method]) then return nil end
     end
     pcall(made.Hide, made)
     return made
 end
 
--- The button's mark, `{ plate, star }`, made on first need; nil where the client cannot
--- make one.
+-- Where each bar stands: the top and bottom run the button's width, the sides the
+-- height between them.
+marks.BARS = {
+    { "SetHeight", "TOPLEFT", 0, 0, "TOPRIGHT", 0, 0 },
+    { "SetHeight", "BOTTOMLEFT", 0, 0, "BOTTOMRIGHT", 0, 0 },
+    { "SetWidth", "TOPLEFT", 0, -1, "BOTTOMLEFT", 0, 1 },
+    { "SetWidth", "TOPRIGHT", 0, -1, "BOTTOMRIGHT", 0, 1 },
+}
+
+-- The button's ring, its four bars, made on first need; nil where the client cannot make
+-- one.
 function marks.texture(button)
     local mark = marks.textures[button]
     if mark ~= nil then return mark or nil end
     marks.textures[button] = false
     if not callable(button.CreateTexture) then return nil end
-    local plate = markTexture(button, 2, "SetColorTexture")
-    local star = plate and markTexture(button, 3, "SetAtlas")
-    if not star or not callable(star.SetVertexColor)
-        or not pcall(star.SetAtlas, star, marks.ATLAS) then
-        return nil
+    mark = {}
+    for i, at in ipairs(marks.BARS) do
+        local bar = markBar(button)
+        if not bar then return nil end
+        local edge = marks.EDGE
+        pcall(bar[at[1]], bar, edge)
+        pcall(bar.SetPoint, bar, at[2], button, at[2], at[3] * edge, at[4] * edge)
+        pcall(bar.SetPoint, bar, at[5], button, at[5], at[6] * edge, at[7] * edge)
+        mark[i] = bar
     end
-    pcall(plate.SetSize, plate, marks.PLATE_WIDTH, marks.PLATE_HEIGHT)
-    pcall(plate.SetPoint, plate, "TOPRIGHT", button, "TOPRIGHT", -marks.INSET, -marks.INSET)
-    pcall(star.SetSize, star, marks.STAR_WIDTH, marks.STAR_HEIGHT)
-    pcall(star.SetPoint, star, "CENTER", plate, "CENTER", 0, 0)
-    -- Grey first, so the tint is the palette's ink and not the star's own gold under it.
-    if callable(star.SetDesaturated) then pcall(star.SetDesaturated, star, true) end
-    mark = { plate, star }
     marks.textures[button] = mark
     return mark
 end
@@ -597,10 +597,10 @@ function marks.paintButton(button, ink)
     local mark = marks.texture(button)
     if not mark then return end
     -- Painted at every lighting: the palette can change under a mark.
-    pcall(mark[1].SetColorTexture, mark[1], ink[1], ink[2], ink[3], 1)
-    pcall(mark[2].SetVertexColor, mark[2], ink[4], ink[5], ink[6])
-    pcall(mark[1].Show, mark[1])
-    pcall(mark[2].Show, mark[2])
+    for _, bar in ipairs(mark) do
+        pcall(bar.SetColorTexture, bar, ink[1], ink[2], ink[3], 1)
+        pcall(bar.Show, bar)
+    end
     marks.lit[button] = true
     marks.stamp[button] = marks.walk
 end
@@ -649,10 +649,8 @@ function marks.paint()
         emptied(marks.verdicts)
         carriedCounts(emptied(marks.counts), emptied(marks.listable), emptied(marks.slotKeys),
             emptied(marks.keyItems))
-        -- The plate's accent, then the ink the palette pairs with it.
         local ink = marks.ink
         ink[1], ink[2], ink[3] = BBB.PaletteRGB("token", "accent", 0.91, 0.69, 0.29)
-        ink[4], ink[5], ink[6] = BBB.PaletteRGB("token", "accent.text", 0.1, 0.08, 0.04)
         for _, frame in ipairs(marks.windows) do
             local ok, iterator, state, index = pcall(frame.EnumerateValidItems, frame)
             if ok and callable(iterator) then

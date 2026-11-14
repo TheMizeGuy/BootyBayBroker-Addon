@@ -1413,13 +1413,23 @@ local function figureAge(self, quote, basis)
     return nil
 end
 
+-- The WoW Forever price variant a stack's own link names for `itemId`, or nil.
+local function linkPriceVariant(self, itemId, link)
+    local containers = self.Containers
+    local read = type(containers) == "table" and containers.PriceVariantOf or nil
+    if type(link) ~= "string" or type(read) ~= "function" then return nil end
+    local variant, linkId = read(link)
+    if linkId == itemId then return variant end
+    return nil
+end
+
 -- The same figure with another player's left out, for a verdict that tells the player to
 -- do something with their goods: a guildmate's or groupmate's figure is shown and named
 -- (Bridge.lua ItemPriceQuote's `own*` fields), never what such a verdict stands on, so a
 -- peer-led buyout gives way to the player's own sources'. ItemUnitValue's answers, over a
 -- copy of the quote whose leading figure and provenance are those sources'.
-local function ownUnitValue(self, itemId)
-    local unit, basis, quote = self:ItemUnitValue(itemId)
+local function ownUnitValue(self, itemId, variant)
+    local unit, basis, quote = self:ItemUnitValue(itemId, nil, variant)
     if type(quote) ~= "table" or quote.fromPeer ~= true then return unit, basis, quote end
     local own = {}
     for key, value in pairs(quote) do own[key] = value end
@@ -1436,12 +1446,13 @@ end
 
 -- What `qty` of `itemId` would fetch at auction now through `BBB:ItemUnitValue`:
 -- `total, unit, basis, quote`, or nil where nothing prices it or its source and age
--- cannot be stated. `own` measures it off the player's own sources (ownUnitValue).
-local function auctionValue(self, itemId, qty, own)
+-- cannot be stated. `own` measures it off the player's own sources (ownUnitValue);
+-- `variant` is a WoW Forever price variant (ItemPriceQuote's).
+local function auctionValue(self, itemId, qty, own, variant)
     if not callable(self.ItemUnitValue) then return nil end
     local unit, basis, quote
     if own then
-        unit, basis, quote = ownUnitValue(self, itemId)
+        unit, basis, quote = ownUnitValue(self, itemId, variant)
     else
         unit, basis, quote = self:ItemUnitValue(itemId)
     end
@@ -1597,8 +1608,9 @@ end
 --- whole): `total, net, vendor`, the auction figure a surface shows for that many, the same
 --- after the cut, and what a vendor pays for them. nil where nothing prices the item, its
 --- source and age cannot be stated, or its vendor value is unread. With `link`, the vendor
---- figure is that stack's (BBB:VendorSellValue); the auction figure stays the item id's,
---- since every source keys by the base item.
+--- figure is that stack's (BBB:VendorSellValue), and the auction figure is the WoW
+--- Forever price variant's the link names (Containers.PriceVariantOf) wherever the
+--- delivery holds one, else the item id's.
 function BBB:AuctionOverVendor(itemId, link, count)
     local id = tonumber(itemId)
     if id == nil then return nil end
@@ -1607,9 +1619,44 @@ function BBB:AuctionOverVendor(itemId, link, count)
     qty = math.floor(qty)
     local vendor = stackSellValue(id, link)
     if vendor == nil then return nil end
-    local total = auctionValue(self, id, qty, true)
+    local total = auctionValue(self, id, qty, true, linkPriceVariant(self, id, link))
     if total == nil then return nil end
     return total, total - math.floor(total * cutBps(self) / 10000), vendor * qty
+end
+
+--- What `count` of `itemId` (one where none is given) brings by each outlet, off the
+--- player's own sources: `vendor, figures`. `vendor` is what a vendor pays for that many
+--- (0 where none buys it, nil while the item is unread, the stack `link` names deciding);
+--- `figures` is nil where no figure can be stated, else `{ buyoutNet, marketNet, quote,
+--- exact }` (`exact`: the figures are the price variant's the link names, not the item's):
+--- each net is that figure for the count after the house's cut taken once on the whole,
+--- present only where the quote supports it and its source and age can be stated, and
+--- `quote` is the player's own sources' quote both are read from.
+function BBB:StackSaleFigures(itemId, link, count)
+    local id = tonumber(itemId)
+    if id == nil then return nil end
+    local qty = tonumber(count) or 1
+    if qty ~= qty or qty < 1 or qty == math.huge then qty = 1 end
+    qty = math.floor(qty)
+    local unit = stackSellValue(id, link)
+    local vendor = unit and unit * qty or nil
+    if not callable(self.ItemUnitValue) then return vendor, nil end
+    local _, _, quote = ownUnitValue(self, id, linkPriceVariant(self, id, link))
+    if type(quote) ~= "table" then return vendor, nil end
+    local bps = cutBps(self)
+    local buyout, market = tonumber(quote.buyout), tonumber(quote.market)
+    local buyoutNet, marketNet
+    if buyout and buyout > 0 and quote.buyoutUnsupported ~= true
+        and figureAge(self, quote, nil) ~= nil then
+        buyoutNet = buyout * qty - math.floor(buyout * qty * bps / 10000)
+    end
+    if market and market > 0 and quote.marketUnsupported ~= true
+        and figureAge(self, quote, "market") ~= nil then
+        marketNet = market * qty - math.floor(market * qty * bps / 10000)
+    end
+    if buyoutNet == nil and marketNet == nil then return vendor, nil end
+    return vendor, { buyoutNet = buyoutNet, marketNet = marketNet, quote = quote,
+        exact = quote.variantExact == true }
 end
 
 -- The carried bags as they stand: the open visit's own reading, since every bag change at

@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.60.3
+## Version: 0.62.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -66,6 +66,10 @@ CraftSchematics.lua
 Bags.lua
 # Retail and WoW Forever only: no other manifest lists it.
 BagHighlight.lua
+# Retail and WoW Forever only: no other manifest lists it.
+BagSpace.lua
+# Retail and WoW Forever only: no other manifest lists it.
+BagSpaceAdapter.lua
 # The UI block loads before Locales\enUS.lua: every label resolves at call time.
 UI\Theme.lua
 UI\Material.lua
@@ -90,6 +94,8 @@ UI\MarketCategories_Mainline.lua [AllowLoadGameType standard]
 UI\MarketFilters.lua
 UI\MarketFrames.lua
 UI\HostSkin.lua
+# Retail and WoW Forever only, after BagSpace.lua, whose seam it takes at load.
+UI\BagSpaceFrame.lua
 Locales\enUS.lua
 # Immediately after Locales\enUS.lua, which assigns unconditionally.
 Locales\deDE.lua

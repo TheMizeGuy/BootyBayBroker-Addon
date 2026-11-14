@@ -299,7 +299,7 @@ local walkMetUnread = false
 -- value, count as a vendor paying nothing. The oldest stamp is over the auction part only.
 -- The vendor figure is the stack's own, so it is remembered by the slot's link.
 local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
-                          unit, basis, quote)
+                          unit, basis, quote, countKey)
     local split = tally.split
     local priced = type(unit) == "number" and unit > 0
     local listable = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
@@ -324,23 +324,37 @@ local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noVal
     else
         counted = false
     end
-    if listable and not priced then split.lacking[itemId] = true end
-    if counted and not split.added[itemId] then
-        split.added[itemId] = true
+    if listable and not priced then split.lacking[countKey] = true end
+    if counted and not split.added[countKey] then
+        split.added[countKey] = true
         split.addedItems = split.addedItems + 1
     end
     return true
+end
+
+-- The WoW Forever price variant a stack's own link names for `itemId`, or nil: such a
+-- stack is valued at its variant's figure wherever the delivery holds one.
+local function stackPriceVariant(addon, itemId, link)
+    local containers = addon.Containers
+    local read = type(containers) == "table" and containers.PriceVariantOf or nil
+    if not link or type(read) ~= "function" then return nil end
+    local variant, linkId = read(link)
+    if linkId == itemId then return variant end
+    return nil
 end
 
 -- Add one counted row to the tally, or answer false when the WHOLE total must be refused.
 -- The open sources are re-asked on every row and never held: EACH source open at the first
 -- row must still be open, or a lapse mid-walk would mix delivered and scanned figures into
 -- a total wrong about the bag. The unit is the distinct ITEM, never the row: six stacks of
--- one unlisted item are one unpriced item. An unpriced item is not carried when every
--- stack is positively never listable; a priced one always is.
+-- one unlisted item are one unpriced item, and a price variant valued by its own figure is
+-- an item of its own. An unpriced item is not carried when every stack is positively
+-- never listable; a priced one always is.
 local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue, link)
-    local unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote)
+    local variant = stackPriceVariant(addon, itemId, link)
+    local unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote, variant)
     if not quote then return false end
+    local countKey = quote.variantExact and itemId * 100000 + variant or itemId
     local open = tally.openSources
     if open == nil then
         tally.openSources = { delivered = quote.deliveredOpen, scanned = quote.scanOpen,
@@ -353,15 +367,15 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
     end
     if tally.split then
         return tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
-            unit, basis, quote)
+            unit, basis, quote, countKey)
     end
     -- A zero unit is no price either; counting it would add nothing yet take the item out
     -- of the unpriced count.
     local counts
     if type(unit) == "number" and unit > 0 then
         tally.total = tally.total + unit * count
-        if not tally.priced[itemId] then
-            tally.priced[itemId] = true
+        if not tally.priced[countKey] then
+            tally.priced[countKey] = true
             tally.pricedItems = tally.pricedItems + 1
         end
         local at = figureStamp(addon, basis, quote)
@@ -370,8 +384,8 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
     else
         counts = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
     end
-    if counts and not tally.carried[itemId] then
-        tally.carried[itemId] = true
+    if counts and not tally.carried[countKey] then
+        tally.carried[countKey] = true
         tally.carriedItems = tally.carriedItems + 1
     end
     return true
@@ -389,8 +403,8 @@ local function tallyResult(tally)
             tally.oldestAt
     end
     local unpriced, vendorOnly = 0, 0
-    for itemId in pairs(split.lacking) do
-        if split.added[itemId] then
+    for countKey in pairs(split.lacking) do
+        if split.added[countKey] then
             vendorOnly = vendorOnly + 1
         else
             unpriced = unpriced + 1
@@ -867,38 +881,9 @@ function foot.build(frame)
     pcall(box.SetScript, box, "OnClick", function() pcall(foot.click) end)
     pcall(box.SetScript, box, "OnEnter", function(self) pcall(foot.fillRule, self) end)
     pcall(box.SetScript, box, "OnLeave", function(self) pcall(foot.hideTip, self) end)
-    foot.tag(box)
     pcall(box.Hide, box)
     foot.button = box
     return box
-end
-
--- The bag marks' own tag (BagHighlight.lua: the accent plate with the auction house's
--- favourite star in the accent's text ink) on the box's top right corner, so the box
--- shows what it turns on before it is hovered. Ticked or not, the tag stays.
-foot.TAG_PLATE_W, foot.TAG_PLATE_H, foot.TAG_STAR_W, foot.TAG_STAR_H = 11, 10, 9, 8.1
-
-function foot.tag(box)
-    if type(box.CreateTexture) ~= "function" then return end
-    local okPlate, plate = pcall(box.CreateTexture, box, nil, "OVERLAY", nil, 2)
-    local okStar, star = pcall(box.CreateTexture, box, nil, "OVERLAY", nil, 3)
-    if not (okPlate and okStar and type(plate) == "table" and type(star) == "table") then return end
-    for _, method in ipairs({ "SetSize", "SetPoint", "SetColorTexture" }) do
-        if type(plate[method]) ~= "function" then return end
-    end
-    for _, method in ipairs({ "SetSize", "SetPoint", "SetAtlas", "SetVertexColor" }) do
-        if type(star[method]) ~= "function" then return end
-    end
-    if not pcall(star.SetAtlas, star, "auctionhouse-icon-favorite") then return end
-    local r, g, b = BBB.PaletteRGB("token", "accent", 0.91, 0.69, 0.29)
-    pcall(plate.SetColorTexture, plate, r, g, b, 1)
-    pcall(plate.SetSize, plate, foot.TAG_PLATE_W, foot.TAG_PLATE_H)
-    pcall(plate.SetPoint, plate, "TOPRIGHT", box, "TOPRIGHT", 0, 0)
-    pcall(star.SetSize, star, foot.TAG_STAR_W, foot.TAG_STAR_H)
-    pcall(star.SetPoint, star, "CENTER", plate, "CENTER", 0, 0)
-    if type(star.SetDesaturated) == "function" then pcall(star.SetDesaturated, star, true) end
-    r, g, b = BBB.PaletteRGB("token", "accent.text", 0.1, 0.08, 0.04)
-    pcall(star.SetVertexColor, star, r, g, b, 1)
 end
 
 -- Give the row inside a window its hover and its box, or (`on` false) take both away.

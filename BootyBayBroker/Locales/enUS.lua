@@ -6046,6 +6046,108 @@ L["CMD_WATCH_OUT_AMBIGUOUS"] = "No longer watched: %s. Watch cannot tell this it
     .. " apart."
 L["CMD_WATCH_HELD"] = "Waiting: %s"
 
+-- ── Bag space (UI/BagSpaceFrame.lua; Retail and WoW Forever) ─────────────────
+-- The small window a full-bags error brings up while looting, and /bbb space. It lists
+-- what the player carries that costs least to give up; one press deletes the one stack
+-- they picked. Whenever a Delete can be pressed the line under the list says deleting is
+-- permanent; no sentence promises that anything can be brought back. Short words: the
+-- rows show the item, its count, its figure and its source. "Bag space" is the window's
+-- name, as written.
+-- The window's title, the press captions, the second press and the kept list's press.
+L["BAG_SPACE_TITLE"] = "Bag space"
+L["BAG_SPACE_DELETE"] = "Delete"
+L["BAG_SPACE_COMBINE"] = "Combine"
+L["BAG_SPACE_KEEP"] = "Keep"
+L["BAG_SPACE_OFFER_AGAIN"] = "Offer again"
+L["BAG_SPACE_KEPT_VIEW"] = "Kept (%d)"
+L["BAG_SPACE_COL_LOSS"] = "You give up"
+-- Spliced fragments: a figure's source in brackets after a vendor figure, the stand-in
+-- for an item the game has not named yet, and what follows a row's source words after
+-- " · ": that giving the stack up loses at least what the waiting loot is worth, and
+-- that it sits in the reagent bag.
+L["BAG_SPACE_VENDOR_PRICE"] = "vendor price"
+L["BAG_SPACE_AN_ITEM"] = "an item"
+L["BAG_SPACE_OVER_LOOT"] = "not worth dropping"
+L["BAG_SPACE_REAGENT_ROW"] = "reagent bag"
+-- A reagent-bag row's hover.
+L["BAG_SPACE_REAGENT_HOVER"] = "Frees room for reagents only."
+-- The line under the title: the free slots, or the loot still waiting against what the
+-- list offers. In WORTH_MORE and LEAVE_IT the first %s is the item, the second its
+-- value, the third where that value comes from (its age words); the _VENDOR forms name
+-- a vendor's exact pay themselves. NO_AUCTION follows when nothing carried or waiting has
+-- an auction figure.
+L["BAG_SPACE_VERDICT_NONE"] = "Free: %d of %d"
+L["BAG_SPACE_VERDICT_NONE_REAGENT"] = "Free: %d of %d · reagent bag %d of %d"
+L["BAG_SPACE_VERDICT_QUEST"] = "Quest item waiting: %s"
+L["BAG_SPACE_VERDICT_COMBINE"] = "Frees a slot, nothing lost"
+L["BAG_SPACE_VERDICT_WORTH_MORE"] = "Waiting: %s, about %s (%s)"
+L["BAG_SPACE_VERDICT_WORTH_MORE_VENDOR"] = "Waiting: %s, %s (vendor price)"
+L["BAG_SPACE_VERDICT_LEAVE_IT"] = "Waiting: %s, about %s (%s). Nothing listed is worth less."
+L["BAG_SPACE_VERDICT_LEAVE_IT_VENDOR"] = "Waiting: %s, %s (vendor price). Nothing listed is worth less."
+L["BAG_SPACE_VERDICT_UNKNOWN"] = "Waiting: %s, no price"
+L["BAG_SPACE_WAITING_PLAIN"] = "Waiting: %s"
+L["BAG_SPACE_NO_AUCTION"] = "No auction prices here: junk only"
+-- The line over the press: with the combine picked, the two stacks' counts and the item;
+-- with a delete row picked, that deleting is permanent.
+L["BAG_SPACE_COMBINE_ROW"] = "Combine %d + %d %s"
+L["BAG_SPACE_PERMANENT"] = "Deleting is permanent."
+-- The kept view's empty list.
+L["BAG_SPACE_KEPT_EMPTY"] = "Nothing kept"
+-- After a press: what happened.
+L["BAG_SPACE_DONE_LOOT"] = "A slot is free."
+L["BAG_SPACE_DONE"] = "Deleted %d %s."
+L["BAG_SPACE_COMBINED"] = "Combined."
+L["BAG_SPACE_FAILED"] = "Not deleted: it is still in your bags."
+L["BAG_SPACE_COMBINE_FAILED"] = "Not combined."
+L["BAG_SPACE_UNKNOWN"] = "The game has not confirmed the delete. Check your bags."
+L["BAG_SPACE_COMBINE_UNKNOWN"] = "The game has not confirmed the combine. Check your bags."
+-- The sentence that stands in place of the press while something stops it.
+L["BAG_SPACE_MERCHANT"] = "Merchant open: sell it instead."
+L["BAG_SPACE_MERCHANT_NO_BUYER"] = "No merchant buys this. Close the merchant to delete it."
+L["BAG_SPACE_MERCHANT_COMBINE"] = "Close the merchant to combine."
+L["BAG_SPACE_NO_CANDIDATES"] = "Nothing to rank"
+L["BAG_SPACE_LOADING"] = "Reading bags"
+L["BAG_SPACE_LATCHED"] = "The game refused. Drag the stack out of your bags to delete it."
+L["BAG_SPACE_LATCHED_COMBINE"] = "The game refused. Combine them in your bags."
+L["BAG_SPACE_OFF"] = "Deleting is switched off."
+L["BAG_SPACE_COMBINE_OFF"] = "Combining is switched off."
+L["BAG_SPACE_PAUSED"] = "Deleting is paused for now."
+L["BAG_SPACE_COMBAT"] = "In combat. Press again after."
+L["BAG_SPACE_IN_FLIGHT"] = "Waiting for the game."
+-- Why a press did nothing, and why a picked row was let go.
+L["BAG_SPACE_FAIL_CURSOR_BUSY"] = "Your cursor is holding something."
+L["BAG_SPACE_FAIL_CURSOR"] = "Nothing changed: the cursor did not hold that stack."
+L["BAG_SPACE_FAIL_MOVED"] = "That stack changed. Pick it again."
+L["BAG_SPACE_FAIL_LATE"] = "The game did not take the press. Press again."
+L["BAG_SPACE_CLEARED"] = "That stack changed, so nothing is picked."
+L["BAG_SPACE_CLEARED_PRICE"] = "Its price changed. Pick it again."
+L["BAG_SPACE_KEPT_FULL"] = "Kept list is full (%d)."
+L["BAG_SPACE_KEEP_FAILED"] = "Could not save that."
+-- The foot: how many stacks were left out; its hover lists the reasons, one count each.
+-- Each count opens on its number.
+L["BAG_SPACE_LEFT_OUT"] = "Left out: %d"
+L["BAG_SPACE_OUT_QUEST_ONE"] = "%d quest item"
+L["BAG_SPACE_OUT_QUEST"] = "%d quest items"
+L["BAG_SPACE_OUT_TOOL_ONE"] = "%d tool"
+L["BAG_SPACE_OUT_TOOL"] = "%d tools"
+L["BAG_SPACE_OUT_BOUND"] = "%d bound"
+L["BAG_SPACE_OUT_KEPT"] = "%d kept"
+L["BAG_SPACE_OUT_UNPRICED"] = "%d with no price to judge by"
+L["BAG_SPACE_OUT_NO_VALUE"] = "%d with no sale value"
+L["BAG_SPACE_OUT_OPENS"] = "%d that open"
+L["BAG_SPACE_OUT_QUALITY"] = "%d rare or better"
+L["BAG_SPACE_OUT_REFUNDABLE"] = "%d refundable"
+L["BAG_SPACE_OUT_SET"] = "%d in an equipment set"
+L["BAG_SPACE_OUT_LOCKED"] = "%d in use"
+L["BAG_SPACE_OUT_LOADING"] = "%d still loading"
+L["BAG_SPACE_OUT_UNREADABLE"] = "%d the game cannot read"
+-- The help row of /bbb space, after "  space — "; lower case like the other meanings.
+L["CMD_HELP_MEANING_SPACE"] = "what costs least to give up when your bags are full"
+-- Settings, In game tab, Bags group: the switch for the window a full-bags error brings up.
+L["PREF_BAGS_SPACE_LABEL"] = "Bag space"
+L["PREF_BAGS_SPACE"] = "Bags full: show what to give up"
+L["PREF_BAGS_SPACE_HINT"] = "Lists what costs least to give up. Nothing is deleted unless you press Delete."
+
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────
 --

@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.60.3"
+BBB.PACKAGE_VERSION = "0.62.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1786,6 +1786,10 @@ BBB.LOCAL_MAX_MONEY_COPPER = 50000000000
 -- Player-authored, account-wide: the warehouse rules (`db.profile.warehouse`,
 -- Warehouse.lua).
 BBB.WAREHOUSE_MAX_RULES = 100
+
+-- Player-authored, account-wide: the items the player keeps off the bag space list
+-- (`db.profile.bags.spaceKept`, BagSpace.lua, which loads on Retail and WoW Forever).
+BBB.BAG_SPACE_MAX_KEPT = 200
 
 -- Re-creatable, account-wide: the last price, stack size, stack count and duration the
 -- player posted an item at, per market (`db.global.auctioningTerms`, AHPost.lua).

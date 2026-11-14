@@ -3808,6 +3808,11 @@ function slash.helpBlock(self, ctx, all)
             "show or hide the total value of your bags on the bag window; /bbb bags on or off"
                 .. " sets it") }
     end
+    -- The bag space list's own condition: its frame loaded (Retail and WoW Forever).
+    if type(BBB.BagSpaceToggle) == "function" then
+        commands[#commands + 1] = { "space", BBB.LocaleLabel("CMD_HELP_MEANING_SPACE",
+            "what costs least to give up when your bags are full") }
+    end
     -- Unconditional and last: a player told their input is not a command needs
     -- somewhere to go.
     commands[#commands + 1] = { "help", BBB.LocaleLabel("CMD_HELP_MEANING_HELP",
@@ -4003,6 +4008,14 @@ function slash.arms.market(self, arg, ctx)
     if type(ui) ~= "table" or type(ui.MarketShow) ~= "function" then return false end
     local ok, where = pcall(ui.MarketShow, ctx.rest)
     return ok and where ~= nil
+end
+
+-- The bag space list (UI/BagSpaceFrame.lua, Retail and WoW Forever only): shown or
+-- hidden. Where the frame did not load, the word is not a command.
+function slash.arms.space(self, arg, ctx)
+    if arg ~= "" or type(BBB.BagSpaceToggle) ~= "function" then return false end
+    local ok, done = pcall(BBB.BagSpaceToggle)
+    return ok and done ~= false
 end
 
 -- The first place the two lists part, in the client's words (sanitized), else why none
