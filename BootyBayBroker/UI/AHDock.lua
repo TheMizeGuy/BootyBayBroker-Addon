@@ -3641,8 +3641,12 @@ local function merchantQuiet()
     return ok and show == false
 end
 
--- The panel beside a vendor appears only when a carried stack is worth more at auction;
--- otherwise the visit mounts it closed, the toggle still there to open it by hand.
+-- The panel beside a vendor appears when BBB:VendorDockShouldShow says the visit has
+-- something for it: on every manifest a carried stack worth more at auction, a sold
+-- stack's warning or a sale the history could not keep; on Retail and WoW Forever, with the
+-- list to sell chosen, also a stack the auction house prices lower than a vendor pays (junk
+-- alone never raises it). Otherwise the visit mounts it closed, the toggle still there to
+-- open it by hand.
 function BBB:OnMerchantDockShow()
     local dock = UI.DockById("merchant")
     if dock == nil then return false end

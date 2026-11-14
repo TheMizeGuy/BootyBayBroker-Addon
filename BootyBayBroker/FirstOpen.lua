@@ -14,6 +14,13 @@ BBB.FIRST_OPEN = true
 -- the shared key keeps its value for the Classic manifests, and every caller keeps asking
 -- for it by name.
 local REWORDED = {
+    -- The panel beside a vendor lists what to sell unless the player picks the worth-more
+    -- list, so the minimum governs the worth-more list and the warning, not the panel.
+    UI_SETTINGS_VENDOR_NOTE = function()
+        return label("UI_SETTINGS_VENDOR_NOTE_WORTH_MORE", "A carried item is named as worth"
+            .. " more only when the auction house would pay at least this much more for it,"
+            .. " after its cut.")
+    end,
     UI_NAV_CANCEL = function() return label("UI_NAV_UNDERCUTS", "Undercuts") end,
     UI_DOCK_TAB_CANCEL = function() return label("UI_DOCK_TAB_UNDERCUTS", "Undercuts") end,
     AUC_CANCEL_TITLE = function() return label("AUC_UNDERCUTS_TITLE", "Undercuts") end,

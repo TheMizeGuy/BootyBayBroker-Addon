@@ -9228,6 +9228,19 @@ function UI.TextBlock(parent, opts)
         return ok and truncated == true
     end
 
+    -- A tighter line cap, never over the one it was built with (nil: that one back). A
+    -- sentence cut by it keeps the whole on the hover. Answers whether the cap moved.
+    function frame:SetMaxLines(lines)
+        local cap = math.floor(tonumber(lines) or maxLines)
+        if cap < 1 then cap = 1 end
+        if cap > maxLines then cap = maxLines end
+        if self._maxLines == cap then return false end
+        self._maxLines = cap
+        capLines(self.text, cap, token)
+        self:Fit()
+        return true
+    end
+
     -- Size the block to its text and take the hover only while there is more to
     -- show than fits: a block that always took the mouse would sit over its pane.
     function frame:Fit()

@@ -1808,6 +1808,9 @@ L["UI_DIFF_TITLE_BID"] = "Bid placed"
 L["UI_DIFF_TITLE_TIME_LEFT"] = "Time left changed"
 -- The same stop's title (UI_DIFF_REASON_PRICE_UNREADABLE).
 L["UI_DIFF_TITLE_PRICE_UNREADABLE"] = "Price not read"
+-- The title of a sale to a vendor stopped because the item's auction price moved (the
+-- merchant dock's list to sell): this stop has no sentence; its row names the price.
+L["UI_DIFF_TITLE_AUCTION_PRICE"] = "Auction price changed"
 -- A stop's title where the task's own time ran out under a task list that is still
 -- current (UI_DIFF_TITLE_TASK_LIST is the list itself out of date); the Tasks list says
 -- the same of the row.
@@ -1832,6 +1835,8 @@ L["DIFF_FIELD_PLAN_FRESHNESS"] = "Task list age"
 L["DIFF_FIELD_BID"] = "Bid"
 L["DIFF_FIELD_SUBJECT"] = "Subject"
 L["DIFF_FIELD_MESSAGE"] = "Message"
+-- One unit's auction figure beside a sale to a vendor, never the price the sale pays.
+L["DIFF_FIELD_AUCTION_UNIT"] = "Auction price, each"
 
 -- Guided-manual: the shipped experience for every family whose call the game
 -- reserves to secure code. The addon identifies, values, orders and tracks; the
@@ -2185,6 +2190,9 @@ L["PREF_CHAT_PEERS"] = "Say in chat when a scan is shared or arrives"
 L["PREF_CHAT_VENDOR_LABEL"] = "Vendor"
 L["PREF_CHAT_VENDOR"] = "Warn in chat at a vendor about items the auction house pays more for"
 L["PREF_CHAT_VENDOR_HINT"] = "Chat carries the warning only while the panel beside the vendor is not on screen."
+-- PREF_CHAT_VENDOR_HINT's twin on Retail and WoW Forever, where the panel can list what to
+-- sell instead of the items worth more, and chat speaks beside it then.
+L["PREF_CHAT_VENDOR_HINT_SHOWN"] = "Chat names the item unless the panel beside the vendor lists it."
 -- The item tooltip's rows. "min buyout" is the tooltip's "min buyout each" row and
 -- "market value" its "market value each" row: use the words those rows use.
 L["PREF_TOOLTIP_LABEL"] = "Prices"
@@ -2232,6 +2240,12 @@ L["PREF_PANEL_MAIL_LABEL"] = "Mailbox"
 L["PREF_PANEL_MAIL"] = "Show the panel beside the mailbox"
 L["PREF_PANEL_VENDOR_LABEL"] = "Vendor"
 L["PREF_PANEL_VENDOR"] = "Show the panel beside a vendor"
+-- Retail and WoW Forever: the switch under the vendor's panel that chooses its list, the
+-- items worth more on the auction house (VENDOR_DOCK_WORTH_MORE) or, unticked, what to
+-- sell (VENDOR_DOCK_SELL). Junk is the game's grey items, its own word for them.
+L["PREF_PANEL_VENDOR_LIST_LABEL"] = "Vendor list"
+L["PREF_PANEL_VENDOR_WORTH_MORE"] = "List items worth more at auction, not items to sell"
+L["PREF_PANEL_VENDOR_WORTH_MORE_HINT"] = "Unticked, the panel lists what to sell: junk, and items the auction house prices lower than a vendor pays."
 L["PREF_PANEL_BANK_LABEL"] = "Bank"
 L["PREF_PANEL_BANK"] = "Show the panel beside the bank"
 -- "Scan now" is the press on the addon's auction-house panel (UI_DOCK_SCAN_NOW): use its
@@ -3314,6 +3328,20 @@ L["VENDOR_GUIDED_BUY"] = "buy it from the merchant yourself; this list checks it
 L["VENDOR_GUIDED_BUY_ONE"] = "buy %d from the merchant yourself; this list checks it arrived and moves on."
 L["VENDOR_GUIDED_BUY_MANY"] = "buy %d from the merchant yourself; this list checks they arrived and moves on."
 L["VENDOR_GUIDED_SELL"] = "sell it at the merchant yourself; this list checks it went and moves on."
+L["VENDOR_REFUSAL_SALE_DISABLED"] = "selling is switched off."
+L["VENDOR_REFUSAL_SALE_UNSUPPORTED"] = "not available here; right-click the item in your bags."
+L["VENDOR_REFUSAL_SALE_HOUSE_CLOSED"] = "sells only on an open Merchant tab, not while repairing."
+L["VENDOR_REFUSAL_SALE_OTHER_WINDOW"] = "close the other window first."
+L["VENDOR_REFUSAL_SALE_CURSOR"] = "clear your cursor first."
+L["VENDOR_REFUSAL_SALE_COUNT"] = "the stack size changed; check the difference."
+L["VENDOR_REFUSAL_SALE_VALUE"] = "the merchant's price changed; check the difference."
+L["VENDOR_REFUSAL_SALE_NOT_SOLD_HERE"] = "no longer on this list; check your bags."
+L["VENDOR_REFUSAL_SALE_IN_FLIGHT"] = "wait for the last sale or purchase."
+L["VENDOR_REFUSAL_SALE_BLOCKED"] = "blocked from an addon; right-click the item in your bags."
+L["VENDOR_REFUSAL_SALE_SILENT"] = "the game did nothing; right-click the item in your bags."
+L["VENDOR_REFUSAL_SALE_FAILED"] = "it is still in your bags."
+L["VENDOR_REFUSAL_SALE_UNKNOWN"] = "check your bags before pressing again."
+L["VENDOR_GUIDED_SALE"] = "right-click it in your bags to sell it."
 -- ── The crafting section (Crafting.lua) ─────────────────────────────────────
 --
 -- The section's heading and its three tabs, the queue states, the row words, and the
@@ -4843,6 +4871,33 @@ L["VENDOR_DOCK_TAB"] = "Vendor"
 L["VENDOR_DOCK_WORTH_MORE"] = "Worth more on the auction house"
 L["VENDOR_DOCK_NOTHING_WORTH"] = "Nothing in your bags would bring %d× its vendor price and at least %s more on the auction house, after its cut."
 L["VENDOR_DOCK_NO_PRICES"] = "No market prices here yet. Scan the auction house to check these before you sell."
+-- Retail and WoW Forever's words for the list of items worth more when it is empty:
+-- nothing carried qualifies, or no auction price can judge them yet.
+L["VENDOR_DOCK_WORTH_NONE"] = "Nothing you carry is worth far more."
+L["VENDOR_DOCK_NO_PRICES_SHORT"] = "No auction prices yet: scan the auction house."
+-- The merchant dock's list of what to sell (Retail and WoW Forever): its heading, which
+-- names a purpose and makes no price claim, the words of an empty list, and the muted
+-- line under a list that has no auction prices to judge by. Junk is the game's grey items.
+L["VENDOR_DOCK_SELL"] = "Sell to a vendor"
+L["VENDOR_DOCK_SELL_EMPTY"] = "Nothing to sell here."
+L["VENDOR_DOCK_SELL_NO_PRICES"] = "No auction prices now: junk only."
+L["VENDOR_DOCK_SELL_NO_POOL"] = "No auction prices on this realm: junk only."
+-- Under the list to sell while the vendor history is switched off: Sell is the press
+-- (VENDOR_DOCK_SELL_PRESS) that is then not offered. The panel's only line about it.
+L["VENDOR_DOCK_SELL_NO_HISTORY"] = "Sell needs the vendor history, which is off."
+-- The merchant dock's list to sell (Retail and WoW Forever): the line counting the
+-- carried stacks the auction house pays far more for (a count, never a figure), the
+-- quiet presses that swap the two lists, the Sell press, and the bar's whole line while
+-- no row is selected.
+L["VENDOR_DOCK_WORTH_MORE_ONE"] = "1 item is worth far more at auction."
+L["VENDOR_DOCK_WORTH_MORE_COUNT"] = "%d items are worth far more at auction."
+L["VENDOR_DOCK_SEE_WORTH_MORE"] = "See which"
+L["VENDOR_DOCK_SEE_SELL_LIST"] = "Show what to sell"
+L["VENDOR_DOCK_SELL_PRESS"] = "Sell"
+L["VENDOR_DOCK_PICK"] = "Select an item to sell."
+-- The bar's whole line with no row selected once the game refused the addon's Sell.
+L["VENDOR_DOCK_PICK_GUIDED"] = "Right-click a listed item in your bags to sell it."
+L["VENDOR_DOCK_TRY_REFUSED"] = "The game refused Sell here; right-click the item in your bags."
 L["VENDOR_DETAIL_SOLD"] = "%s ×%d sold for %s (%s each)."
 L["VENDOR_DETAIL_SOLD_AT"] = "%s ×%d sold to %s for %s (%s each)."
 L["VENDOR_DETAIL_BOUND"] = "It was bound, so it could not have been listed on the auction house."
@@ -4871,11 +4926,26 @@ L["VENDOR_DOCK_VISIT_ALL_BACK"] = "This visit: you bought back everything you so
 L["VENDOR_BOUGHT_BACK_NOT_COUNTED"] = "Bought back, not counted: %d."
 L["VENDOR_DOCK_SOURCE"] = "Auction values: min buyout, else market value · %s"
 L["VENDOR_DOCK_SOURCE_OLDEST"] = "Auction values: min buyout, else market value · several readings (oldest: %s)"
+-- Retail and WoW Forever's one-line source line under the dock's list: %s is the age
+-- (BBB:PriceAgeText); the two lines above are its hover there.
+L["VENDOR_DOCK_SOURCE_CUT"] = "Auction prices: %s"
+L["VENDOR_DOCK_SOURCE_OLDEST_CUT"] = "Auction prices, oldest: %s"
 L["VENDOR_WARN_WORTH"] = "%s ×%d is worth %s on the auction house"
 L["VENDOR_WARN_NEXT"] = "Buy it back on the merchant's Buyback tab."
+-- Retail and WoW Forever's sold-stack warning: its title per item and its next step.
+L["VENDOR_WARN_WORTH_AUCTION"] = "%s ×%d is worth %s at auction"
+L["VENDOR_WARN_NEXT_BUYBACK"] = "Buy it back on the Buyback tab."
 L["VENDOR_SETTINGS_UNREADABLE"] = "Your vendor settings could not be read. Nothing was changed. Type /reload, then try again."
 L["VENDOR_DOCK_UNRECORDED_ONE"] = "Your vendor history is full, so this sale was not recorded; clear older sales in the Vendor section's History tab."
 L["VENDOR_DOCK_UNRECORDED"] = "Your vendor history is full, so %d sales at this visit were not recorded; clear older sales in the Vendor section's History tab."
+-- Retail and WoW Forever's visit line, drawn only once the visit has a sale or a
+-- buy-back to state, and the line under it while a full history keeps a sale out
+-- (the Classic dock keeps VENDOR_DOCK_VISIT* and VENDOR_DOCK_UNRECORDED*).
+L["VENDOR_DOCK_SOLD_ONE"] = "Sold %s ×%d for %s."
+L["VENDOR_DOCK_SOLD"] = "Sold %d items in %d sales for %s."
+L["VENDOR_DOCK_ALL_BACK"] = "Bought back everything you sold."
+L["VENDOR_DOCK_FULL_ONE"] = "History full: 1 sale not recorded; clear older sales."
+L["VENDOR_DOCK_FULL"] = "History full: %d sales not recorded; clear older sales."
 -- A full history whose range on screen already shows every sale kept, so the clear
 -- press below has nothing to take: the sentence names the range that frees room. %s is
 -- one of the range chips' own words (VENDOR_RANGE_7D, VENDOR_RANGE_ALL ...), as the chip
@@ -5763,6 +5833,8 @@ L["MARKET_FILTER_PENDING_ONE"] = "%s item still being checked"
 -- ── Retail and WoW Forever: a first-time player's words (FirstOpen.lua) ─────
 --
 -- These clients read the next keys IN PLACE OF the shared key each names.
+-- UI_SETTINGS_VENDOR_NOTE's twin, true whichever list the panel beside a vendor shows.
+L["UI_SETTINGS_VENDOR_NOTE_WORTH_MORE"] = "A carried item is named as worth more only when the auction house would pay at least this much more for it, after its cut."
 -- The section that checks the player's own auctions against the market and cancels the
 -- undercut ones, named for what it lists, where "Cancel scan" beside "Scan" read as "stop
 -- the scan": UI_NAV_CANCEL's, UI_DOCK_TAB_CANCEL's, AUC_CANCEL_TITLE's and

@@ -214,6 +214,10 @@ end
 
 local function priceLines(self) return answers(self, "PriceLinesReachable") end
 
+-- Retail and WoW Forever, the clients FirstOpen.lua loads on: where the panel beside a
+-- vendor has the list to sell. Asked at call time.
+local function sellListClient() return BBB.FIRST_OPEN == true end
+
 -- A pinned item window already on screen follows a tooltip switch at once.
 local function refillPinned(self)
     if callable(self.RefreshPinnedItemWindow) then self:RefreshPinnedItemWindow() end
@@ -285,6 +289,11 @@ declare({
             "Warn in chat at a vendor about items the auction house pays more for")
     end,
     hint = function()
+        -- Where the panel can show the list to sell instead, chat speaks beside it then.
+        if sellListClient() then
+            return label("PREF_CHAT_VENDOR_HINT_SHOWN",
+                "Chat names the item unless the panel beside the vendor lists it.")
+        end
         return label("PREF_CHAT_VENDOR_HINT",
             "Chat carries the warning only while the panel beside the vendor is not on"
             .. " screen.")
@@ -508,7 +517,22 @@ local PANELS = {
       text = function() return label("PREF_PANEL_MAIL", "Show the panel beside the mailbox") end },
     { id = "merchant", section = "merchantdock",
       label = function() return label("PREF_PANEL_VENDOR_LABEL", "Vendor") end,
-      text = function() return label("PREF_PANEL_VENDOR", "Show the panel beside a vendor") end },
+      text = function() return label("PREF_PANEL_VENDOR", "Show the panel beside a vendor") end,
+      -- Which list that panel shows (VendorHistory.lua), where it has the list to sell.
+      child = { id = "worthMore", field = "worthMore",
+        offered = function(self)
+            return sellListClient() and callable(self.VendorDockListsWorthMore)
+        end,
+        label = function() return label("PREF_PANEL_VENDOR_LIST_LABEL", "Vendor list") end,
+        text = function()
+            return label("PREF_PANEL_VENDOR_WORTH_MORE",
+                "List items worth more at auction, not items to sell")
+        end,
+        hint = function()
+            return label("PREF_PANEL_VENDOR_WORTH_MORE_HINT",
+                "Unticked, the panel lists what to sell: junk, and items the auction house"
+                .. " prices lower than a vendor pays.")
+        end } },
     { id = "bank", section = "bankdock",
       label = function() return label("PREF_PANEL_BANK_LABEL", "Bank") end,
       text = function() return label("PREF_PANEL_BANK", "Show the panel beside the bank") end },
@@ -529,6 +553,17 @@ for _, panel in ipairs(PANELS) do
             if type(UI) == "table" and callable(UI.DockSwitched) then UI.DockSwitched(dock, on) end
         end,
     }, cell(panel.section, "enabled"))
+    local child = panel.child
+    if child ~= nil then
+        declare({
+            id = "panel." .. dock .. "." .. child.id, page = "game", group = "panels",
+            kind = "toggle", default = false, needs = "panel." .. dock,
+            label = child.label, text = child.text, hint = child.hint,
+            offered = function(self)
+                return self:PreferenceOffered("panel." .. dock) and child.offered(self) == true
+            end,
+        }, cell(panel.section, child.field, true))
+    end
 end
 
 -- The auction house: scanning and sharing. The dock's place registers from UI/Window.lua.

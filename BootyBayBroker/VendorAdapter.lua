@@ -1,12 +1,13 @@
--- VendorAdapter.lua — the vendor family's two arms (spec 07): a sell checklist the
--- player executes in Blizzard's own window, and one player-confirmed purchase. Registers
--- `vendor_sell` (no commit: the addon never sells) and `vendor_buy` in Actions.lua's
+-- VendorAdapter.lua — the vendor family's two arms (spec 07): the sell arm, which is one
+-- player-confirmed sale of one carried stack at an open merchant (the merchant dock's
+-- press) beside the plan's sell checklist the player works in Blizzard's own window, and
+-- one player-confirmed purchase. Registers `vendor_sell` and `vendor_buy` in Actions.lua's
 -- registry and renders nothing.
 --
--- No sale, merchant-cursor, bulk-junk or buy-back call is named anywhere in this file (a
--- source guard greps for them as identifiers). `BuyMerchantItem` is named once, inside
--- `commit`, with the merchant index re-derived from the item's identity and an explicit
--- quantity on every call.
+-- No merchant-cursor, bulk-junk or buy-back call is named anywhere in this file (a source
+-- guard greps for them as identifiers). The container use is named once, inside the sale's
+-- `commit`, after the final check; `BuyMerchantItem` once, inside `buyCommit`, with the
+-- merchant index re-derived from the item's identity and an explicit quantity.
 
 local _, BBB = ...
 
@@ -38,6 +39,10 @@ BBB.VENDOR_SETTLE_SECONDS = BBB.VENDOR_SETTLE_SECONDS or 10
 -- (`BBB:VendorBuyGuidedArm`); every paint where nothing moved renews it.
 BBB.VENDOR_GUIDED_SECONDS = BBB.VENDOR_GUIDED_SECONDS or 600
 
+-- The sale's own switch, the stored-bound idiom so AppData.lua can turn it off: it severs
+-- the merchant dock's press and leaves the plan's sell checklist standing.
+if BBB.VENDOR_DOCK_SELL_ENABLED == nil then BBB.VENDOR_DOCK_SELL_ENABLED = true end
+
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 --
 -- Every refusal is also a member of the wire's `task_blocked` set: a word no receipt
@@ -53,6 +58,9 @@ local REFUSALS = {
     -- The sell arm's exclusions.
     "item_absent", "variant_mismatch", "variant_unresolved", "qty_short",
     "slot_locked", "vendor_value_changed", "quote_unavailable",
+    -- The sale's: another window would take the container use, the cursor is busy, or
+    -- the slot holds a stack the press does not sell.
+    "destination_unsupported", "cursor_stuck", "destination_rejects_item",
     -- The buy arm's exclusions.
     "merchant_extended_cost", "cap_exceeded", "insufficient_funds",
     -- The call itself.
@@ -84,6 +92,9 @@ local DIFF_OF_REFUSAL = {
     slot_locked = "revalidation_raised",
     vendor_value_changed = "price_changed",
     quote_unavailable = "revalidation_raised",
+    destination_unsupported = "revalidation_raised",
+    cursor_stuck = "revalidation_raised",
+    destination_rejects_item = "item_changed",
     merchant_extended_cost = "revalidation_raised",
     cap_exceeded = "cap_changed",
     insufficient_funds = "funds_changed",
@@ -543,21 +554,72 @@ local function settleDone(self)
     return ActionKit.settleDone(self, pending, BBB.VENDOR_SETTLE_SECONDS)
 end
 
--- ── The session latch (the buy arm's) ───────────────────────────────────────
+-- ── The session latches, one per arm ────────────────────────────────────────
 --
 -- Per session and per client; the registry persists the matching mechanism degrade so
--- the surface offers guided manual. The sell arm has no call to be refused.
+-- the surface offers guided manual. A refused purchase degrades `vendor_buy` alone and a
+-- refused sale `vendor_sell` alone.
 local latched = false
+local saleLatched = false
 
---- Clear the latch. The "try the button again" affordance, and nothing else.
+--- Clear the buy arm's latch. The "try the button again" affordance, and nothing else.
 function BBB:VendorClearLatch()
     latched = false
     return true
 end
 
+--- Clear the sale's latch: its "try the button again" affordance, and nothing else.
+function BBB:VendorClearSellLatch()
+    saleLatched = false
+    return true
+end
+
+--- Whether the client refused a sale of ours this session, so the press stays guided.
+function BBB:VendorSaleLatched()
+    return saleLatched
+end
+
 local function latch(self, reason)
     latched = true
     ActionKit.degrade(self, "vendor_buy", reason)
+end
+
+local function saleLatch(self, reason)
+    saleLatched = true
+    ActionKit.degrade(self, "vendor_sell", reason)
+end
+
+-- ── The sale in flight ──────────────────────────────────────────────────────
+--
+-- `{ taskUid, bag, slot, itemId, link, count, at }` from the call until one read of its
+-- slot answers what became of it (`resolveSale`). One vendor write is in flight at a
+-- time: a purchase's window diffs the bags a sale is emptying, and the other way round.
+local salePending = nil
+
+-- Whether the sale's observation window has ended. A clockless client's never does.
+local function saleWindowEnded(self, held)
+    if held.over then return true end
+    local now = ActionKit.serverNow(self)
+    if now == nil or type(held.at) ~= "number" then return false end
+    local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_SETTLE_SECONDS, 10)))
+    return now - held.at >= ceiling
+end
+
+-- What became of the sale `held` names, by one read of its slot: `confirmed` once the
+-- stack left it, `asking` while the stack waits on the cursor for the game's question,
+-- `pending` while it is locked or unchanged inside the window, `failed` unchanged and
+-- unlocked after the bags settled on a cycled lock, the red error, the question's answer
+-- or the window's end,
+-- `unknown` still locked or changed in place when the window ended. Every word but
+-- `pending` and `asking` ends the sale in flight.
+local resolveSale
+
+-- Whether no sale of ours is still in flight.
+local function saleSettled(self)
+    local held = salePending
+    if held == nil then return true end
+    local word = resolveSale(self, held)
+    return word ~= "pending" and word ~= "asking"
 end
 
 -- ── describe: capability only ───────────────────────────────────────────────
@@ -585,9 +647,9 @@ function BBB:VendorDescribe(family)
         return { available = false, reason = "api_absent", generation = "n/a" }
     end
     if family == "vendor_sell" then
-        -- The sell arm needs the bags (to find the stack), the item value (to judge
-        -- it) and nothing else: the sale itself is the player's, so no write call
-        -- can be missing from this client.
+        -- The sell arm needs the bags (to find the stack) and the item value (to judge
+        -- it). The checklist's sale is the player's; the press's container use is
+        -- resolved inside its commit, which refuses where the client has none.
         if BBB.Containers.readApi() == nil or itemGetter() == nil then
             return { available = false, reason = "api_absent", generation = "n/a" }
         end
@@ -601,7 +663,7 @@ function BBB:VendorDescribe(family)
     return { available = true, reason = "ok", generation = "n/a" }
 end
 
--- ── The sell arm ────────────────────────────────────────────────────────────
+-- ── The sell checklist (the plan's sell rows) ───────────────────────────────
 
 -- A merchant visit's sales that sell rows have already accounted for, per item key, by
 -- position in the visit's own list (VendorHistory.lua's `BBB:VendorVisit`), so a sale counts
@@ -1226,7 +1288,7 @@ end
 -- ── The buy arm ─────────────────────────────────────────────────────────────
 
 -- The buy revalidation, in ONE function, for `VendorBuyPrepare`'s confirmation and for
--- `commit`'s re-derivation inside the click.
+-- `buyCommit`'s re-derivation inside the click.
 local function buyResolve(self, uid)
     local action, reason = actionFor(self, uid, "vendor_buy")
     if action == nil then return refuse(reason, diffFor(reason)) end
@@ -1425,10 +1487,10 @@ end
 -- Only OUR call's refusal latches the family (ActionKit.refusalVerdict).
 local refusalVerdict = ActionKit.refusalVerdict
 
--- THE ONE FUNCTION IN THIS FILE THAT NAMES A PURCHASE, and it is named `commit`
--- because that is the only frame the shipped movement guard admits a writer in.
--- Everything above prepares this call and everything below observes it.
-local function commit(self, prepared)
+-- THE ONE FUNCTION IN THIS FILE THAT NAMES A PURCHASE. Named `buyCommit`: the shipped
+-- movement guard admits a container symbol only in a function named exactly `commit`,
+-- and that name is the sale's.
+local function buyCommit(self, prepared)
     if type(prepared) ~= "table" then
         return commitRefusal(self, nil, "validation_failed")
     end
@@ -1442,7 +1504,9 @@ local function commit(self, prepared)
     if latched then return commitRefusal(self, prepared, "adapter_unsupported") end
     if inCombat("closed") then return commitRefusal(self, prepared, "in_combat") end
     if evidenceFull(self) then return commitRefusal(self, prepared, "throttled") end
-    if not settleDone(self) then return commitRefusal(self, prepared, "throttled") end
+    if not settleDone(self) or not saleSettled(self) then
+        return commitRefusal(self, prepared, "throttled")
+    end
 
     local resolved, reason, diff = buyResolve(self, prepared.taskUid)
     if resolved == nil then return commitRefusal(self, prepared, reason, diff) end
@@ -1555,7 +1619,7 @@ end
 --- file reaches it. Re-derives the index, re-reads both prices and re-checks the fence,
 --- the funds and the switches first, and stops on any difference with zero purchases.
 function BBB:VendorBuyCommit(prepared)
-    return commit(self, prepared)
+    return buyCommit(self, prepared)
 end
 
 --- Bind a confirm control to the buy arm's commit: the surface owns the button's look
@@ -1858,6 +1922,358 @@ function BBB:VendorBuyProgress(taskUid)
     }
 end
 
+-- ── The sale: one carried stack, sold at an open merchant from a press ──────
+--
+-- The merchant dock's press on Retail and WoW Forever. One press sells one bag slot
+-- through one container use, made by `commit` after the final check: the switches, the
+-- visit, the merchant session, nothing else that would take the use, one live read of the
+-- slot against what the press showed, and the dock's own verdict over that read. This
+-- file reads no price: the verdict is the caller's function. The press books nothing;
+-- the open visit (VendorHistory.lua) records the sale and books it when the merchant
+-- closes.
+
+local SALE_UID_PREFIX = "local:vendor_sell:"
+
+-- The windows Blizzard's own bag click hands a stack to ahead of the merchant
+-- (ContainerFrameItemButton_OnClick), and the others of that kind.
+local SALE_HAZARD_FRAMES = {
+    "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame", "AuctionHouseFrame",
+    "AuctionFrame", "ItemUpgradeFrame", "ObliterumForgeFrame", "ChallengesKeystoneFrame",
+    "AzeriteRespecFrame", "RuneforgeFrame", "ScrappingMachineFrame", "ItemInteractionFrame",
+    "VoidStorageFrame", "ItemSocketingFrame",
+}
+
+-- The interactions that take a bag click whether or not their frame is drawn, by
+-- Enum.PlayerInteractionType member; a member this client lacks is skipped.
+local SALE_HAZARD_INTERACTIONS = {
+    "TradePartner", "Banker", "GuildBanker", "CharacterBanker", "AccountBanker",
+    "MailInfo", "Auctioneer", "BlackMarketAuctioneer", "VoidStorageBanker",
+    "ObliterumForge", "ScrappingMachine", "AzeriteRespec", "ItemInteraction",
+    "LegendaryCrafting", "ItemUpgrade",
+}
+
+-- The legacy slot tuple's sixth return (lootable), passed through.
+local function noteLoot(note, ...)
+    note((select(6, ...)))
+    return ...
+end
+
+--- Whether a vendor would take the stack in (`bag`, `slot`) back as a refund rather than buy
+--- it, by Blizzard's own test (ContainerFrame_GetExtendedPriceString): a refund time with
+--- an item, money or currency cost behind it. Answers true or false, or nil and "absent"
+--- (no read on this client) or "raised" (a read that raised or answered something else).
+function BBB:VendorStackRefundable(bag, slot)
+    local ns = _G.C_Container
+    if type(ns) ~= "table" or not callable(ns.GetContainerItemPurchaseInfo) then
+        return nil, "absent"
+    end
+    local ok, info = pcall(ns.GetContainerItemPurchaseInfo, bag, slot, false)
+    if not ok then return nil, "raised" end
+    if info == nil then return false end
+    if type(info) ~= "table" then return nil, "raised" end
+    if info.refundSeconds == nil then return false end
+    return not (info.itemCount == 0 and info.money == 0 and info.currencyCount == 0)
+end
+
+-- Whether the stack is below full durability, where a merchant pays less than the item's
+-- price: true, false, or nil where the read is absent or raised.
+local function saleDamaged(bag, slot)
+    local ns = _G.C_Container
+    local fn = type(ns) == "table" and ns.GetContainerItemDurability or nil
+    if not callable(fn) then fn = _G.GetContainerItemDurability end
+    if not callable(fn) then return nil end
+    local ok, current, maximum = pcall(fn, bag, slot)
+    if not ok then return nil end
+    current, maximum = tonumber(current), tonumber(maximum)
+    if current == nil or maximum == nil then return false end
+    return current < maximum
+end
+
+--- One live read of the carried slot (`bag`, `slot`) for a sale, or nil and a refusal
+--- word. Answers `{ bag, slot, itemId, link, count, locked, noValue, hasLoot, quality,
+--- bound, vendorUnit, refundable, damaged }`: `noValue`, `hasLoot` and `bound` as the
+--- client gave them, `vendorUnit` what a merchant pays for one of this stack
+--- (`BBB:VendorSellValue`), `refundable` and `damaged` true, false or nil where the client
+--- will not say.
+function BBB:VendorSaleRead(bag, slot)
+    bag, slot = tonumber(bag), tonumber(slot)
+    if bag == nil or slot == nil then return nil, "validation_failed" end
+    local api = BBB.Containers.readApi()
+    if api == nil then return nil, "adapter_unsupported" end
+    local loot = nil
+    local function note(value) loot = value end
+    local reader = { modern = api.modern, info = function(b, s)
+        if api.modern then
+            local info = api.info(b, s)
+            if type(info) == "table" then loot = info.hasLoot end
+            return info
+        end
+        return noteLoot(note, api.info(b, s))
+    end }
+    local record = BBB.Containers.readSlot(reader, bag, slot)
+    if record == nil then return nil, "item_absent" end
+    local unit = nil
+    if callable(self.VendorSellValue) then
+        local ok, value = pcall(self.VendorSellValue, self, record.itemId, record.link)
+        if ok then unit = positive(value) end
+    end
+    return {
+        bag = bag, slot = slot, itemId = record.itemId, link = record.link,
+        count = record.count, locked = record.locked, noValue = record.noValue,
+        hasLoot = loot, quality = record.quality, bound = record.bound,
+        vendorUnit = unit, refundable = (self:VendorStackRefundable(bag, slot)),
+        damaged = saleDamaged(bag, slot),
+    }
+end
+
+-- A refused sale's record. The diff says it is a sale's, so the surface's sentence is
+-- said in sale words (VendorRefusalText).
+local function saleRefusal(prepared, reason, diff)
+    local shaped = diff or diffFor(reason)
+    shaped = { reason = shaped.reason, fields = shaped.fields or {}, sale = true }
+    return ActionKit.commitRefusal(prepared, reason, shaped, "sold", saleLatched)
+end
+
+local function fieldOf(holder, key)
+    return holder[key]
+end
+
+-- The final check's first two steps: the switches, the latch, combat, no vendor write in
+-- flight, and an open visit with the history on (the visit is what records the sale).
+local function saleGate(self, prepared)
+    if type(prepared.taskUid) ~= "string"
+        or prepared.taskUid:sub(1, #SALE_UID_PREFIX) ~= SALE_UID_PREFIX
+        or type(prepared.link) ~= "string" or positive(prepared.count) == nil
+        or positive(prepared.vendorUnit) == nil then
+        return "validation_failed"
+    end
+    if BBB.VENDOR_DOCK_SELL_ENABLED ~= true then return "adapter_disabled" end
+    if BBB.FIRST_OPEN ~= true then return "adapter_unsupported" end
+    local row = self:VendorDescribe("vendor_sell")
+    if not row.available then
+        return row.reason == "kill_switch_off" and "adapter_disabled" or "adapter_unsupported"
+    end
+    if saleLatched then return "adapter_unsupported" end
+    if inCombat("closed") then return "in_combat" end
+    if not saleSettled(self) or not settleDone(self) then return "throttled" end
+    if BBB.VENDOR_HISTORY_ENABLED == false then return "adapter_unsupported" end
+    local visit = currentVisit(self)
+    if visit == nil or visit.open ~= true then return "house_closed" end
+    return nil
+end
+
+-- The merchant session (step 3) and nothing else taking the container use (step 4). A
+-- hazard read that is absent or raises refuses.
+local function saleSession()
+    if not merchantOpen() then return "house_closed" end
+    local okTab, tab = pcall(fieldOf, _G.MerchantFrame, "selectedTab")
+    if not okTab or tab ~= 1 then return "house_closed" end
+    local manager, enum = _G.C_PlayerInteractionManager, _G.Enum
+    local kinds = type(enum) == "table" and enum.PlayerInteractionType or nil
+    local asks = type(manager) == "table" and manager.IsInteractingWithNpcOfType or nil
+    if not callable(asks) or type(kinds) ~= "table" or kinds.Merchant == nil then
+        return "adapter_unsupported"
+    end
+    local okMerchant, atMerchant = pcall(asks, kinds.Merchant)
+    if not okMerchant then return "adapter_unsupported" end
+    if atMerchant ~= true then return "house_closed" end
+    local okRepair, repairing = guarded(_G.InRepairMode)
+    if not okRepair then return "adapter_unsupported" end
+    if repairing then return "house_closed" end
+
+    -- A frame this client never loaded passes; one it cannot ask refuses.
+    for _, name in ipairs(SALE_HAZARD_FRAMES) do
+        local frame = _G[name]
+        if frame ~= nil then
+            local isShown = type(frame) == "table" and frame.IsShown or nil
+            if not callable(isShown) then return "adapter_unsupported" end
+            local okShown, shown = pcall(isShown, frame)
+            if not okShown then return "adapter_unsupported" end
+            if shown then return "destination_unsupported" end
+        end
+    end
+    for _, name in ipairs(SALE_HAZARD_INTERACTIONS) do
+        local kind = kinds[name]
+        if kind ~= nil then
+            local ok, live = pcall(asks, kind)
+            if not ok then return "adapter_unsupported" end
+            if live == true then return "destination_unsupported" end
+        end
+    end
+    local okSpell, targeting = guarded(_G.SpellIsTargeting)
+    if not okSpell then return "adapter_unsupported" end
+    if targeting then return "cursor_stuck" end
+    local okCursor, held = guarded(_G.GetCursorInfo)
+    if not okCursor then return "adapter_unsupported" end
+    if held ~= nil then return "cursor_stuck" end
+    return nil
+end
+
+-- Step 5: the live slot against the record the press showed. Answers the reason and its
+-- fields, or nil.
+local function saleSlotDiff(prepared, live)
+    if live == nil then
+        return "item_absent", { field("item", prepared.link, nil, "item") }
+    end
+    if live.itemId ~= prepared.itemId or live.link ~= prepared.link then
+        return "variant_mismatch", { field("item", prepared.link, live.link, "item") }
+    end
+    if live.count ~= prepared.count then
+        return "qty_short", { field("qty", prepared.count, live.count, "qty") }
+    end
+    if live.locked ~= false then
+        return "slot_locked", { field("qty", live.count, live.count, "qty") }
+    end
+    if live.noValue ~= false or live.hasLoot ~= false then
+        return "destination_rejects_item", { field("item", prepared.link, live.link, "item") }
+    end
+    if live.vendorUnit == nil then
+        return "quote_unavailable", { field("unit_price", prepared.vendorUnit, nil, "money") }
+    end
+    if live.vendorUnit ~= prepared.vendorUnit then
+        return "vendor_value_changed",
+            { field("unit_price", prepared.vendorUnit, live.vendorUnit, "money") }
+    end
+    if live.vendorUnit <= 0 then
+        return "destination_rejects_item", { field("unit_price", prepared.vendorUnit, 0, "money") }
+    end
+    if live.refundable == nil or live.damaged == nil then return "adapter_unsupported", nil end
+    if live.refundable or live.damaged then
+        return "destination_rejects_item", { field("item", prepared.link, live.link, "item") }
+    end
+    return nil
+end
+
+-- THE ONE FUNCTION IN THIS FILE THAT NAMES THE CONTAINER USE. Named `commit` because that
+-- is the only frame the shipped movement guard admits a container symbol in; the call is
+-- resolved here as a plain upvalue, never inside a closure or a loop. One press, one call:
+-- whatever the dock's row sums, this sells the one slot the record names.
+local function commit(self, prepared)
+    if type(prepared) ~= "table" then return saleRefusal(nil, "validation_failed") end
+    local reason = saleGate(self, prepared)
+    if reason ~= nil then return saleRefusal(prepared, reason) end
+    reason = saleSession()
+    if reason ~= nil then return saleRefusal(prepared, reason) end
+
+    local live, why = self:VendorSaleRead(prepared.bag, prepared.slot)
+    if live == nil and why ~= "item_absent" then return saleRefusal(prepared, why) end
+    local fields
+    reason, fields = saleSlotDiff(prepared, live)
+    if reason ~= nil then
+        return saleRefusal(prepared, reason, fields and diffFor(reason, fields) or nil)
+    end
+    -- The slot the call names, taken before the verdict sees the record.
+    local bag, slot, count = live.bag, live.slot, live.count
+
+    if not callable(prepared.verdict) then return saleRefusal(prepared, "quote_unavailable") end
+    local okVerdict, holds, verdictDiff = pcall(prepared.verdict, live)
+    if not okVerdict then return saleRefusal(prepared, "revalidation_diff") end
+    if holds ~= true then
+        local fieldsMoved = type(verdictDiff) == "table" and type(verdictDiff.fields) == "table"
+            and verdictDiff.fields or {}
+        local said = type(verdictDiff) == "table" and verdictDiff.reason or nil
+        return saleRefusal(prepared, "revalidation_diff", {
+            reason = type(said) == "string" and said or "price_changed", fields = fieldsMoved })
+    end
+
+    local useCall, call
+    local ns = _G.C_Container
+    if type(ns) == "table" and callable(ns.UseContainerItem) then
+        useCall, call = ns.UseContainerItem, "C_Container.UseContainerItem"
+    elseif callable(_G.UseContainerItem) then
+        useCall, call = _G.UseContainerItem, "UseContainerItem"
+    else
+        return saleRefusal(prepared, "adapter_unsupported")
+    end
+    local token = ActionKit.armCall(self, prepared.taskUid, call)
+    local called = guarded(useCall, bag, slot)
+    local refused = refusalVerdict(self, token)
+    if callable(self.DisarmWorkflowAction) then
+        pcall(self.DisarmWorkflowAction, self, token)
+    end
+    if refused then
+        saleLatch(self, refused)
+        return saleRefusal(prepared, refused)
+    end
+    if not called then return saleRefusal(prepared, "client_refused") end
+
+    salePending = { taskUid = prepared.taskUid, bag = bag, slot = slot,
+        itemId = prepared.itemId, link = prepared.link, count = count, at = serverNow(self) }
+    return { ok = true, taskUid = prepared.taskUid, sold = count, call = call,
+        bag = bag, slot = slot, refusal = nil }
+end
+
+--- Bind a press to the sale: the surface owns the button's look and arming, this file
+--- what its click does. `context.prepared` is the record the press showed, `{ taskUid =
+--- "local:vendor_sell:<row id>", bag, slot, itemId, link, count, vendorUnit, verdict }`,
+--- where `verdict(live)` answers true, or false and `{ reason, fields }` over the slot
+--- the click just read. `context.onResult`, when present, is handed the click's answer.
+function BBB:VendorSellBindCommit(button, context)
+    self:VendorEnsureAdapter()
+    if type(button) ~= "table" or not callable(button.SetScript) then return false end
+    if type(context) ~= "table" then return false end
+    button:SetScript("OnClick", function()
+        local answer = commit(BBB, context.prepared)
+        if callable(context.onResult) then pcall(context.onResult, answer) end
+        return answer
+    end)
+    return true
+end
+
+-- `heard` is the client event the read follows: a stack whose lock cycled is failed only on
+-- a read after the bags settled (BAG_UPDATE_DELAYED), since nothing says the client empties
+-- a sold slot before it announces the unlock; the merchant's red error (UI_ERROR_MESSAGE)
+-- answers at once for a stack that never moved.
+resolveSale = function(self, held, heard)
+    local okCursor, kind, cursorId = guarded(_G.GetCursorInfo)
+    if okCursor and kind == "item" and tonumber(cursorId) == held.itemId then
+        held.asking = true
+        return "asking"
+    end
+    local live = self:VendorSaleRead(held.bag, held.slot)
+    local ended = saleWindowEnded(self, held)
+    local word
+    if live == nil or live.itemId ~= held.itemId or live.link ~= held.link then
+        word = "confirmed"
+    elseif live.locked then
+        held.sawLock = true
+        word = ended and "unknown" or "pending"
+    elseif live.count ~= held.count then
+        word = ended and "unknown" or "pending"
+    elseif ended or held.asking or heard == "UI_ERROR_MESSAGE"
+        or (held.sawLock and heard == "BAG_UPDATE_DELAYED") then
+        word = "failed"
+    else
+        word = "pending"
+    end
+    if word ~= "pending" and salePending == held then salePending = nil end
+    return word
+end
+
+--- What a pressed sale came to, by one live read of the slot `prepared` names: `confirmed`
+--- (the stack left it), `failed` (it is unchanged and unlocked: on a read after the bags
+--- settled once its lock cycled, after the merchant's red error, once the game's question
+--- was answered, or at the window's end), `pending` (still locked, or none of those yet),
+--- `asking` (the stack is on the cursor for the game's own question) or `unknown` (still
+--- locked, or changed in place, at the window's end). `heard`, where given, is the client
+--- event this read follows (`BAG_UPDATE_DELAYED` or `UI_ERROR_MESSAGE`). Keeps no timer:
+--- the dock asks on its events. A record no sale of ours is in flight for is read as past
+--- its window.
+function BBB:VendorSaleOutcome(prepared, heard)
+    if type(prepared) ~= "table" or tonumber(prepared.bag) == nil
+        or tonumber(prepared.slot) == nil then
+        return "unknown"
+    end
+    local held = salePending
+    if held == nil or held.taskUid ~= prepared.taskUid or held.bag ~= tonumber(prepared.bag)
+        or held.slot ~= tonumber(prepared.slot) then
+        held = { bag = tonumber(prepared.bag), slot = tonumber(prepared.slot),
+            itemId = prepared.itemId, link = prepared.link, count = prepared.count,
+            over = true }
+    end
+    return resolveSale(self, held, heard)
+end
+
 -- ── dryRun: the idle verdict, as a closed code ──────────────────────────────
 
 --- The idle verdict for a task. Local reads only — no server request, no client
@@ -2007,15 +2423,86 @@ local REFUSAL_TEXT = {
     end,
 }
 
+-- The sale's own sentences, where the shared ones above speak of a purchase, a task list
+-- or the record's room. A reason not here is said by REFUSAL_TEXT.
+local SALE_TEXT = {
+    adapter_disabled = function(family)
+        local released = family ~= nil and BBB.ActionFamilyReleaseOffText
+            and BBB:ActionFamilyReleaseOffText(family)
+        return released or label("VENDOR_REFUSAL_SALE_DISABLED", "selling is switched off.")
+    end,
+    adapter_unsupported = function()
+        return label("VENDOR_REFUSAL_SALE_UNSUPPORTED",
+            "not available here; right-click the item in your bags.")
+    end,
+    house_closed = function()
+        return label("VENDOR_REFUSAL_SALE_HOUSE_CLOSED",
+            "sells only on an open Merchant tab, not while repairing.")
+    end,
+    destination_unsupported = function()
+        return label("VENDOR_REFUSAL_SALE_OTHER_WINDOW", "close the other window first.")
+    end,
+    cursor_stuck = function()
+        return label("VENDOR_REFUSAL_SALE_CURSOR", "clear your cursor first.")
+    end,
+    qty_short = function()
+        return label("VENDOR_REFUSAL_SALE_COUNT",
+            "the stack size changed; check the difference.")
+    end,
+    vendor_value_changed = function()
+        return label("VENDOR_REFUSAL_SALE_VALUE",
+            "the merchant's price changed; check the difference.")
+    end,
+    destination_rejects_item = function()
+        return label("VENDOR_REFUSAL_SALE_NOT_SOLD_HERE",
+            "no longer on this list; check your bags.")
+    end,
+    throttled = function()
+        return label("VENDOR_REFUSAL_SALE_IN_FLIGHT", "wait for the last sale or purchase.")
+    end,
+    action_forbidden = function()
+        return label("VENDOR_REFUSAL_SALE_BLOCKED",
+            "blocked from an addon; right-click the item in your bags.")
+    end,
+    call_refused_unattributed = function()
+        return label("VENDOR_REFUSAL_SALE_SILENT",
+            "the game did nothing; right-click the item in your bags.")
+    end,
+    client_refused = function()
+        return label("VENDOR_REFUSAL_SALE_FAILED", "it is still in your bags.")
+    end,
+}
+
+SALE_TEXT.action_blocked = SALE_TEXT.action_forbidden
+
+-- Only a sale is refused with these three, so their shared sentence is the sale's.
+REFUSAL_TEXT.destination_unsupported = SALE_TEXT.destination_unsupported
+REFUSAL_TEXT.cursor_stuck = SALE_TEXT.cursor_stuck
+REFUSAL_TEXT.destination_rejects_item = SALE_TEXT.destination_rejects_item
+
 --- The player-facing sentence for a refusal, or nil for a token outside the closed
 --- set. Nil rather than the token itself: a row reading `qty_short` is a typo
---- shipped to a player, and one reading nothing is a typo caught in a test. The
---- second argument is the refusal's diff, which no vendor sentence reads; `family`
---- is the vendor arm that refused.
-function BBB:VendorRefusalText(reason, _, family)
-    local entry = type(reason) == "string" and REFUSAL_TEXT[reason] or nil
+--- shipped to a player, and one reading nothing is a typo caught in a test. `diff` is
+--- the refusal's diff: a sale's (`diff.sale`, every refusal the sale's commit answers)
+--- is said in sale words. `family` is the vendor arm that refused.
+function BBB:VendorRefusalText(reason, diff, family)
+    if type(reason) ~= "string" then return nil end
+    local entry = REFUSAL_TEXT[reason]
     if not entry then return nil end
+    if type(diff) == "table" and diff.sale == true and SALE_TEXT[reason] then
+        entry = SALE_TEXT[reason]
+    end
     return entry(family)
+end
+
+--- The sentence for a pressed sale's outcome that the visit line does not say: `failed`
+--- and `unknown` (`BBB:VendorSaleOutcome`), or nil for any other word.
+function BBB:VendorSaleOutcomeText(outcome)
+    if outcome == "failed" then return SALE_TEXT.client_refused() end
+    if outcome == "unknown" then
+        return label("VENDOR_REFUSAL_SALE_UNKNOWN", "check your bags before pressing again.")
+    end
+    return nil
 end
 
 --- What to tell a player whose client refused the purchase, and one working the sell
@@ -2044,9 +2531,9 @@ end
 -- ── The registry entries ────────────────────────────────────────────────────
 --
 -- Registered lazily, on the first question asked of this family: the registry is
--- per-session and `RegisterActionAdapter` asserts a nil slot. Two entries: `vendor_sell`
--- carries no commit (a checklist has no protected call), and `vendor_buy`'s commit is the
--- only purchase call this domain makes.
+-- per-session and `RegisterActionAdapter` asserts a nil slot. Two entries: `vendor_sell`'s
+-- commit is the sale's own `commit`, so a registry arm reaches every one of its checks,
+-- and `vendor_buy`'s commit is the only purchase call this domain makes.
 local registered = { vendor_sell = false, vendor_buy = false }
 
 --- Register both vendor families with `Actions.lua` if they are not already there.
@@ -2065,10 +2552,10 @@ function BBB:VendorEnsureAdapter()
             describe = function() return BBB:VendorDescribe("vendor_sell") end,
             dryRun = function(task) return BBB:VendorDryRun("vendor_sell", task) end,
             prepare = function(request) return BBB:VendorSellPrepare(request) end,
-            -- Nothing is configured on a secure frame for this arm, and nothing ever
-            -- will be: there is no call to arm. The registry refuses to arm a checklist
-            -- family anyway, so this answers that it has nothing of its own to do.
+            -- The sale is an ordinary call from our own OnClick, so the arm is
+            -- bookkeeping the registry owns and this has nothing of its own to configure.
             arm = function() return true end,
+            commit = function(prepared) return commit(BBB, prepared) end,
             observe = function(prepared) return BBB:VendorSellObserve(prepared) end,
         }
     end, registered)

@@ -88,13 +88,15 @@ local ARM_REFUSALS = membership(BBB.ACTION_ARM_REFUSALS)
 -- `not_loaded` row for a family whose file failed to load.
 --   kinds        the wire task kinds that route here (packages/protocol
 --                WORKFLOW_TASK_KINDS). `cancel_scan` routes to `cancel`; `vendor` to
---                two families, a selling checklist and a buying write, so each risk
---                has its own kill switch.
+--                two families, a sale (the merchant dock's press, beside the plan's
+--                sell checklist) and a purchase, so each risk has its own kill switch.
 --   evidence     the BBB.ACTION_EVIDENCE row; both vendor families share one.
 --   mechanism    the default for a committing family, from its call's protection
 --                class: `destroy` (a protected container use) starts guided; `move`
---                starts on the plain call (the pickup is AllowedWhenUntainted), the
---                same defaults as UI/Confirm.lua's MECHANISM_DEFAULTS.
+--                starts on the plain call (the pickup is AllowedWhenUntainted), and so
+--                does `vendor_sell` (a container use at an open merchant sells, a
+--                situation the client permits addon code), the same defaults as
+--                UI/Confirm.lua's MECHANISM_DEFAULTS.
 --   tryMechanism what the "try the button" affordance attempts: the plain call. A
 --                refusal degrades the family and the stored record holds it.
 --   house        an auction-house call: its mechanism record is also scoped by the
@@ -110,7 +112,8 @@ local FAMILIES = {
               mechanism = "insecure-call", tryMechanism = "insecure-call" },
     mail = { mode = "full", kinds = { "mail" }, evidence = "mail",
              mechanism = "insecure-call", tryMechanism = "insecure-call" },
-    vendor_sell = { mode = "checklist", kinds = { "vendor" }, evidence = "vendor" },
+    vendor_sell = { mode = "full", kinds = { "vendor" }, evidence = "vendor",
+                    mechanism = "insecure-call", tryMechanism = "insecure-call" },
     vendor_buy = { mode = "full", kinds = { "vendor" }, evidence = "vendor",
                    mechanism = "insecure-call", tryMechanism = "insecure-call" },
     move = { mode = "full", kinds = { "move" }, evidence = "move",

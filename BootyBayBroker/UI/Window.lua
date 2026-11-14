@@ -3667,8 +3667,9 @@ end
 
 -- THE VENDOR PANEL, built only where VendorHistory.lua publishes the setting
 -- (`BBB:VendorWarnMinGain`, `BBB:SetVendorWarnMinGain`): the money box in the label
--- column with what the amount decides beside it, and under the row what the last entry
--- could not do (an amount the box cannot read, or the setting's own refusal).
+-- column with what the amount decides beside it (on Retail and WoW Forever on hover
+-- only), and under the row, or there in its place, what the last entry could not do (an
+-- amount the box cannot read, or the setting's own refusal).
 local vendorGain = {}
 
 function vendorGain.offered()
@@ -3761,14 +3762,49 @@ function vendorGain.paint(win, panel)
     if status ~= nil and call(status, "IsShown") == true then vendorGain.say(win, panel, nil) end
 end
 
+-- The label's own hover, the box's words, over the label's text.
+function vendorGain.labelHover(panel)
+    local words = panel.gainLabel
+    if words == nil or type(UI.AttachTooltip) ~= "function" then return end
+    local hover = UI.Frame(panel, {})
+    if hover == nil then return end
+    call(hover, "EnableMouse", true)
+    call(hover, "SetPoint", "TOPLEFT", words, "TOPLEFT", 0, 0)
+    call(hover, "SetPoint", "BOTTOMRIGHT", words, "BOTTOMRIGHT", 0, 0)
+    UI.AttachTooltip(hover, { captionFn = TEXT.vendorGain, bodyFn = TEXT.vendorNote })
+    panel.gainHover = hover
+end
+
+-- A refusal where the box has no sentence beside it: on the box's row from `x`, the row as
+-- tall as it where that is taller, wherever it folds whole there; else under the row from
+-- the box's column. Answers the foot of what it took and the row's middle.
+function vendorGain.placeBeside(panel, x, column, y, width)
+    local status, mark = panel.gainStatus, panel.gainMark
+    local rowH, gapY = grid.controlHeight(), themeSpace("sm", 4)
+    local lead = mark ~= nil and (grid.BADGE_WIDTH + gapY) or 0
+    local h = placeBlock(status, panel, x + lead, y, width)
+    if h > 0 and not status:IsTruncated() then
+        local row = math.max(rowH, h)
+        grid.placeRefusal(panel, status, mark, x, y + (row - h) / 2 - gapY, width)
+        return y + row, y + row / 2
+    end
+    return grid.placeRefusal(panel, status, mark, column, y + rowH, width), y + rowH / 2
+end
+
 local function layoutVendorPanel(section, width)
     local panel = section.vendor
     local column = labelColumn(section)
     local y = grid.groupHead(panel)
     if panel.gain then
         local middle
-        y, middle = placeBeside(panel.note, panel, grid.besideColumn(section, column), 0, y,
-            width)
+        local x = grid.besideColumn(section, column)
+        if panel.noteOnHover and call(panel.gainStatus, "IsShown") == true then
+            y, middle = vendorGain.placeBeside(panel, x, column, y, width)
+            placeAt(panel.gainLabel, "LEFT", panel, 0, middle)
+            placeAt(panel.gain, "LEFT", panel, column, middle)
+            return y
+        end
+        y, middle = placeBeside(panel.note, panel, x, 0, y, width)
         placeAt(panel.gainLabel, "LEFT", panel, 0, middle)
         placeAt(panel.gain, "LEFT", panel, column, middle)
     end
@@ -5271,7 +5307,14 @@ local function buildSettings(win, host)
                 UI.AttachTooltip(vendor.gain,
                     { captionFn = TEXT.vendorGain, bodyFn = TEXT.vendorNote })
             end
-            vendor.note = sentence(vendor, TEXT.vendorNote, "text.mid")
+            -- Retail and WoW Forever say it on hover alone, the label's too, and stand a
+            -- refusal in its place on the box's row.
+            if BBB.FIRST_OPEN == true then
+                vendor.noteOnHover = true
+                vendorGain.labelHover(vendor)
+            else
+                vendor.note = sentence(vendor, TEXT.vendorNote, "text.mid")
+            end
         end
         -- What the last entry could not do, in the refusal's register: the kit's
         -- danger mark, then the sentence at full strength.

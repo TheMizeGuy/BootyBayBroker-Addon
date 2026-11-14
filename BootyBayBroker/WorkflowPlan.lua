@@ -1440,10 +1440,11 @@ local WORKFLOW_AH_FAMILIES = { buy = true, post = true, cancel = true }
 -- combat forbids writing secure attributes, not clicking a configured button.
 --   ordinary_click    hardware-event-only calls any hardware OnClick satisfies.
 --   secure_forward    a Blizzard button performs the call (the cancel shape).
---   secure_attribute  C_Container.UseContainerItem paths (vendor-sell, the destroy
---                     cast, the container move): attributes are written before the
---                     click, which the client refuses in lockdown, so combat is
---                     `in_combat`.
+--   secure_attribute  C_Container.UseContainerItem paths (the destroy cast, the
+--                     container move): attributes are written before the click, which
+--                     the client refuses in lockdown, so combat is `in_combat`. The
+--                     vendor sale is a plain call from our own click, held here so a
+--                     fight refuses it too, as the call's use branch is protected.
 --   checklist         no commit at all.
 -- test_workflow_actions holds this complete against BBB.ACTION_FAMILIES, so a new
 -- family cannot default to "no combat gate".

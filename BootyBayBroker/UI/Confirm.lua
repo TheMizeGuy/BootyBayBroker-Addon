@@ -163,8 +163,8 @@ function UI.ConfirmCaption(id)
     return entry()
 end
 
--- The fourteen reasons a revalidation stops an action. CLOSED: a surface that needs
--- a fifteenth adds it here, beside its locale key, rather than passing a sentence.
+-- The fifteen reasons a revalidation stops an action. CLOSED: a surface that needs
+-- a sixteenth adds it here, beside its locale key, rather than passing a sentence.
 local DIFF_REASONS = {
     price_changed = function()
         return label("UI_DIFF_REASON_PRICE_CHANGED",
@@ -288,6 +288,11 @@ do
         price_unreadable = function()
             return label("UI_DIFF_TITLE_PRICE_UNREADABLE", "Price not read")
         end,
+        -- A vendor sale stopped on the auction figure its row was listed by: the title and
+        -- the difference row both name the auction price, so this stop has no sentence.
+        auction_price_changed = function()
+            return label("UI_DIFF_TITLE_AUCTION_PRICE", "Auction price changed")
+        end,
     }
 
     -- The title for a stop's reason, or the general one for a reason with none.
@@ -302,7 +307,7 @@ do
     end
 end
 
--- The fourteen field labels the diff renders, and the ONLY keys a diff row may carry.
+-- The fifteen field labels the diff renders, and the ONLY keys a diff row may carry.
 -- A field a surface cannot name is a field the player cannot read.
 local DIFF_FIELD_LABELS = {
     unitPrice = function() return label("DIFF_FIELD_UNIT_PRICE", "Unit price") end,
@@ -324,6 +329,8 @@ local DIFF_FIELD_LABELS = {
     recipient = function() return label("UI_COL_FOR", "For") end,
     subject = function() return label("DIFF_FIELD_SUBJECT", "Subject") end,
     message = function() return label("DIFF_FIELD_MESSAGE", "Message") end,
+    -- One unit's auction figure beside a vendor sale, never the price the sale pays.
+    auctionUnit = function() return label("DIFF_FIELD_AUCTION_UNIT", "Auction price, each") end,
 }
 
 -- How each field renders when a caller does not say. Money is the default for every
@@ -331,7 +338,7 @@ local DIFF_FIELD_LABELS = {
 -- number a player cannot read at a glance.
 UI.DIFF_FIELD_KINDS = {
     unitPrice = "money", totalPrice = "money", funds = "money", cap = "money",
-    bid = "money", qty = "count", planFreshness = "count",
+    bid = "money", auctionUnit = "money", qty = "count", planFreshness = "count",
     item = "text", variant = "text", realm = "text", slot = "text",
     recipient = "text", subject = "text", message = "text",
 }
@@ -382,6 +389,10 @@ local GUIDED_TEXTS = {
     CANCEL = function()
         return label("UI_GUIDED_CANCEL",
             "cancel it in the Auctions tab; this list follows along.")
+    end,
+    -- The merchant dock's sale, said to a player already standing at the merchant.
+    VENDOR_SELL = function()
+        return label("VENDOR_GUIDED_SALE", "right-click it in your bags to sell it.")
     end,
 }
 
@@ -562,16 +573,18 @@ end
 --   craft    legacy DoTradeSkill                 no restriction row at all
 --            modern C_TradeSkillUI.CraftRecipe   "requires untainted execution"
 --   mail     SendMail                            #protected
---   vendor   C_Container.UseContainerItem        #protected
+--   vendor_sell  C_Container.UseContainerItem at an open merchant: "may still be called
+--            ... When the Merchant frame is open: Sell the item"
+--   vendor_buy   BuyMerchantItem                 #hwevent
 --   move     C_Container.PickupContainerItem     "AllowedWhenUntainted"
 --   destroy  the cast / UseContainerItem         #protected
 --
 -- A FAMILY THIS TABLE DOES NOT NAME GETS player-executes: a guessed plain call ships a
 -- button that fires ADDON_ACTION_FORBIDDEN on the first click.
 --
--- `craft` on the modern house and `move` on both start on the plain call by decision
--- (a call from our own OnClick is untainted until something taints it). The ladder
--- keeps that safe: a client refusal on our press degrades the family to
+-- `craft` on the modern house, `move` on both and `vendor_sell` start on the plain call
+-- by decision (a call from our own OnClick is untainted until something taints it). The
+-- ladder keeps that safe: a client refusal on our press degrades the family to
 -- player-executes through the registry and the surface builds the guided row. Their
 -- evidence cells (Actions.lua) flip only with in-game evidence.
 local MECHANISM_INSECURE = "insecure-call"
@@ -588,7 +601,7 @@ local MECHANISM_DEFAULTS = {
     cancel = { legacy = MECHANISM_INSECURE, modern = MECHANISM_GUIDED },
     craft = { legacy = MECHANISM_INSECURE, modern = MECHANISM_INSECURE },
     mail = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
-    vendor_sell = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
+    vendor_sell = { legacy = MECHANISM_INSECURE, modern = MECHANISM_INSECURE },
     vendor_buy = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
     move = { legacy = MECHANISM_INSECURE, modern = MECHANISM_INSECURE },
     destroy = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
@@ -621,11 +634,13 @@ end
 
 -- Which instruction an auction family gives, per house: buying and posting name the
 -- tab the player is looking at; cancelling is the Auctions tab on both. A house this
--- addon cannot identify gets no tab name (nil, and the generic sentence stands).
+-- addon cannot identify gets no tab name (nil, and the generic sentence stands). The
+-- vendor sale names no house, so it says the same on every one.
 local FAMILY_GUIDED = {
     buy = { legacy = "BUY_LEGACY", modern = "BUY_MODERN" },
     post = { legacy = "POST_LEGACY", modern = "POST_MODERN" },
     cancel = { legacy = "CANCEL", modern = "CANCEL", unknown = "CANCEL" },
+    vendor_sell = { legacy = "VENDOR_SELL", modern = "VENDOR_SELL", unknown = "VENDOR_SELL" },
 }
 
 -- The family's own guided instruction on THIS client's auction house, or nil where it
@@ -1686,6 +1701,12 @@ function UI.DiffPanel(parent, opts)
         for i = 1, #self.rows do
             local row = self.rows[i]
             if row.flash ~= nil and row.flash.group ~= nil then call(row.flash.group, "Stop") end
+            -- The figures go with the stop: a hidden cell still holds its string, and a
+            -- price whose window closed must not stand in the tree.
+            call(row.wasMoney, "Clear")
+            call(row.nowMoney, "Clear")
+            call(row.wasValue, "Clear")
+            call(row.nowValue, "Clear")
             call(row, "Hide")
         end
         if self.ledger ~= nil then call(self.ledger, "Hide") end
@@ -1993,6 +2014,10 @@ function UI.ActionBar(parent, opts)
     frame._reserveMoney = UI.MoneyColumnWidth(type(opts.width) == "number"
         and opts.width < UI.ACTION_BAR_NARROW)
     frame._contextYields = opts.contextYields == true
+    -- `opts.figureRow`: the line takes a row of its own wherever that keeps its count and
+    -- figure whole, the item's name cut there, rather than losing the figure beside the
+    -- presses.
+    frame._figureRow = opts.figureRow == true
     -- `opts.labelFigures`: a whole-silver total may drop its zero copper coin where that
     -- alone keeps its "total" beside the name's floor.
     frame._labelFigures = opts.labelFigures == true
@@ -2769,10 +2794,12 @@ function UI.ActionBar(parent, opts)
         -- Whether the line stands whole: the name uncut, the count, the figure and its
         -- word (what gives the line a row of its own, Layout). The unit beside a total
         -- is the line's spare and gives way either way.
-        local entire = (not itemShown or (item._contextKept == true and self._contextCut == nil))
-            and (not counted or keepCount) and (figure == nil or keepPair)
+        local figuresWhole = (not counted or keepCount) and (figure == nil or keepPair)
             and (word == nil or keepLabel)
             and not (total ~= nil and total._contextShort == true)
+        self._contextFigures = figuresWhole
+        local entire = (not itemShown or (item._contextKept == true and self._contextCut == nil))
+            and figuresWhole
         if note ~= nil then
             local rest = width ~= nil and (width - x) or nil
             if note._contextShown and (rest == nil or rest >= ACTION_BAR_NOTE_MIN) then
@@ -3147,7 +3174,7 @@ function UI.ActionBar(parent, opts)
                 break
             end
             self:LayoutContext(width)
-            if not self._contextWhole then
+            if not (self._contextWhole or (self._figureRow and self._contextFigures)) then
                 layLine(self, contextWidth, slotWidth)
                 break
             end
