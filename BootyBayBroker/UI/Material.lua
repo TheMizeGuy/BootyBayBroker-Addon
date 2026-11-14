@@ -1498,6 +1498,9 @@ local SOUNDS = {
     windowClose = "IG_CHARACTER_INFO_CLOSE",
     page = "U_CHAT_SCROLL_BUTTON",
     coin = "LOOT_WINDOW_COIN_SOUND",
+    -- Watch's listing found: the client's own attention sound, which it pairs with
+    -- FlashClientIcon.
+    alert = "READY_CHECK",
 }
 
 UI.SOUND_KEYS = {}

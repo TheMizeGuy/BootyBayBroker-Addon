@@ -598,7 +598,7 @@ local function buildCell(row, kind, column, iconSize)
             font = "body" })
     end
     return UI.Label(row, { width = width, justify = column.justify or "LEFT",
-        color = column.color })
+        color = column.color, cell = true })
 end
 
 -- A POOLED CELL IS DRESSED FOR THE COLUMN IT SERVES NOW: cells are pooled by kind, so the
@@ -878,7 +878,7 @@ local function paintLowCells(list, row)
     -- The subline is low-toned too (ensureSubline builds it so), and carries a row's
     -- source and age.
     if row.subline ~= nil then
-        local r, g, b, a = themeColor(raised and "text.mid" or "text.low")
+        local r, g, b, a = themeColor(raised and "text.mid" or row._sublineRest or "text.low")
         if r ~= nil then call(row.subline, "SetTextColor", r, g, b, a) end
     end
     local columns = list._columns
@@ -1282,7 +1282,8 @@ local function ensureSubline(list, row)
         row._sublineSpare = nil
         -- Handed out under the row's current paint: the latch may already be raised.
         if row.subline ~= nil then
-            local r, g, b, a = themeColor(row._lowRaised and "text.mid" or "text.low")
+            local r, g, b, a = themeColor(row._lowRaised and "text.mid"
+                or row._sublineRest or "text.low")
             if r ~= nil then call(row.subline, "SetTextColor", r, g, b, a) end
         end
     end
@@ -1448,6 +1449,17 @@ local function buildRow(list, slot)
     function row:Index() return self._index end
     function row:Id() return self._id end
     function row:IsBlank() return self._blank == true end
+    -- The subline's ink while the row rests (`text.low` unless its binder says
+    -- otherwise); a raised row lifts it to `text.mid` either way.
+    function row:SetSublineInk(token)
+        token = token == "text.mid" and "text.mid" or nil
+        if self._sublineRest == token then return end
+        self._sublineRest = token
+        if self.subline ~= nil and not self._lowRaised then
+            local r, g, b, a = themeColor(token or "text.low")
+            if r ~= nil then call(self.subline, "SetTextColor", r, g, b, a) end
+        end
+    end
 
     -- HOISTED handlers, installed once at construction and reading `self`. A closure
     -- per row per bind is the fourth way a list allocates while scrolling, and the
@@ -2182,6 +2194,8 @@ end
 local function configureHeader(list, header, column)
     header._columnKey = column.key
     header._column = column
+    -- The title's hover: what the column holds, where it declares a `hint` resolver.
+    header._hintFn = type(column.hint) == "function" and column.hint or nil
     -- Whatever column this button served last, it is placed again for this one.
     header._columnX, header._columnW, header._columnShown = nil, nil, nil
     if column.titleId ~= nil then
@@ -2889,6 +2903,7 @@ local function normalizeColumns(columns, iconSize, tight)
                 inset = (tonumber(column.inset) or 0) > 0 and tonumber(column.inset) or nil,
                 color = type(column.color) == "string" and column.color or nil,
                 yields = column.yields == true or nil,
+                hint = type(column.hint) == "function" and column.hint or nil,
             }
             -- The figure lead is every column's (UI.ListColumnLead); an explicit
             -- `lead` either way is carried, since a column with an inset takes the

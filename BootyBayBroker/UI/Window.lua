@@ -1685,9 +1685,14 @@ end
 
 -- THE RELOAD PRESS: C_UI.Reload and ReloadUI are restricted to a hardware event, so this
 -- runs synchronously from the player's own click (as Core.lua's RequestSync does). In a
--- fight it is refused: greyed with its reason, and the click re-checks.
+-- fight it is refused: greyed with its reason, and the click re-checks. Where FirstOpen.lua
+-- loaded it is RequestSync itself, so a running scan is warned of and a sending screen
+-- export holds the first press.
 local function reloadFromClick()
     if inCombat() then return false end
+    if BBB.FIRST_OPEN == true and type(BBB.RequestSync) == "function" then
+        return (pcall(BBB.RequestSync, BBB))
+    end
     local c = _G.C_UI
     if type(c) == "table" and type(c.Reload) == "function" then return (pcall(c.Reload)) end
     if type(_G.ReloadUI) == "function" then return (pcall(_G.ReloadUI)) end

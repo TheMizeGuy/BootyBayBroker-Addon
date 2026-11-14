@@ -913,6 +913,12 @@ function UI.Label(parent, opts)
     region._hideOnRefusal = opts.hideOnRefusal
     region.Revive, region.SetKey, region.SetResolver = labelRevive, labelSetKey, labelSetResolver
     region.Refresh, region.SetUntrusted, region.Clear = labelRefresh, labelSetUntrusted, labelClear
+    -- A list's text cell (`opts.cell`) takes its ink per row and lifts on a raised row,
+    -- as the figure cells do.
+    if opts.cell then
+        region._inkToken = opts.color or "text.hi"
+        region.SetInk, region.SetRaised = ctl.cellSetInk, ctl.cellSetRaised
+    end
 
     if opts.key ~= nil then region:Refresh() end
     return region
@@ -1673,7 +1679,12 @@ function UI.AttachTooltip(frame, opts)
             return
         end
         -- A press whose caption the client cut says it whole, as a tab does.
-        if reasonOnly and not ctl.captionCut(self) then
+        local body
+        if bodyFn ~= nil then
+            local resolved, text = pcall(bodyFn)
+            if resolved and type(text) == "string" then body = text end
+        end
+        if reasonOnly and (body == nil or body == "") and not ctl.captionCut(self) then
             local fine, why = pcall(reasonFn)
             if not fine or type(why) ~= "string" or why == "" then return end
         end
@@ -1684,11 +1695,6 @@ function UI.AttachTooltip(frame, opts)
         end
         if head == nil and captionKey ~= nil then
             head = label(captionKey, captionFallback)
-        end
-        local body
-        if bodyFn ~= nil then
-            local resolved, text = pcall(bodyFn)
-            if resolved and type(text) == "string" then body = text end
         end
         if body == nil and (bodyKey ~= nil or bodyFallback ~= nil) then
             body = label(bodyKey, bodyFallback)
@@ -2348,6 +2354,13 @@ function UI.Button(parent, opts)
             tooltip.bodyKey, tooltip.bodyFallback = opts.tooltipKey, opts.tooltipFallback
         else
             tooltip.reasonOnly = true
+            -- A body its owner sets after the build (`_hintFn`, a list's column title):
+            -- the hover then opens on it, not only on a reason.
+            tooltip.bodyFn = function()
+                local hint = rawget(frame, "_hintFn")
+                if type(hint) == "function" then return hint() end
+                return nil
+            end
         end
         UI.AttachTooltip(frame, tooltip)
     end
@@ -3045,6 +3058,11 @@ function UI.TabBar(parent, opts)
                 end
                 left = left + width
                 placed = placed + 1
+            elseif opts.fit and not button._native then
+                -- A hidden tab is fitted at the row's padding too, so the width it shows
+                -- at is the row's own, whichever pass last hid it.
+                local ink = button.caption and UI.TextWidth(button.caption, 0) or 0
+                call(button, "SetWidth", math.max(ctl.TAB_FIT_FLOOR, math.ceil(ink + 2 * pad)))
             end
         end
         if opts.fit then call(self, "SetWidth", left) end
@@ -7719,6 +7737,57 @@ function ctl.stateSpinner(view)
     return spinner
 end
 
+-- The next-step press in `view[slot]` ("action", or "alsoAction" beside it): `{ caption =
+-- <a locale-resolved string> | captionResolver = fn | key = <locale key>, fallback = <its
+-- English>, onClick = fn }`. One secondary press under the last line, sized to its
+-- caption; it acts in game and never opens anything outside it. `reason` (a UI.ReasonText
+-- id or a locale key, with `reasonFallback`) offers it GREYED, saying why on hover. A model
+-- without one lifts only a reason a model gave; one the surface wrote is the surface's to
+-- lift.
+function ctl.statePress(view, slot, action)
+    local shownKey, reasonedKey = "_" .. slot .. "Shown", "_" .. slot .. "Reasoned"
+    if type(action) ~= "table" or type(action.onClick) ~= "function" then
+        view[shownKey] = false
+        if view[slot] then call(view[slot], "Hide") end
+        return false
+    end
+    if not view[slot] then
+        -- Sized to its caption by the one rule every fitted press keeps, never
+        -- narrower than the old fixed press.
+        view[slot] = UI.Button(view, { kind = "secondary", width = 140,
+            size = view._control, fit = true, minWidth = 140 })
+    end
+    local press = view[slot]
+    if not press then return false end
+    if type(action.captionResolver) == "function" then
+        press:SetWords(action.captionResolver)
+    elseif type(action.caption) == "string" then
+        local caption = action.caption
+        press:SetWords(function() return caption end)
+    else
+        press:SetKey(action.key, action.fallback)
+    end
+    press:FitWidth()
+    -- Through the button's OWN enabled reading rather than around it: a
+    -- re-arm affordance a surface greyed with SetReason must not fire from a
+    -- template that still delivers clicks to a disabled control.
+    call(press, "SetScript", "OnClick", function(button)
+        if not button:IsUIEnabled() then return end
+        button:Sound()
+        pcall(action.onClick)
+    end)
+    if action.reason ~= nil then
+        view[reasonedKey] = true
+        press:SetReason(action.reason, action.reasonFallback)
+    elseif view[reasonedKey] then
+        view[reasonedKey] = nil
+        press:SetReason(nil)
+    end
+    view[shownKey] = true
+    call(press, "Show")
+    return true
+end
+
 function UI.StateView(parent, opts)
     opts = options(opts) or {}
     local frame = UI.Frame(parent, {
@@ -8000,13 +8069,26 @@ function UI.StateView(parent, opts)
         end
         place(self, self.nextStep, y, center, nextW)
         if nextShown then y = y + advance(self.nextStep) end
+        -- The second press stands after the first on its row; a centred pair is centred
+        -- whole.
+        local also = actionShown and self.alsoAction ~= nil and self._alsoActionShown == true
+        if self.alsoAction and not also then call(self.alsoAction, "Hide") end
+        local firstW = also and (self.action:FitWidth() or 140) or 0
+        local alsoW = also and (self.alsoAction:FitWidth() or 140) or 0
         if self.action then
             call(self.action, "ClearAllPoints")
-            if center then
+            if center and also then
+                call(self.action, "SetPoint", "TOPLEFT", self, "TOP",
+                    -math.floor((firstW + gap + alsoW) / 2), -(y + gap))
+            elseif center then
                 call(self.action, "SetPoint", "TOP", self, "TOP", 0, -(y + gap))
             else
                 call(self.action, "SetPoint", "TOPLEFT", self, "TOPLEFT", inset, -(y + gap))
             end
+        end
+        if also then
+            call(self.alsoAction, "ClearAllPoints")
+            call(self.alsoAction, "SetPoint", "TOPLEFT", self.action, "TOPRIGHT", gap, 0)
         end
         if self.actionNote then
             place(self, self.actionNote, y + gap + rowStep + gap, center, blockW)
@@ -8119,6 +8201,7 @@ function UI.StateView(parent, opts)
             model and type(model.progress) == "table" and model.progress.done or nil,
             model and type(model.progress) == "table" and model.progress.total or nil)
         self:SetAction(variant ~= "unsupported" and model and model.action or nil)
+        self:SetAlsoAction(variant ~= "unsupported" and model and model.alsoAction or nil)
         -- AN INDEFINITE WAIT ARMS NO DEADLINE: the player reading Blizzard's own
         -- confirmation window must never read as "given up on". Every other loading
         -- view keeps its deadline.
@@ -8164,52 +8247,15 @@ function UI.StateView(parent, opts)
         return valid
     end
 
-    -- The next-step press: `{ caption = <a locale-resolved string> | captionResolver
-    -- = fn | key = <locale key>, fallback = <its English>, onClick = fn }`. One
-    -- secondary press under the last line, sized to its caption; it acts in game and
-    -- never opens anything outside it. `reason` (a UI.ReasonText id or a locale key,
-    -- with `reasonFallback`) offers it GREYED, saying why on hover. A model without one
-    -- lifts only a reason a model gave; one the surface wrote is the surface's to lift.
+    -- The next-step press (ctl.statePress has its shape).
     function frame:SetAction(action)
-        if type(action) ~= "table" or type(action.onClick) ~= "function" then
-            self._actionShown = false
-            if self.action then call(self.action, "Hide") end
-            return false
-        end
-        if not self.action then
-            -- Sized to its caption by the one rule every fitted press keeps, never
-            -- narrower than the old fixed press.
-            self.action = UI.Button(self, { kind = "secondary", width = 140,
-                size = self._control, fit = true, minWidth = 140 })
-        end
-        if not self.action then return false end
-        if type(action.captionResolver) == "function" then
-            self.action:SetWords(action.captionResolver)
-        elseif type(action.caption) == "string" then
-            local caption = action.caption
-            self.action:SetWords(function() return caption end)
-        else
-            self.action:SetKey(action.key, action.fallback)
-        end
-        self.action:FitWidth()
-        -- Through the button's OWN enabled reading rather than around it: a
-        -- re-arm affordance a surface greyed with SetReason must not fire from a
-        -- template that still delivers clicks to a disabled control.
-        call(self.action, "SetScript", "OnClick", function(button)
-            if not button:IsUIEnabled() then return end
-            button:Sound()
-            pcall(action.onClick)
-        end)
-        if action.reason ~= nil then
-            self._actionReasoned = true
-            self.action:SetReason(action.reason, action.reasonFallback)
-        elseif self._actionReasoned then
-            self._actionReasoned = nil
-            self.action:SetReason(nil)
-        end
-        self._actionShown = true
-        call(self.action, "Show")
-        return true
+        return ctl.statePress(self, "action", action)
+    end
+
+    -- A second press beside the first (`model.alsoAction`, the same shape), for a state
+    -- with two next steps in game. Laid on the first's row, after it.
+    function frame:SetAlsoAction(action)
+        return ctl.statePress(self, "alsoAction", action)
     end
 
     -- THE TIMED-OUT VIEW SAYS WHAT HAPPENED: titled UI.TimedOutTitle and ending with

@@ -47,7 +47,9 @@ BBB.AHC_REFRESH_MIN = BBB.AHC_REFRESH_MIN or 3
 
 -- The modern rolling window: at most CALLS throttled-message calls in any trailing WINDOW
 -- seconds, RequestMore* included (a refilling token bucket would admit 120 in the first
--- minute, over the documented 100). 60 leaves room for unmetered neighbours.
+-- minute, over the documented 100). The window is the coordinator's lanes; a watch
+-- search (band W) keeps its own ledger under the client's count of sent messages,
+-- AHWatch.lua.
 BBB.AHC_MODERN_WINDOW = BBB.AHC_MODERN_WINDOW or 60
 BBB.AHC_MODERN_WINDOW_CALLS = BBB.AHC_MODERN_WINDOW_CALLS or 60
 
@@ -83,9 +85,10 @@ BBB.AHC_WORK_BUDGET_MS = BBB.AHC_WORK_BUDGET_MS or 2
 -- does not. It gates pacing and classification only, never frame integrity.
 BBB.AH_SELF_QUERY_DEPTH = BBB.AH_SELF_QUERY_DEPTH or 0
 
--- The four priority bands, lower first. P2 is the crawl, never queued here, listed so
--- the scheme reads whole.
-local BANDS = { P0 = 0, P0b = 1, P1 = 2, P2 = 3 }
+-- The priority bands, lower first. P2 is the crawl, never queued here, listed so the
+-- scheme reads whole. W is a watch search, which yields to every other band and preempts
+-- none.
+local BANDS = { P0 = 0, P0b = 1, P1 = 2, P2 = 3, W = 4 }
 BBB.AHC_BANDS = BANDS
 
 -- The closed readiness set (§9.2A2). A reason outside it is a sentence no surface
@@ -571,7 +574,8 @@ end
 local function armDeadline(self, request)
     local timer = _G.C_Timer
     if type(timer) ~= "table" or not callable(timer.After) then return end
-    local seconds = math.max(0, tonumber(BBB.AHC_RESPONSE_TIMEOUT) or 8)
+    local seconds = math.max(0,
+        tonumber(request.timeout) or tonumber(BBB.AHC_RESPONSE_TIMEOUT) or 8)
     pcall(timer.After, seconds, function()
         if request.done then return end
         if active ~= request then return end
@@ -583,7 +587,7 @@ end
 -- self-query depth around the adapter's client call, and owns the response.
 --
 -- `spec` carries:
---   band        "P0" | "P0b" | "P1" (P2 is the crawl and is never queued here)
+--   band        "P0" | "P0b" | "P1" | "W" (P2 is the crawl and is never queued here)
 --   family      the action family whose kill switch also gates it, or nil
 --   itemKey     the modern lane's correlation key ({ itemID = n, ... })
 --   name        the legacy lane's search text
@@ -598,6 +602,12 @@ end
 --   resume      true when `issue` asks the modern client for MORE of a set it
 --               already holds, so the append event (`*_SEARCH_RESULTS_ADDED`) is
 --               what answers it
+--   timeout     band W only: the seconds an unanswered request lives before it is
+--               cancelled `timeout`, in place of AHC_RESPONSE_TIMEOUT
+--
+-- Band W is refused `throttled` while anything is in flight or the client's gate reads
+-- shut, and never waits on that gate, spends the window or the visit budget, or pauses
+-- the crawl: its pacing is AHWatch.lua's own.
 --
 -- Answers the request's id, or a readiness or band refusal where nothing was submitted.
 function BBB:AHRequest(spec)
@@ -605,8 +615,9 @@ function BBB:AHRequest(spec)
     local band = spec.band or "P0"
     if BANDS[band] == nil or band == "P2" then return nil, "adapter_disabled" end
     if not callable(spec.issue) then return nil, "adapter_disabled" end
+    local watch = band == "W"
 
-    local ready, reason, retryAfter = self:AHReady(spec.family)
+    local ready, reason, retryAfter = self:AHReady(spec.family, watch)
     if not ready then
         -- A P0 inside a yield window is queued, not dropped: exactly one re-attempt is
         -- armed for when the window closes, and a second refusal is returned, since a
@@ -631,6 +642,13 @@ function BBB:AHRequest(spec)
     local at = nowSeconds()
     local generation = self:AHGeneration()
 
+    -- The gate is read, never refused on: a refusal would set the wait every surface
+    -- repaints on and that a player's search parks behind.
+    if watch then
+        if active then return nil, "throttled" end
+        if not clientGateOpen(generation) then return nil, "throttled" end
+    end
+
     -- P1 alone has a minimum interval (a refresh nobody pressed); P0b is exempt, or a long
     -- run would crawl.
     if band == "P1" then
@@ -649,8 +667,10 @@ function BBB:AHRequest(spec)
         end
     end
 
-    local spent, spendReason = self:AHTakeToken(generation)
-    if not spent then return nil, spendReason end
+    if not watch then
+        local spent, spendReason = self:AHTakeToken(generation)
+        if not spent then return nil, spendReason end
+    end
 
     requestSeq = requestSeq + 1
     local request = {
@@ -667,6 +687,7 @@ function BBB:AHRequest(spec)
         onDone = spec.onDone,
         runToken = spec.runToken,
         resume = spec.resume and true or false,
+        timeout = watch and tonumber(spec.timeout) or nil,
         issuedAt = at,
         observedFingerprint = false,
     }
@@ -911,6 +932,24 @@ function BBB:AHZeroRowsTrustworthy()
     local doubted = foreignResultsFor
     foreignResultsFor = nil
     return doubted == nil
+end
+
+--- A watch request's answer heard outside the results events (AHWatch.lua attributes
+--- a response-received or a results event the claim above does not take). Band W only:
+--- a shipped band is answered by its own event alone. `payload`, when given, is the
+--- event's item key or item id and must match. Answers whether it took the answer.
+function BBB:AHRequestAnswered(id, event, payload)
+    local request = active
+    if not request or request.done then return false end
+    if request.id ~= id or request.band ~= "W" then return false end
+    if request.epoch ~= epoch then
+        finish(self, request, false, nil, "invalidated_generation")
+        return false
+    end
+    if payload ~= nil and keyMatches(request, payload) == false then return false end
+    request.answeredBy = event
+    deliver(self, request)
+    return true
 end
 
 -- ── Event edges ─────────────────────────────────────────────────────────────

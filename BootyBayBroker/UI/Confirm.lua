@@ -21,17 +21,42 @@ local UI = BBB.UI
 -- nothing. The body runs only under a key bound to it, the player's own or another
 -- addon's override, so while the client says none is bound the call presses nothing
 -- either. A client that cannot answer leaves the key working.
+--
+-- Where Watch loaded (WoW Forever), a key named after an empty first one counts too, but
+-- only for a press over a listing Watch found, whose wheel rule reads every key of the
+-- binding. Watch hears each press as the player's input, and one with nothing to press on
+-- the Shopping list with no line selected as one it counts toward its stop.
 function _G.BBB_PressAuctionBar(keystate)
     if keystate ~= "down" then return false end
     local bound = rawget(_G, "GetBindingKey")
+    local watchOnly = false
     if type(bound) == "function" then
-        local read, key = pcall(bound, "BBB_PRESS_AUCTION_BAR", true)
-        if read and (type(key) ~= "string" or key == "") then return false end
+        local function first(read, key, ...)
+            if not read or (type(key) == "string" and key ~= "") then return true, false end
+            if type(BBB.WatchState) ~= "function" then return false end
+            for index = 1, select("#", ...) do
+                local later = select(index, ...)
+                if type(later) == "string" and later ~= "" then return true, true end
+            end
+            return false
+        end
+        local named
+        named, watchOnly = first(pcall(bound, "BBB_PRESS_AUCTION_BAR", true))
+        if not named then return false end
     end
     local press = UI.PressAuctionBar
     if type(press) ~= "function" then return false end
-    local ok, pressed = pcall(press)
-    return ok and pressed == true
+    local ok, pressed = pcall(press, watchOnly)
+    pressed = ok and pressed == true
+    if type(BBB.WatchNoteInput) == "function" then pcall(BBB.WatchNoteInput, BBB, pressed) end
+    if not pressed and type(BBB.WatchDeadPress) == "function"
+        and type(BBB.ShoppingWatchView) == "function" then
+        local okView, view = pcall(BBB.ShoppingWatchView, BBB)
+        if okView and type(view) == "table" and view.shown == true and view.selected == nil then
+            pcall(BBB.WatchDeadPress, BBB)
+        end
+    end
+    return pressed
 end
 
 -- Captured as a FUNCTION at load and resolved to a string at call time.
@@ -4630,6 +4655,23 @@ local function onConfirmClick(button)
         return false
     end
 
+    -- 2a. A LISTING WATCH FOUND (WoW Forever) stands its own dwell (`ctx.watchDwell`, the
+    --    surface's table): it acts only once it has stood `seconds` since its first paint,
+    --    or a commodity's quote's, and a click inside that does NOTHING and starts the
+    --    dwell again, so a repeating key or a wheel never reaches it. Every click is
+    --    stamped for Watch, which reads a press as the player answering its listing.
+    local watchDwell = ctx.watchDwell
+    if type(watchDwell) == "table" then
+        local at = frameNow()
+        watchDwell.pressedAt = at
+        local since = math.max(tonumber(watchDwell.at) or -math.huge,
+            tonumber(ctx.shownAt) or -math.huge)
+        if at == nil or since == -math.huge or (at - since) < (tonumber(watchDwell.seconds) or 1) then
+            watchDwell.at = at
+            return false
+        end
+    end
+
     -- 2. A stop the SURFACE reviews (`opts.onReview`): the click takes the numbers the
     --    difference shows through the surface's non-committing review and calls
     --    nothing; the player's NEXT click acts, proven again from step 3, once the
@@ -5390,8 +5432,27 @@ function confirmKit.keyPressable(button, st)
     return read and text == UI.ConfirmCaption(caption)
 end
 
+-- Whether any key the client names for the auction bar binding is the mouse wheel, with
+-- or without a modifier. The binding's body cannot tell which of its keys fired it.
+function confirmKit.wheelBound()
+    local bound = rawget(_G, "GetBindingKey")
+    if type(bound) ~= "function" then return false end
+    local function wheel(read, ...)
+        if not read then return false end
+        for index = 1, select("#", ...) do
+            local key = select(index, ...)
+            if type(key) == "string" and key:upper():find("MOUSEWHEEL", 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+    return wheel(pcall(bound, "BBB_PRESS_AUCTION_BAR", true))
+end
+
 -- Press the one plain auction press on screen; answers whether one was pressed.
-function UI.PressAuctionBar()
+-- `watchOnly` presses it only over a listing Watch found.
+function UI.PressAuctionBar(watchOnly)
     local found = nil
     for button, st in pairs(confirmState) do
         if confirmKit.keyPressable(button, st) then
@@ -5400,6 +5461,20 @@ function UI.PressAuctionBar()
         end
     end
     if found == nil then return false end
+    -- A listing Watch found is never bought through a key the wheel shares, and the player
+    -- is told why once for the listing.
+    local foundState = confirmState[found]
+    local dwell = type(foundState.ctx) == "table" and foundState.ctx.watchDwell or nil
+    if watchOnly and dwell == nil then return false end
+    if dwell ~= nil and confirmKit.wheelBound() then
+        if type(dwell) == "table" and not dwell.wheelSaid and type(BBB.Print) == "function" then
+            dwell.wheelSaid = true
+            pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY", "The key for Press the auction"
+                .. " bar's button does not buy a listing Watch found while the mouse wheel is"
+                .. " also bound to it: click Buy next."))
+        end
+        return false
+    end
     local ok, handler = call(found, "GetScript", "OnClick")
     if not ok or type(handler) ~= "function" then return false end
     handler(found, "LeftButton", false)

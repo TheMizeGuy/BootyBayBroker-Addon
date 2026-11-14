@@ -114,6 +114,8 @@ UI.SHOPPING_RUN_STATUSES = {
     -- A line on the player's own list with no max price: the run passes it by
     -- rather than searching for something it could never arm.
     "needs_cap",
+    -- A line marked for Watch (WoW Forever) that no fresher word describes.
+    "watched",
 }
 
 -- ── Layout metrics (spec 2026-09-22 sections 1.3 and 3.3) ───────────────────
@@ -626,6 +628,7 @@ COLS.status = {
     bought = function() return label("SHOP_STATUS_BOUGHT", "Bought") end,
     -- Buying switched off for this addon release: nothing is wrong with the row.
     paused = function() return label("SHOP_STATUS_PAUSED", "Paused") end,
+    watched = function() return label("SHOP_STATUS_WATCHED", "Watched") end,
 }
 
 -- Each word as the badge draws it: its tone (glyph and hue beside the word) and its key,
@@ -646,6 +649,7 @@ COLS.badge = {
     skipped = { "muted", "SHOP_STATUS_SKIPPED", "Skipped", "skipped" },
     bought = { "ok", "SHOP_STATUS_BOUGHT", "Bought" },
     paused = { "muted", "SHOP_STATUS_PAUSED", "Paused" },
+    watched = { "info", "SHOP_STATUS_WATCHED", "Watched" },
 }
 
 -- The widest status word in the player's language, which the List measures the column
@@ -1173,8 +1177,9 @@ function BBB:ShoppingSelect(taskUid)
         -- pane's again while it is younger than the press's freshness bound and the task
         -- is at the revision it was read for. Another task picked, or an older reading,
         -- searches again.
+        -- A reading Watch found is never brought back without Watch.
         if type(snapshot) == "table" and snapshot.taskUid == selected
-            and type(snapshot.result) == "table" then
+            and type(snapshot.result) == "table" and snapshot.watch ~= true then
             own.heldReading = snapshot
         end
         selected = taskUid
@@ -1398,8 +1403,10 @@ function own.lineEdited(key)
     end
     copy.coverageText = ask("AHSearchCoverageText", copy)
     copy.outcomeText = ask("AHSearchOutcomeText", copy)
+    -- Re-ranked, a reading Watch found is still Watch's.
     snapshot = { taskUid = key, result = copy, revision = row.revision,
-        at = snapshot.at, funds = snapshot.funds }
+        at = snapshot.at, funds = snapshot.funds, watch = snapshot.watch,
+        watchDwell = snapshot.watchDwell }
 end
 
 -- The sentence the pane says for a greyed row: the press's own reason.
@@ -2359,6 +2366,8 @@ function BBB:ShoppingSearch(runToken)
         end
         return false, reason
     end
+    -- A search of the line Watch's listing stands on is a reading of Watch's too.
+    local carried = own.watchCarry(uid)
     dropSnapshot()
     abandonReviews(uid)
     if notice ~= nil and notice.taskUid == uid then notice = nil end
@@ -2383,7 +2392,8 @@ function BBB:ShoppingSearch(runToken)
                 -- the clock the confirmation's freshness belt measures; the purse
                 -- beside it is what a funds stop shows the player had at that moment.
                 snapshot = { taskUid = uid, result = result, revision = task.revision,
-                    at = frameNow(), funds = playerMoney() }
+                    at = frameNow(), funds = playerMoney(),
+                    watch = carried ~= nil or nil, watchDwell = carried }
             else
                 snapshot = own.refusal(uid, why)
             end
@@ -3182,6 +3192,10 @@ local function statusToken(task)
     end
     if BBB:ShoppingIsSkipped(task.taskUid) then return "skipped" end
     local status = BBB:ShoppingRunStatus(task.taskUid)
+    if status == "not_searched" and isLocal(task) and own.watchOffered()
+        and ask("WatchMarked", task.taskUid) == true then
+        return "watched"
+    end
     if COLS.badge[status] ~= nil then return status end
     return "waiting"
 end
@@ -3655,6 +3669,8 @@ local function observeLane()
             call(button, "Settle", "unknown")
         end
     end
+    -- Watch (WoW Forever) is told the lane's verdict on a purchase made over its listing.
+    if own.watchOffered() then ask("WatchPurchaseSettled", held.taskUid, outcome) end
     scheduleRefresh()
     return true
 end
@@ -3764,16 +3780,20 @@ function own.runRefresh()
     own.refreshing = nil
 end
 
--- What a CONFIRMED purchase does to the reading behind it. A modern auction keeps a
--- stable id, so the band drops that row and the next press arms over the next listing.
--- A legacy row is an index into a page the purchase re-numbered, and a commodity row the
--- market our purchase just moved, so the reading is dropped and the pane asks for a new
--- search. A NEW reading, never an edit: the adapter's last result keeps saying what it
--- read. A reading held over a deselect is the same reading, so the rule reaches it too:
--- a purchase that settled while its row was let go is never armed over again.
+-- What a CONFIRMED purchase does to the reading behind it. A modern row of one auction
+-- keeps a stable id, so the band drops that row and the next press arms over the next
+-- listing. A modern row of N auctions sold one of them, and what the client then shows
+-- for the rest is unread, so the reading is dropped: the pane asks for a new search and
+-- never arms a dearer row while the cheaper ones may stand. A legacy row is an index into
+-- a page the purchase re-numbered, and a commodity row the market our purchase just
+-- moved, so their reading is dropped too. A NEW reading, never an edit: the adapter's
+-- last result keeps saying what it read. A reading held over a deselect is the same
+-- reading, so the rule reaches it too: a purchase that settled while its row was let go
+-- is never armed over again.
 function own.withoutBoughtRow(reading, row)
     local addressed = type(row) == "table" and row.commodity ~= true
         and row.auctionId ~= nil
+        and not (row.perAuctionCopper ~= nil and (tonumber(row.count) or 1) > 1)
     local result = reading.result
     if not addressed or type(result) ~= "table" or type(result.rows) ~= "table" then
         return false
@@ -4247,6 +4267,20 @@ function own.buildEditor(detail, block)
     call(sourceRow.echo, "Hide")
     editRow._echoBeside, editRow._echoUnder = editRow.capEcho, sourceRow.echo
 
+    -- WATCH'S MARK (WoW Forever), under the max price it watches against: the box and its
+    -- words as one press, and under its words the reason it is greyed or how long it lasts.
+    local markRow = own.watchOffered() and lineRow(block, 0) or nil
+    detail.watchMarkRow = markRow
+    if markRow ~= nil then
+        block:Add(markRow, { measure = true })
+        markRow.check = UI.CheckBox(markRow, { row = true, fit = true,
+            height = Surface.themeRow("header", 22),
+            text = function() return label("SHOP_WATCH_MARK", "Watch this line") end,
+            onToggle = function(on) own.watchMarkPress(on) end })
+        markRow.hint = UI.Label(markRow, { font = "small", color = "text.low", wrap = true,
+            maxLines = 2 })
+    end
+
     -- THE MARKET LINE: the market value and the min buyout, each a one-row grid whose
     -- label column the layout holds as wide as the editor's (`own.layoutEditor`). Each
     -- figure's source and age (UI.SourceAgeChip) stands BESIDE it where both sentences
@@ -4335,7 +4369,7 @@ function own.buildEditor(detail, block)
     call(pressRow._onLines.remove, "Hide")
 
     return { editRow, detail.capHint, sourceRow, marketGrid, detail.marketAgeRow,
-        buyoutGrid, detail.buyoutAgeRow, marketRow, detail.noMarket, pressRow }
+        buyoutGrid, detail.buyoutAgeRow, marketRow, detail.noMarket, pressRow, markRow or false }
 end
 
 -- ── The list header: the picker, the add box, and the list's own presses ────
@@ -4382,7 +4416,10 @@ local function stacksAt(entry)
     if unit == nil or not searched() then return nil end
     local count = 0
     for _, other in ipairs(own.buyRows(snapshot.result)) do
-        if unitOf(other) == unit then count = count + 1 end
+        if unitOf(other) == unit then
+            -- A modern item row of N is N auctions, each its own press.
+            count = count + (other.perAuctionCopper ~= nil and (tonumber(other.count) or 1) or 1)
+        end
     end
     return count
 end
@@ -4505,6 +4542,8 @@ function own.paintEditor(detail, task)
     -- in-game menus may read. nil under the kill switch or with every window shut:
     -- then no figure, no sentence about one, and no press to save one.
     local quote = own.quote(task.itemId)
+    -- The same read answers Watch's far-below words on this paint (own.farBelow).
+    own.editorQuote, own.editorQuoteItem, own.editorQuotePaint = quote, task.itemId, paintCount
     local shownFigure = false
     local market = detail.marketRow
     local presses = detail.pressRow
@@ -4542,6 +4581,7 @@ function own.paintEditor(detail, task)
     end
 
     own.paintLinePresses(detail, task)
+    own.paintWatchMark(detail, task)
     editRow._inStackPass = nil
     for _, spec in ipairs(own.FIGURES) do
         if detail[spec.grid] ~= nil then detail[spec.grid]._inStackPass = nil end
@@ -5023,6 +5063,8 @@ local function armBuy(detail, task)
         button = armed,
         -- When an arm handed on by the last click was first shown (own.settleFor).
         shownAt = own.settleFor(task.taskUid, row),
+        -- Watch's listing stands its own dwell from its first paint (UI/Confirm.lua).
+        watchDwell = own.watchDwellFor(task),
         -- The acknowledgements already pressed for THIS listing ride on the request:
         -- they are the only route into AHBuy.lua's checks 7 and 8a.
         request = withAcks(task, row, {
@@ -5246,6 +5288,7 @@ local function paintView(view)
     paintCount = paintCount + 1
     clearDetail(detail)
     view.marketShown = false
+    detail._watchIdle = false
     local bar = detail.bar
     own.settleSweepRefusal()
     own.sweepWatch.shown = nil
@@ -5264,12 +5307,18 @@ local function paintView(view)
         -- STATE (a). Status only, and no number of any kind: an unselected surface has
         -- no in-flight action to attribute a figure to. The bar comes down with its
         -- presses and its words; a press still waiting on the game keeps its own
-        -- window, it is only off the screen.
+        -- window, it is only off the screen. Watch's own view (WoW Forever) takes the
+        -- pane's place while it has something to say, its one figure the player's own
+        -- spend bound.
+        call(detail.state, "SetActionNote", nil)
         if #provider.rows == 0 then
             -- The list's own empty view says so (`emptyListModel`), under the shell's
             -- shared title and next step; the same sentence twice, a pane apart,
             -- would read as two different emptinesses.
             setShown(detail.state, false)
+        elseif own.paintWatchIdle(detail) then
+            -- Watch's statement, readiness, session or last stop stands in the pane.
+            detail._watchIdle = shownFlag(detail.state)
         else
             -- A list of the player's own names its rows as items; a synced list, or
             -- every list with a synced task on it, keeps the task's word.
@@ -5372,13 +5421,15 @@ local function paintView(view)
     -- so neither press changes places as a row arms.
     local armedRow = state == "active" and block == nil and BBB:ShoppingListing()
         or nil
+    own.watchPaneArmed(task, armedRow)
     local skip = own.nextUid() ~= nil and detail.skip or nil
     -- A risen quote held at Complete purchase offers its decline in Skip's place: the
     -- purchase is handed back and the pane returns to the reading.
     if own.quoteHeld(detail) then skip = detail.dontBuy end
     if armedRow ~= nil then
         setSecondary(bar, nil)
-        setTertiary(bar, skip, detail.searchAgain)
+        -- Over Watch's listing, Not this one stands where Search this item does.
+        setTertiary(bar, skip, own.watchDismissFor(detail, task) or detail.searchAgain)
     else
         setSecondary(bar, detail.search)
         setTertiary(bar, state == "active" and skip or nil)
@@ -5491,12 +5542,18 @@ local function paintView(view)
                     paintContext(bar, itemId, tonumber(quote.quantity), nil,
                         tonumber(quote.totalCopper))
                 else
-                    paintContext(bar, itemId, BBB:ShoppingRemaining(task), nil, nil)
+                    paintContext(bar, itemId, own.watchFill(task, ctx)
+                        or BBB:ShoppingRemaining(task), nil, nil)
                 end
+            elseif tonumber(target.perAuctionCopper) ~= nil then
+                -- One auction of a modern item row, at its own price, is what one press buys.
+                paintContext(bar, itemId, 1, tonumber(target.perAuctionCopper),
+                    tonumber(target.perAuctionCopper))
             else
                 paintContext(bar, itemId, tonumber(target.count), unitOf(target),
                     tonumber(target.buyoutCopper))
             end
+            own.paintWatchWords(detail, task, target)
         end
         -- The lane's own word for a standing quote the press cannot pay yet, said
         -- BEFORE the press rather than after it: a rise with both figures, a cap the
@@ -5746,8 +5803,8 @@ local OUTCOME_EVENTS = {
 
 -- A PURCHASE THE PLAYER MADE IN THE HOUSE'S OWN WINDOW, of the item listing the guided
 -- row stands armed over: AUCTION_HOUSE_PURCHASE_COMPLETED naming that auction is the
--- client's own confirmation, so the player's own line counts it and the row moves on to
--- the next listing. That listing only (a commodity's completion names nothing), a line
+-- client's own confirmation, so the player's own line counts it and the reading lets the
+-- bought auction go (`own.withoutBoughtRow`). That listing only (a commodity's completion names nothing), a line
 -- of the player's own only (a plan task's receipt is the lane's wire), never while the
 -- lane observes an attempt of its own, and the line only: the buyer invoice it sends is
 -- the ledger's, booked at the mailbox. Nothing is banked, exported or uploaded.
@@ -5769,10 +5826,13 @@ function own.noteHandPurchase(first)
         end
     end)
     local count = found ~= nil and tonumber(found.count) or nil
+    -- A modern item row's completion names one of its auctions: one item, at its price.
+    local each = found ~= nil and tonumber(found.perAuctionCopper) or nil
+    if each ~= nil then count = 1 end
     if count == nil or count <= 0 then return false end
     if ask("ShoppingLocalRecordBought", task.taskUid, count) ~= true then return false end
     notice = { taskUid = task.taskUid, kind = "confirmed", count = count,
-        total = tonumber(found.buyoutCopper) }
+        total = each or tonumber(found.buyoutCopper) }
     dropBoughtRow(task.taskUid, found)
     own.forgetRunReading(task.taskUid)
     scheduleRefresh()
@@ -5786,6 +5846,432 @@ local function anyViewVisible()
         if viewIsVisible(view) then return true end
     end
     return false
+end
+
+-- ── Watch's seams (AHWatch.lua, WoW Forever) ────────────────────────────────
+--
+-- Every Watch branch in this file asks this first, so a client that did not load Watch
+-- behaves as if it did not exist.
+function own.watchOffered()
+    return type(BBB.WatchState) == "function"
+end
+
+-- Whether an edit box holds the keyboard; a box that cannot say does not.
+function own.watchFocused(box)
+    if type(box) ~= "table" or type(box.HasFocus) ~= "function" then return false end
+    local ok, focused = pcall(box.HasFocus, box)
+    return ok and focused == true
+end
+
+--- What Watch holds on: a mount on screen, the selection, a box being typed in, and the
+--- list run.
+function BBB:ShoppingWatchView()
+    local typing = false
+    for _, view in ipairs(views) do
+        local header, detail = view.header, view.detail
+        local editRow = type(detail) == "table" and detail.editRow or nil
+        if type(header) == "table" and (own.watchFocused(header.nameBox)
+            or own.watchFocused(header.drop)) then
+            typing = true
+        end
+        if type(editRow) == "table" and (own.watchFocused(editRow.cap)
+            or own.watchFocused(type(editRow.qty) == "table" and editRow.qty.box or nil)) then
+            typing = true
+        end
+    end
+    return { shown = anyViewVisible(), selected = selected, typing = typing,
+        running = run ~= nil and run.running == true }
+end
+
+--- Watch's listing taken as the selected task, its reading the pane's, as a search of the
+--- line would leave it. Refused with anything selected, while the list run runs, or with
+--- a line gone or edited. Answers true and the dwell table the bar's press stands on.
+function BBB:ShoppingWatchHit(hit)
+    if not own.watchOffered() then return false end
+    if type(hit) ~= "table" or type(hit.taskUid) ~= "string" or type(hit.result) ~= "table" then
+        return false
+    end
+    if selected ~= nil or (run ~= nil and run.running == true) then return false end
+    local task = taskByUid(hit.taskUid)
+    if task == nil or task.revision ~= hit.revision then return false end
+    if not BBB:ShoppingSelect(hit.taskUid) or selected ~= hit.taskUid then return false end
+    -- The dwell rides on the reading, so a stop that keeps the selection keeps it too.
+    local dwell = { at = nil, seconds = tonumber(BBB.AHW_DWELL) or 1, pressedAt = nil }
+    snapshot = { taskUid = hit.taskUid, result = hit.result, revision = task.revision,
+        at = frameNow(), funds = playerMoney(), watch = true, watchDwell = dwell }
+    local taken = { taskUid = hit.taskUid, quiet = hit.quiet == true, dwell = dwell,
+        revision = task.revision }
+    own.watchHit = taken
+    recordStatus(hit.taskUid, true, hit.result)
+    BBB:ShoppingRefresh()
+    -- A first paint that armed nothing let the listing go (own.settleWatchHit).
+    if own.watchHit ~= taken then return false end
+    return true, dwell
+end
+
+--- Watch let go of its listing on `uid`. Unless `keepSelection`, the line is deselected,
+--- its reading dropped first so it never comes back as a held reading without Watch.
+function BBB:ShoppingWatchEnd(uid, keepSelection)
+    if not own.watchOffered() then return false end
+    local hit = own.watchHit
+    if type(hit) ~= "table" or (uid ~= nil and hit.taskUid ~= uid) then return false end
+    own.watchHit = nil
+    if not keepSelection and selected == hit.taskUid then
+        if type(snapshot) == "table" and snapshot.taskUid == selected and snapshot.watch then
+            dropSnapshot()
+        end
+        BBB:ShoppingSelect(nil)
+    else
+        BBB:ShoppingRefresh()
+    end
+    return true
+end
+
+-- The dwell of Watch's listing on line `uid`, cleared to run again from the paint that
+-- shows the next reading of the line; nil where no listing of Watch's stands there.
+function own.watchCarry(uid)
+    local hit = own.watchHit
+    if type(hit) ~= "table" or hit.taskUid ~= uid or type(hit.dwell) ~= "table" then
+        return nil
+    end
+    hit.dwell.at = nil
+    return hit.dwell
+end
+
+-- A HIT NEVER OUTLIVES ITS READING: each paint of the line Watch's listing stands on says
+-- whether Buy next stands armed over it at the hit's revision (or a search of the line is
+-- on its way), and once a repaint says no the listing is let go and the line stays
+-- selected, so neither the strip nor the unanswered stop speaks of a listing that is gone.
+function own.watchPaneArmed(task, armedRow)
+    local hit = own.watchHit
+    if type(hit) ~= "table" or type(task) ~= "table" or hit.taskUid ~= task.taskUid then
+        return
+    end
+    own.watchPaneSeen = (armedRow ~= nil and task.revision == hit.revision)
+        or searchingUid == task.taskUid
+end
+
+function own.settleWatchHit()
+    local seen, hit = own.watchPaneSeen, own.watchHit
+    own.watchPaneSeen = nil
+    if seen ~= false or type(hit) ~= "table" then return end
+    if ask("WatchHitGone", hit.taskUid) ~= true and own.watchHit == hit then
+        -- Not yet Watch's (its first paint): ShoppingWatchHit answers false.
+        own.watchHit = nil
+    end
+end
+
+-- Over a reading Watch found, the units a commodity's first press would ask for: the buy
+-- lane's own read-only solve of the fill over the armed request. nil anywhere else.
+function own.watchFill(task, ctx)
+    if not own.watchOffered() or type(snapshot) ~= "table" or snapshot.watch ~= true
+        or snapshot.taskUid ~= task.taskUid or type(ctx) ~= "table"
+        or type(ctx.request) ~= "table" then
+        return nil
+    end
+    local request = {}
+    for key, value in pairs(ctx.request) do request[key] = value end
+    request.readOnly = true
+    local prepared = ask("AHBuyRevalidate", request)
+    return type(prepared) == "table" and tonumber(prepared.quantity) or nil
+end
+
+-- The dwell Buy next stands over Watch's listing on `task`, stamped at its first arming.
+function own.watchDwellFor(task)
+    local reading = snapshot
+    if type(reading) ~= "table" or type(task) ~= "table" or reading.taskUid ~= task.taskUid
+        or type(reading.watchDwell) ~= "table" then
+        return nil
+    end
+    local dwell = reading.watchDwell
+    if dwell.at == nil then dwell.at = frameNow() end
+    return dwell
+end
+
+-- ── Watch's surface (WoW Forever) ───────────────────────────────────────────
+--
+-- Status only, and one figure: the player's own spend bound, each typed max price times
+-- what is left to buy. A listing Watch finds is state (c) for its line, as a search of it
+-- would leave it.
+
+function TEXT.watchReadyTitle(count)
+    if count == 1 then return label("SHOP_WATCH_READY_TITLE_ONE", "Watch 1 line") end
+    return BBB.FormatLabel("SHOP_WATCH_READY_TITLE", "Watch %d lines", count)
+end
+
+function TEXT.watchNoneWatchable()
+    return label("SHOP_WATCH_NONE_WATCHABLE", "None of the marked lines can be watched now."
+        .. " Select one to see why.")
+end
+
+function TEXT.watchRunningTitle(count)
+    if count == 1 then return label("SHOP_WATCH_RUNNING_TITLE_ONE", "Watching 1 line") end
+    return BBB.FormatLabel("SHOP_WATCH_RUNNING_TITLE", "Watching %d lines", count)
+end
+
+function TEXT.watchReady()
+    return label("SHOP_WATCH_READY", "Watch searches the marked lines one at a time while this"
+        .. " list is open, and opens a listing here when it is at or under your max price. You"
+        .. " buy it with Buy next.")
+end
+
+function TEXT.watchSpend(copper)
+    return BBB.FormatLabel("SHOP_WATCH_SPEND",
+        "At most %s in all: each line's max price times what is left to buy.",
+        moneyText(copper) or "")
+end
+
+function TEXT.watchRunning()
+    return label("SHOP_WATCH_RUNNING", "A listing at or under your max price opens here. Watch"
+        .. " stops after 30 minutes, or after 5 minutes with no mouse or character movement.")
+end
+
+function TEXT.watchStatementTitle()
+    return label("SHOP_WATCH_STATEMENT_TITLE", "Before you use Watch")
+end
+
+function TEXT.watchAccept() return label("SHOP_WATCH_STATEMENT_ACCEPT", "I understand") end
+function TEXT.watchStart() return label("SHOP_WATCH_START", "Start watching") end
+function TEXT.watchStop() return label("SHOP_WATCH_STOP", "Stop watching") end
+function TEXT.watchStoppedTitle() return label("SHOP_WATCH_STOPPED_TITLE", "Watch stopped") end
+
+function TEXT.watchHit()
+    return label("SHOP_WATCH_HIT", "Watch found this listing at or under your max price.")
+end
+
+function TEXT.watchFarBelow()
+    return label("SHOP_WATCH_FAR_BELOW", "Far below the market price the addon holds for this"
+        .. " item. Check the listing before you buy.")
+end
+
+function TEXT.watchNoMarket()
+    return label("SHOP_WATCH_HIT_NO_MARKET", "Watch found this listing at or under your max"
+        .. " price. The addon holds no market price for this item to compare it with.")
+end
+
+function TEXT.watchHitStrip()
+    return label("SHOP_WATCH_HIT_STRIP", "Watch found a listing. Watch waits while you decide.")
+end
+
+-- The greyed press's own reason for a refusal word, on its hover; the words under it say
+-- the same in the engine's sentence (AHWatch.lua `WatchRefusalText`).
+own.WATCH_REASONS = {
+    needs_button = { "SHOP_WATCH_NEEDS_BUTTON", "Watch needs Buy next to buy here first. Search"
+        .. " a line and press Enable Buy next once." },
+    ah_closed = { "SHOP_WATCH_NEEDS_HOUSE", "Open the auction house to start Watch." },
+    run_running = { "SHOP_WATCH_AFTER_RUN", "Watch can start once the list run ends." },
+    none_marked = { "SHOP_WATCH_NONE_MARKED", "Mark up to 10 lines to watch: select a line with"
+        .. " a max price you typed and tick Watch this line." },
+    none_watchable = { "SHOP_WATCH_NONE_WATCHABLE", "None of the marked lines can be watched"
+        .. " now. Select one to see why." },
+    barred = { "SHOP_WATCH_BARRED", "Watch stays off until you type /reload or log in again:"
+        .. " the auction house refused a purchase." },
+    needs_cap = { "SHOP_WATCH_MARK_NEEDS_CAP", "Type a max price to watch this line." },
+    needs_typed = { "SHOP_WATCH_MARK_NEEDS_TYPED", "Watch takes only a max price you typed." },
+    done = { "SHOP_WATCH_MARK_DONE", "Nothing is left to buy on this line." },
+    ambiguous = { "SHOP_WATCH_MARK_AMBIGUOUS", "Watch cannot tell this item's versions apart,"
+        .. " so it cannot watch it." },
+    full = { "SHOP_WATCH_MARK_FULL", "Watch takes at most 10 lines." },
+    fixed = { "SHOP_WATCH_MARK_FIXED", "Stop Watch to change the lines it watches." },
+    duplicate = { "SHOP_WATCH_MARK_DUPLICATE", "Watch already watches this item on another line." },
+    -- Words that name no switched-off action, each in the sentence the engine says for it.
+    statement = { "SHOP_WATCH_STATEMENT_TITLE", "Before you use Watch" },
+    generation_unknown = { "AHC_NOT_READY_GENERATION",
+        "this addon does not recognise this auction house" },
+    unsupported_client = { "AHC_NOT_READY_UNSUPPORTED",
+        "this version of WoW does not let an addon act at the auction house" },
+    client_error = { "AH_SEARCH_CLIENT_ERROR",
+        "the game answered with numbers this addon cannot compare exactly" },
+}
+
+-- `press` greyed with the reason for refusal `word`, or offered again for nil.
+function own.watchReason(press, word)
+    if type(press) ~= "table" or type(press.SetReason) ~= "function" then return end
+    if word == nil then
+        press:SetReason(nil)
+        return
+    end
+    local pair = own.WATCH_REASONS[word]
+    if pair ~= nil then
+        press:SetReason(pair[1], pair[2])
+    elseif word == "combat" then
+        press:SetReason("IN_COMBAT")
+    elseif ask("ActionFamilyReleaseOff", "buy") == true then
+        press:SetReason("RELEASE_OFF")
+    else
+        press:SetReason("ADAPTER_OFF")
+    end
+end
+
+-- The engine's sentence for a word, resolved at paint time.
+function own.watchSaying(name, word)
+    return function()
+        local text = ask(name, word)
+        return type(text) == "string" and text or ""
+    end
+end
+
+-- The idle view for Watch's phase: a StateView model, `{ statement = true }` for the
+-- statement (UI/ShoppingFrames.lua's own block), or nil where the shipped view stands.
+function own.watchModel()
+    if not own.watchOffered() then return nil end
+    local state = ask("WatchState")
+    if type(state) ~= "table" then return nil end
+    local phase = state.phase
+    if phase == "statement" then return { statement = true } end
+    if phase == "waiting" or phase == "inflight" or phase == "held" then
+        local count, hold = tonumber(state.lines) or 0, phase == "held" and state.hold or nil
+        return {
+            titleResolver = function() return TEXT.watchRunningTitle(count) end,
+            becauseResolver = TEXT.watchRunning,
+            nextResolver = hold ~= nil and own.watchSaying("WatchHoldText", hold) or nil,
+            action = { captionResolver = TEXT.watchStop,
+                onClick = function() own.watchStopPress() end },
+        }
+    end
+    if phase ~= "ready" and phase ~= "stopped" then return nil end
+    local preview = ask("WatchPreview")
+    if type(preview) ~= "table" then return nil end
+    local refusal = preview.refusal
+    local action = { captionResolver = TEXT.watchStart,
+        onClick = function() own.watchStartPress() end }
+    local model = { action = action }
+    if refusal ~= nil then
+        model.note = own.watchSaying("WatchRefusalText", refusal)
+        model.refusal = refusal
+    end
+    if phase == "stopped" then
+        local reason = state.lastStop and state.lastStop.reason or nil
+        model.titleResolver = TEXT.watchStoppedTitle
+        model.becauseResolver = own.watchSaying("WatchStopText", reason)
+        if state.barred then
+            -- Nothing starts it again before /reload: the sentence says so, and no press.
+            model.variant, model.action, model.note = "refused", nil, nil
+            model.nextResolver = own.watchSaying("WatchRefusalText", "barred")
+        end
+        return model
+    end
+    local lines = tonumber(preview.lines) or 0
+    local spend = tonumber(preview.spendCopper)
+    model.titleResolver = function() return TEXT.watchReadyTitle(lines) end
+    model.becauseResolver = TEXT.watchReady
+    if lines == 0 then
+        -- Lines are marked, and each is refused for its own reason, said on its mark: the
+        -- sentence stands alone in the title's place, folded as a body sentence folds.
+        model.titleResolver, model.becauseResolver = nil, TEXT.watchNoneWatchable
+        if refusal == "none_marked" then model.note, model.refusal = nil, "none_watchable" end
+    end
+    if lines > 0 and spend ~= nil then
+        model.nextResolver = function() return TEXT.watchSpend(spend) end
+    end
+    return model
+end
+
+-- Watch's view in the idle pane: answers whether it stands there.
+function own.paintWatchIdle(detail)
+    local model = own.watchModel()
+    if model == nil then return false end
+    if model.statement then
+        setShown(detail.state, false)
+        setShown(detail.watchStatement, detail.watchStatement ~= nil)
+        return true
+    end
+    call(detail.state, "Set", model.variant or "empty", model)
+    local press = type(detail.state) == "table" and detail.state.action or nil
+    if model.action ~= nil then own.watchReason(press, model.refusal) end
+    if model.note ~= nil then call(detail.state, "SetActionNote", model.note) end
+    setShown(detail.state, true)
+    return true
+end
+
+-- Not this one, over Watch's own listing on `task`, while it is the press's first stage.
+function own.watchDismissFor(detail, task)
+    local hit = own.watchHit
+    if type(hit) ~= "table" or type(task) ~= "table" or hit.taskUid ~= task.taskUid then
+        return nil
+    end
+    local stage = call(detail.buyCommodity, "Stage")
+    if type(stage) == "number" and stage > 1 and call(detail.bar, "Primary") == detail.buyCommodity then
+        return nil
+    end
+    if own.watchBuying(detail, task.taskUid) then return nil end
+    return detail.watchDismiss
+end
+
+-- Whether the purchase over Watch's listing on line `uid` is on its way (the press waits
+-- on the game, or the lane observes its attempt): the listing is no longer the player's
+-- to let go.
+function own.watchBuying(detail, uid)
+    local phase = call(call(detail.bar, "Primary"), "Phase")
+    return phase == "pending" or phase == "blizzard_confirm"
+        or (watch ~= nil and watch.taskUid == uid)
+end
+
+-- "far" where the listing's unit price is at or under a third of the market value this
+-- install holds for the item, "no_market" where it holds none (a min buyout alone is no
+-- market value), else nil. Words only: no held figure reaches the pane.
+function own.farBelow(task, row)
+    if type(task) ~= "table" or type(row) ~= "table" then return nil end
+    local quote = own.editorQuote
+    if own.editorQuotePaint ~= paintCount or own.editorQuoteItem ~= task.itemId then
+        quote = own.quote(task.itemId)
+    end
+    local market = type(quote) == "table" and tonumber(quote.market) or nil
+    if market == nil or market <= 0 then return "no_market" end
+    local unit = tonumber(row.perAuctionCopper)
+    if unit == nil then
+        local count, total = tonumber(row.count), tonumber(row.buyoutCopper)
+        if count == nil or count <= 0 or total == nil then return nil end
+        unit = math.floor(total / count)
+    end
+    local divisor = tonumber(BBB.AHW_FAR_BELOW_DIVISOR) or 3
+    if unit < 0 or unit > (2 ^ 53) / divisor then return nil end
+    if unit * divisor <= market then return "far" end
+    return nil
+end
+
+-- Watch's words over a reading it found, kept with the reading after Watch stops.
+function own.paintWatchWords(detail, task, row)
+    if not own.watchOffered() or type(snapshot) ~= "table" or snapshot.watch ~= true
+        or snapshot.taskUid ~= task.taskUid then
+        return
+    end
+    local verdict = own.farBelow(task, row)
+    local words = TEXT.watchHit
+    if verdict == "far" then
+        words = TEXT.watchFarBelow
+    elseif verdict == "no_market" then
+        words = TEXT.watchNoMarket
+    end
+    detail.outcome:SetResolver(words)
+    setShown(detail.outcome, true)
+end
+
+-- The mark row of the line on the editor: ticked while marked, greyed with its reason
+-- where the line cannot be marked (a marked line can always be let go while nothing runs).
+function own.paintWatchMark(detail, task)
+    local row = detail.watchMarkRow
+    if row == nil or not own.watchOffered() or row.check == nil then return end
+    local key = task.taskUid
+    local marked = ask("WatchMarked", key) == true
+    local verdict = ask("WatchMarkVerdict", key)
+    local state = ask("WatchState")
+    local running = type(state) == "table" and state.running == true
+    row.check:SetChecked(marked)
+    local locked = running or (verdict ~= nil and not marked)
+    own.watchReason(row.check, locked and (running and "fixed" or verdict) or nil)
+    local said = running and ask("WatchLineStatus", key) or nil
+    if said ~= "changed" and said ~= "unconfirmed" then said = nil end
+    said = said or verdict
+    if said ~= nil then
+        setResolver(row.hint, own.watchSaying("WatchRefusalText", said))
+    else
+        setResolver(row.hint, function()
+            return label("SHOP_WATCH_MARK_HINT", "Marks last until you log out or type /reload.")
+        end)
+    end
+    call(row.check, "Refresh")
+    setShown(row, true)
 end
 
 local function ensureListener()

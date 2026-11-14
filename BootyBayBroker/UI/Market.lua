@@ -1442,6 +1442,19 @@ function M.phraseFor(q)
     return phrase or nil
 end
 
+-- Whether a row's leading figure is a day old or more: its Updated age (or its compact
+-- subline) then keeps the metadata ink while a fresher row's takes the column caption's
+-- (FirstOpen.lua), so the old rows read at a glance; the words still say the age.
+M.AGED_SECONDS = 86400
+
+function M.aged(q)
+    local stamp = q.asOf
+    if stamp == nil and q.source == "delivered" then stamp = q.fetchedAt end
+    local now = BBB:ServerNow()
+    if type(stamp) ~= "number" or type(now) ~= "number" then return true end
+    return now - stamp >= M.AGED_SECONDS
+end
+
 -- The compact subline: the figure's word and its phrase, once per pair.
 function M.sublineFor(which, phrase)
     local memo = M.sublines[which]
@@ -2284,7 +2297,15 @@ function P.bind(self, row, index)
     local updated, sub = cells.updated, row.subline
     if updated ~= nil or sub ~= nil then
         local phrase = q ~= nil and M.phraseFor(q) or nil
-        if updated ~= nil then M.draw(updated, phrase) end
+        local ink = nil
+        if BBB.FIRST_OPEN == true then
+            ink = (q == nil or M.aged(q)) and "text.low" or "text.mid"
+            if sub ~= nil and type(row.SetSublineInk) == "function" then row:SetSublineInk(ink) end
+        end
+        if updated ~= nil then
+            M.draw(updated, phrase)
+            if ink ~= nil and type(updated.SetInk) == "function" then updated:SetInk(ink) end
+        end
         if sub ~= nil then
             local which = buyout and 1 or (market and 2) or nil
             if which then M.drawSubline(self, sub, which, phrase) else M.draw(sub, nil) end

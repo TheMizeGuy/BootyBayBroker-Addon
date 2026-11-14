@@ -433,10 +433,18 @@ local function readModernItemRow(self, indexOnPage, row)
     -- search adapter drops it: a defaulted zero buyout is a free auction on a
     -- money surface.
     if not quantity or not buyout then return nil end
+    -- The search's own reading: a row of N is N auctions at `buyoutAmount` each, so the
+    -- identity tuple compares the same total.
+    local perAuction = nil
+    if buyout > 0 and quantity >= 1 then
+        if not productSafe(buyout, quantity) then return nil end
+        perAuction, buyout = buyout, buyout * quantity
+    end
     return {
         itemId = tonumber(row.itemId),
         count = quantity,
         buyoutCopper = buyout,
+        perAuctionCopper = perAuction,
         auctionId = tonumber(info.auctionID),
         own = (modernRowShare(self, info, false)),
         commodity = false,
@@ -1449,10 +1457,11 @@ sharedChecks = function(self, request, uid, row, inputs)
     local isPlan = inputs.lane == "plan"
 
     -- The purchase MODE, which every lane here spends as a buyout: the legacy
-    -- `PlaceAuctionBid` and the modern `PlaceBid` are both handed the row's whole
-    -- buyout, and a commodity fill has no bid at all. The wire admits `bid` (spec 02),
-    -- so a block asking for one would have paid the full buyout for a task that meant
-    -- to bid. Refused, with its own sentence, until a lane places a bid.
+    -- `PlaceAuctionBid` and the modern `PlaceBid` are both handed a buyout (a legacy
+    -- stack's, one modern auction's), and a commodity fill has no bid at all. The wire
+    -- admits `bid` (spec 02), so a block asking for one would have paid the full buyout
+    -- for a task that meant to bid. Refused, with its own sentence, until a lane places
+    -- a bid.
     if action.mode ~= nil and action.mode ~= "buyout" then
         return nil, "adapter_unsupported", { field = "mode", was = action.mode }
     end
@@ -1484,7 +1493,9 @@ sharedChecks = function(self, request, uid, row, inputs)
             { field = "itemId", was = taskItemId, now = tonumber(row.itemId) }
     end
 
-    local okReady, ready, readyReason = pcall(self.AHReady, self, "buy")
+    -- A read-only revalidation reads readiness unpaced: it never marks the gate waited on.
+    local okReady, ready, readyReason = pcall(self.AHReady, self, "buy",
+        request.readOnly == true)
     if okReady and ready ~= true and readyReason ~= "throttled" then
         return nil, READY_REFUSALS[readyReason] or "unsupported_client",
             { blocked = readyReason }
@@ -1603,6 +1614,12 @@ sharedChecks = function(self, request, uid, row, inputs)
         count = tonumber(fresh.count) or 0
         total = tonumber(fresh.buyoutCopper) or 0
         if count <= 0 or total <= 0 then return nil, "listing_moved" end
+        -- A modern item row is single auctions: the purchase is one of them, at its own
+        -- price, so checks 7 to 10 bound one item and PlaceBid pays one buyoutAmount.
+        if generation == "modern" and not commodity then
+            count, total = 1, tonumber(fresh.perAuctionCopper)
+            if total == nil or total <= 0 then return nil, "listing_moved" end
+        end
     end
 
     local remaining = inputs.remaining

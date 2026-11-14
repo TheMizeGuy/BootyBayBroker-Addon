@@ -36,7 +36,10 @@ local DB_DEFAULTS = {
         bankdock = { enabled = true },
         craftOverlay = { rows = true, detail = true },
         sound = { enabled = true },
-        chat = { scan = true, peers = true, vendor = true },
+        chat = { scan = true, peers = true, vendor = true, watch = true },
+        -- Watch's alert sound (AHWatch.lua, WoW Forever). `statement` has no default:
+        -- unset is not accepted, and AceDB would strip a value equal to a default.
+        watch = { sound = true },
         -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
         -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
         -- value equal to a default at logout, losing the player's choice. `getAll` is an
@@ -681,24 +684,26 @@ end
 -- The sentence a closed price lane gets, shared by the /bbb status segment and the
 -- two closed display commands so they cannot disagree about one client. A WoW Forever
 -- client in a region with no delivery is told which regions have one: the served-list
--- sentence would name WoW Forever as served while this realm is not.
+-- sentence would name WoW Forever as served while this realm is not. The second return
+-- names the arm for the status verdict (slash.verdictFor).
 local function noPriceLaneText(self)
     if localSweepOnly(self) and foreverClient(self) then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION",
             "in-game prices: from your own scans only — WoW Forever prices are delivered"
-            .. " in the Americas and Europe")
+            .. " in the Americas and Europe"), "FOREVER_REGION"
     end
     if foreverHardcore(self) then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_FOREVER_HARDCORE",
-            "in-game prices: WoW Forever hardcore realms have no price pool yet")
+            "in-game prices: WoW Forever hardcore realms have no price pool yet"),
+            "FOREVER_HARDCORE"
     end
     if foreverRulesetUnreadable(self) then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_FOREVER_RULESET_UNREADABLE",
-            "in-game prices: this WoW Forever ruleset could not be read")
+            "in-game prices: this WoW Forever ruleset could not be read"), "RULESET"
     end
     return BBB.LocaleLabel("CMD_STATUS_PRICES_NO_LANE",
         "in-game prices: delivered on supported Retail, TBC,"
-        .. " MoP Classic, SoD and WoW Forever realms, not this one")
+        .. " MoP Classic, SoD and WoW Forever realms, not this one"), "NO_LANE"
 end
 
 -- What stands in front of ONE price display: "unreadable" when its saved preference
@@ -865,10 +870,11 @@ end
 
 -- ── The first-login note ────────────────────────────────────────────────────
 -- One chat line at a new standalone account's first login, and never again: the step that
--- makes the addon useful here, by the rule the Dashboard's first step reads. An account
--- that existed before this load spends the stamp without a word. The stamp is set before
--- the print, so a session that never saves (a crash) says it once more. Delayed past the
--- login chatter of other addons.
+-- makes the addon useful here, by the rule the Dashboard's first step reads. Where
+-- FirstOpen.lua loaded, an account the desktop app writes hears one too: whether its
+-- prices are in (loginNote.appText). An account that existed before this load spends the
+-- stamp without a word. The stamp is set before the print, so a session that never saves
+-- (a crash) says it once more. Delayed past the login chatter of other addons.
 
 local function loginNoteStore(self)
     local ok, g = pcall(function() return self.db.global end)
@@ -880,8 +886,9 @@ local function loginNoteDue(self)
     local g = loginNoteStore(self)
     if not g or g[loginNote.stamp] ~= nil then return nil end
     local ok, alone = pcall(self.IsStandalone, self)
-    if not (ok and alone == true) then return nil end
-    return g
+    if not ok then return nil end
+    if alone == true or BBB.FIRST_OPEN == true then return g end
+    return nil
 end
 
 -- A new account: no schema stamp at load, and no scan of its own, which an account file
@@ -916,6 +923,8 @@ local function loginNoteScan(self)
 end
 
 local function loginNoteText(self)
+    local okAlone, alone = pcall(self.IsStandalone, self)
+    if not (okAlone and alone == true) then return loginNote.appText(self) end
     local scan = loginNoteScan(self)
     if scan == "opens" then
         return BBB.LocaleLabel("LOGIN_NOTE_SCAN_OPENS", "Open the auction house once: when its"
@@ -2045,6 +2054,90 @@ local function displayRealmKey(self)
     return name .. "-" .. self:GetFactionKey()
 end
 
+-- How old this realm's newest price is, and in which words: "3 m ago" and "newest" from
+-- the delivered chunk's observation instant or the player's own open scan where newer;
+-- where no instant dates the delivery, when it arrived in the tooltip's own words
+-- (PriceAgeText's `fetchedAt` arm, "delivered 3 m ago") and "delivered"; nil where
+-- neither is readable. Stamps only.
+loginNote.fetchedQuote = { source = "delivered" }
+
+function loginNote.newestAge(self)
+    local age = loginNote.observedAge(self)
+    if age then return age, "newest" end
+    if type(self.DeliveredFetchedAt) ~= "function" or type(self.PriceAgeText) ~= "function" then
+        return nil
+    end
+    local okAt, at = pcall(self.DeliveredFetchedAt, self)
+    if not okAt or type(at) ~= "number" then return nil end
+    local quote = loginNote.fetchedQuote
+    quote.fetchedAt = at
+    local okText, text = pcall(self.PriceAgeText, self, quote)
+    quote.fetchedAt = nil
+    if okText and type(text) == "string" then return text, "delivered" end
+    return nil
+end
+
+function loginNote.observedAge(self)
+    local newest
+    if type(self.DeliveredObservedAt) == "function" then
+        local ok, at = pcall(self.DeliveredObservedAt, self)
+        if ok and type(at) == "number" then newest = at end
+    end
+    if type(self.ScanPriceWindowText) == "function" and type(self.GetLastScanAt) == "function" then
+        local okOpen, window, _, continuous = pcall(self.ScanPriceWindowText, self)
+        if okOpen and (window ~= nil or continuous == true) then
+            local okAt, at = pcall(self.GetLastScanAt, self)
+            if okAt and type(at) == "number" and (newest == nil or at > newest) then newest = at end
+        end
+    end
+    if newest == nil then return nil end
+    local ok, age = pcall(self.AgeSinceText, self, newest)
+    return ok and type(age) == "string" and age or nil
+end
+
+-- Whether any open source prices this realm now, under the kill switch and the realm's
+-- delivery lane.
+function loginNote.priced(self)
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
+    local ok, priced = pcall(self.HasPrices, self)
+    return ok and priced == true
+end
+
+-- The realm as a sentence names it: the player's spelling, no faction.
+function loginNote.realm(self)
+    return displayRealmName(self) or self:GetRealmKey()
+end
+
+-- The first-login line on an install the desktop app writes: its prices in, with their
+-- age, or how they arrive. A realm no delivery reaches keeps the window line.
+function loginNote.appText(self)
+    if loginNote.priced(self) then
+        local age, words = loginNote.newestAge(self)
+        if words == "newest" then
+            return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED",
+                "Prices for %s are loaded, newest %s. Hover any item, or type /bbb.",
+                loginNote.realm(self), age)
+        elseif words == "delivered" then
+            return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED_DELIVERED",
+                "Prices for %s are loaded, %s. Hover any item, or type /bbb.",
+                loginNote.realm(self), age)
+        end
+        return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED_NO_AGE",
+            "Prices for %s are loaded. Hover any item, or type /bbb.", loginNote.realm(self))
+    end
+    local okLane, lane = pcall(self.CanReceivePriceDelivery, self)
+    if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and okLane and lane == true) then
+        return BBB.LocaleLabel("LOGIN_NOTE_WINDOW",
+            "Type /bbb to open your ledger, shopping lists and crafting queue.")
+    end
+    if liveSlotsLoad(self) then
+        return BBB.LocaleLabel("LOGIN_NOTE_APP_LIVE", "No prices yet. They load on their own"
+            .. " within minutes while the desktop app is running.")
+    end
+    return BBB.LocaleLabel("LOGIN_NOTE_APP_RELOAD", "No prices yet. They load at your next"
+        .. " /reload once the desktop app has written them.")
+end
+
 -- WoW Forever's continuous delivery has no window to count down, so its price row names
 -- the source and how old the newest reading is (the chunk's own observedAt), or the
 -- source alone where that stamp is absent or unreadable.
@@ -2117,7 +2210,7 @@ end
 
 -- The /bbb status price row on a market whose sweeps stay local: the open scan-fresh
 -- source in the own-scan words with `displaysDark` (priceDisplaysDarkText) after it, else
--- what prices this realm; nil on every other client.
+-- what prices this realm, with its arm as noPriceLaneText's; nil on every other client.
 local function localSweepStatusText(self, displaysDark)
     if not localSweepOnly(self) then return nil end
     local ok, window, _, continuous = pcall(self.ScanPriceWindowText, self)
@@ -2135,7 +2228,8 @@ local function localSweepStatusText(self, displaysDark)
     -- The desktop app's market-off policy shuts the sweep (ScanSweepAllowed), so no scan
     -- here can price it; the verdict row names why.
     if not self:ScanSweepAllowed() then
-        return BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT", "in-game prices: none right now")
+        return BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT", "in-game prices: none right now"),
+            "SHUT"
     end
     return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS",
         "in-game prices: from your own scans only on this realm — a scan here prices"
@@ -3138,14 +3232,17 @@ function slash.statusReport(self)
     -- count of priced items, the ceiling the desktop's entitlement cue is held to. It
     -- goes with the kill switch, and it names a dark tooltip or bag display.
     local prices = {}
+    -- Which arm of the row says no price draws, for the verdict (slash.verdictFor).
+    local priceArm = not BBB.IN_GAME_PRICE_DELIVERY_ENABLED and "OFF" or nil
     if BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
         if not self:CanReceivePriceDelivery() then
             -- Names the served game versions, not this client's, so it cannot read
             -- as a promise about this realm (a PTR, CN or unresolved client reaches
             -- this arm too; the verdict names their closed axis). A market priced
             -- only by the player's own sweep names that sweep while it prices.
-            prices[#prices + 1] = localSweepStatusText(self,
-                priceDisplaysDarkText(tooltipPref, bagsPref)) or noPriceLaneText(self)
+            local text, arm = localSweepStatusText(self, priceDisplaysDarkText(tooltipPref, bagsPref))
+            if text == nil then text, arm = noPriceLaneText(self) end
+            prices[#prices + 1], priceArm = text, arm
         else
             -- The delivered window and whether it holds rows, from one resolution
             -- (PriceWindowText), so a window expiring between two reads cannot say
@@ -3222,35 +3319,42 @@ function slash.statusReport(self)
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE",
                         "in-game prices: none right now — a scan here prices this"
                         .. " realm at once")
+                    priceArm = "SCAN"
                 elseif agedOut and restamped then
                     -- A returning player's realm, which the app fetches only once the
                     -- next flush carries this login's stamp.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_AFTER_RELOAD",
                         "in-game prices: none yet; the desktop app delivers this realm's"
                         .. " prices within the hour after your next /reload or logout")
+                    priceArm = "AFTER_RELOAD"
                 elseif agedOut then
                     -- Not restamped: no /reload brings this delivery, and the verdict
                     -- above names the policy the app has still to write.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT",
                         "in-game prices: none right now")
+                    priceArm = "SHUT"
                 elseif delivers and realmAwaitsFlush(self) then
                     -- A Classic realm the app has not planned yet: this login's registry
                     -- row reaches it at the next flush.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_AFTER_FLUSH",
                         "in-game prices: none yet; the desktop app delivers this realm's"
                         .. " prices after your next /reload or logout")
+                    priceArm = "AFTER_FLUSH"
                 elseif (delivers or not scanner) and liveSlotsLoad(self) then
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED_LIVE",
                         "in-game prices: none right now; the desktop app delivers them,"
                         .. " and they load on their own within minutes, or at once on /reload")
+                    priceArm = "LIVE"
                 elseif delivers or (not scanner and not alone) then
                     -- A standalone install has no app to deliver.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED",
                         "in-game prices: none right now — the desktop app delivers"
                         .. " them; /reload picks them up")
+                    priceArm = "RELOAD"
                 else
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT",
                         "in-game prices: none right now")
+                    priceArm = "SHUT"
                 end
                 prices[#prices + 1] = none
             elseif window then
@@ -3301,6 +3405,7 @@ function slash.statusReport(self)
         report(retentionRow)
     end
     -- The price row, above the scan row.
+    local priceRow = #prices > 0 and #said + 1 or nil
     report(prices)
     -- The bag value line's row (Bags.lua), only when it is on and has nowhere to show.
     if self.BagLineNoticeText then
@@ -3325,7 +3430,101 @@ function slash.statusReport(self)
         if okHost and type(hostLine) == "string" then report({ hostLine }) end
     end
     report(scan)
-    for _, text in ipairs(said) do self:Print(text) end
+    if BBB.FIRST_OPEN == true then slash.leadWithVerdict(self, said, priceRow, priceArm) end
+    self:PrintReport(said)
+end
+
+-- "Is it working", answered first (FirstOpen.lua), as a sentence: prices in, for which
+-- realm and how fresh; else why none draw and what brings them, in place of the price
+-- row's own words for that arm (slash.VERDICTS). An arm with no sentence of its own keeps
+-- its row under a plain "no prices right now".
+function slash.leadWithVerdict(self, said, priceRow, priceArm)
+    local realm = loginNote.realm(self)
+    if loginNote.priced(self) then
+        local age, words = loginNote.newestAge(self)
+        local verdict
+        if words == "newest" then
+            verdict = BBB.FormatLabel("CMD_STATUS_VERDICT_PRICED",
+                "Prices for %s are loaded, newest %s.", realm, age)
+        elseif words == "delivered" then
+            verdict = BBB.FormatLabel("CMD_STATUS_VERDICT_PRICED_DELIVERED",
+                "Prices for %s are loaded, %s.", realm, age)
+        else
+            verdict = BBB.FormatLabel("CMD_STATUS_VERDICT_PRICED_NO_AGE",
+                "Prices for %s are loaded.", realm)
+        end
+        table.insert(said, 1, verdict)
+        return
+    end
+    local sentence = priceArm ~= nil and slash.VERDICTS[priceArm] or nil
+    if sentence ~= nil and priceRow ~= nil and said[priceRow] ~= nil then
+        table.remove(said, priceRow)
+    end
+    if sentence == nil then sentence = slash.VERDICTS.NONE end
+    table.insert(said, 1, sentence(realm))
+end
+
+slash.VERDICTS = {
+    OFF = function()
+        return BBB.LocaleLabel("CMD_STATUS_VERDICT_OFF", "Prices are switched off in this"
+            .. " version of the addon, so none show in the game.")
+    end,
+    NONE = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_NONE", "No prices for %s right now.", realm)
+    end,
+    SCAN = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_SCAN", "No prices for %s yet. A scan of the"
+            .. " auction house here prices it at once.", realm)
+    end,
+    LIVE = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_LIVE", "No prices for %s yet. They load on"
+            .. " their own within minutes while the desktop app is running, or at once on"
+            .. " /reload.", realm)
+    end,
+    RELOAD = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_RELOAD", "No prices for %s yet. They load at"
+            .. " your next /reload once the desktop app has written them.", realm)
+    end,
+    AFTER_RELOAD = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_AFTER_RELOAD", "No prices for %s yet. The"
+            .. " desktop app delivers them within the hour after your next /reload or logout.",
+            realm)
+    end,
+    AFTER_FLUSH = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_AFTER_FLUSH", "No prices for %s yet. The"
+            .. " desktop app delivers them after your next /reload or logout.", realm)
+    end,
+    FOREVER_REGION = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_FOREVER_REGION", "No prices for %s yet. WoW"
+            .. " Forever prices are delivered in the Americas and Europe, so here they come"
+            .. " only from your own scans.", realm)
+    end,
+    FOREVER_HARDCORE = function()
+        return BBB.LocaleLabel("CMD_STATUS_VERDICT_FOREVER_HARDCORE",
+            "WoW Forever hardcore realms have no prices yet.")
+    end,
+    RULESET = function()
+        return BBB.LocaleLabel("CMD_STATUS_VERDICT_RULESET", "This WoW Forever ruleset could"
+            .. " not be read, so no prices load here.")
+    end,
+    NO_LANE = function(realm)
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_NO_LANE", "Prices are not delivered to %s."
+            .. " They reach supported Retail, TBC, MoP Classic, Season of Discovery and WoW"
+            .. " Forever realms.", realm)
+    end,
+}
+slash.VERDICTS.SHUT = slash.VERDICTS.NONE
+
+-- A report of several lines: the addon named on the first (BBB:PrintMore, FirstOpen.lua,
+-- prints the rest without it), else every line through Print.
+function BBB:PrintReport(lines)
+    for i, text in ipairs(lines) do
+        if i > 1 and type(self.PrintMore) == "function" then
+            self:PrintMore(text)
+        else
+            self:Print(text)
+        end
+    end
 end
 
 -- Whether this install runs without the desktop app (Bridge.lua `IsStandalone`); an
@@ -3336,9 +3535,15 @@ function slash.standalone(self)
     return ok and standalone == true
 end
 
+-- The rows a plain `/bbb help` keeps where FirstOpen.lua loaded, in the block's own order;
+-- `/bbb help all` lists every row.
+slash.HELP_SHORT = { status = true, market = true, scan = true, autoscan = true,
+    screen = true, tooltip = true, bags = true, help = true }
+
 -- `/bbb help`, `/bbb ?`, and the answer to everything no arm took. `ctx` is the
--- handler's reading of the input and of the preferences its arms gate on.
-function slash.helpBlock(self, ctx)
+-- handler's reading of the input and of the preferences its arms gate on; `all` is
+-- `/bbb help all`.
+function slash.helpBlock(self, ctx, all)
     -- The shop row asks UI.ShellEnabled, the side-effect-free half of its arm's
     -- condition (that arm opens the shell to decide). pcall'd.
     local shellOffered = false
@@ -3349,21 +3554,20 @@ function slash.helpBlock(self, ctx)
     -- An unknown or closed subcommand is answered with its reason (when there is
     -- one) and one line naming where the commands are, never the list: repeated on
     -- every typo it fills the chat frame. `help` and `?` are the block itself.
-    local refused = ctx.token ~= "" and ctx.token ~= "help" and ctx.token ~= "?"
+    local refused = ctx.token ~= "" and ctx.token ~= "help" and ctx.token ~= "?" and not all
     local standalone = ctx.standalone
     if refused then
         local reason = closedSubcommandText(self, ctx)
             or BBB.FormatLabel("CMD_UNKNOWN",
                 "'%s' isn't a BootyBayBroker command.", echoable(ctx.typed))
         -- The reason is the whole answer, so it is capitalised (two rungs reuse
-        -- lower-case keys other surfaces splice into longer lines); ASCII only.
-        self:Print((reason:gsub("^%l", string.upper)))
-        -- The window is named only where it can open.
-        self:Print(shellOffered
+        -- lower-case keys other surfaces splice into longer lines); ASCII only. The window
+        -- is named only where it can open.
+        self:PrintReport({ (reason:gsub("^%l", string.upper)), shellOffered
             and BBB.LocaleLabel("CMD_HELP_WINDOW",
                 "Type /bbb help for the commands, or /bbb alone to open the BootyBayBroker"
                 .. " window.")
-            or BBB.LocaleLabel("CMD_HELP_REFUSED_HINT", "Type /bbb help for the commands."))
+            or BBB.LocaleLabel("CMD_HELP_REFUSED_HINT", "Type /bbb help for the commands.") })
         return
     end
     -- ONE table drives both halves of the block (what each subcommand is for, and
@@ -3437,6 +3641,12 @@ function slash.helpBlock(self, ctx)
         commands[#commands + 1] = { "shop", BBB.LocaleLabel("CMD_HELP_MEANING_SHOP",
             "work your shopping list at the auction house, one confirmed buy"
             .. " at a time; /bbb shop add <item> [quantity] [max price] adds a line") }
+    end
+    -- The watch arm's own condition: Watch loaded (WoW Forever only).
+    if type(self.WatchState) == "function" then
+        commands[#commands + 1] = { "watch", BBB.LocaleLabel("CMD_HELP_MEANING_WATCH",
+            "what Watch is doing and how fast the auction house answers it; /bbb watch stop"
+            .. " ends it, /bbb watch about says what to know first") }
     end
     -- No shell gate: both auctioning arms answer with a sentence where no window
     -- opened.
@@ -3600,20 +3810,31 @@ function slash.helpBlock(self, ctx)
     -- somewhere to go.
     commands[#commands + 1] = { "help", BBB.LocaleLabel("CMD_HELP_MEANING_HELP",
         "this list, and what each command is for") }
+    -- Where FirstOpen.lua loaded, a plain listing keeps the everyday rows, and its help
+    -- row names the full one. The bare-`/bbb` fall-through (no window to open) lists
+    -- them all: chat is then the only way to them.
+    if BBB.FIRST_OPEN == true and not all and ctx.token ~= "" then
+        local kept = {}
+        for _, command in ipairs(commands) do
+            if slash.HELP_SHORT[command[1]] then kept[#kept + 1] = command end
+        end
+        kept[#kept][2] = BBB.LocaleLabel("CMD_HELP_MEANING_HELP_SHORT",
+            "these commands; /bbb help all lists every one")
+        commands = kept
+    end
     -- A heading for the rows, whose names are typed after /bbb.
-    self:Print(BBB.LocaleLabel("CMD_HELP_HEADER",
-        "Type /bbb followed by one of these:"))
+    local lines = { BBB.LocaleLabel("CMD_HELP_HEADER", "Type /bbb followed by one of these:") }
     for _, command in ipairs(commands) do
         -- The hanging indent is layout and lives here, not in the value.
-        self:Print("  " .. BBB.FormatLabel("CMD_HELP_ROW", "%s — %s",
-            command[1], command[2]))
+        lines[#lines + 1] = "  " .. BBB.FormatLabel("CMD_HELP_ROW", "%s — %s",
+            command[1], command[2])
     end
     -- Name the window last (bare `/bbb` opens it, and it has no row), only where it can
     -- open and not on the bare-`/bbb` fall-through, with the section words (`/bbb mail`).
     if shellOffered and ctx.token ~= "" then
-        self:Print(BBB.LocaleLabel("CMD_HELP_WINDOW_SECTIONS",
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_HELP_WINDOW_SECTIONS",
             "Type /bbb alone to open the BootyBayBroker window, or /bbb and a"
-            .. " section's name (/bbb mail) to open that section."))
+            .. " section's name (/bbb mail) to open that section.")
     end
     -- The typed list answers the bare-`/bbb` fall-through (no window opened); /bbb help
     -- already printed each command once on its row. No closing line about where prices
@@ -3621,9 +3842,10 @@ function slash.helpBlock(self, ctx)
     if ctx.token == "" then
         local typedForms = {}
         for i, command in ipairs(commands) do typedForms[i] = "/bbb " .. command[1] end
-        self:Print(BBB.FormatLabel("CMD_HELP_TYPED", "Commands: %s",
-            table.concat(typedForms, " · ")))
+        lines[#lines + 1] = BBB.FormatLabel("CMD_HELP_TYPED", "Commands: %s",
+            table.concat(typedForms, " · "))
     end
+    self:PrintReport(lines)
 end
 
 -- ── The `/bbb` arms ─────────────────────────────────────────────────────────
@@ -3741,6 +3963,27 @@ function slash.arms.shop(self, arg, ctx)
         return false
     end
     slash.showSection("shopping")
+    return true
+end
+
+-- Watch (AHWatch.lua, WoW Forever only): what it is doing, `stop` to end it, `about` for
+-- its statement. Chat carries counts and times, never a price.
+function slash.arms.watch(self, arg)
+    if type(self.WatchState) ~= "function" then return false end
+    if arg == "stop" then
+        if self:WatchStop("player") then
+            self:Print(self:WatchStopText("player"))
+        else
+            self:Print(BBB.LocaleLabel("CMD_WATCH_OFF", "Watch is not running."))
+        end
+        return true
+    end
+    if arg == "about" then
+        self:Print(self:WatchStatementText())
+        return true
+    end
+    if arg ~= "" then return false end
+    self:PrintReport(self:WatchReadout())
     return true
 end
 
@@ -4785,10 +5028,12 @@ function slash.arms.perf(self, arg)
     return true
 end
 
--- `/bbb help` and `/bbb ?` are the block itself.
+-- `/bbb help` and `/bbb ?` are the block itself; `/bbb help all` the whole of it where a
+-- plain one is short.
 function slash.arms.help(self, arg, ctx)
-    if arg ~= "" then return false end
-    slash.helpBlock(self, ctx)
+    local all = arg == "all" and BBB.FIRST_OPEN == true
+    if arg ~= "" and not all then return false end
+    slash.helpBlock(self, ctx, all)
     return true
 end
 slash.arms["?"] = slash.arms.help

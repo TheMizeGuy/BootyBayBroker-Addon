@@ -73,6 +73,16 @@ TEXT.closedAppScanFlush = function()
     return label("MARKET_STATE_CLOSED_APP_SCAN_FLUSH", "They arrive after your next /reload or"
         .. " logout, or show here when you next scan the auction house.")
 end
+TEXT.closedAppPress = function()
+    return label("MARKET_STATE_CLOSED_APP_NEXT_PRESS",
+        "They load when you press Reload after the desktop app has written them.")
+end
+TEXT.closedAppScanPress = function()
+    return label("MARKET_STATE_CLOSED_APP_SCAN_PRESS", "They load when you press Reload after"
+        .. " the desktop app has written them, or show here when you next scan the auction"
+        .. " house.")
+end
+TEXT.reload = function() return label("UI_STATE_RELOAD", "Reload") end
 TEXT.closedScan = function()
     return label("MARKET_STATE_CLOSED_SCAN",
         "Prices here come from your own scan of the auction house.")
@@ -112,6 +122,22 @@ TEXT.gone = function() return label("MARKET_GONE", "No price for this item right
 TEXT.colBuyout = function() return label("MARKET_COL_BUYOUT", "Min buyout") end
 TEXT.colMarket = function() return label("MARKET_COL_MARKET", "Market value") end
 TEXT.colAuctions = function() return label("MARKET_COL_AUCTIONS", "Auctions") end
+-- The price titles' hovers, where FirstOpen.lua loaded: what the figure under each is.
+TEXT.colBuyoutHint = function()
+    if BBB.FIRST_OPEN ~= true then return nil end
+    return label("MARKET_COL_BUYOUT_HINT",
+        "The cheapest buyout listed for one, when the auction house was last read.")
+end
+TEXT.colMarketHint = function()
+    if BBB.FIRST_OPEN ~= true then return nil end
+    return label("MARKET_COL_MARKET_HINT",
+        "A typical price for one, steadier than any single listing.")
+end
+TEXT.colPriceHint = function()
+    if BBB.FIRST_OPEN ~= true then return nil end
+    return label("MARKET_COL_PRICE_HINT",
+        "The lowest buyout for one, or the market value where none is listed.")
+end
 TEXT.lastSeen = function() return label("MARKET_LABEL_LAST_SEEN", "Last seen") end
 TEXT.have = function() return label("MARKET_LABEL_HAVE", "You have") end
 TEXT.percent = function()
@@ -652,9 +678,9 @@ F.ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true,
     minWidth = UI.MARKET_ITEM_FLOOR }
 F.ITEM_COMPACT = { key = "item", titleId = "ITEM", cell = "item", flex = true, minWidth = 104 }
 F.BUYOUT = { key = "buyout", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
-    cell = "money" }
+    cell = "money", hint = TEXT.colBuyoutHint }
 F.MARKET = { key = "market", titleKey = "MARKET_COL_MARKET", titleFallback = "Market value",
-    cell = "money", dropOrder = 1 }
+    cell = "money", dropOrder = 1, hint = TEXT.colMarketHint }
 F.AUCTIONS = { key = "auctions", titleKey = "MARKET_COL_AUCTIONS", titleFallback = "Auctions",
     cell = "num", sample = "9,999" }
 -- Never dropped and never capped: where it is shown it is each row's one attribution, so
@@ -665,10 +691,10 @@ F.UPDATED = { key = "updated", titleKey = "MARKET_COL_UPDATED", titleFallback = 
 F.UPDATED_LEAST = { key = "updated", titleKey = "MARKET_COL_UPDATED", titleFallback = "Updated",
     cell = "text", sample = function(measure) return F.widestOf(F.UPD.least, measure) end }
 F.PRICE = { key = "price", titleKey = "MARKET_COL_PRICE", titleFallback = "Price",
-    cell = "money" }
+    cell = "money", hint = TEXT.colPriceHint }
 -- Every row led by a min buyout from one source: the Price column says which figure.
 F.PRICE_BUYOUT = { key = "price", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
-    cell = "money" }
+    cell = "money", hint = TEXT.colBuyoutHint }
 F.AUCTIONS_COMPACT = { key = "auctions", titleKey = "MARKET_COL_AUCTIONS",
     titleFallback = "Auctions", cell = "num", sample = "9,999", dropOrder = 1 }
 
@@ -1997,12 +2023,47 @@ function F.measureRoom(view, kind, width, height, top)
             if dock and cut then bandH = bandH - F.largeRow() + F.ONE_ROW end
             fit = math.max(1, math.floor((room - gap - bandH - header) / pitch + 1e-6))
         end
-        listH = header + fit * pitch
+        if F.bandFolded(view) then
+            -- Measured whole above, so what the first pick opens is held already; the rows
+            -- take the room the sentence leaves, and the band what the whole rows leave.
+            local least = F.foldedBand(view, width)
+            fit = math.max(1, math.floor((room - gap - least - header) / pitch + 1e-6))
+            listH = header + fit * pitch
+            bandH = room - gap - listH
+        else
+            listH = header + fit * pitch
+        end
     end
     return listH, bandH, gap, bandShown, rows
 end
 
 -- ── The detail band ─────────────────────────────────────────────────────────
+
+-- Where FirstOpen.lua loaded, the band stands folded to its sentence until the mount's
+-- first pick, so the list, the thing worth looking at, has the rows the empty band held;
+-- once a pick opened it, it keeps its held room for the visit and no later pick moves
+-- the list.
+function F.bandFolded(view)
+    return BBB.FIRST_OPEN == true and view.bandState == "idle" and not view.bandOpened
+end
+
+function F.foldedBand(view, width)
+    local md = F.space("md", 8)
+    local idle = view.band and view.band.idle
+    if idle ~= nil then F.call(idle, "SetWidth", math.max(1, width - 2 * md)) end
+    return md + math.max(F.ONE_ROW, math.ceil(F.textHeight(idle, F.ONE_ROW))) + md
+end
+
+-- The selected row back on screen where the band opening took the rows it stood on.
+function F.revealSelected(view)
+    local p, id = view.p, view.selectedId
+    if p == nil or id == nil then return end
+    local at = p:indexOfId(id)
+    if at == nil then return end
+    local first = (tonumber(F.call(view.list, "Offset")) or 0) + 1
+    local rows = math.max(1, tonumber(F.call(view.list, "VisibleRows")) or 1)
+    if at >= first + rows then F.call(view.list, "ScrollTo", math.max(1, at - rows + 1)) end
+end
 
 -- The band's height (the well's is what its rows leave, F.placeTable). In the dock what
 -- its rows and presses measure, held for the visit, or the item's own row and its
@@ -2652,6 +2713,7 @@ function F.paintBand(view)
         view.bandState = "idle"
         return
     end
+    view.bandOpened = true
     local q = market.detailQuote(id, view.quote)
     local priced = q ~= nil and (q.buyout ~= nil or q.market ~= nil)
     local refusal = view.refusal
@@ -2998,8 +3060,10 @@ function F.onSelect(view, announced)
         return
     end
     view.pickOwed = nil
+    local folded = F.bandFolded(view)
     F.paintBand(view)
     F.relayout(view)
+    if folded and not F.bandFolded(view) then F.revealSelected(view) end
     F.armRetraction(view)
 end
 
@@ -4129,6 +4193,107 @@ F.APP = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
 F.APP_SCAN = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
     nextResolver = F.appScanNext }
 
+-- Where FirstOpen.lua loaded, the same states carry their presses: Reload, which reads a
+-- delivery the desktop app has written, and beside the house the Scan tab's, and the words
+-- name the press instead of the command. The scan keeps its clause on every rung.
+function F.appPressNext()
+    if F.answers("LiveSlotsCanLoad") then return TEXT.closedAppLive() end
+    return TEXT.closedAppPress()
+end
+
+function F.appScanPressNext()
+    if F.answers("RealmAwaitsFlush") then return TEXT.closedAppScanFlush() end
+    if F.answers("LiveSlotsCanLoad") then return TEXT.closedAppScanNext() end
+    return TEXT.closedAppScanPress()
+end
+
+F.APP_PRESS = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
+    nextResolver = F.appPressNext }
+F.APP_SCAN_PRESS = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
+    nextResolver = F.appScanPressNext }
+
+-- THE RELOAD PRESS: C_UI.Reload and ReloadUI are restricted to a hardware event, so it
+-- runs synchronously from the player's own click through BBB:RequestSync, as the Scan
+-- tab's Save now does (its announcement, the warning that a running scan loses what it has
+-- not banked, the hold while a screen-export pass is sending), and a fight greys it with
+-- the same words: the two combat edges repaint it (F.watchFight;
+-- PLAYER_REGEN_DISABLED fires before InCombatLockdown answers true), and a click that meets
+-- a fight repaints it greyed.
+F.fight = { fighting = false, watch = nil }
+
+function F.inFight()
+    if F.fight.fighting then return true end
+    local kit = BBB.ActionKit
+    return type(kit) == "table" and type(kit.inCombat) == "function" and kit.inCombat("open")
+        and true or false
+end
+
+function F.reloadAction(view)
+    local action = view.reloadAction
+    if action == nil then
+        action = { captionResolver = TEXT.reload,
+            reasonFallback = "Not while you're in combat. Try again after the fight." }
+        action.onClick = function()
+            if F.inFight() then
+                F.repaintPresses(view)
+                return
+            end
+            if type(BBB.RequestSync) == "function" then pcall(BBB.RequestSync, BBB) end
+        end
+        view.reloadAction = action
+    end
+    action.reason = F.inFight() and "AH_TAB_SYNC_TIP_COMBAT" or nil
+    F.watchFight()
+    return action
+end
+
+-- The app state standing on `view`'s table, painted again with its presses' reasons.
+function F.repaintPresses(view)
+    local ok, variant, held = pcall(view.list.HostState, view.list)
+    if not ok or held == nil or (held ~= view.appPress and held ~= view.appScanPress) then
+        return
+    end
+    F.appPressModel(view, held == view.appScanPress)
+    F.call(view.list, "SetState", variant, held)
+end
+
+function F.watchFight()
+    if F.fight.watch ~= nil then return end
+    F.fight.watch = false
+    local create = _G.CreateFrame
+    if type(create) ~= "function" then return end
+    local ok, frame = pcall(create, "Frame")
+    if not ok or type(frame) ~= "table" or type(frame.SetScript) ~= "function"
+        or type(frame.RegisterEvent) ~= "function" then
+        return
+    end
+    frame:SetScript("OnEvent", function(_, event)
+        F.fight.fighting = event == "PLAYER_REGEN_DISABLED"
+        for _, view in pairs(views) do
+            if F.visible(view) then pcall(F.repaintPresses, view) end
+        end
+    end)
+    pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_DISABLED")
+    pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_ENABLED")
+    F.fight.watch = frame
+end
+
+-- The app states' model with its presses, one per mount.
+function F.appPressModel(view, sweep)
+    local key = sweep and "appScanPress" or "appPress"
+    local model = view[key]
+    if model == nil then
+        model = {}
+        for k, v in pairs(sweep and F.APP_SCAN_PRESS or F.APP_PRESS) do model[k] = v end
+        view[key] = model
+    end
+    local goScan = sweep and F.canGo(view, "scan") and view.dock and view.goScan or nil
+    local reload = F.reloadAction(view)
+    model.action = goScan or reload
+    model.alsoAction = goScan and reload or nil
+    return model
+end
+
 -- The closed state's words, by what this install can be priced by. The enumeration has
 -- already said no source is open; these answers only say why, and what would open one.
 function F.closedModel(view)
@@ -4141,7 +4306,10 @@ function F.closedModel(view)
         if sweep then return "empty", scanModel end
         return "unsupported", F.NO_POOL
     end
-    if not F.answers("IsStandalone") then return "empty", sweep and F.APP_SCAN or F.APP end
+    if not F.answers("IsStandalone") then
+        if BBB.FIRST_OPEN == true then return "empty", F.appPressModel(view, sweep) end
+        return "empty", sweep and F.APP_SCAN or F.APP
+    end
     if sweep then return "empty", scanModel end
     -- No scan can run here, so only a delivery could price this realm.
     return "empty", F.APP

@@ -2154,6 +2154,16 @@ local function pastQuoteStamp(self, stamp)
     return stamp
 end
 
+-- When this realm's finite delivery arrived, only where no observation instant dates it:
+-- the stamp ItemPriceQuote hands PriceAgeText as `fetchedAt`, by the same rule. Nil for
+-- a continuous delivery, a dated one, or no open delivery.
+function BBB:DeliveredFetchedAt()
+    local bucket = currentBucket(self)
+    if not bucket or continuousDelivery(self, bucket) then return nil end
+    if pastQuoteStamp(self, bucket.observedAt) then return nil end
+    return pastQuoteStamp(self, bucket.downloadTime)
+end
+
 -- When the delivered half of a quote was observed: a continuous delivery's per-item
 -- instant, else a finite one's observedAt. Never downloadTime, which is when the chunk
 -- was fetched: the server omits observedAt exactly when no clock dates the rows.

@@ -867,9 +867,38 @@ function foot.build(frame)
     pcall(box.SetScript, box, "OnClick", function() pcall(foot.click) end)
     pcall(box.SetScript, box, "OnEnter", function(self) pcall(foot.fillRule, self) end)
     pcall(box.SetScript, box, "OnLeave", function(self) pcall(foot.hideTip, self) end)
+    foot.tag(box)
     pcall(box.Hide, box)
     foot.button = box
     return box
+end
+
+-- The bag marks' own tag (BagHighlight.lua: the accent plate with the auction house's
+-- favourite star in the accent's text ink) on the box's top right corner, so the box
+-- shows what it turns on before it is hovered. Ticked or not, the tag stays.
+foot.TAG_PLATE_W, foot.TAG_PLATE_H, foot.TAG_STAR_W, foot.TAG_STAR_H = 11, 10, 9, 8.1
+
+function foot.tag(box)
+    if type(box.CreateTexture) ~= "function" then return end
+    local okPlate, plate = pcall(box.CreateTexture, box, nil, "OVERLAY", nil, 2)
+    local okStar, star = pcall(box.CreateTexture, box, nil, "OVERLAY", nil, 3)
+    if not (okPlate and okStar and type(plate) == "table" and type(star) == "table") then return end
+    for _, method in ipairs({ "SetSize", "SetPoint", "SetColorTexture" }) do
+        if type(plate[method]) ~= "function" then return end
+    end
+    for _, method in ipairs({ "SetSize", "SetPoint", "SetAtlas", "SetVertexColor" }) do
+        if type(star[method]) ~= "function" then return end
+    end
+    if not pcall(star.SetAtlas, star, "auctionhouse-icon-favorite") then return end
+    local r, g, b = BBB.PaletteRGB("token", "accent", 0.91, 0.69, 0.29)
+    pcall(plate.SetColorTexture, plate, r, g, b, 1)
+    pcall(plate.SetSize, plate, foot.TAG_PLATE_W, foot.TAG_PLATE_H)
+    pcall(plate.SetPoint, plate, "TOPRIGHT", box, "TOPRIGHT", 0, 0)
+    pcall(star.SetSize, star, foot.TAG_STAR_W, foot.TAG_STAR_H)
+    pcall(star.SetPoint, star, "CENTER", plate, "CENTER", 0, 0)
+    if type(star.SetDesaturated) == "function" then pcall(star.SetDesaturated, star, true) end
+    r, g, b = BBB.PaletteRGB("token", "accent.text", 0.1, 0.08, 0.04)
+    pcall(star.SetVertexColor, star, r, g, b, 1)
 end
 
 -- Give the row inside a window its hover and its box, or (`on` false) take both away.

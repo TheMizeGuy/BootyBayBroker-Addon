@@ -390,7 +390,8 @@ end
 -- `{ capCopper, qty, maxTotalCopper }`. Answers the ranked eligible rows, the over-cap
 -- rows, and a refusal word where a product could not be formed exactly.
 -- `maxTotalCopper` is a plan's whole-purchase ceiling (AHBuy.lua check 8): a stack whose
--- buyout breaks it ranks over the cap, marked `overCeiling`. For commodities the ceiling
+-- buyout breaks it ranks over the cap, marked `overCeiling`; a modern item row is held to
+-- it by one auction (`perAuctionCopper`), what one press buys. For commodities the ceiling
 -- holds against the fill (AHBuy.lua solveCommodityFill), not one tier.
 function BBB:AHSearchRank(rows, opts)
     opts = opts or {}
@@ -409,8 +410,9 @@ function BBB:AHSearchRank(rows, opts)
             if cap and not productSafe(cap, count) then return nil, nil, "client_error" end
             entry.order = orderKey(entry, index)
             local overUnit = cap ~= nil and buyout > cap * count
+            -- One press on a row of single auctions pays one of them.
             local overCeiling = ceiling ~= nil and entry.commodity ~= true
-                and buyout > ceiling
+                and (tonumber(entry.perAuctionCopper) or buyout) > ceiling
             entry.overCeiling = (overCeiling and not overUnit) or nil
             if overUnit or overCeiling then
                 entry.overCap = true
@@ -421,24 +423,34 @@ function BBB:AHSearchRank(rows, opts)
             end
         end
     end
-    -- One check bounds every cross-product the comparator forms (the largest buyout
+    -- Rows of single auctions all name one auction's price, so they compare by it with no
+    -- product, in the same order the totals give. Any other search compares in total space,
+    -- and one check bounds every cross-product the comparator forms (the largest buyout
     -- against the largest count), linear rather than quadratic.
+    local perAuction = true
     local maxBuyout, maxCount = 0, 0
-    for _, entry in ipairs(eligible) do
-        if entry.buyoutCopper > maxBuyout then maxBuyout = entry.buyoutCopper end
-        if entry.count > maxCount then maxCount = entry.count end
+    for _, list in ipairs({ eligible, overCap }) do
+        for _, entry in ipairs(list) do
+            if tonumber(entry.perAuctionCopper) == nil then perAuction = false end
+            if entry.buyoutCopper > maxBuyout then maxBuyout = entry.buyoutCopper end
+            if entry.count > maxCount then maxCount = entry.count end
+        end
     end
-    for _, entry in ipairs(overCap) do
-        if entry.buyoutCopper > maxBuyout then maxBuyout = entry.buyoutCopper end
-        if entry.count > maxCount then maxCount = entry.count end
+    if not perAuction and not productSafe(maxBuyout, maxCount) then
+        return nil, nil, "client_error"
     end
-    if not productSafe(maxBuyout, maxCount) then return nil, nil, "client_error" end
+    local function unitSides(a, b)
+        if perAuction then
+            return tonumber(a.perAuctionCopper), tonumber(b.perAuctionCopper)
+        end
+        return a.buyoutCopper * b.count, b.buyoutCopper * a.count
+    end
     local function fills(entry)
-        return wanted > 0 and (tonumber(entry.count) or 0) >= wanted
+        local press = entry.perAuctionCopper ~= nil and 1 or (tonumber(entry.count) or 0)
+        return wanted > 0 and press >= wanted
     end
     table.sort(eligible, function(a, b)
-        local left = a.buyoutCopper * b.count
-        local right = b.buyoutCopper * a.count
+        local left, right = unitSides(a, b)
         if left ~= right then return left < right end
         local aFills, bFills = fills(a), fills(b)
         if aFills ~= bFills then return aFills end
@@ -484,8 +496,7 @@ function BBB:AHSearchRank(rows, opts)
         end
     end
     table.sort(overCap, function(a, b)
-        local left = a.buyoutCopper * b.count
-        local right = b.buyoutCopper * a.count
+        local left, right = unitSides(a, b)
         if left ~= right then return left < right end
         return a.order < b.order
     end)
@@ -590,6 +601,7 @@ end
 --
 -- Per session. One search at a time, like the coordinator's single slot.
 local active = nil           -- the search in flight, or nil
+local watchSearch = nil      -- Watch's one search in flight (BBB:AHSearchWatch), or nil
 local lastResult = nil       -- what the last completed search produced
 local pageLedger = {}        -- pages spent per task identity THIS VISIT
 local visitSpendSeen = 0     -- the coordinator's visit counter, last time we looked
@@ -689,6 +701,15 @@ local function finish(self, search, ok, result, reason)
     search.done = true
     clearWait(search)
     if active == search then active = nil end
+    if search.watch then
+        -- Watch's answer is Watch's alone, never the last result a surface reads. It is
+        -- told whether the client call went out, which a refusal word cannot say.
+        if watchSearch == search then watchSearch = nil end
+        if callable(search.onDone) then
+            pcall(search.onDone, ok, result, reason, search.issued == true)
+        end
+        return
+    end
     if ok then
         lastResult = result
     else
@@ -1282,7 +1303,7 @@ local function readModernRows(self, search, request)
             search.droppedRows = search.droppedRows + 1
         else
             local quantity = tonumber(info.quantity)
-            local buyout
+            local buyout, perAuction
             if search.commodity then
                 local unit = tonumber(info.unitPrice)
                 if unit and quantity and productSafe(unit, quantity) then
@@ -1295,6 +1316,16 @@ local function readModernRows(self, search, request)
                 if buyout == nil
                     and (tonumber(info.minBid) ~= nil or tonumber(info.bidAmount) ~= nil) then
                     buyout = 0
+                elseif buyout ~= nil and buyout > 0 and quantity and quantity >= 1 then
+                    -- An item row of N is N auctions of one item, each at `buyoutAmount`
+                    -- (one purchase sends its auctionID and that amount): the row's total
+                    -- is N times it, and a total that cannot be formed exactly is unread.
+                    if productSafe(buyout, quantity) then
+                        perAuction = buyout
+                        buyout = buyout * quantity
+                    else
+                        buyout = nil
+                    end
                 end
             end
             if not quantity or quantity <= 0 or buyout == nil then
@@ -1320,6 +1351,7 @@ local function readModernRows(self, search, request)
                     commodity = search.commodity or false,
                     bidOnly = buyout <= 0,
                     own = own,
+                    perAuctionCopper = perAuction,
                 }
                 if not own and competing ~= quantity then
                     -- The competing units alone, at the tier's unit price (exact).
@@ -1360,8 +1392,11 @@ end
 local function issueModernSearch(self, search)
     local ns = modernNamespace()
     if not ns then return finish(self, search, false, nil, "adapter_disabled") end
+    -- A watch search is one first page outside the page ledger: it never pages, parks or
+    -- retries, and its pacing is AHWatch.lua's own.
+    local watching = search.watch == true
     local ceiling = math.max(1, math.floor(tonumber(BBB.AHC_MAX_TOTAL_PAGES) or 20))
-    if pagesSpent(search.identity) >= ceiling then
+    if not watching and pagesSpent(search.identity) >= ceiling then
         return completeSearch(self, search)
     end
     local spec = {
@@ -1370,8 +1405,10 @@ local function issueModernSearch(self, search)
         runToken = search.runToken,
         itemKey = search.itemKey,
         resume = search.resume == true,
+        timeout = watching and search.timeout or nil,
         __deferredOnce = true,
         issue = function()
+            if watching then search.issued = true end
             if search.resume then
                 if search.commodity then
                     ns.RequestMoreCommoditySearchResults(search.itemId)
@@ -1391,7 +1428,7 @@ local function issueModernSearch(self, search)
                     refusalFor(self, reason))
             end
             search.pagesRead = search.pagesRead + 1
-            spendPage(search.identity)
+            if not watching then spendPage(search.identity) end
             if search.matched > 0 then search.shapeProven = true end
             if search.matched == 0 then
                 -- A zero-row completion right behind a stranger's event is the
@@ -1403,7 +1440,7 @@ local function issueModernSearch(self, search)
             end
             local more = math.max(0, math.floor(
                 tonumber(BBB.AH_SEARCH_MAX_REQUEST_MORE) or 2))
-            if not search.hasFullResults and search.requestedMore < more
+            if not watching and not search.hasFullResults and search.requestedMore < more
                 and not search.budgetStopped then
                 search.requestedMore = search.requestedMore + 1
                 search.resume = true
@@ -1414,7 +1451,14 @@ local function issueModernSearch(self, search)
         end,
     }
     local id, reason, retryAfter = self:AHRequest(spec)
-    if id then return true end
+    if id then
+        if watching then search.requestId = id end
+        return true
+    end
+    if watching then
+        finish(self, search, false, nil, refusalFor(self, reason))
+        return false
+    end
     if reason == "throttled" and retryAfter and retryAfter > 0 then
         -- The client's own gate is a wait, not a refusal: IsThrottledMessageSystemReady()
         -- is shut for every throttled message's round trip, so the search parks on the
@@ -1479,6 +1523,13 @@ function BBB:AHSearchModern(request)
     if verdict == "refuse" then
         finish(self, search, false, nil, reason)
         return false, reason
+    end
+    if verdict == "wait" and search.watch then
+        -- Watch waits on nothing: the item is asked for, and the line is passed over
+        -- until its next turn.
+        requestItemData(search.itemId)
+        finish(self, search, false, nil, "item_info_unavailable")
+        return false, "item_info_unavailable"
     end
     if verdict == "wait" then
         return self:AHSearchAwaitItemInfo(search, function()
@@ -1573,6 +1624,8 @@ end
 
 -- ── The entry point ─────────────────────────────────────────────────────────
 
+local newSearch
+
 -- Run one targeted search for a task on whichever generation this client runs. Returns
 -- once issued; the result arrives through `request.onDone(ok, result, reason)`, which a
 -- cached modern answer may call before this returns. Answers whether a search started,
@@ -1612,6 +1665,25 @@ function BBB:AHSearch(request)
     local genOk, value = guarded(self.AHGeneration, self)
     if genOk and type(value) == "string" then generation = value end
 
+    local search = newSearch(self, request, generation)
+    request.__search = search
+    active = search
+    lastResult = nil
+
+    if generation == "legacy" then
+        local started, refused = self:AHSearchLegacy(request)
+        return started and true or false, refused
+    end
+    if generation == "modern" then
+        local started, refused = self:AHSearchModern(request)
+        return started and true or false, refused
+    end
+    finish(self, search, false, nil, "adapter_disabled")
+    return false, "adapter_disabled"
+end
+
+-- The search record both entry points build for a request on `generation`.
+newSearch = function(self, request, generation)
     local search = {
         itemId = tonumber(request.itemId),
         houseKey = request.houseKey ~= nil
@@ -1645,20 +1717,61 @@ function BBB:AHSearch(request)
     search.identity = taskIdentity(request)
     search.ownNames = ownNames(self)
     search.shapeProven = self:AHSearchShapeProven(generation)
-    request.__search = search
-    active = search
-    lastResult = nil
+    return search
+end
 
-    if generation == "legacy" then
-        local started, refused = self:AHSearchLegacy(request)
-        return started and true or false, refused
+--- Watch's search (AHWatch.lua): one first page for one line's item on the coordinator's
+--- band W, read and ranked as BBB:AHSearch's is. It never cancels a search in flight,
+--- spends the page ledger or the visit budget, pages, parks or retries, and is never the
+--- last result a surface reads. Answers whether it started, the refusal word where it did
+--- not, and the coordinator's request id; `request.onDone(ok, result, reason, issued)` is
+--- told whether the client call went out.
+function BBB:AHSearchWatch(request)
+    if type(request) ~= "table" then return false, "client_error" end
+    local function refuse(reason)
+        if callable(request.onDone) then pcall(request.onDone, false, nil, reason, false) end
+        return false, reason
     end
-    if generation == "modern" then
-        local started, refused = self:AHSearchModern(request)
-        return started and true or false, refused
+    if BBB.AH_SEARCH_ENABLED ~= true then return refuse("adapter_disabled") end
+    local generation = "unknown"
+    local genOk, value = guarded(self.AHGeneration, self)
+    if genOk and type(value) == "string" then generation = value end
+    if generation ~= "modern" then return refuse("adapter_disabled") end
+    local ok, reason = self:AHSearchIdentityRefusal(request)
+    if not ok then return refuse(reason) end
+    if active and not active.done then return refuse("throttled") end
+    if watchSearch and not watchSearch.done then return refuse("throttled") end
+    local ready, readyReason = self:AHReady(request.family, true)
+    if not ready then return refuse(refusalFor(self, readyReason)) end
+    local search = newSearch(self, request, generation)
+    search.watch = true
+    search.band = "W"
+    search.identity = "watch:" .. tostring(search.itemId)
+    search.timeout = tonumber(BBB.AHW_ANSWER_TIMEOUT) or 3
+    request.__search = search
+    watchSearch = search
+    local started, refused = self:AHSearchModern(request)
+    return started and true or false, refused, search.requestId
+end
+
+--- Whether the modern house can address `itemId` by its id alone, read with no query and
+--- no wait: `proceed`, `wait` (the item is asked for) or `refuse`; the refusal word; and
+--- whether it is a commodity, where the client said.
+function BBB:AHSearchKeyVerdict(itemId)
+    local id = tonumber(itemId)
+    if not id or id <= 0 or id ~= math.floor(id) then return "refuse", "client_error", nil end
+    local ns = modernNamespace()
+    if not ns then return "refuse", "adapter_disabled", nil end
+    local key = nil
+    if callable(ns.MakeItemKey) then
+        local okKey, built = pcall(ns.MakeItemKey, id)
+        if okKey and type(built) == "table" then key = built end
     end
-    finish(self, search, false, nil, "adapter_disabled")
-    return false, "adapter_disabled"
+    local verdict, reason, info = itemKeyVerdict(self, ns, key or { itemID = id }, id, false)
+    if verdict == "wait" then requestItemData(id) end
+    local commodity = nil
+    if verdict == "proceed" and type(info) == "table" then commodity = info.isCommodity == true end
+    return verdict, reason, commodity
 end
 
 -- A copy of what the last completed search produced, or nil; any refusal and the end of
@@ -1686,6 +1799,8 @@ function BBB:AHSearchState()
         enabled = BBB.AH_SEARCH_ENABLED == true,
         active = active ~= nil and not active.done,
         activeItemId = active and active.itemId or nil,
+        -- Read by Watch alone: `active` stays the player's own search.
+        watchActive = watchSearch ~= nil and not watchSearch.done,
         hasResult = lastResult ~= nil,
         pagesByTask = pages,
         maxPages = math.max(1, math.floor(tonumber(BBB.AHC_MAX_PAGES) or 4)),

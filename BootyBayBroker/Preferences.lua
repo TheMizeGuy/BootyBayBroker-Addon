@@ -237,6 +237,22 @@ declare({
     end,
 }, cell("sound", "enabled"))
 
+-- Watch's alert (AHWatch.lua, WoW Forever only), under the interface sounds' own switch.
+declare({
+    id = "watch.sound", page = "general", group = "sound", kind = "toggle", default = true,
+    needs = "sound",
+    offered = function(self) return callable(self.WatchState) end,
+    label = function() return label("PREF_WATCH_SOUND_LABEL", "Watch") end,
+    text = function()
+        return label("PREF_WATCH_SOUND", "Play a sound when Watch finds a listing")
+    end,
+    hint = function()
+        return label("PREF_WATCH_SOUND_HINT",
+            "Watch also flashes the game's icon when it finds a listing. Type /bbb watch about"
+            .. " to read what to know before you use it.")
+    end,
+}, cell("watch", "sound"))
+
 declare({
     id = "chat.scan", page = "general", group = "chat", kind = "toggle", default = true,
     offered = function(self)
@@ -274,6 +290,15 @@ declare({
             .. " screen.")
     end,
 }, cell("chat", "vendor"))
+
+declare({
+    id = "chat.watch", page = "general", group = "chat", kind = "toggle", default = true,
+    offered = function(self) return callable(self.WatchState) end,
+    label = function() return label("PREF_CHAT_WATCH_LABEL", "Watch") end,
+    text = function()
+        return label("PREF_CHAT_WATCH", "Say in chat when Watch finds a listing")
+    end,
+}, cell("chat", "watch"))
 
 -- In the game: what the addon draws on the game's own windows.
 
