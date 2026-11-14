@@ -1820,7 +1820,7 @@ function BBB:ShoppingSetLineCap(key, capCopper, basis)
 end
 
 --- Save the line's max price from the market figure the editor shows — "market"
---- (the market value) or "buyout" (the lowest buyout) — as a FIXED copper figure
+--- (the market value) or "buyout" (the min buyout) — as a FIXED copper figure
 --- with that basis. The player saves a number; nothing re-reads the market later.
 --- The figure is own.quote's, so another player's scan is never the one saved.
 function BBB:ShoppingFillCap(key, figure)

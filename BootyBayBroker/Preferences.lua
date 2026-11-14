@@ -352,16 +352,16 @@ declare({
     text = function()
         if answers(BBB, "TooltipMarketApartOnly") then
             return label("PREF_TOOLTIP_MARKET_APART",
-                "Show the market value where it is far from the lowest buyout")
+                "Show the market value where it is far from the min buyout")
         end
-        return label("PREF_TOOLTIP_MARKET", "Show the market value under the lowest buyout")
+        return label("PREF_TOOLTIP_MARKET", "Show the market value under the min buyout")
     end,
     hint = function()
         if answers(BBB, "TooltipMarketApartOnly") then
             return label("PREF_TOOLTIP_MARKET_APART_HINT",
                 "Far means one figure is at least one and a half times the other and a"
                 .. " silver or more from it. An item with no buyout to show, or whose"
-                .. " lowest buyout is out of line, shows its market value either way.")
+                .. " min buyout is out of line, shows its market value either way.")
         end
         return label("PREF_TOOLTIP_MARKET_HINT",
             "An item with no buyout to show still shows its market value.")

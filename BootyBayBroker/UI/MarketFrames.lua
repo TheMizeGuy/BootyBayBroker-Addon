@@ -136,7 +136,7 @@ end
 TEXT.colPriceHint = function()
     if BBB.FIRST_OPEN ~= true then return nil end
     return label("MARKET_COL_PRICE_HINT",
-        "The lowest buyout for one, or the market value where none is listed.")
+        "The min buyout for one, or the market value where none is listed.")
 end
 TEXT.lastSeen = function() return label("MARKET_LABEL_LAST_SEEN", "Last seen") end
 TEXT.have = function() return label("MARKET_LABEL_HAVE", "You have") end

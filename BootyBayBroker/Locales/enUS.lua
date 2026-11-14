@@ -2185,7 +2185,7 @@ L["PREF_CHAT_PEERS"] = "Say in chat when a scan is shared or arrives"
 L["PREF_CHAT_VENDOR_LABEL"] = "Vendor"
 L["PREF_CHAT_VENDOR"] = "Warn in chat at a vendor about items the auction house pays more for"
 L["PREF_CHAT_VENDOR_HINT"] = "Chat carries the warning only while the panel beside the vendor is not on screen."
--- The item tooltip's rows. "lowest buyout" is the tooltip's "min buyout each" row and
+-- The item tooltip's rows. "min buyout" is the tooltip's "min buyout each" row and
 -- "market value" its "market value each" row: use the words those rows use.
 L["PREF_TOOLTIP_LABEL"] = "Prices"
 L["PREF_TOOLTIP"] = "Show prices on item tooltips"
@@ -2193,12 +2193,12 @@ L["PREF_TOOLTIP_HINT"] = "Each figure says where it came from and how old it is.
 L["PREF_TOOLTIP_STACK_LABEL"] = "Stack"
 L["PREF_TOOLTIP_STACK"] = "Add the total for the whole stack"
 L["PREF_TOOLTIP_MARKET_LABEL"] = "Market value"
-L["PREF_TOOLTIP_MARKET"] = "Show the market value under the lowest buyout"
+L["PREF_TOOLTIP_MARKET"] = "Show the market value under the min buyout"
 -- The same switch on Retail and WoW Forever, where the row is drawn only when the two
 -- figures are far apart (one at least one and a half times the other).
-L["PREF_TOOLTIP_MARKET_APART"] = "Show the market value where it is far from the lowest buyout"
+L["PREF_TOOLTIP_MARKET_APART"] = "Show the market value where it is far from the min buyout"
 L["PREF_TOOLTIP_MARKET_HINT"] = "An item with no buyout to show still shows its market value."
-L["PREF_TOOLTIP_MARKET_APART_HINT"] = "Far means one figure is at least one and a half times the other and a silver or more from it. An item with no buyout to show, or whose lowest buyout is out of line, shows its market value either way."
+L["PREF_TOOLTIP_MARKET_APART_HINT"] = "Far means one figure is at least one and a half times the other and a silver or more from it. An item with no buyout to show, or whose min buyout is out of line, shows its market value either way."
 -- The tooltip's two delivered rows under the prices: how many of the item sell per day
 -- (an estimate with its range) and how far its price moved over one span the player picks.
 -- The three spans are the choice's members: keep them as short as the English.
@@ -5593,7 +5593,7 @@ L["CMD_CLOSED_PASTE_STANDALONE"] = "Paste takes the prices the desktop app copie
 -- search, sort and filter, with the selected item's figures in a band under it. Every
 -- figure names its own source and age in the tooltip's words; these strings frame them.
 --
--- The table's column titles: the lowest buyout, the market value, the number of auctions
+-- The table's column titles: the min buyout, the market value, the number of auctions
 -- the delivered row counted, the age of each row's leading figure, and (in a narrow room)
 -- the one price a row leads with. Short: each heads a column.
 L["MARKET_COL_BUYOUT"] = "Min buyout"
@@ -5762,45 +5762,7 @@ L["MARKET_FILTER_PENDING_ONE"] = "%s item still being checked"
 
 -- ── Retail and WoW Forever: a first-time player's words (FirstOpen.lua) ─────
 --
--- These clients read the next keys IN PLACE OF the shared key each names, so one figure
--- has one name wherever a player reads it: the cheapest buyout listed is the "lowest
--- buyout" on the tooltip, the Market, Shopping, Auctioning, the Vendor and the Warehouse,
--- as Settings already words it. Translate each as its shared twin is translated, keeping
--- that word. TOOLTIP_LABEL's twin:
-L["TOOLTIP_LABEL_LOWEST"] = "BootyBayBroker · lowest buyout each"
-L["TOOLTIP_LABEL_LOWEST_ANY_VARIANT"] = "BootyBayBroker · lowest buyout each, any variant"
--- UI_SOURCE_MIN_BUYOUT's twin.
-L["UI_SOURCE_LOWEST_BUYOUT"] = "lowest buyout"
--- CMD_HELP_MEANING_TOOLTIP_TERMS's twin.
-L["CMD_HELP_MEANING_TOOLTIP_LOWEST"] = "show or hide the prices on item tooltips (lowest"
-    .. " buyout: the cheapest buyout listed when the auction house was last read; market value:"
-    .. " a typical price, steadier than one listing); /bbb tooltip on or off sets it"
--- MARKET_COL_BUYOUT's twin: a column title, short.
-L["MARKET_COL_LOWEST"] = "Lowest buyout"
--- SHOP_LOWEST_BUYOUT's, SHOP_CAP_BASIS_BUYOUT's and SHOP_USE_BUYOUT's twins.
-L["SHOP_LOWEST_BUYOUT_WORD"] = "Lowest buyout"
-L["SHOP_CAP_BASIS_LOWEST"] = "from lowest buyout"
-L["SHOP_USE_LOWEST"] = "Use lowest buyout"
--- AUC_SOURCE_BUYOUT's, AUC_RULES_NOTE's and AUC_SOURCE_MAX_BUYOUT's twins.
-L["AUC_SOURCE_LOWEST"] = "undercut lowest buyout · %s"
-L["AUC_RULES_NOTE_LOWEST"] = "An item's value is its market value, else its lowest buyout,"
-    .. " else what you last posted it at. A price you type on an item replaces these rules for it."
-L["AUC_SOURCE_MAX_LOWEST"] = "your max price %s · from lowest buyout · %s"
--- AH_BUY_CAP_OVER_HELD's and SHOP_ACK_CAP_OVER_BUYOUT_WHY's twins.
-L["AH_BUY_CAP_OVER_HELD_LOWEST"] = "your max price is over %d times your in-game market value"
-    .. " or lowest buyout for this item; check it before you buy"
-L["SHOP_ACK_CAP_OVER_LOWEST_WHY"] = "your max price is over %d times your in-game lowest buyout:"
--- The Vendor's and the Warehouse's source lines' twins.
-L["VENDOR_VALUES_SOURCE_LOWEST"] = "Auction now: lowest buyout, else market value · %s"
-L["VENDOR_VALUES_OLDEST_LOWEST"] = "Auction now: lowest buyout, else market value · several"
-    .. " readings (oldest: %s)"
-L["VENDOR_DOCK_SOURCE_LOWEST"] = "Auction values: lowest buyout, else market value · %s"
-L["VENDOR_DOCK_SOURCE_OLDEST_LOWEST"] = "Auction values: lowest buyout, else market value ·"
-    .. " several readings (oldest: %s)"
-L["WAREHOUSE_VALUES_SOURCE_LOWEST"] = "Value: what you hold at lowest buyout, else market value"
-    .. " · %s"
-L["WAREHOUSE_VALUES_OLDEST_LOWEST"] = "Value: what you hold at lowest buyout, else market value"
-    .. " · several readings (oldest: %s)"
+-- These clients read the next keys IN PLACE OF the shared key each names.
 -- The section that checks the player's own auctions against the market and cancels the
 -- undercut ones, named for what it lists, where "Cancel scan" beside "Scan" read as "stop
 -- the scan": UI_NAV_CANCEL's, UI_DOCK_TAB_CANCEL's, AUC_CANCEL_TITLE's and
@@ -5883,7 +5845,7 @@ L["MARKET_STATE_CLOSED_APP_SCAN_PRESS"] = "They load when you press Reload after
 L["MARKET_COL_BUYOUT_HINT"] = "The cheapest buyout listed for one, when the auction house was"
     .. " last read."
 L["MARKET_COL_MARKET_HINT"] = "A typical price for one, steadier than any single listing."
-L["MARKET_COL_PRICE_HINT"] = "The lowest buyout for one, or the market value where none is"
+L["MARKET_COL_PRICE_HINT"] = "The min buyout for one, or the market value where none is"
     .. " listed."
 
 -- ── Watch (AHWatch.lua and the Shopping surface; WoW Forever only) ──────────
