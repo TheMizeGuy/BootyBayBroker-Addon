@@ -161,6 +161,36 @@ local function stackSellValue(itemId, link)
     return sellValue(itemId)
 end
 
+-- The WoW Forever price variant a stack's own link names for `itemId`, or nil.
+local function linkPriceVariant(self, itemId, link)
+    local containers = self.Containers
+    local read = type(containers) == "table" and containers.PriceVariantOf or nil
+    if type(link) ~= "string" or type(read) ~= "function" then return nil end
+    local variant, linkId = read(link)
+    if linkId == itemId then return variant end
+    return nil
+end
+
+-- What a carried stack is valued under: its item, or the one version of it `variant` names.
+local function stackKey(itemId, variant)
+    if variant == nil then return itemId end
+    return itemId .. ":" .. variant
+end
+
+local function linkName(link)
+    return type(link) == "string" and link:match("|h%[(.-)%]|h") or nil
+end
+
+-- The price variant a carried slot's link names, read once and kept on the slot's record.
+local function slotVariant(slot, itemId)
+    local variant = slot.priceVariant
+    if variant == nil then
+        variant = linkPriceVariant(BBB, itemId or slot.id, slot.link) or false
+        slot.priceVariant = variant
+    end
+    return variant or nil
+end
+
 -- ── The stores ──────────────────────────────────────────────────────────────
 
 local function charDb(create)
@@ -384,11 +414,11 @@ local function historySlot(slotRead)
     -- bracketed text beside it: a buyback entry that carries only a name is matched
     -- against either.
     local link = slotRead.link
-    local linkName = link and link:match("|h%[(.-)%]|h") or nil
+    local named = linkName(link)
     return {
         id = id, variant = slotRead.variant or 0, key = key,
         count = slotRead.count,
-        name = itemFacts(id) or linkName, linkName = linkName,
+        name = itemFacts(id) or named, linkName = named,
         quality = slotRead.quality, bound = slotRead.bound == true,
         noValue = slotRead.noValue == true,
         bag = slotRead.bag, slot = slotRead.slot,
@@ -426,6 +456,18 @@ local function snapshotBags()
     return out
 end
 
+-- The link and variant of `held`'s stacks where every one names the same WoW Forever
+-- version, else nil: a stack that left a reading holding one version was that version.
+local function versionLink(held)
+    local link, variant = nil, nil
+    for _, slot in ipairs(held.slots) do
+        local named = slotVariant(slot, held.id)
+        if named == nil or (variant ~= nil and named ~= variant) then return nil end
+        link, variant = slot.link, named
+    end
+    return link, variant
+end
+
 -- Blizzard's buyback list, or nil where this client offers no reader for it.
 local function readBuyback()
     if not callable(_G.GetNumBuybackItems) or not callable(_G.GetBuybackItemInfo) then
@@ -446,6 +488,16 @@ local function readBuyback()
             if byId then
                 local okId, id = guarded(byId, index)
                 if okId then entry.itemId = positive(id) end
+            end
+            -- Kept only where it names a WoW Forever version: the sale is judged on it. A
+            -- readable link naming none makes the entry a plain item.
+            local okLink, link = guarded(_G.GetBuybackItemLink, index)
+            link = okLink and readable(link) or nil
+            if link and linkPriceVariant(BBB, entry.itemId or tonumber(link:match("item:(%d+)")),
+                link) then
+                entry.link = link
+            elseif link then
+                entry.plain = true
             end
             list[#list + 1] = entry
         end
@@ -635,16 +687,17 @@ local function recordSale(self, sale)
         while #session > BUYBACK_WINDOW do table.remove(session, 1) end
     end
     if visit ~= nil then
+        -- Named as the version its link names, as the warning about it is.
         local made = { index = index, itemId = sale.itemId, variant = sale.variant or 0,
-            qty = sale.qty, total = sale.total, bound = sale.bound, name = sale.name,
-            entryName = sale.entryName }
+            qty = sale.qty, total = sale.total, bound = sale.bound,
+            name = linkName(sale.link) or sale.name, entryName = sale.entryName }
         visit.sales[#visit.sales + 1] = made
         visit.proceeds = visit.proceeds + sale.total
         if index == nil and why == "full" then visit.unrecorded = visit.unrecorded + 1 end
         local warning = not sale.bound and self:VendorSaleWarning(sale.itemId, sale.qty,
-            sale.total) or nil
+            sale.total, sale.link) or nil
         if warning ~= nil then
-            warning.name = sale.name
+            warning.name = linkName(warning.link) or sale.name
             -- The sale it is about, so a buyback of that sale takes the warning with it.
             warning.sale = made
             visit.warnings[#visit.warnings + 1] = warning
@@ -815,6 +868,12 @@ function BBB:VendorBuybackRows()
     return out
 end
 
+-- The version link the units pending for `key` left as, or nil where it is not known.
+local function leftLink(key)
+    local link = visit.left[key]
+    return type(link) == "string" and link or nil
+end
+
 -- The bag key a buyback entry names: by the client's own id where it gave one, and
 -- by name otherwise, preferring a key whose stack is known to have left.
 local function keyForEntry(entry)
@@ -875,6 +934,7 @@ local function takeEntry(self, entry)
         total = entry.price, quality = held and held.quality or nil,
         bound = held and held.bound or false, name = (held and held.name) or entry.name,
         entryName = entry.name,
+        link = entry.link or (not entry.plain and leftLink(key)) or nil,
     })
     visit.recorded = visit.recorded + entry.price
     return true
@@ -912,7 +972,7 @@ local function reconcile(self, final)
                 local unit = sellValue(held.id)
                 recordSale(self, { itemId = held.id, variant = held.variant, qty = qty,
                     total = unit * qty, quality = held.quality, bound = held.bound,
-                    name = held.name, byItemValue = true })
+                    name = held.name, byItemValue = true, link = leftLink(key) })
                 visit.recorded = visit.recorded + unit * qty
                 if listed then visit.proved[key] = (visit.proved[key] or 0) + qty end
             end
@@ -955,7 +1015,17 @@ local function settle(self, final, bagsMoved)
             local expected = visit.expected[key] or 0
             local take = math.min(expected, drop)
             visit.expected[key] = expected - take
-            if drop - take > 0 then visit.pending[key] = (visit.pending[key] or 0) + drop - take end
+            if drop - take > 0 then
+                -- The version every unit pending for the key left as, else false (unknown).
+                local link, variant = versionLink(prev)
+                local was = visit.left[key]
+                if (visit.pending[key] or 0) > 0 and (link == nil or type(was) ~= "string"
+                    or linkPriceVariant(BBB, prev.id, was) ~= variant) then
+                    link = nil
+                end
+                visit.left[key] = link or false
+                visit.pending[key] = (visit.pending[key] or 0) + drop - take
+            end
         end
     end
     visit.bags = bags
@@ -1030,6 +1100,7 @@ local function openVisit(self)
         open = true, serial = visitsOpened, openedAt = serverNow(self),
         merchant = merchantText(), openMoney = money(), bags = bags, seen = seen, byName = byName,
         buyback = readBuyback(), pending = {}, expected = {}, proved = {}, candidates = {},
+        left = {},
         sales = {}, warnings = {}, proceeds = 0, recorded = 0, buybackCost = 0, boughtBack = 0,
         unconfirmed = 0, unrecorded = 0,
     }
@@ -1077,11 +1148,12 @@ end
 -- Said in chat where the merchant dock is not on screen listing the same stacks (the list
 -- to sell does not list them): at the merchant's opening, one line per carried stack the warning fires for (largest
 -- profit first, at most BEFORE_LINES), then only for items arriving while it is open.
--- Each item is valued once per visit and named in chat once per session; the history's
--- switch does not silence it, the player's chat switch (`vendorChatSwitchedOff`) does.
+-- Each item, a WoW Forever version apart from its item, is valued once per visit and named
+-- in chat once per session; the history's switch does not silence it, the player's chat
+-- switch (`vendorChatSwitchedOff`) does.
 local BEFORE_LINES = 3
-local looked = nil      -- the items valued at the merchant open now, or nil
-local toldInChat = {}   -- the items this session's chat has already warned about
+local looked = nil      -- the stackKeys valued at the merchant open now, or nil
+local toldInChat = {}   -- the stackKeys this session's chat has already warned about
 local worthMore         -- assigned with the reads below
 
 -- Whether a panel beside the merchant is there to list what chat leaves out: this install
@@ -1094,11 +1166,15 @@ local function panelListsTheRest()
     return okOffered and offered == true and okOff and off == false
 end
 
+local function chatKey(warning)
+    return stackKey(warning.itemId, warning.variant)
+end
+
 local function tellInChat(self, list)
     if vendorChatSwitchedOff(self) then return end
     local fresh = {}
     for _, warning in ipairs(list) do
-        if not toldInChat[warning.itemId] then fresh[#fresh + 1] = warning end
+        if not toldInChat[chatKey(warning)] then fresh[#fresh + 1] = warning end
     end
     local named = math.min(#fresh, BEFORE_LINES)
     for i = 1, named do
@@ -1108,7 +1184,7 @@ local function tellInChat(self, list)
     -- With no panel to list the rest, only the items named count as told, so the rest are
     -- named at a later visit.
     local panel = panelListsTheRest()
-    for i = 1, panel and #fresh or named do toldInChat[fresh[i].itemId] = true end
+    for i = 1, panel and #fresh or named do toldInChat[chatKey(fresh[i])] = true end
     local more = #fresh - BEFORE_LINES
     if more > 0 and not panel then
         if more == 1 then
@@ -1434,16 +1510,6 @@ local function figureAge(self, quote, basis)
     return nil
 end
 
--- The WoW Forever price variant a stack's own link names for `itemId`, or nil.
-local function linkPriceVariant(self, itemId, link)
-    local containers = self.Containers
-    local read = type(containers) == "table" and containers.PriceVariantOf or nil
-    if type(link) ~= "string" or type(read) ~= "function" then return nil end
-    local variant, linkId = read(link)
-    if linkId == itemId then return variant end
-    return nil
-end
-
 -- The same figure with another player's left out, for a verdict that tells the player to
 -- do something with their goods: a guildmate's or groupmate's figure is shown and named
 -- (Bridge.lua ItemPriceQuote's `own*` fields), never what such a verdict stands on, so a
@@ -1583,25 +1649,31 @@ local function cutBps(self)
 end
 
 -- The warning's test with the house's cut and the player's minimum already read, so a
--- pass over every carried stack reads them once.
-local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain)
+-- pass over every carried stack reads them once. A `link` naming a WoW Forever version
+-- judges that version: its own figure and what a vendor pays for the stack. `variant`, where
+-- given, is the one the link names, already read.
+local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain, link, variant)
     local id = tonumber(itemId)
     qty = math.max(1, math.floor(tonumber(qty) or 1))
     if id == nil then return nil end
+    if variant == nil then variant = linkPriceVariant(self, id, link) end
     if vendorTotal == nil then
-        local unit = sellValue(id)
+        local unit = variant and stackSellValue(id, link) or sellValue(id)
         vendorTotal = unit and unit * qty or nil
     end
     vendorTotal = tonumber(vendorTotal)
     if vendorTotal == nil or vendorTotal <= 0 then return nil end
-    local total, _, basis, quote = auctionValue(self, id, qty, true)
+    local total, _, basis, quote = auctionValue(self, id, qty, true, variant)
     if total == nil then return nil end
     local net = total - math.floor(total * bps / 10000)
     local profit = net - vendorTotal
     if net >= WARN_RATIO * vendorTotal and profit >= minGain then
-        -- Eight fields with the name a caller adds: one more doubles every table's hash.
-        return { itemId = id, qty = qty, auctionTotal = total, vendorTotal = vendorTotal,
-            profit = profit, basis = basis, quote = quote }
+        -- Eight fields with the name a caller adds: one more doubles every table's hash, so
+        -- the link and its variant are kept only where it names a version.
+        local warning = { itemId = id, qty = qty, auctionTotal = total,
+            vendorTotal = vendorTotal, profit = profit, basis = basis, quote = quote }
+        if variant ~= nil then warning.link, warning.variant = link, variant end
+        return warning
     end
     return nil
 end
@@ -1612,9 +1684,12 @@ end
 --- auctionTotal, vendorTotal, profit, basis, quote }`, or nil: `auctionTotal` is
 --- the quote's own figure for the stack (the one a surface shows, with its source and
 --- age), `profit` what it brings over the vendor after the cut. `vendorTotal` defaults
---- to the item's own vendor value.
-function BBB:VendorSaleWarning(itemId, qty, vendorTotal)
-    return judgeSale(self, itemId, qty, vendorTotal, cutBps(self), (self:VendorWarnMinGain()))
+--- to the item's own vendor value. With `link`, the stack's own, a WoW Forever version it
+--- names is judged on its own figure (BBB:AuctionOverVendor's) and its own vendor value, and
+--- the warning carries the link as `link` and its variant as `variant`.
+function BBB:VendorSaleWarning(itemId, qty, vendorTotal, link)
+    return judgeSale(self, itemId, qty, vendorTotal, cutBps(self), (self:VendorWarnMinGain()),
+        link)
 end
 
 --- What a vendor pays for one of `itemId` (0 where none buys it), or nil while the client
@@ -1694,31 +1769,40 @@ local function readingOr(bags)
     return currentBags()
 end
 
--- The carried items a vendor would buy and the auction house could take, by id with
--- the count carried, skipping the ids `seen` holds. `bags`, where given, is a reading the
+-- The carried items a vendor would buy and the auction house could take, by stackKey with
+-- the count carried, skipping the keys `seen` holds: a WoW Forever version is an item of its
+-- own, with the link and the name its stacks show. `bags`, where given, is a reading the
 -- caller already took (one per paint).
 local function carriedSellable(seen, bags)
-    local byId = {}
+    local byKey = {}
     for _, held in pairs(readingOr(bags).byKey) do
         -- Stack by stack: one bound stack of an item says nothing about the others.
         for _, slot in ipairs(held.slots) do
-            if not slot.bound and not slot.noValue
-                and not (seen and seen[held.id]) then
-                local entry = byId[held.id]
-                if entry == nil then
-                    entry = { itemId = held.id, qty = 0, name = held.name }
-                    byId[held.id] = entry
+            if not slot.bound and not slot.noValue then
+                local variant = slotVariant(slot, held.id)
+                local key = stackKey(held.id, variant)
+                if not (seen and seen[key]) then
+                    local entry = byKey[key]
+                    if entry == nil then
+                        entry = { itemId = held.id, qty = 0, name = held.name }
+                        if variant ~= nil then
+                            entry.link, entry.variant = slot.link, variant
+                            entry.name = slot.linkName or held.name
+                        end
+                        byKey[key] = entry
+                    end
+                    entry.qty = entry.qty + slot.count
                 end
-                entry.qty = entry.qty + slot.count
             end
         end
     end
-    return byId
+    return byKey
 end
 
 local function byProfit(a, b)
     if a.profit ~= b.profit then return a.profit > b.profit end
-    return a.itemId < b.itemId
+    if a.itemId ~= b.itemId then return a.itemId < b.itemId end
+    return (a.link or "") < (b.link or "")
 end
 
 -- The carried stacks worth warning about, largest profit first, at most `limit` (all
@@ -1728,11 +1812,12 @@ end
 worthMore = function(self, limit, seen, bags)
     local out = {}
     local bps, minGain = cutBps(self), (self:VendorWarnMinGain())
-    for id, entry in pairs(carriedSellable(seen, bags)) do
-        if seen then seen[id] = true end
-        local warning = judgeSale(self, id, entry.qty, nil, bps, minGain)
+    for key, entry in pairs(carriedSellable(seen, bags)) do
+        if seen then seen[key] = true end
+        local warning = judgeSale(self, entry.itemId, entry.qty, nil, bps, minGain, entry.link,
+            entry.variant)
         if warning ~= nil then
-            warning.name = entry.name or itemFacts(id)
+            warning.name = entry.name or itemFacts(entry.itemId)
             out[#out + 1] = warning
         end
     end
@@ -1764,7 +1849,9 @@ end
 -- vendor: a priced stack every one of whose own figures is under the vendor's price, and
 -- junk no own figure prices at or above it. The worth-more list is the player's switch.
 -- Neither list can name a stack the other names: every own figure is held to the lower of
--- the stack's and the item's vendor price, and the warning asks twice the item's.
+-- the stack's and the item's vendor price, and the warning asks twice the item's, or for a
+-- WoW Forever version twice the stack's own on the version's own figure, which the junk
+-- rule asks too.
 
 local MODE_PREF = "panel.merchant.worthMore"
 -- The list's private helpers, kept in one table: this file is near Lua's local ceiling.
@@ -1857,11 +1944,12 @@ end
 -- "junk"), the vendor's unit price, and for "priced" the auction unit, basis and quote; nil
 -- where neither rule holds. `want` asks one rule alone. `memo` is one paint's: `never`
 -- (SlotNeverListable's) and `kept` (the bags' junk flags).
--- The player's own figures for one of `itemId`: the leading unit, its basis and quote, and
--- the quote's market value where it stands supported.
-function sell.figures(self, itemId)
+-- The player's own figures for one of `itemId` (of the WoW Forever version `variant` names,
+-- where given): the leading unit, its basis and quote, and the quote's market value where it
+-- stands supported.
+function sell.figures(self, itemId, variant)
     if not callable(self.ItemUnitValue) then return nil end
-    local unit, basis, quote = ownUnitValue(self, itemId)
+    local unit, basis, quote = ownUnitValue(self, itemId, variant)
     local market = type(quote) == "table" and quote.marketUnsupported ~= true
         and tonumber(quote.market) or nil
     if market ~= nil and market <= 0 then market = nil end
@@ -1882,6 +1970,14 @@ function sell.judge(self, slot, memo, want)
     local limit = sell.limit(id, vendorUnit)
     local unit, basis, quote, market = sell.figures(self, id)
     local under = (unit == nil or unit < limit) and (market == nil or market < limit)
+    -- A version is never priced here, but its own figures hold its junk to the worth-more
+    -- rule's reading of it.
+    local variant = under and want ~= "priced" and slot.quality == 0 and slotVariant(slot)
+        or nil
+    if variant ~= nil then
+        local own, _, _, ownMarket = sell.figures(self, id, variant)
+        under = (own == nil or own < limit) and (ownMarket == nil or ownMarket < limit)
+    end
     local rule = nil
     if want ~= "junk" and under and unit ~= nil and not slot.bound
         and sell.key(id, slot.link) == id and figureAge(self, quote, basis) ~= nil
@@ -1913,8 +2009,9 @@ function sell.rowOrder(a, b)
 end
 
 --- The list to sell, off the visit's own bag reading: one row per item and rule, `{ id,
---- rule ("priced" or "junk"), itemId, link (nil for a plain item), name, qty, vendorTotal,
---- auctionTotal and auctionUnit ("priced" only), basis, quote, slots }`, `id` a stable
+--- rule ("priced" or "junk"), itemId, link (nil for a plain item), variant (the WoW Forever
+--- version the link names, or nil), name, qty, vendorTotal, auctionTotal and auctionUnit
+--- ("priced" only), basis, quote, slots }`, `id` a stable
 --- string and `slots` the qualifying stacks in bag order (`{ bag, slot, count, link,
 --- vendorUnit }`). Priced rows first, then junk, each by vendor total, largest first; no
 --- cap. Empty on the Classic manifests. `bags` as VendorWorthMoreCarried's.
@@ -1943,6 +2040,7 @@ function BBB:VendorSellListCarried(bags)
         if row == nil then
             row = { id = id, rule = hit.rule, itemId = slot.id,
                 link = version and slot.link or nil,
+                variant = version and slotVariant(slot) or nil,
                 name = version and (slot.linkName or slot.name) or slot.name or itemFacts(slot.id),
                 qty = 0, vendorTotal = 0, auctionUnit = hit.unit, basis = hit.basis,
                 quote = hit.quote, slots = {} }
@@ -1983,9 +2081,18 @@ function BBB:VendorSellVerdict(row, live)
     local read, now, _, _, market = pcall(sell.figures, self, id)
     if not read then return false, { reason = "revalidation_raised", fields = {} } end
     local limit = sell.limit(id, vendorUnit or stackSellValue(id, live.link) or 0)
-    -- A junk row showed no figure: the one that now stands against it is the higher own one.
+    -- A junk row showed no figure: the one that now stands against it is the highest own one,
+    -- a WoW Forever version's own included.
     if row.rule == "junk" then
-        if market ~= nil and (now == nil or market > now) then now = market end
+        local variant = slotVariant(slot)
+        local own, ownMarket
+        if variant ~= nil then
+            read, own, _, _, ownMarket = pcall(sell.figures, self, id, variant)
+            if not read then return false, { reason = "revalidation_raised", fields = {} } end
+        end
+        for _, figure in ipairs({ market or false, own or false, ownMarket or false }) do
+            if figure and (now == nil or figure > now) then now = figure end
+        end
         if now ~= nil and now < limit then now = nil end
     end
     local was = row.rule == "priced" and row.auctionUnit or nil
@@ -2022,8 +2129,11 @@ function BBB:VendorDockShouldShow()
     end
     local bps, minGain = cutBps(self), (self:VendorWarnMinGain())
     local bags = currentBags()
-    for id, entry in pairs(carriedSellable(nil, bags)) do
-        if judgeSale(self, id, entry.qty, nil, bps, minGain) ~= nil then return true end
+    for _, entry in pairs(carriedSellable(nil, bags)) do
+        if judgeSale(self, entry.itemId, entry.qty, nil, bps, minGain, entry.link,
+            entry.variant) ~= nil then
+            return true
+        end
     end
     if self:VendorDockListsWorthMore() then return false end
     local memo = sell.memo()
@@ -3279,32 +3389,55 @@ local ELLIPSIS = "..."
 local fitting = ""
 local function fittingText() return fitting end
 
--- The longest start of `name` that fits `room` cut to the ellipsis with `count` (the
--- count's own words, " ×20") after it, cut between characters; the count's words alone
--- where no start of the name fits.
-local function fitWords(provider, name, count, room)
+-- `lead`, then the longest start of `text` of at least `least` characters that fits `room`
+-- cut to the ellipsis with `after` behind it, cut between characters; nil where none fits.
+local function cutWords(provider, lead, text, after, least, room)
     local stops = {}
-    for i = 1, #name do
-        local nextByte = name:byte(i + 1)
+    for i = 1, #text do
+        local nextByte = text:byte(i + 1)
         if nextByte == nil or nextByte < 0x80 or nextByte > 0xBF then stops[#stops + 1] = i end
     end
-    local best, lo, hi = nil, 1, #stops
-    while lo <= hi do
+    local best, lo, hi = nil, math.min(least, #stops), #stops
+    while lo >= 1 and lo <= hi do
         local mid = math.floor((lo + hi) / 2)
-        local words = name:sub(1, stops[mid]):gsub("%s+$", "") .. ELLIPSIS .. count
+        local words = lead .. text:sub(1, stops[mid]):gsub("%s+$", "") .. ELLIPSIS .. after
         if provider:measure(words) <= room then
             best, lo = words, mid + 1
         else
             hi = mid - 1
         end
     end
-    return best or count:match("^%s*(.-)$")
+    return best
+end
+
+-- The longest start of `name` that fits `room` cut to the ellipsis with `count` (the
+-- count's own words, " ×20") after it; the count's words alone where no start of the name
+-- fits.
+local function fitWords(provider, name, count, room)
+    return cutWords(provider, "", name, count, 1, room) or count:match("^%s*(.-)$")
+end
+
+-- A WoW Forever version's row keeps at least this many characters of its item's name.
+local VERSION_LEAST = 4
+
+-- The first `n` characters of `base`.
+local function baseStart(base, n)
+    local chars, i = 0, 0
+    while i < #base and chars < n do
+        i = i + 1
+        local nextByte = base:byte(i + 1)
+        if nextByte == nil or nextByte < 0x80 or nextByte > 0xBF then chars = chars + 1 end
+    end
+    return (base:sub(1, i):gsub("%s+$", ""))
 end
 
 local function makeWorthProvider(host)
-    local provider = { rows = {}, index = {}, names = {}, counts = {}, fits = {} }
+    local provider = { rows = {}, index = {}, names = {}, counts = {}, tails = {}, least = {},
+        fits = {} }
     provider.probe = UI.Label(host, { font = "body" })
     call(provider.probe, "Hide")
+    -- A list holding a WoW Forever version also floors the item at that row's words: the
+    -- start of its item, the ellipsis, the version's words whole and the count.
     local function floorSample(measure)
         local widest, width = "", 0
         for i = 1, #provider.rows do
@@ -3312,7 +3445,19 @@ local function makeWorthProvider(host)
             local each = count ~= nil and measure(count) or 0
             if each > width then widest, width = count, each end
         end
-        return WORTH_SAMPLE .. widest
+        local sample, most = WORTH_SAMPLE .. widest, nil
+        for i = 1, #provider.rows do
+            local key = provider:keyAt(i)
+            local tails = provider.tails[key]
+            if tails ~= nil then
+                most = most or measure(sample)
+                local words = baseStart(provider.names[key], VERSION_LEAST) .. ELLIPSIS .. " "
+                    .. tails[#tails] .. provider.counts[key]
+                local each = measure(words)
+                if each > most then sample, most = words, each end
+            end
+        end
+        return sample
     end
     local itemColumn = { key = "item", titleId = "ITEM", cell = "item", flex = true,
         sample = floorSample }
@@ -3352,13 +3497,120 @@ local function makeWorthProvider(host)
         fitting = ""
         return UI.TextWidth(self.probe, 0)
     end
+    -- A version row cut to `room`, `t` of its words kept: its item's start (at least
+    -- VERSION_LEAST characters), the ellipsis, those words whole and the count; nil where
+    -- that does not fit.
+    function provider:versionCut(key, t, room)
+        return cutWords(self, "", self.names[key], " " .. self.tails[key][t] .. self.counts[key],
+            VERSION_LEAST, room)
+    end
+
+    -- A version row's words in `room`: the version's words whole, else as few as still tell
+    -- it from the other rows of its item (`least`), else the last resort: the item's start
+    -- (down to one character), then the start of those words cut where they meet the count.
+    function provider:versionWords(key, room)
+        local cuts, tails = self:versionCuts(key, room), self.tails[key]
+        for k = 1, #cuts do
+            if cuts[k] and (k > #tails or k <= #tails - self.least[key] + 1) then
+                return cuts[k]
+            end
+        end
+        return nil
+    end
+    -- Every cut of a version row in `room`, false where one does not fit, in the order they
+    -- are given up: fewer of its words with more of its item's name, then the last resorts.
+    function provider:versionCuts(key, room)
+        local tails, out = self.tails[key], {}
+        for t = #tails, 1, -1 do out[#out + 1] = self:versionCut(key, t, room) or false end
+        for n = VERSION_LEAST, 1, -1 do
+            out[#out + 1] = cutWords(self, baseStart(self.names[key], n) .. ELLIPSIS .. " ",
+                tails[self.least[key]], self.counts[key], 1, room) or false
+        end
+        return out
+    end
+    -- The version rows at `group`, which draw the same words, widened until they read apart
+    -- from each other and from every other row: the same cut for each where one does it, else
+    -- each in turn its first cut no other row draws. Where the cell holds none they stay.
+    function provider:apart(group, room, fits)
+        local members, cuts, most = {}, {}, 0
+        for g, i in ipairs(group) do
+            local key = self:keyAt(i)
+            members[key], cuts[g] = true, self:versionCuts(key, room)
+            if #cuts[g] > most then most = #cuts[g] end
+        end
+        local function drawn(words, besides)
+            for j = 1, #self.rows do
+                local other = self:keyAt(j)
+                if fits[other] == words and not besides[other] then return true end
+            end
+            return false
+        end
+        for k = 1, most do
+            local seen, ok = {}, true
+            for g = 1, #group do
+                local words = cuts[g][k]
+                if not words or seen[words] or drawn(words, members) then
+                    ok = false
+                    break
+                end
+                seen[words] = true
+            end
+            if ok then
+                for g, i in ipairs(group) do fits[self:keyAt(i)] = cuts[g][k] end
+                return
+            end
+        end
+        for g, i in ipairs(group) do
+            local key = self:keyAt(i)
+            for _, words in ipairs(cuts[g]) do
+                if words and not drawn(words, { [key] = true }) then
+                    fits[key] = words
+                    break
+                end
+            end
+        end
+    end
+    -- Every row's words in `room`, for a list holding a version: where a version row draws
+    -- the words of another row, the version rows drawing them take words of their own.
+    function provider:fitAll(room)
+        local fits = {}
+        for i = 1, #self.rows do
+            local key = self:keyAt(i)
+            local words, count = self.cache:Get(i, "item"), self.counts[key]
+            if words ~= nil and count ~= nil and self:measure(words) > room then
+                if self.tails[key] ~= nil then
+                    words = self:versionWords(key, room)
+                        or fitWords(self, self.names[key], count, room)
+                else
+                    words = fitWords(self, self.names[key], count, room)
+                end
+            end
+            fits[key] = words or false
+        end
+        for i = 1, #self.rows do
+            local key = self:keyAt(i)
+            local group, alike = {}, 0
+            for j = 1, #self.rows do
+                local other = self:keyAt(j)
+                if fits[other] == fits[key] then
+                    alike = alike + 1
+                    if self.tails[other] ~= nil then group[#group + 1] = j end
+                end
+            end
+            if alike > 1 and group[1] == i then self:apart(group, room, fits) end
+        end
+        self.fits = fits
+    end
     -- The words of the row at `position` for an item cell whose name has `room`: whole where
     -- they fit, else cut. Kept per row until the room or the rows change.
     function provider:fitted(position, room)
-        if self.fitRoom ~= room then self.fitRoom, self.fits = room, {} end
+        if self.fitRoom ~= room then
+            self.fitRoom, self.fits = room, {}
+            if self.versioned and self.probe then self:fitAll(room) end
+        end
         local key = self:keyAt(position)
         local words = self.fits[key]
-        if words ~= nil then return words end
+        if words ~= nil then return words or nil end
         words = self.cache:Get(position, "item")
         local count = self.counts[key]
         if words ~= nil and count ~= nil and self.probe and self:measure(words) > room then
@@ -3434,7 +3686,8 @@ local function makeWorthProvider(host)
     function provider:Fill(rows)
         self.rows = rows or {}
         self.cache:InvalidateAll()
-        self.names, self.counts, self.fitRoom = {}, {}, nil
+        self.names, self.counts, self.tails, self.least, self.fitRoom = {}, {}, {}, {}, nil
+        self.versioned = false
         for i, row in ipairs(self.rows) do
             local name = row.name and BBB.SafeEcho(row.name, 64)
                 or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", row.itemId)
@@ -3445,6 +3698,41 @@ local function makeWorthProvider(host)
             if type(words) == "string" and words:sub(1, #name) == name and #words > #name then
                 local key = self:keyAt(i)
                 self.names[key], self.counts[key] = name, words:sub(#name + 1)
+                -- A WoW Forever version's own words ("of the Bear") are what tells two
+                -- rows of one item apart: a cut keeps them and takes from the item's name.
+                local base = row.variant ~= nil and row.link ~= nil and itemFacts(row.itemId)
+                local own = {}
+                if base and #name > #base and name:sub(1, #base) == base then
+                    for word in name:sub(#base + 1):gmatch("%S+") do own[#own + 1] = word end
+                end
+                if #own > 0 then
+                    local tails = {}
+                    for t = 1, #own do tails[t] = table.concat(own, " ", #own - t + 1) end
+                    self.names[key], self.tails[key], self.versioned = base, tails, true
+                end
+            end
+        end
+        -- How few of a version's words still tell it from every other version of its item.
+        for i = 1, #self.rows do
+            local key = self:keyAt(i)
+            local tails = self.tails[key]
+            if tails ~= nil then
+                local least = #tails
+                for t = #tails, 1, -1 do
+                    local shared = false
+                    for j = 1, #self.rows do
+                        local other = self:keyAt(j)
+                        if j ~= i and self.tails[other] ~= nil
+                            and self.names[other] == self.names[key] then
+                            for _, tail in ipairs(self.tails[other]) do
+                                if tail == tails[t] then shared = true end
+                            end
+                        end
+                    end
+                    if shared then break end
+                    least = t
+                end
+                self.least[key] = least
             end
         end
         self.index = {}
@@ -4243,7 +4531,8 @@ local function buildDock(owner, container)
     local function warningLines(current)
         local lines, figures = {}, {}
         for _, stored in ipairs(current and current.open and current.warnings or {}) do
-            local warning = owner:VendorSaleWarning(stored.itemId, stored.qty, stored.vendorTotal)
+            local warning = owner:VendorSaleWarning(stored.itemId, stored.qty, stored.vendorTotal,
+                stored.link)
             if warning ~= nil then
                 warning.name = stored.name
                 local name = warning.name or itemFacts(warning.itemId)
