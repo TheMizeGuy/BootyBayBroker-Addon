@@ -2194,7 +2194,11 @@ L["PREF_TOOLTIP_STACK_LABEL"] = "Stack"
 L["PREF_TOOLTIP_STACK"] = "Add the total for the whole stack"
 L["PREF_TOOLTIP_MARKET_LABEL"] = "Market value"
 L["PREF_TOOLTIP_MARKET"] = "Show the market value under the lowest buyout"
+-- The same switch on Retail and WoW Forever, where the row is drawn only when the two
+-- figures are far apart (one at least one and a half times the other).
+L["PREF_TOOLTIP_MARKET_APART"] = "Show the market value where it is far from the lowest buyout"
 L["PREF_TOOLTIP_MARKET_HINT"] = "An item with no buyout to show still shows its market value."
+L["PREF_TOOLTIP_MARKET_APART_HINT"] = "Far means one figure is at least one and a half times the other and a silver or more from it. An item with no buyout to show, or whose lowest buyout is out of line, shows its market value either way."
 -- The tooltip's two delivered rows under the prices: how many of the item sell per day
 -- (an estimate with its range) and how far its price moved over one span the player picks.
 -- The three spans are the choice's members: keep them as short as the English.

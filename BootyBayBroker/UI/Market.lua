@@ -2719,8 +2719,9 @@ function M.money(copper)
 end
 
 -- Tooltip.lua's own predicate: with the player's tooltip line on, the item tooltip the
--- row shows already carries its min buyout, market value and last-seen line with their
--- ages. Unreadable answers false, as there.
+-- row shows already carries its min buyout and last-seen line with their ages, and its
+-- market value unless tooltipLeavesMarket answers that it draws none. Unreadable answers
+-- false, as there.
 M.tooltipOn = function(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
     if not preference then return false end
@@ -2787,19 +2788,37 @@ function M.bagLine(held)
     return line
 end
 
+-- Does the item tooltip lead with this quote's buyout and draw no market row under it
+-- (Tooltip.lua's own rule)? Asked only on the clients that hold the row to that rule; there
+-- an unreadable answer adds the figure.
+function M.tooltipLeavesMarket(q)
+    if not (q.buyout and q.market) then return false end
+    local apartOnly = BBB.TooltipMarketApartOnly
+    if type(apartOnly) ~= "function" or type(BBB.TooltipMarketRowDraws) ~= "function" then
+        return false
+    end
+    local okClient, selective = pcall(apartOnly, BBB)
+    if not (okClient and selective) then return false end
+    local ok, draws = pcall(BBB.TooltipMarketRowDraws, BBB, q.buyout, q.market,
+        q.buyoutUnsupported and not q.marketUnsupported)
+    return not (ok and draws)
+end
+
 -- The row's figures with each one's source and age, its last-seen line in the tooltip's
 -- words, and how many the player carries. Where the player's tooltip line already draws
--- the figures under the item tooltip, only the auctions and the bags are added.
+-- the figures under the item tooltip, only what it leaves out is added: the market value
+-- where it draws none under the buyout, the auctions and the bags.
 function P.hoverLines(self, id, index, write)
     local q = BBB:ItemPriceQuote(id, M.HOVER)
     if q ~= nil then
         local all = not M.tooltipDraws()
-        local e = M.hoverFor(id, q, all)
+        local market = all or M.tooltipLeavesMarket(q)
+        local e = M.hoverFor(id, q, market)
         if all and e.buyoutText then
             write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), e.buyoutText)
             write:Age(e.buyoutAge or nil)
         end
-        if all and e.marketText then
+        if market and e.marketText then
             write:Pair(label("SHOP_MARKET_VALUE", "Market value"), e.marketText)
             write:Age(e.marketAge or nil)
         end

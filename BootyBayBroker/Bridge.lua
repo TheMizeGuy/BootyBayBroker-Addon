@@ -2137,6 +2137,43 @@ local function buyoutUnsupported(buyout, market, boundFloor, disputed)
     return disputed and (market == nil or buyout > market)
 end
 
+-- A delivered row's auction count: a whole number in [0, 2^31) (zero is a count), else nil.
+local function auctionCount(cell)
+    if type(cell) == "number" and cell >= 0 and cell < 2 ^ 31 and cell == math.floor(cell) then
+        return cell
+    end
+    return nil
+end
+
+-- Does that verdict leave the row's market value unsupported: one that may be the
+-- listing above the bound, or the last figure of a disagreeing row nothing lists now.
+local function marketUnsupported(market, boundFloor, disagrees, notListed)
+    return market ~= nil and ((disagrees and notListed)
+        or (boundFloor ~= nil and market > boundFloor)) or false
+end
+
+--- Does the delivered row's own verdict value the item by its market value and not by
+--- `buyout`, the min buyout a caller already arbitrated beside that row: ItemPriceQuote's
+--- `buyoutUnsupported` with `marketUnsupported` false, over the row and columns the
+--- caller holds, so the tooltip asks without a second read. Only a continuous row
+--- carries a verdict.
+function BBB:RowValuedByMarket(row, fields, buyout, continuous)
+    if not continuous or type(row) ~= "table" or type(fields) ~= "table"
+        or type(buyout) ~= "number" then
+        return false
+    end
+    local marketCol, auctionsCol, confidenceCol, flagsCol = quoteColumns(fields)
+    local market = marketCol and marketCopper(row[marketCol]) or nil
+    if not market then return false end
+    local flags = flagsCol and row[flagsCol]
+    local boundFloor, disagrees = rowVerdict(confidenceCol and row[confidenceCol], flags,
+        auctionCount(auctionsCol and row[auctionsCol]))
+    if not (boundFloor or disagrees) then return false end
+    local notListed = notListedFlags(flags)
+    if marketUnsupported(market, boundFloor, disagrees, notListed) then return false end
+    return buyoutUnsupported(buyout, market, boundFloor, disagrees and not notListed)
+end
+
 -- A stamp a quote may carry: `validExpiry`'s shape (a positive safe integer of epoch
 -- seconds), which is the class every price stamp in this file is held to.
 local function quoteStamp(stamp)
@@ -2261,11 +2298,7 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.rowSource = deliveredContinuous and "continuous" or "delivered"
         quote.rowAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
             observedAt)
-        local count = auctionsCol and row[auctionsCol]
-        if type(count) == "number" and count >= 0 and count < 2 ^ 31
-            and count == math.floor(count) then
-            quote.auctions = count
-        end
+        quote.auctions = auctionCount(auctionsCol and row[auctionsCol])
         quote.notListed = deliveredContinuous and notListedFlags(flagsCol and row[flagsCol])
             or false
         if deliveredContinuous then
@@ -2311,8 +2344,8 @@ function BBB:ItemPriceQuote(itemId, into)
     end
     if boundFloor or disagrees then
         local market = quote.market
-        quote.marketUnsupported = market ~= nil and ((disagrees and quote.notListed)
-            or (boundFloor ~= nil and market > boundFloor))
+        quote.marketUnsupported = marketUnsupported(market, boundFloor, disagrees,
+            quote.notListed)
         -- A row nothing lists now judged listings that are gone: a buyout beside it is a
         -- newer reading of the house, held to the bound alone.
         local disputed = disagrees and not quote.notListed

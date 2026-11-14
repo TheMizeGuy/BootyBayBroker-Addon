@@ -326,15 +326,43 @@ declare({
     end,
 }, cell("tooltip", "stack"))
 
+-- The market row under a buyout. Where the client draws it only for figures that are far
+-- apart (Tooltip.lua TooltipMarketApartOnly) it is off until asked for; an unset cell is
+-- the client's answer, so Restore defaults clears the cell rather than writing one.
+local function marketRowDefault(self) return not answers(self, "TooltipMarketApartOnly") end
+
 declare({
-    id = "tooltip.market", page = "game", group = "tooltip", kind = "toggle", default = true,
+    id = "tooltip.market", page = "game", group = "tooltip", kind = "toggle",
+    default = marketRowDefault,
     needs = "tooltip", apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip") end,
+    read = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return nil end
+        if type(t.market) == "boolean" then return t.market end
+        return marketRowDefault(self)
+    end,
+    reset = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        t.market = nil
+        return true
+    end,
     label = function() return label("PREF_TOOLTIP_MARKET_LABEL", "Market value") end,
     text = function()
+        if answers(BBB, "TooltipMarketApartOnly") then
+            return label("PREF_TOOLTIP_MARKET_APART",
+                "Show the market value where it is far from the lowest buyout")
+        end
         return label("PREF_TOOLTIP_MARKET", "Show the market value under the lowest buyout")
     end,
     hint = function()
+        if answers(BBB, "TooltipMarketApartOnly") then
+            return label("PREF_TOOLTIP_MARKET_APART_HINT",
+                "Far means one figure is at least one and a half times the other and a"
+                .. " silver or more from it. An item with no buyout to show, or whose"
+                .. " lowest buyout is out of line, shows its market value either way.")
+        end
         return label("PREF_TOOLTIP_MARKET_HINT",
             "An item with no buyout to show still shows its market value.")
     end,

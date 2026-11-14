@@ -592,17 +592,57 @@ local function noteWindowClosed()
         "Your in-game prices for %s have ended.", spelled))
 end
 
+local function retailOrForever(addon)
+    local getVersion = addon.GetGameVersion
+    if type(getVersion) ~= "function" then return false end
+    local ok, version = pcall(getVersion, addon)
+    return ok and (version == "retail" or version == "forever")
+end
+
+-- THE MARKET ROW UNDER A BUYOUT, on Retail and WoW Forever: off until the player turns
+-- it on, and then drawn only where the two figures are far apart (marketApart). WoW
+-- Forever's market value is taken from the cheapest listings, so beside a buyout it nearly
+-- always repeats it, and Retail is held to the same rule. On every other client the row
+-- is on until switched off and drawn wherever the row carries the figure.
+function BBB:TooltipMarketApartOnly()
+    return retailOrForever(self)
+end
+
+-- Far apart: the larger figure at least one and a half times the smaller, and a silver
+-- or more between them.
+local MARKET_APART_COPPER = 100
+
+local function marketApart(buyout, market)
+    local low, high = buyout, market
+    if low > high then low, high = high, low end
+    return high - low >= MARKET_APART_COPPER and high * 2 >= low * 3
+end
+
+-- Is the market row drawn under this buyout? `valuedByMarket`: the delivered row's own
+-- verdict values the item by its market value and not by the buyout
+-- (Bridge:RowValuedByMarket); the row then stays whatever the switch says, as the only
+-- figure does, since the buyout above it is not what the addon holds the item worth.
+local function marketRowDraws(showMarket, apartOnly, buyout, market, valuedByMarket)
+    if not apartOnly then return showMarket end
+    return valuedByMarket or (showMarket and marketApart(buyout, market)) or false
+end
+
 -- The player's tooltip switches: the price line, then the stack row and the market row
--- under a buyout and the sales and trend rows, which only hide within it, and the trend's
--- span. All false for every way the preference cannot be read: Bridge:ProfileTable
--- contains AceDB's raising section read and the index, and the containment at the call
--- covers the cell dereferences. An unset row cell is on, as the Settings page reads it. A
--- file-local function, so the containment allocates nothing on Retail's re-dispatch path.
+-- under a buyout and the sales and trend rows, which only hide within it, the trend's
+-- span, and whether the market row is drawn only where the figures are far apart. All
+-- false for every way the preference cannot be read: Bridge:ProfileTable contains AceDB's
+-- raising section read and the index, and the containment at the call covers the cell
+-- dereferences. An unset stack or trend cell is on, and an unset market cell is what the
+-- client decides, as the Settings page reads them. A file-local function, so the
+-- containment allocates nothing on Retail's re-dispatch path.
 local function tooltipSwitches(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
     if not preference or not preference.enabled then return false, false, false, false end
-    return true, preference.stack ~= false, preference.market ~= false,
-        preference.trend ~= false, preference.change
+    local apartOnly = retailOrForever(addon)
+    local market = preference.market
+    if type(market) ~= "boolean" then market = not apartOnly end
+    return true, preference.stack ~= false, market, preference.trend ~= false,
+        preference.change, apartOnly
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -857,10 +897,18 @@ end
 -- now as permille of the price that long ago. Display only: no accessor, quote or total
 -- reads them. A cell that is not a whole number in range is absent and costs only its row.
 function BBB:TooltipTrendOffered()
-    local getVersion = self.GetGameVersion
-    if type(getVersion) ~= "function" then return false end
-    local ok, version = pcall(getVersion, self)
-    return ok and (version == "retail" or version == "forever")
+    return retailOrForever(self)
+end
+
+--- Would the item tooltip draw the market row under this buyout, by the player's switches
+--- and the rule above? For a surface that adds the market value where the tooltip beside
+--- it does not carry one (the Market's row hover). False wherever the price line is off
+--- or unreadable.
+function BBB:TooltipMarketRowDraws(buyout, market, valuedByMarket)
+    if type(buyout) ~= "number" or type(market) ~= "number" then return false end
+    local readable, enabled, _, showMarket, _, _, apartOnly = pcall(tooltipSwitches, self)
+    if not (readable and enabled) then return false end
+    return marketRowDraws(showMarket, apartOnly, buyout, market, valuedByMarket == true)
 end
 
 local MAX_TREND_PERMILLE = 100000
@@ -975,7 +1023,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- unless a source is open.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     -- The player's switches, resolved whole inside one containment; unreadable fails closed.
-    local readable, enabled, showStack, showMarket, showTrend, span =
+    local readable, enabled, showStack, showMarket, showTrend, span, apartOnly =
         pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
     -- ONE bucket resolution for the whole draw: per figure, a window closing between them
@@ -1005,7 +1053,11 @@ local function addPriceLine(tooltip, itemId, slotOf)
     if not (minBuyout or marketValue) then return end
     -- The market row under a buyout is the player's to hide, and the block then has one
     -- provenance; a market value with no buyout above it is the only figure and stays.
-    if minBuyout and not showMarket then marketValue = nil end
+    if minBuyout and marketValue and not marketRowDraws(showMarket, apartOnly, buyout,
+        marketCell, apartOnly and BBB:RowValuedByMarket(row, fields, buyout,
+            deliveredContinuous)) then
+        marketValue = nil
+    end
     -- The delivered row's sales and trend figures, drawn after the market row.
     local sold, changeLabel, change
     if showTrend and row then sold, changeLabel, change = trendRows(fields, row, span) end
