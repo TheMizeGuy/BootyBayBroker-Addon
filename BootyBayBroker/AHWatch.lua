@@ -19,8 +19,8 @@ BBB.AHW_ENABLED = BBB.AHW_ENABLED ~= false
 BBB.AHW_MAX_LINES = BBB.AHW_MAX_LINES or 10
 -- The spacing at the full rate, and the rates the back-off steps through (sends a minute;
 -- the spacing is 60 over the rate).
-BBB.AHW_SPACING = BBB.AHW_SPACING or 1.0
-BBB.AHW_RATES = BBB.AHW_RATES or { 60, 30, 15, 10 }
+BBB.AHW_SPACING = BBB.AHW_SPACING or 3.0
+BBB.AHW_RATES = BBB.AHW_RATES or { 20, 10 }
 -- How long the client's gate must read open before a send goes through it.
 BBB.AHW_GATE_OPEN_GAP = BBB.AHW_GATE_OPEN_GAP or 0.1
 -- The trailing window both counts are taken over, and the client-wide count of sent
@@ -200,9 +200,13 @@ local function sentInWindow(pace, now)
     return count
 end
 
+local function fullRate()
+    return 60 / number(BBB.AHW_SPACING, 3.0)
+end
+
 local function rates()
     local list = BBB.AHW_RATES
-    if type(list) ~= "table" or #list == 0 then return { 60 } end
+    if type(list) ~= "table" or #list == 0 then return { fullRate() } end
     return list
 end
 
@@ -559,7 +563,7 @@ end
 
 local function spacingFor(pace)
     local list = rates()
-    return 60 / (tonumber(list[pace.rateLevel]) or tonumber(list[#list]) or 60)
+    return 60 / (tonumber(list[pace.rateLevel]) or tonumber(list[#list]) or fullRate())
 end
 
 local function due(s, now)
@@ -567,7 +571,7 @@ local function due(s, now)
         return false
     end
     local pace = W.pace
-    local rate = tonumber(rates()[pace.rateLevel]) or 60
+    local rate = tonumber(rates()[pace.rateLevel]) or fullRate()
     if pace.lastSendAt ~= nil and now - pace.lastSendAt < 60 / rate then return false end
     if trailing(pace.ledger, now) >= rate then return false end
     if sentInWindow(pace, now) >= number(BBB.AHW_CLIENT_SENT_CEILING, 90) then return false end
