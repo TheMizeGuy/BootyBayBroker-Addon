@@ -39,8 +39,7 @@ local DB_DEFAULTS = {
         craftOverlay = { rows = true, detail = true },
         sound = { enabled = true },
         chat = { scan = true, peers = true, vendor = true, watch = true },
-        -- Watch's alert sound (AHWatch.lua, WoW Forever). `statement` has no default:
-        -- unset is not accepted, and AceDB would strip a value equal to a default.
+        -- Watch's alert sound (AHWatch.lua, WoW Forever).
         watch = { sound = true },
         -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
         -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
@@ -3648,7 +3647,7 @@ function slash.helpBlock(self, ctx, all)
     if type(self.WatchState) == "function" then
         commands[#commands + 1] = { "watch", BBB.LocaleLabel("CMD_HELP_MEANING_WATCH",
             "what Watch is doing and how fast the auction house answers it; /bbb watch stop"
-            .. " ends it, /bbb watch about says what to know first") }
+            .. " ends it") }
     end
     -- No shell gate: both auctioning arms answer with a sentence where no window
     -- opened.
@@ -3973,8 +3972,8 @@ function slash.arms.shop(self, arg, ctx)
     return true
 end
 
--- Watch (AHWatch.lua, WoW Forever only): what it is doing, `stop` to end it, `about` for
--- its statement. Chat carries counts and times, never a price.
+-- Watch (AHWatch.lua, WoW Forever only): what it is doing, and `stop` to end it. Chat
+-- carries counts and times, never a price.
 function slash.arms.watch(self, arg)
     if type(self.WatchState) ~= "function" then return false end
     if arg == "stop" then
@@ -3983,10 +3982,6 @@ function slash.arms.watch(self, arg)
         else
             self:Print(BBB.LocaleLabel("CMD_WATCH_OFF", "Watch is not running."))
         end
-        return true
-    end
-    if arg == "about" then
-        self:Print(self:WatchStatementText())
         return true
     end
     if arg ~= "" then return false end

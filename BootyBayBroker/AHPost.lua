@@ -449,10 +449,29 @@ function steps.houseKeyAt(bag, slot, itemId)
     return BBB:AHSearchHouseKey(key, itemId)
 end
 
+-- Whether the item level in a held slot's house key tells no version of the item apart: a
+-- WoW Forever item has one level, and a Retail house lists a commodity by its id alone. A
+-- client may state the item's own level in such a key, and it is still the plain item.
+-- Elsewhere a stated level stays a version.
+function steps.levelIsOwn(bag, slot)
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    if ok and version == "forever" then return true end
+    if not ok or version ~= "retail" then return false end
+    local ns = modernNamespace()
+    local location = ns and itemLocationFor(bag, slot) or nil
+    if location == nil then return false end
+    local read, status = guarded(ns.GetItemCommodityStatus, location)
+    if not read then return false end
+    local published = type(_G.Enum) == "table" and _G.Enum.ItemCommodityStatus or nil
+    return status == (type(published) == "table" and published.Commodity or 2)
+end
+
+-- `ownLevel`: the key's level is the item's own (steps.levelIsOwn), so an unsuffixed key
+-- is the plain item whatever level it states.
 -- `%.0f`, never `%d`: PUC 5.1's `%d` casts through a 32-bit `long` on Windows WoW.
-function steps.versionOfKey(key)
+function steps.versionOfKey(key, ownLevel)
     local level, suffix = key.itemLevel, key.itemSuffix
-    if level == 0 and suffix == 0 then return nil end
+    if suffix == 0 and (level == 0 or ownLevel) then return nil end
     if level == 0 and suffix >= 1 and suffix <= 99999 then return suffix end
     return ("%.0f/%.0f"):format(level, suffix)
 end
@@ -506,7 +525,8 @@ local function variantOf(held, house)
         if representable and variant == nil then return nil, "ok" end
         return nil, unanswered or "unaddressable"
     end
-    local version = steps.versionOfKey(key)
+    local version = steps.versionOfKey(key, key.itemLevel ~= 0 and key.itemSuffix == 0
+        and steps.levelIsOwn(held.bag, held.slot))
     steps.houseKeys[link] = { version = version, key = key }
     return version, "ok", key
 end
@@ -2308,7 +2328,7 @@ steps.QUOTE_BASES = { buyout = true, market = true, ceiling = true }
 
 -- Whether a row names a version of its item: a bag row's version (variantOf), a task's
 -- suffix or its variant block. The quote is the item's, read by its id alone (the cheapest
--- listing of any version), so it is never such a row's own figure.
+-- listing of any version), so it is never such a row's own figure (steps.rowQuote).
 function steps.versioned(row)
     if row.variant ~= nil then return true end
     local block = type(row.action) == "table" and row.action.variantBlock or nil
@@ -2316,40 +2336,93 @@ function steps.versioned(row)
         and BBB:AHSearchVariantNamed(block) == true
 end
 
--- One item's price quote as this lane reads it, contained: nil for no open source, and
--- nil on a raise. Another player's scan prices what the player reads and never a post,
--- so where a peer figure leads the quote this answers a copy whose min buyout, source and
--- age are the ones the delivery and the player's own sweep give without it.
-function steps.quoteFor(self, itemId)
+-- One item's price quote as this lane reads it (`variant`: ItemPriceQuote's), contained:
+-- nil for no open source, and nil on a raise. Another player's scan prices what the
+-- player reads and never a post, so where a peer figure leads the quote this answers a
+-- copy whose min buyout, source and age are the ones the delivery and the player's own
+-- sweep give without it. A figure the delivered row's own verdict leaves unsupported is
+-- left out of the copy, as BBB:ItemUnitValue leaves it out of a value.
+function steps.quoteFor(self, itemId, variant)
     if not callable(self.ItemPriceQuote) then return nil end
-    local ok, quote = pcall(self.ItemPriceQuote, self, itemId)
+    local ok, quote = pcall(self.ItemPriceQuote, self, itemId, nil, variant)
     if not ok or type(quote) ~= "table" then return nil end
-    if not quote.fromPeer then return quote end
+    if not (quote.fromPeer or quote.buyoutUnsupported or quote.marketUnsupported) then
+        return quote
+    end
     local own = {}
     for key, value in pairs(quote) do own[key] = value end
-    own.buyout = positiveInt(quote.ownBuyout)
-    own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
-    own.source, own.asOf = quote.ownSource, quote.ownAsOf
-    own.fromPeer, own.peerFrom = false, nil
+    if quote.fromPeer then
+        own.buyout = positiveInt(quote.ownBuyout)
+        own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
+        own.source, own.asOf = quote.ownSource, quote.ownAsOf
+        own.fromPeer, own.peerFrom = false, nil
+        own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
+    end
+    if own.marketUnsupported then
+        own.market, own.marketSource, own.marketAsOf = nil, nil, nil
+    end
+    if own.buyoutUnsupported and own.buyout ~= nil then
+        own.buyout, own.fromScan = nil, false
+        own.source, own.asOf = own.marketSource, own.marketAsOf
+    end
     return own
 end
 
--- The quote a row's figures may be measured off: none for a version of its item.
+-- The price variant a bag slot's link names for `itemId` (Containers.PriceVariantOf),
+-- or nil.
+function steps.priceVariantOf(itemId, link)
+    local read = BBB.Containers and BBB.Containers.PriceVariantOf
+    if not callable(read) then return nil end
+    local ok, variant, linkId = pcall(read, link)
+    if ok and linkId == itemId then return variant end
+    return nil
+end
+
+-- The quote a row's figures may be measured off: none for a version of its item, save a
+-- bag row's own price variant where the delivery holds that variant's row exactly.
 function steps.rowQuote(self, row)
-    if steps.versioned(row) then return nil end
-    return steps.quoteFor(self, row.itemId)
+    if not steps.versioned(row) then return steps.quoteFor(self, row.itemId) end
+    if row.priceVariant == nil then return nil end
+    local quote = steps.quoteFor(self, row.itemId, row.priceVariant)
+    if quote and quote.variantExact == true then return quote end
+    return nil
+end
+
+-- Whether the open house is a WoW Forever goblin house, a market of its own that the
+-- delivered figures, which are the player's faction house's, do not describe.
+function steps.goblinHouse(self)
+    if not callable(self.IsNeutralAuctionHouse) then return false end
+    local ok, neutral = pcall(self.IsNeutralAuctionHouse, self)
+    if not ok or neutral ~= true then return false end
+    local read, version = pcall(self.GetGameVersion, self)
+    return read and version == "forever"
+end
+
+-- Whether the client is WoW Forever.
+function steps.foreverClient(self)
+    if not callable(self.GetGameVersion) then return false end
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and version == "forever"
+end
+
+-- Whether the client is Retail or WoW Forever.
+function steps.retailOrForever(self)
+    if not callable(self.GetGameVersion) then return false end
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and (version == "retail" or version == "forever")
 end
 
 function steps.quoted(self, row, estimate)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
-        or row.live ~= nil or steps.versioned(row) then
+        or row.live ~= nil or (steps.versioned(row) and steps.rowQuote(self, row) == nil)
+        or steps.goblinHouse(self) then
         return nil
     end
     if estimate == nil then estimate = estimateFor(self, row) end
     if type(estimate) ~= "table" then return nil end
     -- A price the player typed over an item the quote prices keeps the row ready.
     if estimate.basis == "fixed" then
-        local quote = steps.quoteFor(self, row.itemId)
+        local quote = steps.rowQuote(self, row)
         if not quote or not (quote.buyout or quote.market) then return nil end
         return estimate
     end
@@ -2491,6 +2564,8 @@ local function rowModel(row)
         model.state, model.reason, model.sentence = "ready", nil, nil
         model.quoted = true
         if row.reason ~= "not_priced" then model.waits = row.reason end
+    else
+        model.held = steps.heldUnderMin(BBB, row)
     end
     return model
 end
@@ -3095,6 +3170,13 @@ end
 --- stackSize, numStacks, durationCode, at }`, or nil where none is remembered.
 function BBB:AHPostRememberedTerms(itemId, variant)
     if not positiveInt(itemId) then return nil end
+    local terms = steps.marketTerms(self)
+    if terms == nil then return nil end
+    return parseTerms(terms[identityKey(itemId, variant)])
+end
+
+-- This character's market's packed terms by identity, or nil.
+function steps.marketTerms(self)
     local market
     if termsKeyHeld ~= nil then
         market = termsKeyHeld or nil
@@ -3106,7 +3188,36 @@ function BBB:AHPostRememberedTerms(itemId, variant)
     local entry = store and store[market] or nil
     local terms = type(entry) == "table" and entry.terms or nil
     if type(terms) ~= "table" then return nil end
-    return parseTerms(terms[identityKey(itemId, variant)])
+    return terms
+end
+
+--- When this character last posted any version of `itemId` on this market, in ServerNow's
+--- seconds, or nil where no post is remembered.
+function BBB:AHPostLastPostedAt(itemId)
+    if not positiveInt(itemId) then return nil end
+    local terms = steps.marketTerms(self)
+    if terms == nil then return nil end
+    -- identityKey's shape, `<id>:<version>`.
+    local prefix, newest = tostring(itemId) .. ":", nil
+    for identity, packed in pairs(terms) do
+        if type(identity) == "string" and identity:sub(1, #prefix) == prefix then
+            local at = (parseTerms(packed) or {}).at
+            if at ~= nil and (newest == nil or at > newest) then newest = at end
+        end
+    end
+    return newest
+end
+
+-- A row's remembered terms. Saved terms of a plain item may sit under its levelled
+-- identity (`<id>:<level>/0`), which is read where the plain identity holds none.
+function steps.rememberedFor(self, row)
+    local terms = self:AHPostRememberedTerms(row.itemId, row.variant)
+    local key = row.houseKey
+    if terms ~= nil or row.variant ~= nil or type(key) ~= "table" or key.itemSuffix ~= 0
+        or not positiveInt(key.itemLevel) or not steps.retailOrForever(self) then
+        return terms
+    end
+    return self:AHPostRememberedTerms(row.itemId, ("%.0f/0"):format(key.itemLevel))
 end
 
 -- The key in `map` whose stamp is oldest (ties by key, so eviction is deterministic).
@@ -3227,6 +3338,7 @@ local function bagGroups(self)
     local never = callable(self.SlotNeverListable) and self.SlotNeverListable or nil
     local scratch = {}
     local modern = self:AHPostGeneration() == "modern"
+    local forever = steps.foreverClient(self)
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         local slots = tonumber(api.slots(bag)) or 0
         for slot = 1, slots do
@@ -3235,14 +3347,24 @@ local function bagGroups(self)
             local id = positiveInt(held and held.itemId)
             if id and count > 0 and isBound ~= true
                 and not (never and never(self, bag, slot, id, isBound, memo)) then
-                local key, variant, kind, houseKey
+                local key, variant, kind, houseKey, priceVariant
                 if id == PET_CAGE_ITEM_ID then
                     key, kind = "pet:" .. id, "pet"
                 else
                     local slotVariant, status, slotKey = variantOf(held, modern)
                     if status == "ok" then
                         key, variant = identityKey(id, slotVariant), slotVariant
-                        if slotVariant ~= nil then houseKey = slotKey end
+                        if slotVariant ~= nil then
+                            priceVariant = steps.priceVariantOf(id, held.link) or false
+                        end
+                        -- The house is asked by the key the client named for the slot
+                        -- wherever that key adds to the bare id, a plain item's included;
+                        -- on WoW Forever a bare key too, so the search is exact and an
+                        -- equippable plain item is not refused as ambiguous.
+                        if slotKey ~= nil and (forever or slotKey.itemLevel ~= 0
+                            or slotKey.itemSuffix ~= 0) then
+                            houseKey = slotKey
+                        end
                     elseif status == "pending" then
                         key, kind = "x:" .. id, "unresolved"
                     else
@@ -3256,9 +3378,13 @@ local function bagGroups(self)
                     -- with no slot, AHPostCommodityStatus walks the bags again for
                     -- one, once per item per sync.
                     group = { identity = key, itemId = id, variant = variant, kind = kind,
-                        houseKey = houseKey, total = 0, largest = 0, bag = bag, slot = slot }
+                        houseKey = houseKey, total = 0, largest = 0, bag = bag, slot = slot,
+                        priceVariant = priceVariant }
                     groups[key] = group
                     order[#order + 1] = key
+                elseif group.priceVariant ~= priceVariant then
+                    -- Slots of one version whose links name different price variants.
+                    group.priceVariant = false
                 end
                 group.total = group.total + count
                 if count > group.largest then group.largest = count end
@@ -3310,7 +3436,7 @@ end
 -- (AUC-D9), the default duration. Every figure is clamped to what the bags hold now.
 local function resolveLocalShape(self, row)
     local terms = localTerms[row.identity] or {}
-    local remembered = self:AHPostRememberedTerms(row.itemId, row.variant)
+    local remembered = steps.rememberedFor(self, row)
     local defaults = self:AuctioningDefaults()
     local have = positiveInt(row.have) or 1
     local cap
@@ -3374,7 +3500,7 @@ end
 -- size the row whatever the switch says: they are not prices.)
 local function rememberedPrice(self, row)
     if not deliveryEnabled(self) then return nil end
-    return self:AHPostRememberedTerms(row.itemId, row.variant)
+    return steps.rememberedFor(self, row)
 end
 
 -- The figure a local row's operation is measured off, what it is, and when it was read:
@@ -3382,7 +3508,8 @@ end
 -- price; nil asks the player for a price. Never the listing the row undercuts (a floor
 -- measured off it would follow a mispriced listing down); with nothing else, that listing
 -- is only a suggestion (`suggestionFor`). `quote` is the row's own (steps.rowQuote): no
--- peer's figure, and none at all for a version of the item.
+-- peer's figure, no figure the delivered row's verdict leaves unsupported, and for a
+-- version of the item only its own variant's row.
 local function localReference(quote, remembered)
     if quote and quote.market then return quote.market, "market", quote.marketAsOf end
     if quote and quote.buyout then
@@ -3618,7 +3745,7 @@ estimateFor = function(self, row)
     }
     if basis == "buyout" or basis == "market" or basis == "ceiling" then out.quote = quote end
     if basis == "last" then
-        local remembered = self:AHPostRememberedTerms(row.itemId, row.variant)
+        local remembered = steps.rememberedFor(self, row)
         out.at = remembered and remembered.at or nil
     end
     -- A price the player typed posts as typed, under every rule (localBlock); what it
@@ -3636,6 +3763,39 @@ estimateFor = function(self, row)
         if next(under) ~= nil then out.under = under end
     end
     return out
+end
+
+-- A bag row waiting for its search whose quoted min buyout, undercut, would price under
+-- its min price: `{ lowestCopper, minCopper, quote }`, for display only, and only while
+-- that figure is within HELD_VERDICT_MAX_AGE_SECONDS. Never where this visit's owned read
+-- is missing or shows the item listed: the delivered min buyout may be the player's own
+-- listing, which the live reading leaves out.
+function steps.heldUnderMin(self, row)
+    if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
+        or row.live ~= nil or not isLocalUid(row.taskUid) or not steps.retailOrForever(self)
+        or steps.goblinHouse(self) then
+        return nil
+    end
+    local quote = steps.rowQuote(self, row)
+    local lowest = quote and positiveInt(quote.buyout) or nil
+    if lowest == nil then return nil end
+    local at = callable(self.QuoteFigureStamp) and self:QuoteFigureStamp(quote) or nil
+    local now = callable(self.ServerNow) and self:ServerNow() or nil
+    local maxAge = tonumber(BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+    if type(at) ~= "number" or type(now) ~= "number" or not maxAge or now - at > maxAge then
+        return nil
+    end
+    local action = localAction(self, row, quote)
+    if type(action) ~= "table" or action.needsPrice or action.fixed
+        or not positiveInt(action.minUnitCopper) then
+        return nil
+    end
+    local _, why = self:AHPostPrice(action, { state = "answered", lowest = lowest,
+        scope = "market" })
+    if why ~= BBB.AH_SKIP_REASON_BELOW_MIN then return nil end
+    local listed = listedQuantity(steps.ownedRead(self), row.itemId)
+    if listed == nil or listed > 0 then return nil end
+    return { lowestCopper = lowest, minCopper = action.minUnitCopper, quote = quote }
 end
 
 -- ── The commodity verdict, per item, for the visit ─────────────────────────
@@ -3694,12 +3854,17 @@ local function syncLocalRows(self)
     -- hold rather than both naming the whole count.
     local left = {}
     for _, row in ipairs(plan) do
-        row.bagShare, row.bagTotal = nil, nil
+        row.bagShare, row.bagTotal, row.houseKey = nil, nil, nil
         local key, want = planWant(row)
         if key ~= nil then
             if left[key] == nil then left[key] = groups[key] and groups[key].total or 0 end
             -- What the bags hold of the item, which the share is said against (display).
             row.bagTotal = groups[key] and groups[key].total or nil
+            -- A task for the plain item asks the house by the key the client named for
+            -- the slot it draws on, as that slot's own row does.
+            if groups[key] and not steps.versioned(row) then
+                row.houseKey = groups[key].houseKey
+            end
             local share = math.min(want, left[key])
             left[key] = left[key] - share
             row.bagShare = share
@@ -3717,7 +3882,7 @@ local function syncLocalRows(self)
             local fresh = row == nil
             if fresh then row = { taskUid = uid, identity = key } end
             row.itemId, row.variant, row.kind = group.itemId, group.variant, group.kind
-            row.houseKey = group.houseKey
+            row.houseKey, row.priceVariant = group.houseKey, group.priceVariant or nil
             row.have, row.bagTotal, row.largest = free, group.total, group.largest
             row.planHold = holds[key] or 0
             -- A plan that came to hold more of the item since this row reserved keeps it:
@@ -4569,6 +4734,21 @@ function BBB:AHPostQueueBuild(opts)
                 awaiting = true
             end
         end
+    end
+
+    -- The visit's searches go first to the rows the price quote cannot make Ready, so a
+    -- spent budget leaves unsearched only rows that show a figure already.
+    if steps.retailOrForever(self) then
+        local quoted, order = {}, {}
+        for _, row in ipairs(searchable) do
+            if steps.quoted(self, row) then
+                quoted[#quoted + 1] = row
+            else
+                order[#order + 1] = row
+            end
+        end
+        for _, row in ipairs(quoted) do order[#order + 1] = row end
+        searchable = order
     end
 
     local _, _, remaining = self:WorkflowSearchBudget()

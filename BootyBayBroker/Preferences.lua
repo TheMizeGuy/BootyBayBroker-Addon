@@ -252,8 +252,7 @@ declare({
     end,
     hint = function()
         return label("PREF_WATCH_SOUND_HINT",
-            "Watch also flashes the game's icon when it finds a listing. Type /bbb watch about"
-            .. " to read what to know before you use it.")
+            "Watch also flashes the game's icon when it finds a listing.")
     end,
 }, cell("watch", "sound"))
 

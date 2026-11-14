@@ -278,3 +278,42 @@ function BBB:RecordItemName(itemId, name)
         cursor.tail = n
     end
 end
+
+-- This locale's bucket's `names`, read in place: rawget down every level, so nothing is
+-- created, adopted or normalised, and a missing or broken level reads as nil.
+local function savedNames(self)
+    local db = type(self) == "table" and rawget(self, "db") or nil
+    local global = type(db) == "table" and rawget(db, "global") or nil
+    local byLocale = type(global) == "table" and rawget(global, "itemNames") or nil
+    local bucket = type(byLocale) == "table" and rawget(byLocale, currentLocale()) or nil
+    local names = type(bucket) == "table" and rawget(bucket, "names") or nil
+    if type(names) ~= "table" then return nil end
+    return names
+end
+
+--- The ids this locale's saved name index holds, into a caller-owned array: n.
+function BBB:SavedItemNameIds(into)
+    if type(into) ~= "table" then return 0 end
+    local n = 0
+    local names = savedNames(self)
+    if names ~= nil then
+        for id, name in pairs(names) do
+            if type(id) == "number" and type(name) == "string" and name ~= "" then
+                n = n + 1
+                into[n] = id
+            end
+        end
+    end
+    for i = #into, n + 1, -1 do into[i] = nil end
+    return n
+end
+
+--- This locale's saved name for an item, or nil.
+function BBB:SavedItemName(itemId)
+    local id = tonumber(itemId)
+    if id == nil then return nil end
+    local names = savedNames(self)
+    local name = names and rawget(names, id)
+    if type(name) ~= "string" or name == "" then return nil end
+    return name
+end

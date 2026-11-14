@@ -457,6 +457,11 @@ local function rowBadgeKey(model, postingOff, running)
     if model.pricing then return "checking" end
     -- A task list's row shown away from the house waits for the visit, as a bag row does.
     if model.state == "blocked" and model.reason == "house_closed" then return "deferred" end
+    -- A waiting row the held min buyout prices under the player's min price asks for
+    -- their own figure, as its search would (AHPost.lua steps.heldUnderMin).
+    if model.state == "deferred" and type(model.held) == "table" then
+        return postingOff and (postingOff == "paused" and "paused" or "blocked") or "needs_price"
+    end
     -- A row not searched yet is "queued" only while a run of searches is under way.
     local why = model.reason
     if model.state == "deferred" and not running
@@ -557,8 +562,9 @@ local CAPTION = {
 
 -- The counters. ICU-style format keys, never concatenated: a translator needs the
 -- whole sentence to reorder it.
--- An undercut count is only ever a count of listings a check has read: with none read
--- the head says how many are unchecked instead, and beside it while some still are.
+-- An undercut count is only ever a count of listings a check or the held prices have
+-- read: with none read the head says how many are unchecked instead, and beside it while
+-- some still are.
 local function postedText(posted, undercut, unchecked)
     if unchecked > 0 and unchecked >= posted then
         return BBB.FormatLabel("AUC_STATUS_POSTED_UNCHECKED", "%d posted · %d unchecked",
@@ -731,6 +737,10 @@ local function figureSource(model)
             return label("AUC_SOURCE_OVER_MAX", "min price over your max"), tick
         end
         return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
+    end
+    if model.state == "deferred" and type(model.held) == "table" then
+        return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"),
+            select(2, quoteAge(model.held.quote))
     end
     local live = type(model.live) == "table" and model.live or nil
     if live ~= nil and live.unitCopper ~= nil then
@@ -1069,6 +1079,125 @@ local function scanVerdicts()
     return out
 end
 
+-- ── A held verdict for a listing no check has read ──────────────────────────
+
+-- The classes whose Retail rows blend every version of an item, so no figure describes
+-- the one listed: ScanStore.lua ownScanPriceable's rule (with the Pet Cage), which
+-- ScanSeal.lua closes to this file; the suite holds the two equal.
+surface.HELD_BLENDED_CLASSES = { [2] = true, [4] = true, [17] = true, [19] = true }
+
+function surface.retailOneVersion(itemId)
+    if itemId == 82800 then return false end
+    local ns, reader = rawget(_G, "C_Item"), nil
+    if type(ns) == "table" then
+        local ok, fn = pcall(function() return ns.GetItemInfoInstant end)
+        if ok and type(fn) == "function" then reader = fn end
+    end
+    if reader == nil then reader = rawget(_G, "GetItemInfoInstant") end
+    if type(reader) ~= "function" then return false end
+    local ok, _, _, _, _, _, classID = pcall(reader, itemId)
+    return ok and type(classID) == "number" and not surface.HELD_BLENDED_CLASSES[classID]
+end
+
+-- The price key a listing is judged under, as `key, itemId, variant`, or nil where no
+-- held figure describes exactly the item listed: a plain link reads the item's row, a
+-- WoW Forever version only its own exact row.
+function surface.heldKey(row, version)
+    local containers, link, itemId = BBB.Containers, row.link, row.itemId
+    if type(link) ~= "string" or type(containers) ~= "table"
+        or type(containers.ParseItemLink) ~= "function" then
+        return nil
+    end
+    local ok, id, variant, representable = pcall(containers.ParseItemLink, link)
+    if not ok or id == nil or id ~= itemId then return nil end
+    if representable == true and variant == nil then
+        if version == "retail" and not surface.retailOneVersion(itemId) then return nil end
+        return itemId, itemId, nil
+    end
+    if version ~= "forever" or type(containers.PriceVariantOf) ~= "function" then return nil end
+    local okVariant, priceVariant, linkId = pcall(containers.PriceVariantOf, link)
+    if not okVariant or priceVariant == nil or linkId ~= itemId then return nil end
+    return itemId .. ":" .. priceVariant, itemId, priceVariant
+end
+
+-- The undercut the local cancel scan proposes past (AHCancel.lua localThreshold), off
+-- the same two published readers, so a held verdict and a live one draw one line.
+function surface.heldMargin()
+    local defaults = ask("AuctioningDefaults")
+    if type(defaults) ~= "table" then return 0 end
+    local grain = tonumber((ask("AHPostPriceGrain"))) or 1
+    local copper = tonumber(grain > 1 and defaults.undercutSilver or defaults.undercut)
+    if not copper or copper ~= copper or copper < 0 or copper >= math.huge
+        or copper ~= math.floor(copper) then
+        return 0
+    end
+    return copper
+end
+
+-- The source and age of a held quote's peer-free min buyout, in the still form, or nil.
+function surface.heldAge(quote)
+    local view = quote
+    if quote.fromPeer then
+        view = { source = quote.ownSource, asOf = quote.ownAsOf, fromScan = quote.ownFromScan,
+            fetchedAt = quote.fetchedAt }
+    end
+    local text = ask("PriceAgeText", view, nil, true)
+    if type(text) ~= "string" or text == "" then return nil end
+    return text
+end
+
+-- The listings of this owned read the held prices show undercut, keyed by the read's own
+-- row: `{ lowestCopper, quote }`. An item is judged against the player's cheapest listing
+-- of it, sold or unkeyable ones included, since the delivered min buyout counts their own
+-- listings too; and not at all where this character posted it since the figure was read.
+function surface.heldUndercuts(rows)
+    local out = {}
+    local version = ask("GetGameVersion")
+    if version ~= "retail" and version ~= "forever" then return out end
+    local groups, lowest = {}, {}
+    for _, row in ipairs(rows) do
+        local unit = tonumber(row.unitCopper)
+        if unit and unit > 0 and row.itemId ~= nil then
+            if lowest[row.itemId] == nil or unit < lowest[row.itemId] then
+                lowest[row.itemId] = unit
+            end
+            local key, itemId, variant = nil, nil, nil
+            if tonumber(row.saleStatus) ~= 1 then
+                key, itemId, variant = surface.heldKey(row, version)
+            end
+            if key ~= nil then
+                local group = groups[key]
+                if group == nil then
+                    group = { itemId = itemId, variant = variant, rows = {} }
+                    groups[key] = group
+                end
+                group.rows[#group.rows + 1] = row
+            end
+        end
+    end
+    local margin = nil
+    for _, group in pairs(groups) do
+        margin = margin or surface.heldMargin()
+        local quote = ask("ItemPriceQuote", group.itemId, nil, group.variant)
+        if type(quote) == "table" and (group.variant == nil or quote.variantExact == true) then
+            local figure, at = ask("PriceQuoteShowsCheaper", quote, lowest[group.itemId], margin)
+            -- AHPostLastPostedAt and the figure's stamp are both ServerNow's seconds.
+            local posted = ask("AHPostLastPostedAt", group.itemId)
+            if type(posted) == "number" and type(at) == "number" and posted >= at then
+                figure = nil
+            end
+            if type(figure) == "number" and surface.heldAge(quote) then
+                for _, row in ipairs(group.rows) do
+                    if row.unitCopper > figure + margin then
+                        out[row] = { lowestCopper = figure, quote = quote }
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 --- The status word one of the player's own listings carries, and whether a check this
 --- visit compared it with the market (the head's unchecked count). `undercut`, `lowest`
 --- and `near` come from the current cancel-scan run's `undercut` rule alone, the one rule
@@ -1110,9 +1239,18 @@ function BBB:MyAuctionRowModels()
     local snapshot = ask("AHOwnedSnapshot")
     if type(snapshot) ~= "table" or type(snapshot.rows) ~= "table" then return {} end
     local verdicts = scanVerdicts()
-    local out = {}
+    local out, held = {}, nil
     for index, row in ipairs(snapshot.rows) do
         local status, checked = ownStatus(row, verdicts)
+        -- A listing no check has read may still be undercut by what the held prices show;
+        -- a live verdict always stands in its place, only a live one says Lowest, and an
+        -- expiring listing keeps its word.
+        local heldFor = nil
+        if not checked and status == "unknown" then
+            held = held or surface.heldUndercuts(snapshot.rows)
+            heldFor = held[row]
+            if heldFor ~= nil then status = "undercut" end
+        end
         out[index] = {
             index = row.index,
             itemId = row.itemId,
@@ -1125,6 +1263,8 @@ function BBB:MyAuctionRowModels()
             -- Whether a check this visit compared the listing with the market (the
             -- head's unchecked count).
             checked = checked == true,
+            -- The held figure that marked it undercut with no check, and its quote.
+            held = heldFor,
         }
     end
     return out
@@ -1632,6 +1772,17 @@ function myProvider:bind(row, index)
     end
 end
 
+-- A listing the held prices marked undercut names the figure, its source and its age.
+function myProvider:hoverLines(_, index, write)
+    local model = self.rows[index]
+    local held = type(model) == "table" and model.held or nil
+    if type(held) ~= "table" then return end
+    local coins, age = surface.coins(held.lowestCopper), surface.heldAge(held.quote)
+    if type(coins) ~= "string" or age == nil then return end
+    write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), coins)
+    write:Age(age)
+end
+
 -- Refill from the owned read. Every display string is memoized HERE, on the path
 -- the data changes on, rather than in `bind`, which runs per row per scroll tick.
 local function refillMy()
@@ -2116,6 +2267,14 @@ local function rowStateText(model, full)
     -- A task list's row shown away from the house (AHPost.lua mintPlanRows' preview).
     if model.state == "blocked" and model.reason == "house_closed" then
         return label("AUC_PREVIEW_TASK", "open the auction house to post this")
+    end
+    if model.state == "deferred" and type(model.held) == "table" then
+        local low, min = surface.coins(model.held.lowestCopper), surface.coins(model.held.minCopper)
+        local age = quoteAge(model.held.quote)
+        if low ~= nil and min ~= nil and type(age) == "string" and age ~= "" then
+            return BBB.FormatLabel("AUC_HELD_UNDER_MIN",
+                "min buyout %s · %s · your min price %s", low, age, min)
+        end
     end
     if model.state == "deferred" then
         -- The row's own sentence first: a waiting row can say more than its reason
@@ -5016,7 +5175,9 @@ local function paintMyPane(view)
             counts.sold = counts.sold + 1
         else
             counts.posted = counts.posted + 1
-            if not model.checked then counts.unchecked = counts.unchecked + 1 end
+            if not model.checked and model.held == nil then
+                counts.unchecked = counts.unchecked + 1
+            end
         end
     end
     pane._counts = counts
@@ -6081,6 +6242,12 @@ local function sectionLine(bar, state, row)
         local because = offered and STATE_TEXT.needs_price or STATE_TEXT.needs_price_typed
         if offered and type(row.asks) == "table" then because = STATE_TEXT.asks end
         bar:SetState("guided", { becauseResolver = because })
+        return true
+    end
+    -- A focused row the held min buyout prices under the min price: the detail line names
+    -- the figures, and the bar the way past them; a held figure offers no price.
+    if primary == nil and row ~= nil and row.state == "deferred" and type(row.held) == "table" then
+        bar:SetState("guided", { becauseResolver = STATE_TEXT.needs_price_typed })
         return true
     end
     -- A focused row a press was refused on while an earlier post still lists: what it

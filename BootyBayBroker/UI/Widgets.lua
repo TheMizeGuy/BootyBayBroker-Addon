@@ -2999,74 +2999,111 @@ function UI.TabBar(parent, opts)
     --
     -- THE TIGHT PASS (`opts.room`, a width or a function answering one, nil for none): a
     -- fitted row wider than its room takes `sm` each side of every word instead, each word
-    -- still whole. A row that still overruns is its owner's to make room for.
-    local function rowWidth(self, pad)
-        local total, placed = 0, 0
+    -- still whole. A row that still overruns is its owner's to make room for, unless the
+    -- bar FOLDS (`opts.wrap`): it then gives up the 48 floor, and where the words still
+    -- do not fit one row it stands them in as many rows as its room needs, at `md` where
+    -- that takes no more rows and overruns nothing. Every word stays whole; only a word
+    -- wider than the room overruns it, alone on its row.
+    local function tabWidth(button, pad, floor)
+        if button._native then
+            local fine, measured = call(button, "GetWidth")
+            return (fine and tonumber(measured)) or 0
+        end
+        local ink = button.caption and UI.TextWidth(button.caption, 0) or 0
+        return math.max(floor, math.ceil(ink + 2 * pad))
+    end
+
+    -- The row's width on one line; folded inside `room`, the rows it takes and the widest.
+    local function rowWidth(self, pad, floor, room)
+        local total, placed, rows, left, widest = 0, 0, 1, 0, 0
         for i = 1, #self.order do
             local button = self.tabs[self.order[i]]
             local ok, visible = call(button, "IsShown")
             if not ok or visible ~= false then
+                local width = tabWidth(button, pad, floor)
                 if placed > 0 then total = total + gap end
-                if not button._native then
-                    local ink = button.caption and UI.TextWidth(button.caption, 0) or 0
-                    total = total + math.max(ctl.TAB_FIT_FLOOR, math.ceil(ink + 2 * pad))
+                total = total + width
+                if room ~= nil and left > 0 and left + gap + width > room then
+                    rows, left = rows + 1, width
                 else
-                    local fine, measured = call(button, "GetWidth")
-                    total = total + ((fine and tonumber(measured)) or 0)
+                    left = left + (left > 0 and gap or 0) + width
                 end
+                if left > widest then widest = left end
                 placed = placed + 1
             end
         end
-        return total
+        return total, rows, widest
     end
 
-    function frame:TabPadding()
-        local pad = themeSpace("md", 8)
+    -- The padding and floor the row is laid at, and the room it folds inside (nil for one
+    -- row).
+    function frame:TabFit()
+        local md, sm, floor = themeSpace("md", 8), themeSpace("sm", 4), ctl.TAB_FIT_FLOOR
         local room = opts.room
-        if not opts.fit or room == nil then return pad end
+        if not opts.fit or room == nil then return md, floor, nil end
         if type(room) == "function" then
             local ok, answer = pcall(room)
             room = ok and answer or nil
         end
         room = tonumber(room)
-        if room ~= nil and rowWidth(self, pad) > room then return themeSpace("sm", 4) end
-        return pad
+        if room == nil or rowWidth(self, md, floor) <= room then return md, floor, nil end
+        if not opts.wrap or rowWidth(self, sm, floor) <= room then return sm, floor, nil end
+        if rowWidth(self, sm, 0) <= room then return sm, 0, nil end
+        local _, loose, widest = rowWidth(self, md, floor, room)
+        local _, tight = rowWidth(self, sm, floor, room)
+        if loose <= tight and widest <= room then return md, floor, room end
+        return sm, floor, room
+    end
+
+    function frame:TabPadding()
+        return (self:TabFit())
+    end
+
+    -- How many rows the last layout stood the tabs in, how tall they came to, and the
+    -- widest row.
+    function frame:Rows()
+        local rows = self._rows or 1
+        return rows, rows * height + (rows - 1) * gap, self._rowWidth or 0
     end
 
     function frame:Layout()
-        local pad = self:TabPadding()
-        local left = 0
-        local placed = 0
+        local pad, floor, fold = self:TabFit()
+        local left, top, rows, widest = 0, 0, 1, 0
         for i = 1, #self.order do
             local button = self.tabs[self.order[i]]
             local ok, visible = call(button, "IsShown")
             if not ok or visible ~= false then
-                if placed > 0 then left = left + gap end
                 local width
                 if opts.fit and not button._native then
-                    local ink = button.caption and UI.TextWidth(button.caption, 0) or 0
-                    width = math.max(ctl.TAB_FIT_FLOOR, math.ceil(ink + 2 * pad))
+                    width = tabWidth(button, pad, floor)
                     call(button, "SetWidth", width)
                 else
                     local fine, measured = call(button, "GetWidth")
                     width = (fine and tonumber(measured)) or 0
                 end
+                if fold ~= nil and left > 0 and left + gap + width > fold then
+                    if left > widest then widest = left end
+                    rows, left, top = rows + 1, 0, top + height + gap
+                elseif left > 0 then
+                    left = left + gap
+                end
                 -- A native tab keeps the place its template's own layout gave it.
                 if not button._native then
                     call(button, "ClearAllPoints")
-                    call(button, "SetPoint", "TOPLEFT", self, "TOPLEFT", left, 0)
+                    call(button, "SetPoint", "TOPLEFT", self, "TOPLEFT", left, -top)
                 end
                 left = left + width
-                placed = placed + 1
             elseif opts.fit and not button._native then
                 -- A hidden tab is fitted at the row's padding too, so the width it shows
                 -- at is the row's own, whichever pass last hid it.
-                local ink = button.caption and UI.TextWidth(button.caption, 0) or 0
-                call(button, "SetWidth", math.max(ctl.TAB_FIT_FLOOR, math.ceil(ink + 2 * pad)))
+                call(button, "SetWidth", tabWidth(button, pad, floor))
             end
         end
-        if opts.fit then call(self, "SetWidth", left) end
-        return left
+        if left > widest then widest = left end
+        self._rows, self._rowWidth = rows, widest
+        if opts.fit then call(self, "SetWidth", widest) end
+        if opts.wrap then call(self, "SetHeight", rows * height + (rows - 1) * gap) end
+        return widest
     end
 
     -- Shows or hides one tab and lays the bar out again, so a fitted bar closes up
@@ -3712,6 +3749,26 @@ function UI.EditBox(parent, opts)
     call(frame, "SetScript", "OnEscapePressed", function(self)
         call(self, "ClearFocus")
     end)
+    -- A LOCKED box gives the keyboard back and takes neither the mouse nor the keyboard
+    -- (the client's own Disable where the box has one, and a focus gained while locked
+    -- is given back at once), its text in the muted ink; unlocking restores all three.
+    function frame:SetLocked(locked)
+        locked = locked == true
+        if (self._locked == true) == locked then return false end
+        self._locked = locked or nil
+        if locked then
+            call(self, "ClearFocus")
+            call(self, "Disable")
+        else
+            call(self, "Enable")
+        end
+        call(self, "EnableMouse", not locked)
+        paintText(self, locked and "text.disabled" or "text.hi")
+        return true
+    end
+
+    function frame:IsLocked() return self._locked == true end
+
     ctl.hookScript(frame, "OnEditFocusLost", ctl.unlightField)
     frame._lossHandler = ctl.scriptOf(frame, "OnEditFocusLost")
     ctl.hookScript(frame, "OnEditFocusGained", ctl.fieldGained)
@@ -3722,6 +3779,10 @@ function UI.EditBox(parent, opts)
 end
 
 function ctl.fieldGained(box)
+    if box._locked then
+        call(box, "ClearFocus")
+        return
+    end
     ctl.lightField(box, true)
     ctl.keepUnlightHook(box)
     call(box, "HighlightText")
@@ -3909,6 +3970,32 @@ function ctl.linkName(text)
     return name:match("^%s*(.-)%s*$")
 end
 
+-- ── UI.FoldText — the search fold the Market and Watch's finder share ───────
+--
+-- string.lower lowers ASCII alone, and the client ships German, French, Spanish, Italian,
+-- Portuguese and Russian names: Latin-1 capitals (U+00C0..U+00DE but the multiplication
+-- sign), the French Œ and Ÿ, and Cyrillic capitals (U+0410..U+042F and U+0401) are
+-- lowered by their two UTF-8 bytes. Ÿ and the Cyrillic capitals from U+0420 lower into
+-- another lead byte; a two-byte letter the table does not name is kept as it is.
+do
+    local char, lower, find, gsub = string.char, string.lower, string.find, string.gsub
+    local FOLD = {}
+    for b = 0x80, 0x9E do
+        if b ~= 0x97 then FOLD["\195" .. char(b)] = "\195" .. char(b + 0x20) end
+    end
+    for b = 0x90, 0x9F do FOLD["\208" .. char(b)] = "\208" .. char(b + 0x20) end
+    for b = 0xA0, 0xAF do FOLD["\208" .. char(b)] = "\209" .. char(b - 0x20) end
+    FOLD["\208\129"] = "\209\145"
+    FOLD["\197\146"] = "\197\147"
+    FOLD["\197\184"] = "\195\191"
+
+    function UI.FoldText(text)
+        text = lower(text)
+        if find(text, "[\195\197\208]") then text = gsub(text, "[\195\197\208][\128-\191]", FOLD) end
+        return text
+    end
+end
+
 -- The item NAME out of a client hyperlink, or the string unchanged.
 local function reduceItemLink(text)
     if type(text) ~= "string" then return "" end
@@ -4091,6 +4178,24 @@ function UI.SearchBox(parent, opts)
         end
         ctl.hookScript(box, "OnEditFocusLost", letGo)
         ctl.hookScript(box, "OnHide", letGo)
+        -- opts.takesDrops: an item released over the box is taken as a shift-click is,
+        -- and the cursor puts it back in its slot.
+        if opts.takesDrops then
+            function box:TakeCursorItem()
+                local id, link = ctl.takeCursorItem()
+                if id == nil then return nil end
+                local name = ctl.linkName(link)
+                if name ~= nil then
+                    self._delivered = name
+                    name = self:SetContents(name)
+                    self._delivered = self:Query()
+                end
+                pcall(self._onLink, id, link, name)
+                return id
+            end
+            call(box, "SetScript", "OnReceiveDrag", function(self) self:TakeCursorItem() end)
+            ctl.hookScript(box, "OnMouseUp", function(self) self:TakeCursorItem() end)
+        end
     end
 
     return box
@@ -10000,8 +10105,10 @@ function UI.Stepper(parent, opts)
         return tostring(value)
     end
 
-    -- Each end is offered while a step that way would move the value.
+    -- Each end is offered while a step that way would move the value; a locked stepper
+    -- leaves both greyed with the lock's reason.
     local function offerEnds(self)
+        if self._locked then return end
         local value = self._value or low
         local atLow = value <= low
         local atHigh = high ~= nil and value >= high
@@ -10042,14 +10149,34 @@ function UI.Stepper(parent, opts)
         return self:SetValue(self._value, false)
     end
 
-    -- The read-out's words again, for a format that reads a translation.
+    -- The read-out's words again, for a format that reads a translation, and each end's
+    -- own reason derived again.
     function frame:Refresh()
         if self.readout and self._value ~= nil then
             applyText(self.readout, words(self._value))
         end
+        self._atLow, self._atHigh = nil, nil
+        offerEnds(self)
         if self.minus then self.minus:Refresh() end
         if self.plus then self.plus:Refresh() end
     end
+
+    -- Locked: the box locked and both ends greyed with the caller's reason; unlocking
+    -- derives the ends' own reasons again.
+    function frame:SetLocked(locked, reasonKey, reasonFallback)
+        locked = locked == true
+        self._locked = locked or nil
+        if self.box then self.box:SetLocked(locked) end
+        if locked then
+            if self.minus then self.minus:SetReason(reasonKey, reasonFallback) end
+            if self.plus then self.plus:SetReason(reasonKey, reasonFallback) end
+            return true
+        end
+        self:Refresh()
+        return true
+    end
+
+    function frame:IsLocked() return self._locked == true end
 
     if frame.box then
         local function commit(self)
@@ -10089,6 +10216,19 @@ local function linkItemId(text)
     local ok, id = pcall(function() return tonumber(text:match("|Hitem:(%d+)")) end)
     if ok and id and id > 0 then return id end
     return nil
+end
+
+-- The item the cursor holds, put back in its slot by ClearCursor: its id and link, or
+-- nil when the cursor holds no item.
+function ctl.takeCursorItem()
+    local info = _G.GetCursorInfo
+    if type(info) ~= "function" then return nil end
+    local ok, kind, itemId, link = pcall(info)
+    if not ok or kind ~= "item" then return nil end
+    local id = tonumber(itemId) or linkItemId(link)
+    if not id or id <= 0 then return nil end
+    if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
+    return id, link
 end
 
 local function deliverItem(target, itemId, link)
@@ -10193,13 +10333,8 @@ function UI.ItemDropTarget(parent, opts)
     --- Take the item the cursor is holding, if it is one, and put it back where it
     --- came from. Answers the item id, or nil when the cursor held no item.
     function box:TakeCursorItem()
-        local info = _G.GetCursorInfo
-        if type(info) ~= "function" then return nil end
-        local ok, kind, itemId, link = pcall(info)
-        if not ok or kind ~= "item" then return nil end
-        local id = tonumber(itemId) or linkItemId(link)
-        if not id or id <= 0 then return nil end
-        if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
+        local id, link = ctl.takeCursorItem()
+        if id == nil then return nil end
         deliverItem(self, id, link)
         return id
     end

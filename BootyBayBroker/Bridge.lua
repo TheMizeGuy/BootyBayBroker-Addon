@@ -1440,11 +1440,17 @@ local function continuousDelivery(self, bucket)
     return ok and version == "forever"
 end
 
--- A per-item or per-variant observation instant held to the stamp shape and to the clock.
+-- A per-item or per-variant observation instant held to the stamp shape and to the clock,
+-- with the chunk stamp's lead (deliveredStamp): one inside the lead reads as now, for age
+-- and ordering alike, since the server's clock may run a little ahead of the realm's.
 local function observedStamp(self, stamp)
     if not validExpiry(stamp) then return nil end
     local now = self:ServerNow()
-    if type(now) ~= "number" or now ~= now or now <= 0 or stamp > now then return nil end
+    if type(now) ~= "number" or now ~= now or now < 1
+        or stamp > now + MAX_DELIVERY_LEAD_SECONDS then
+        return nil
+    end
+    if stamp > now then return math.floor(now) end
     return stamp
 end
 
@@ -2497,6 +2503,48 @@ function BBB:QuoteFigureStamp(quote, basis)
     at = quoteStamp(at)
     if at == nil and source == "delivered" then at = quoteStamp(quote.fetchedAt) end
     return at
+end
+
+--- Whether a quote the caller already holds shows a listing cheaper than `unitCopper` by
+--- more than `marginCopper` (zero when nil): `figure, stamp` (the min buyout and when it
+--- was read), else nil. Only the peer-free min buyout counts, only where the row's own
+--- verdict supports it, read within HELD_VERDICT_MAX_AGE_SECONDS, on Retail or WoW
+--- Forever, and never at a WoW Forever goblin house, which the faction market's figures
+--- do not describe. The figure includes the player's own listings. Whether the quote
+--- describes the caller's exact version of the item is the caller's to settle.
+function BBB:PriceQuoteShowsCheaper(quote, unitCopper, marginCopper)
+    if type(quote) ~= "table" or type(unitCopper) ~= "number" then return nil end
+    local unit = drawableCopper(unitCopper)
+    if not unit or unit <= 0 then return nil end
+    local margin = 0
+    if marginCopper ~= nil then
+        margin = type(marginCopper) == "number" and drawableCopper(marginCopper) or nil
+        if not margin then return nil end
+    end
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if not okVersion or (version ~= "retail" and version ~= "forever") then return nil end
+    if version == "forever" and type(self.IsNeutralAuctionHouse) == "function" then
+        local okHouse, neutral = pcall(self.IsNeutralAuctionHouse, self)
+        if not okHouse or neutral == true then return nil end
+    end
+    local figure, unsupported, at
+    if quote.fromPeer then
+        figure, unsupported = quote.ownBuyout, quote.ownBuyoutUnsupported
+        at = quoteStamp(quote.ownAsOf)
+        if at == nil and quote.ownSource == "delivered" then at = quoteStamp(quote.fetchedAt) end
+    else
+        figure, unsupported = quote.buyout, quote.buyoutUnsupported
+        at = self:QuoteFigureStamp(quote)
+    end
+    figure = drawableCopper(figure)
+    if not figure or figure <= 0 or unsupported or at == nil then return nil end
+    local now, maxAge = self:ServerNow(), tonumber(self.HELD_VERDICT_MAX_AGE_SECONDS)
+    if type(now) ~= "number" or now ~= now or not maxAge or maxAge ~= maxAge
+        or at > now + MAX_DELIVERY_LEAD_SECONDS or now - at > maxAge then
+        return nil
+    end
+    if figure + margin >= unit then return nil end
+    return figure, at
 end
 
 --- What one of this item is WORTH in copper, and which figure said so: the arbitrated

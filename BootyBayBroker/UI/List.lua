@@ -2229,7 +2229,8 @@ end
 local function buildHeaders(list)
     for i = 1, #list._headers do list._headers[i] = nil end
     local columns = list._columns
-    local count = columns ~= nil and #columns or 0
+    -- A list built with `headers = false` has no band to hold a caption.
+    local count = (columns ~= nil and not list._headless) and #columns or 0
     for i = 1, count do
         local header = acquireHeader(list, i)
         if header ~= nil then
@@ -2687,6 +2688,33 @@ local function sampledWidth(column, iconSize)
     return width
 end
 
+-- A money column declaring `figures`: the largest amount its rows draw in the money form
+-- `tight`, as its cells spell it, beside its caption. A column of a few known figures
+-- never keeps the room the worst case of any amount would need. Its coins are measured
+-- UI.LIST_FIGURES_COIN_ROOM times their named size: a client was seen drawing a coin that
+-- much larger than named, and a column fitted to its figures has no other room to spare.
+UI.LIST_FIGURES_COIN_ROOM = 1.35
+
+local function figuresWidth(column, tight)
+    local ok, copper = pcall(column.figures)
+    local need = 0
+    if ok and tonumber(copper) ~= nil and type(BBB.FormatMoneyIcons) == "function"
+        and type(UI.CompactMoney) == "function" then
+        local fine, text = pcall(BBB.FormatMoneyIcons, BBB, copper)
+        if fine and type(text) == "string" then
+            local named = type(UI.CoinSize) == "function" and UI.CoinSize() or nil
+            local size = named and math.ceil(named * UI.LIST_FIGURES_COIN_ROOM) or nil
+            need = textWidthIn("num", UI.CompactMoney(text, size, nil, tight == true))
+                + 2 * themeSpace("sm", 4)
+        end
+    end
+    local caption = textWidthIn("small", captionText(column))
+    if caption > 0 and column.sortable then caption = caption + SORT_ARROW_ROOM end
+    if caption > need then need = caption end
+    if need <= 0 then return DEFAULT_COLUMN_WIDTH end
+    return math.ceil(need + MEASURE_SLACK)
+end
+
 -- A column's floor from what its rows hold now (`floorSample`, read as `sample` is): its
 -- words and its caption, never under a `minWidth` it declares, so it shrinks to them
 -- before another column drops. nil where nothing measures.
@@ -2727,6 +2755,8 @@ local function followMeasuredWidths(list, formOnly)
         if column.measured then
             money = money or measuredMoneyWidth()
             width = money
+        elseif column.figures ~= nil then
+            width = figuresWidth(column, settlingTight)
         elseif column.sample ~= nil then
             width = sampledWidth(column, list._iconSize)
         end
@@ -2788,6 +2818,10 @@ end
 --              one, handed the column's `measure(text) -> width` to choose it with):
 --              the column is MEASURED from it and from its own caption. A
 --              money column's sample only ever widens it past the money measurement.
+--   figures    a money column's own amounts: a function answering the largest copper
+--              amount its rows draw (nil for none). The column is MEASURED from that
+--              figure in its cells' form and from its caption, in place of the money
+--              measurement, and follows it at every set handed over.
 --   floorSample  the widest value its rows hold NOW, read as `sample` is: the column's
 --              floor, never under a `minWidth` it states (and on a flex column never over
 --              its `min`), so a column sized for every value it can hold shrinks to the
@@ -2863,7 +2897,9 @@ local function normalizeColumns(columns, iconSize, tight)
             if type(column.sample) == "string" or type(column.sample) == "function" then
                 sample = column.sample
             end
-            if width == nil and sample == nil then
+            local figures = kind == "money" and type(column.figures) == "function"
+                and column.figures or nil
+            if width == nil and sample == nil and figures == nil then
                 measured = kind == "money"
                 width = measured and measuredMoneyWidth() or DEFAULT_COLUMN_WIDTH
             end
@@ -2891,6 +2927,7 @@ local function normalizeColumns(columns, iconSize, tight)
                 -- The width is the measurement's, and follows it (followMeasuredWidths).
                 measured = measured or nil,
                 sample = sample,
+                figures = figures,
                 justify = column.justify,
                 sortable = column.sortable ~= false,
                 cell = kind,
@@ -2917,7 +2954,11 @@ local function normalizeColumns(columns, iconSize, tight)
                 entry.shrinkWait = DROP_ORDER_RANK - math.floor(positive(after))
             end
             entry.floor = minWidth or (weight ~= nil and positive(column.min) or nil)
-            if sample ~= nil then entry.width = sampledWidth(entry, iconSize) end
+            if figures ~= nil then
+                entry.width = figuresWidth(entry, settlingTight)
+            elseif sample ~= nil then
+                entry.width = sampledWidth(entry, iconSize)
+            end
             if column.floorSample ~= nil then
                 entry.floorSample, entry.minFloor = column.floorSample, minWidth
                 entry.floorCap = weight ~= nil and positive(column.min) or nil
@@ -2972,6 +3013,7 @@ end
 -- A normalized money column's width in the money form `tight`, from the floor it keeps
 -- whatever the form (normalizeColumns and settleBounds, read in reverse).
 local function moneyNeed(column, tight)
+    if column.figures ~= nil then return figuresWidth(column, tight) end
     local money = moneyWidthIn(tight)
     local own
     if column.flex ~= nil then
@@ -3783,6 +3825,9 @@ function UI.List(parent, opts)
         frame._noMatchModel = opts.noMatchState
     end
     frame._hover = opts.hover ~= false
+    -- `opts.itemHover = false`: a row's hover shows only its cut-short text and the
+    -- provider's own lines, never the item's tooltip.
+    frame._itemHover = opts.itemHover ~= false
     frame._zebra = opts.zebra ~= false
     frame._declaredWidth = tonumber(opts.width)
     frame._selectionMode = opts.selectionMode or "single"
@@ -3818,6 +3863,7 @@ function UI.List(parent, opts)
 
     local height = tonumber(opts.height) or 0
     local headers = opts.headers ~= false
+    frame._headless = not headers
     frame._headerHeight = headers and themeRow("header", 22) or 0
     frame._bodyHeight = height - frame._headerHeight
     if frame._bodyHeight < 0 then frame._bodyHeight = 0 end
@@ -3871,7 +3917,8 @@ function UI.List(parent, opts)
         if row._blank then return end
         local tip = _G.GameTooltip
         if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return end
-        local cell = row._itemCell
+        -- A list built with `itemHover = false` takes the row's item as absent here.
+        local cell = list._itemHover and row._itemCell or nil
         local link = cell ~= nil and type(cell.ItemLink) == "function" and cell:ItemLink() or nil
         local id = cell ~= nil and cell._itemId or nil
         if link == nil and id == nil then
@@ -3983,12 +4030,13 @@ function UI.List(parent, opts)
     local scrollbarWidth = UI.SCROLLBAR_WIDTH or 12
     frame._barWidth = scrollbarWidth
     frame._rowInset = 0
+    -- A headless list's header has no height, and the game gives a frame of no height no
+    -- rectangle: anything hung from it is never drawn. Its body hangs from the list.
+    local above = headers and frame.header or nil
     frame.body = UI.Frame(frame, {
         height = frame._bodyHeight,
-        point = { { "TOPLEFT", frame.header or frame,
-            frame.header and "BOTTOMLEFT" or "TOPLEFT", 0, 0 },
-            { "TOPRIGHT", frame.header or frame,
-                frame.header and "BOTTOMRIGHT" or "TOPRIGHT", 0, 0 } },
+        point = { { "TOPLEFT", above or frame, above and "BOTTOMLEFT" or "TOPLEFT", 0, 0 },
+            { "TOPRIGHT", above or frame, above and "BOTTOMRIGHT" or "TOPRIGHT", 0, 0 } },
     })
     if frame.body == nil then return nil end
     -- The partial row clips at the body's edge where the client can clip; elsewhere the

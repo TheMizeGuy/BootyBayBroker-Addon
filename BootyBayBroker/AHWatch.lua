@@ -1,7 +1,7 @@
 -- AHWatch.lua — Watch, WoW Forever only: after the player's Start press at an open auction
--- house, the lines they marked on their own shopping list are searched one at a time, and
--- a listing at or under a line's max price opens on the Shopping pane, where only their
--- own Buy next press acts on it. Four invariants:
+-- house, the items on Watch's own list are searched one at a time, and a listing at or
+-- under an item's max price opens on the Watch tab, where only their own Buy next press
+-- acts on it. Four invariants:
 --   (1) it searches, and never buys, posts, cancels or asks the house for more results;
 --   (2) a frame paces a search and nothing else, and no timer or event reaches a press;
 --   (3) never a scan: no result is banked, exported, uploaded, shared, drawn on the strip
@@ -62,8 +62,6 @@ BBB.AHW_DEAD_PRESS_STOP = BBB.AHW_DEAD_PRESS_STOP or 3
 -- held market value at or under which a listing is far below it (UI/Shopping.lua).
 BBB.AHW_DWELL = BBB.AHW_DWELL or 1.0
 BBB.AHW_FAR_BELOW_DIVISOR = BBB.AHW_FAR_BELOW_DIVISOR or 3
--- The statement's version: a material change to it asks again.
-BBB.AHW_STATEMENT_VERSION = BBB.AHW_STATEMENT_VERSION or 1
 
 local label = BBB.LocaleLabel
 
@@ -108,7 +106,6 @@ end
 
 local W = {
     pace = newPace(),
-    marks = {},            -- [lineKey] = true; session memory
     session = nil,         -- the running record, or nil
     lastStop = nil,        -- { reason, at } for the pane, the strip and /bbb watch
     lastOut = nil,         -- the lines the last session lost, for /bbb watch
@@ -219,70 +216,59 @@ end
 local STOP_TEXT = {
     player = function() return label("SHOP_WATCH_STOPPED_PLAYER", "You stopped Watch.") end,
     closed = function()
-        return label("SHOP_WATCH_STOPPED_CLOSED", "Watch stopped: the auction house closed.")
+        return label("SHOP_WATCH_STOPPED_CLOSED", "The auction house closed.")
     end,
     combat = function()
-        return label("SHOP_WATCH_STOPPED_COMBAT", "Watch stopped: you entered combat.")
+        return label("SHOP_WATCH_STOPPED_COMBAT", "You entered combat.")
     end,
     buy_off = function()
         return label("SHOP_WATCH_STOPPED_BUY_OFF",
-            "Watch stopped: buying is switched off for this version of the addon.")
+            "Buying is switched off for this version of the addon.")
     end,
     kill = function()
-        return label("SHOP_WATCH_STOPPED_KILL",
-            "Watch stopped: auction-house actions are switched off.")
+        return label("SHOP_WATCH_STOPPED_KILL", "Auction-house actions are switched off.")
     end,
     afk = function()
-        return label("SHOP_WATCH_STOPPED_AFK", "Watch stopped: the game marked you away.")
+        return label("SHOP_WATCH_STOPPED_AFK", "The game marked you away.")
     end,
     idle = function()
         return label("SHOP_WATCH_STOPPED_IDLE",
-            "Watch stopped: no mouse or character movement for 5 minutes.")
+            "No mouse or character movement for 5 minutes.")
     end,
     unanswered = function()
-        return label("SHOP_WATCH_STOPPED_UNANSWERED",
-            "Watch stopped: a listing waited a minute for you.")
+        return label("SHOP_WATCH_STOPPED_UNANSWERED", "A listing waited a minute for you.")
     end,
     time = function()
-        return label("SHOP_WATCH_STOPPED_TIME",
-            "Watch stopped after 30 minutes. Press Start watching to go on.")
+        return label("SHOP_WATCH_STOPPED_TIME", "It ran for 30 minutes, the limit.")
     end,
     searches = function()
-        return label("SHOP_WATCH_STOPPED_SEARCHES",
-            "Watch stopped after 1,800 searches. Press Start watching to go on.")
+        return label("SHOP_WATCH_STOPPED_SEARCHES", "It made 1,800 searches, the limit.")
     end,
     refusals = function()
         return label("SHOP_WATCH_STOPPED_REFUSALS",
-            "Watch stopped: the auction house refused its searches three times in 5 minutes.")
+            "The auction house refused its searches three times in 5 minutes.")
     end,
     slow = function()
-        return label("SHOP_WATCH_STOPPED_SLOW",
-            "Watch stopped: the auction house kept slowing it down.")
+        return label("SHOP_WATCH_STOPPED_SLOW", "The auction house kept slowing it down.")
     end,
     gate = function()
         return label("SHOP_WATCH_STOPPED_GATE",
-            "Watch stopped: the auction house took no search for a minute. Close it and"
-            .. " open it again, then start again.")
+            "The auction house took no search for a minute: close and reopen it.")
     end,
     key = function()
-        return label("SHOP_WATCH_STOPPED_KEY",
-            "Watch stopped: the buy key was pressed with nothing to buy.")
+        return label("SHOP_WATCH_STOPPED_KEY", "The buy key was pressed with nothing to buy.")
     end,
     refused_buy = function()
-        return label("SHOP_WATCH_STOPPED_REFUSED_BUY",
-            "Watch stopped: the auction house refused a purchase.")
+        return label("SHOP_WATCH_STOPPED_REFUSED_BUY", "The auction house refused a purchase.")
     end,
     nothing = function()
-        return label("SHOP_WATCH_STOPPED_NOTHING",
-            "Watch stopped: no marked line has anything left to buy.")
+        return label("SHOP_WATCH_STOPPED_NOTHING", "Nothing is left to buy.")
     end,
     not_sent = function()
-        return label("SHOP_WATCH_STOPPED_NOT_SENT",
-            "Watch stopped: the game did not send its searches, so it could not see new"
-            .. " listings.")
+        return label("SHOP_WATCH_STOPPED_NOT_SENT", "The game did not send its searches.")
     end,
     error = function()
-        return label("SHOP_WATCH_STOPPED_ERROR", "Watch stopped after an error.")
+        return label("SHOP_WATCH_STOPPED_ERROR", "The addon hit an error.")
     end,
 }
 BBB.AHW_STOP_WORDS = {}
@@ -291,11 +277,10 @@ table.sort(BBB.AHW_STOP_WORDS)
 
 local HOLD_TEXT = {
     hidden = function()
-        return label("SHOP_WATCH_HELD_HIDDEN", "Watch waits while the shopping list is out of sight.")
+        return label("SHOP_WATCH_HELD_HIDDEN", "Watch waits while its tab is out of sight.")
     end,
     selected = function()
-        return label("SHOP_WATCH_HELD_SELECTED",
-            "Watch waits while a line is selected. Click it again to go back to watching.")
+        return label("SHOP_WATCH_HELD_SELECTED", "Watch waits while an item is selected.")
     end,
     typing = function() return label("SHOP_WATCH_HELD_TYPING", "Watch waits while you type.") end,
     ours = function()
@@ -322,7 +307,7 @@ local HOLD_TEXT = {
             "Watch waits a few seconds after an auction-house action it did not make.")
     end,
     gate = function()
-        return label("SHOP_WATCH_GATE", "Waiting for the auction house to take the next search.")
+        return label("SHOP_WATCH_GATE", "Waiting for the auction house.")
     end,
 }
 -- The hold words in the order holdReason asks them.
@@ -332,59 +317,60 @@ BBB.AHW_HOLD_WORDS = { "hidden", "selected", "typing", "ours", "buy", "post", "p
 local REFUSAL_TEXT = {
     barred = function()
         return label("SHOP_WATCH_BARRED",
-            "Watch stays off until you type /reload or log in again: the auction house"
-            .. " refused a purchase.")
+            "Watch stays off until you type /reload or log in again.")
     end,
-    statement = function() return label("SHOP_WATCH_STATEMENT_TITLE", "Before you use Watch") end,
     ah_closed = function()
         return label("SHOP_WATCH_NEEDS_HOUSE", "Open the auction house to start Watch.")
     end,
     needs_button = function()
         return label("SHOP_WATCH_NEEDS_BUTTON",
-            "Watch needs Buy next to buy here first. Search a line and press Enable Buy"
-            .. " next once.")
+            "First select an item that has a max price and press Enable Buy next once.")
     end,
     none_marked = function()
         return label("SHOP_WATCH_NONE_MARKED",
-            "Mark up to 10 lines to watch: select a line with a max price you typed and"
-            .. " tick Watch this line.")
+            "Add an item above and type its max price to start Watch.")
     end,
     run_running = function()
-        return label("SHOP_WATCH_AFTER_RUN", "Watch can start once the list run ends.")
+        return label("SHOP_WATCH_AFTER_RUN",
+            "Watch can start once Run the list on the Shopping tab ends.")
     end,
     needs_cap = function()
-        return label("SHOP_WATCH_MARK_NEEDS_CAP", "Type a max price to watch this line.")
+        return label("SHOP_WATCH_MARK_NEEDS_CAP", "Type a max price to watch this item.")
     end,
     needs_typed = function()
         return label("SHOP_WATCH_MARK_NEEDS_TYPED", "Watch takes only a max price you typed.")
     end,
     done = function()
-        return label("SHOP_WATCH_MARK_DONE", "Nothing is left to buy on this line.")
+        return label("SHOP_WATCH_MARK_DONE",
+            "Nothing left to buy: raise its quantity or press Reset bought.")
     end,
     ambiguous = function()
         return label("SHOP_WATCH_MARK_AMBIGUOUS",
-            "Watch cannot tell this item's versions apart, so it cannot watch it.")
+            "Watch cannot tell the versions of weapons, armor and pets apart.")
     end,
-    full = function() return label("SHOP_WATCH_MARK_FULL", "Watch takes at most 10 lines.") end,
+    full = function()
+        return label("SHOP_WATCH_MARK_FULL",
+            "Watch takes at most 10 items. Remove one to add another.")
+    end,
     fixed = function()
-        return label("SHOP_WATCH_MARK_FIXED", "Stop Watch to change the lines it watches.")
+        return label("SHOP_WATCH_MARK_FIXED", "Stop Watch to change its list.")
     end,
     duplicate = function()
-        return label("SHOP_WATCH_MARK_DUPLICATE", "Watch already watches this item on another line.")
+        return label("SHOP_WATCH_MARK_DUPLICATE", "On the list twice: Watch watches the first.")
     end,
     changed = function()
-        return label("SHOP_WATCH_LINE_CHANGED", "You changed this line, so Watch stopped watching it.")
+        return label("SHOP_WATCH_LINE_CHANGED", "You changed this item, so Watch stopped watching it.")
     end,
     unconfirmed = function()
         return label("SHOP_WATCH_LINE_UNCONFIRMED",
-            "Watch skips this line until your last purchase is confirmed.")
+            "Watch skips this item until your last purchase of it is confirmed.")
     end,
 }
 
 -- A line that left the session, as /bbb watch names it.
 local OUT_TEXT = {
     changed = function(name)
-        return BBB.FormatLabel("CMD_WATCH_OUT_CHANGED", "No longer watched: %s. You changed the line.",
+        return BBB.FormatLabel("CMD_WATCH_OUT_CHANGED", "No longer watched: %s. You changed it.",
             name)
     end,
     not_sent = function(name)
@@ -403,11 +389,11 @@ local function itemName(self, itemId)
     return "#" .. tostring(itemId)
 end
 
--- ── Lines and marks ─────────────────────────────────────────────────────────
+-- ── Lines ───────────────────────────────────────────────────────────────────
 
--- Whether a line of the player's list may be watched: nil and true where it may, else the
--- word and whether it may still be marked (`unconfirmed` may: the line is skipped while
--- its last purchase is unconfirmed).
+-- Whether a line of Watch's list may be watched: nil and true where it may, else the
+-- word and whether a Start still takes it (`unconfirmed`: the line is skipped while its
+-- last purchase is unconfirmed).
 local function lineVerdict(self, line)
     if type(line) ~= "table" then return "changed", false end
     if tonumber(line.capCopper) == nil then return "needs_cap", false end
@@ -421,23 +407,11 @@ local function lineVerdict(self, line)
     return nil, true
 end
 
--- The marked lines in the order the player's lists hold them, each a fresh public line;
--- a mark whose line is gone is dropped here.
-local function markedLines(self)
-    local out, seen = {}, {}
-    local lists = ask(self, "ShoppingLocalLists")
-    for _, list in ipairs(type(lists) == "table" and lists or {}) do
-        for _, line in ipairs(type(list.lines) == "table" and list.lines or {}) do
-            if W.marks[line.key] then
-                out[#out + 1] = line
-                seen[line.key] = true
-            end
-        end
-    end
-    for key in pairs(W.marks) do
-        if not seen[key] then W.marks[key] = nil end
-    end
-    return out
+-- The lines of Watch's own list in the store's order, each a fresh public line.
+local function watchLines(self)
+    local list = ask(self, "ShoppingLocalWatchList")
+    if type(list) == "table" and type(list.lines) == "table" then return list.lines end
+    return {}
 end
 
 -- The units of every purchase still unconfirmed at this market, by line: each may have
@@ -458,9 +432,13 @@ end
 local function eligibleLines(self)
     local lines, spend, overflow, wanted = {}, 0, false, {}
     local pending = pendingUnits(self)
-    for _, line in ipairs(markedLines(self)) do
+    -- One line an item: the first is the one watched.
+    local seen = {}
+    for _, line in ipairs(watchLines(self)) do
         local word, markable = lineVerdict(self, line)
-        if markable and (word == nil or word == "unconfirmed") then
+        local first = not seen[line.itemId]
+        seen[line.itemId] = true
+        if first and markable and (word == nil or word == "unconfirmed") then
             lines[#lines + 1] = line
             local cap = tonumber(line.capCopper) or 0
             local left = math.max(0, (tonumber(line.remaining) or 0) - (pending[line.key] or 0))
@@ -476,11 +454,6 @@ local function eligibleLines(self)
     return lines, spend, overflow, wanted
 end
 
-local function statementAccepted(self)
-    local section = ask(self, "ProfileTable", "watch")
-    return type(section) == "table" and section.statement == BBB.AHW_STATEMENT_VERSION
-end
-
 local function forever(self)
     return ask(self, "GetGameVersion") == "forever"
 end
@@ -489,7 +462,6 @@ end
 local function startChecks(self)
     if BBB.AHW_ENABLED == false or not forever(self) then return "adapter_disabled" end
     if W.sessionBarred ~= nil then return "barred" end
-    if not statementAccepted(self) then return "statement" end
     if W.session ~= nil then return "running" end
     local run = ask(self, "ShoppingRunState")
     if type(run) == "table" and run.running == true then return "run_running" end
@@ -505,6 +477,7 @@ local function startChecks(self)
         okMechanism, mechanism = pcall(shell.ConfirmMechanism, "buy")
     end
     if not okMechanism or mechanism ~= "insecure-call" then return "needs_button" end
+    if #watchLines(self) > number(BBB.AHW_MAX_LINES, 10) then return "full" end
     local lines, spend, overflow, wanted = eligibleLines(self)
     if #lines == 0 then return "none_marked" end
     if overflow then return "client_error" end
@@ -901,6 +874,15 @@ local function watchHit(self, s, now)
     end
 end
 
+-- Watch waits with its tab out of sight, where the sentence that says so is not on screen:
+-- said in chat instead, unless the player turned Watch's chat lines off.
+local function sayHidden(self)
+    local chat = ask(self, "ProfileTable", "chat")
+    if not (type(chat) == "table" and chat.watch == false) and callable(self.Print) then
+        pcall(self.Print, self, HOLD_TEXT.hidden())
+    end
+end
+
 -- One frame of the session. Reads the gate in every phase, then the stops, then the
 -- pending search or the hit, and sends at most once.
 local function step(self)
@@ -944,6 +926,11 @@ local function step(self)
     local word = slowStopWord(self, s)
     if word ~= nil then return stop(self, word) end
     s.hold = holdReason(self, now)
+    -- Once a Start: the first time Watch waits out of sight.
+    if s.hold == "hidden" and not s.saidHidden then
+        s.saidHidden = true
+        sayHidden(self)
+    end
     if s.hold ~= nil then
         s.gateOpenSince, s.gateFreeSince = nil, nil
         return
@@ -1216,46 +1203,48 @@ function BBB:WatchStop(word)
     return stop(self, word)
 end
 
---- Mark or unmark a line of the player's own list: true, or false and the word.
-function BBB:WatchMark(key, on)
-    if type(key) ~= "string" then return false, "changed" end
-    if W.session ~= nil then return false, "fixed" end
-    if not on then
-        W.marks[key] = nil
-        refresh(self)
-        return true
+--- Why a line on Watch's list is not watched, or nil where it would be.
+function BBB:WatchLineVerdict(key)
+    local earlier = {}
+    for _, line in ipairs(watchLines(self)) do
+        if line.key == key then
+            local word = lineVerdict(self, line)
+            if word ~= nil then return word end
+            return earlier[line.itemId] and "duplicate" or nil
+        end
+        earlier[line.itemId] = true
     end
-    if W.marks[key] then return true end
-    local line = ask(self, "ShoppingLocalLine", key)
-    local word, markable = lineVerdict(self, line)
-    if not markable then return false, word end
-    local others = markedLines(self)
-    for _, other in ipairs(others) do
-        if other.itemId == line.itemId then return false, "duplicate" end
-    end
-    if #others >= number(BBB.AHW_MAX_LINES, 10) then return false, "full" end
-    W.marks[key] = true
-    refresh(self)
-    return true
+    return "changed"
 end
 
-function BBB:WatchMarked(key)
-    return type(key) == "string" and W.marks[key] == true
+--- The same for every line of the list in one walk: { [key] = word or false }.
+function BBB:WatchLineVerdicts()
+    local out, earlier = {}, {}
+    for _, line in ipairs(watchLines(self)) do
+        local word = lineVerdict(self, line)
+        if word == nil and earlier[line.itemId] then word = "duplicate" end
+        out[line.key] = word or false
+        earlier[line.itemId] = true
+    end
+    return out
 end
 
---- Why a line cannot be marked now, or nil where it can (a marked line answers its own
---- line's word, if any).
-function BBB:WatchMarkVerdict(key)
+--- Whether an item can go on Watch's list: nil where it can, else the word (and the line
+--- key for "listed"). Reads the house's own key for the item, so it is asked on the
+--- player's pick and nowhere else.
+function BBB:WatchItemVerdict(itemId)
+    local id = tonumber(itemId)
+    if id == nil or id <= 0 or id ~= math.floor(id) then return "invalid" end
+    local lines = watchLines(self)
+    for _, line in ipairs(lines) do
+        if line.itemId == id then return "listed", line.key end
+    end
+    local okId, addressable = pcall(self.AHSearchIdentityRefusal, self, { itemId = id })
+    if not okId or addressable ~= true then return "ambiguous" end
+    local verdict, reason = ask(self, "AHSearchKeyVerdict", id)
+    if verdict == "refuse" and reason == "item_key_ambiguous" then return "ambiguous" end
     if W.session ~= nil then return "fixed" end
-    local line = ask(self, "ShoppingLocalLine", key)
-    local word, markable = lineVerdict(self, line)
-    if not markable then return word end
-    if W.marks[key] then return nil end
-    local others = markedLines(self)
-    for _, other in ipairs(others) do
-        if other.itemId == line.itemId then return "duplicate" end
-    end
-    if #others >= number(BBB.AHW_MAX_LINES, 10) then return "full" end
+    if #lines >= number(BBB.AHW_MAX_LINES, 10) then return "full" end
     return nil
 end
 
@@ -1273,35 +1262,11 @@ function BBB:WatchLineStatus(key)
     return nil
 end
 
-function BBB:WatchAcceptStatement()
-    local section = ask(self, "ProfileTable", "watch")
-    if type(section) ~= "table" then return false end
-    section.statement = BBB.AHW_STATEMENT_VERSION
-    refresh(self)
-    return true
-end
-
-function BBB:WatchStatementAccepted()
-    return statementAccepted(self)
-end
-
-function BBB:WatchStatementText()
-    return label("SHOP_WATCH_STATEMENT",
-        "Watch searches by itself and buys only when you press. The game's maker has not said"
-        .. " this is allowed on WoW Forever, and no addon can promise that an account is safe."
-        .. " The game's systems for catching gold trading make mistakes, and it is not known"
-        .. " whether they read buying far below market price and reselling as a sign. Do not"
-        .. " run Watch in one game window while you play in another, and do not use a key"
-        .. " repeater or the mouse wheel to buy.")
-end
-
 --- What Start would watch, the spend bound over it, and the first refusal Start would give.
 function BBB:WatchPreview()
     local lines, spend = eligibleLines(self)
-    local marked = 0
-    for _ in pairs(W.marks) do marked = marked + 1 end
     local refusal = startChecks(self)
-    return { marked = marked, lines = #lines, spendCopper = spend, refusal = refusal }
+    return { listed = #watchLines(self), lines = #lines, spendCopper = spend, refusal = refusal }
 end
 
 --- The listing on the pane is not wanted: remembered for the visit, and the pane let go.
@@ -1322,36 +1287,46 @@ function BBB:WatchHitGone(uid)
 end
 
 --- The buy lane's verdict on a purchase made over a hit (UI/Shopping.lua's observeLane).
-function BBB:WatchPurchaseSettled(uid, outcome)
+--- `overHit` true says the press was made over Watch's listing on `uid`: a listing let go
+--- while its purchase was on its way (another tab's selection, the list run, a stop) is
+--- still answered for, its purchase counted against the item and its refusal stopping
+--- Watch, as it is under a listing that still stands.
+function BBB:WatchPurchaseSettled(uid, outcome, overHit)
+    if type(outcome) ~= "table" then return false end
     local s = W.session
-    if s == nil or s.hit == nil or s.hit.line.key ~= uid or type(outcome) ~= "table" then
-        return false
+    local standing = s ~= nil and s.hit ~= nil and s.hit.line.key == uid
+    if not standing and overHit ~= true then return false end
+    local line = standing and s.hit.line or nil
+    if line == nil and s ~= nil then
+        for _, each in ipairs(s.lines) do
+            if each.key == uid then line = each end
+        end
     end
-    local line, kind = s.hit.line, outcome.outcome
+    local kind = outcome.outcome
     local count = math.max(0, tonumber(outcome.count) or 0)
-    if kind == "confirmed" then
-        line.committed = line.committed + count
-        if line.committed >= line.wanted then line.status = "done" end
-        endHit(self, s, nil, true)
-        return true
-    end
-    if kind == "unknown" then
-        -- Counted in full and never given back: the spend bound Start stated holds even
-        -- over a purchase that really went through.
-        line.committed = line.committed + count
-        line.status = "unconfirmed"
-        endHit(self, s, nil, false)
+    if kind == "confirmed" or kind == "unknown" then
+        -- An unknown purchase is counted in full and never given back: the spend bound
+        -- Start stated holds even over a purchase that really went through.
+        if line ~= nil then
+            line.committed = line.committed + count
+            if kind == "unknown" then
+                line.status = "unconfirmed"
+            elseif line.committed >= line.wanted then
+                line.status = "done"
+            end
+        end
+        if standing then endHit(self, s, nil, kind == "confirmed") end
         return true
     end
     local enum = type(_G.Enum) == "table" and _G.Enum.AuctionHouseError or {}
     local code = outcome.clientError
     if outcome.failure == "purchase_failed" and code ~= nil then
         if code == enum.IsBusy then
-            endHit(self, s, nil, true)
+            if standing then endHit(self, s, nil, true) end
             return true
         end
         if code == enum.ItemNotFound or code == enum.ItemNotAvailable then
-            endHit(self, s, "ignored", true)
+            if standing then endHit(self, s, "ignored", true) end
             return true
         end
     end
@@ -1362,7 +1337,10 @@ function BBB:WatchPurchaseSettled(uid, outcome)
         return true
     end
     W.sessionBarred = "refused_buy"
-    stop(self, "refused_buy")
+    if not stop(self, "refused_buy") then
+        W.lastStop = { reason = "refused_buy", at = clock() }
+        refresh(self)
+    end
     return true
 end
 
@@ -1419,8 +1397,7 @@ local function phaseOf(self)
         return "waiting"
     end
     if W.lastStop ~= nil then return "stopped" end
-    if next(W.marks) == nil or #markedLines(self) == 0 then return "off" end
-    if not statementAccepted(self) then return "statement" end
+    if #watchLines(self) == 0 then return "off" end
     return "ready"
 end
 
@@ -1477,8 +1454,8 @@ function BBB:WatchReadout()
         return out
     end
     local stats = state.stats
-    out[#out + 1] = state.lines == 1 and label("CMD_WATCH_RUNNING_ONE", "Watching 1 line.")
-        or BBB.FormatLabel("CMD_WATCH_RUNNING", "Watching %d lines.", state.lines)
+    out[#out + 1] = state.lines == 1 and label("CMD_WATCH_RUNNING_ONE", "Watching 1 item.")
+        or BBB.FormatLabel("CMD_WATCH_RUNNING", "Watching %d items.", state.lines)
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_COUNTS",
         "Searches sent: %d. Answered: %d. Passed over after 3 seconds: %d (%d of them after a"
         .. " response). Not sent by the game: %d.", stats.sent, stats.answered, stats.passedOver,

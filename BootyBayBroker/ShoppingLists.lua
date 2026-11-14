@@ -40,6 +40,8 @@ local function linesTotalMax() return cap("SHOPPING_LOCAL_LINES_TOTAL_MAX", 1500
 local function qtyMax() return cap("SHOPPING_LOCAL_MAX_QTY", 99999) end
 local function nameMaxBytes() return cap("SHOPPING_LOCAL_NAME_MAX_BYTES", 48) end
 local function moneyMax() return cap("LOCAL_MAX_MONEY_COPPER", 50000000000) end
+-- AHWatch.lua sets the bound and loads on WoW Forever alone; elsewhere the default holds.
+local function watchMax() return cap("AHW_MAX_LINES", 10) end
 
 -- ── Refusals ────────────────────────────────────────────────────────────────
 
@@ -51,7 +53,13 @@ local REFUSALS = {
             "Your shopping lists could not be read, so nothing was changed. Type"
                 .. " /reload, then try again.")
     end,
-    lists_full = function()
+    -- `watch`: Watch's list is in the store, spending a place no picker shows.
+    lists_full = function(watch)
+        if watch then
+            return BBB.LocaleLabel("SHOP_LIST_REFUSE_LISTS_FULL_WATCH",
+                "Your shopping lists and Watch's list together are the most this addon keeps."
+                    .. " Delete one of your lists to make another.")
+        end
         return BBB.FormatLabel("SHOP_LIST_REFUSE_LISTS_FULL",
             "You have %d shopping lists, the most this addon keeps. Delete one to make another.",
             listsMax())
@@ -61,7 +69,12 @@ local REFUSALS = {
             "This list holds %d items, the most one list keeps. Start another list for the rest.",
             linesPerListMax())
     end,
-    lines_full = function()
+    lines_full = function(watch)
+        if watch then
+            return BBB.FormatLabel("SHOP_LIST_REFUSE_LINES_FULL_WATCH",
+                "Your lists and Watch's list hold %d items between them, the most this addon"
+                    .. " keeps. Remove some to add more.", linesTotalMax())
+        end
         return BBB.FormatLabel("SHOP_LIST_REFUSE_LINES_FULL",
             "Your lists hold %d items between them, the most this addon keeps. Remove some to add more.",
             linesTotalMax())
@@ -102,13 +115,17 @@ local REFUSALS = {
         return BBB.LocaleLabel("SHOP_LIST_REFUSE_COUNT",
             "That purchase count could not be recorded.")
     end,
+    watch_full = function()
+        return BBB.LocaleLabel("SHOP_WATCH_MARK_FULL",
+            "Watch takes at most 10 items. Remove one to add another.")
+    end,
 }
 
-local function refuse(code)
+local function refuse(code, detail)
     local sentence
     local build = REFUSALS[code]
     if build then
-        local ok, text = pcall(build)
+        local ok, text = pcall(build, detail)
         if ok and type(text) == "string" then sentence = text end
     end
     return nil, code, sentence
@@ -302,6 +319,38 @@ local function orderedIds(lists)
     return ids
 end
 
+-- Watch's reserved list: the lowest readable list id whose record carries `watch = 1`.
+-- Any other record carrying the field is an ordinary list. An older build reads the
+-- record as an ordinary list, which is why the field is a sibling and not a shape change.
+local function watchListId(lists)
+    local found
+    local byId = type(lists.byId) == "table" and lists.byId or {}
+    for id, record in pairs(byId) do
+        local n = positiveInt(id)
+        if n and n == id and (not found or n < found) and readableList(record)
+            and record.watch == 1 then
+            found = n
+        end
+    end
+    return found
+end
+
+-- The player's own lists: every readable list but Watch's.
+local function ordinaryIds(lists)
+    local watchId = watchListId(lists)
+    local ids = {}
+    for _, id in ipairs(orderedIds(lists)) do
+        if id ~= watchId then ids[#ids + 1] = id end
+    end
+    return ids
+end
+
+-- A refusal at the list or line caps: Watch's list spends a place under both, though no
+-- picker shows it, so its sentence names it beside the lists the player sees.
+local function refuseFull(code, lists)
+    return refuse(code, watchListId(lists) ~= nil)
+end
+
 -- The readable lines of one stored list, in order, each a fresh table, with the
 -- raw index it came from. A line id seen twice keeps its first row.
 local function readableLines(record)
@@ -378,7 +427,7 @@ end
 
 local function nameTaken(lists, name, exceptId)
     local lowered = name:lower()
-    for _, id in ipairs(orderedIds(lists)) do
+    for _, id in ipairs(ordinaryIds(lists)) do
         if id ~= exceptId and lists.byId[id].name:lower() == lowered then return true end
     end
     return false
@@ -419,30 +468,48 @@ end
 
 -- ── Reads ───────────────────────────────────────────────────────────────────
 
---- Every readable list, in the player's order, as fresh copies:
+local function listEntry(id, record)
+    local entry = {
+        id = id, name = record.name,
+        createdAt = nonNegativeInt(record.at), updatedAt = nonNegativeInt(record.up),
+        lines = {},
+    }
+    for _, line in ipairs(readableLines(record)) do
+        entry.lines[#entry.lines + 1] = publicLine(id, record.name, line)
+    end
+    return entry
+end
+
+--- Every readable list of the player's own, in the player's order, as fresh copies:
 --- `{ id, name, createdAt, updatedAt, lines = { line, ... } }`, each line
 --- `{ key, listId, listName, id, itemId, qty, bought, remaining, capCopper,
---- capBasis, capSetAt, rev }`. An empty array when there are none.
+--- capBasis, capSetAt, rev }`. An empty array when there are none. Watch's list is
+--- never in it (ShoppingLocalWatchList reads that one).
 function BBB:ShoppingLocalLists()
     local ok, result = pcall(function()
         local out = {}
         local lists = storedLists(self)
         if not lists or lists.v ~= STORE_VERSION then return out end
-        for _, id in ipairs(orderedIds(lists)) do
-            local record = lists.byId[id]
-            local entry = {
-                id = id, name = record.name,
-                createdAt = nonNegativeInt(record.at), updatedAt = nonNegativeInt(record.up),
-                lines = {},
-            }
-            for _, line in ipairs(readableLines(record)) do
-                entry.lines[#entry.lines + 1] = publicLine(id, record.name, line)
-            end
-            out[#out + 1] = entry
+        for _, id in ipairs(ordinaryIds(lists)) do
+            out[#out + 1] = listEntry(id, lists.byId[id])
         end
         return out
     end)
     if not ok or type(result) ~= "table" then return {} end
+    return result
+end
+
+--- Watch's list in the shape one entry of ShoppingLocalLists has, or nil when none
+--- was made yet. Its lines resolve by key through every line call below.
+function BBB:ShoppingLocalWatchList()
+    local ok, result = pcall(function()
+        local lists = storedLists(self)
+        if not lists or lists.v ~= STORE_VERSION then return nil end
+        local id = watchListId(lists)
+        if not id then return nil end
+        return listEntry(id, lists.byId[id])
+    end)
+    if not ok or type(result) ~= "table" then return nil end
     return result
 end
 
@@ -491,7 +558,7 @@ function BBB:ShoppingLocalCreateList(name)
         if not clean then return refuse("name_invalid") end
         local lists = writableLists(self)
         if not lists then return refuse("store_unreadable") end
-        if countLists(lists) >= listsMax() then return refuse("lists_full") end
+        if countLists(lists) >= listsMax() then return refuseFull("lists_full", lists) end
         if nameTaken(lists, clean) then return refuse("name_taken") end
         local id = nextId(lists, "nextList", largestListId(lists))
         local now = stamp()
@@ -510,7 +577,7 @@ function BBB:ShoppingLocalRenameList(listId, name)
         local lists = writableLists(self)
         if not lists then return refuse("store_unreadable") end
         local record = listId and readableList(lists.byId[listId]) or nil
-        if not record then return refuse("list_missing") end
+        if not record or listId == watchListId(lists) then return refuse("list_missing") end
         if nameTaken(lists, clean, listId) then return refuse("name_taken") end
         record.name = clean
         touched(record)
@@ -525,7 +592,9 @@ function BBB:ShoppingLocalDeleteList(listId)
         listId = positiveInt(listId)
         local lists = writableLists(self)
         if not lists then return refuse("store_unreadable") end
-        if not (listId and lists.byId[listId] ~= nil) then return refuse("list_missing") end
+        if not (listId and lists.byId[listId] ~= nil) or listId == watchListId(lists) then
+            return refuse("list_missing")
+        end
         lists.byId[listId] = nil
         for index = #lists.order, 1, -1 do
             if lists.order[index] == listId then table.remove(lists.order, index) end
@@ -536,22 +605,24 @@ function BBB:ShoppingLocalDeleteList(listId)
 end
 
 --- Move a list to `position` in the player's order (1 = first; past the end = last).
+--- Positions count the player's own lists; Watch's list is kept last in the stored order.
 function BBB:ShoppingLocalMoveList(listId, position)
     return guarded(function()
         listId = positiveInt(listId)
         local lists = writableLists(self)
         if not lists then return refuse("store_unreadable") end
-        if not (listId and readableList(lists.byId[listId])) then
+        local watchId = watchListId(lists)
+        if not (listId and readableList(lists.byId[listId])) or listId == watchId then
             return refuse("list_missing")
         end
-        local ids = orderedIds(lists)
         local order = {}
-        for _, id in ipairs(ids) do
+        for _, id in ipairs(ordinaryIds(lists)) do
             if id ~= listId then order[#order + 1] = id end
         end
         local at = positiveInt(position) or (#order + 1)
         if at > #order + 1 then at = #order + 1 end
         table.insert(order, at, listId)
+        if watchId then order[#order + 1] = watchId end
         lists.order = order
         generation = generation + 1
         return true
@@ -580,7 +651,7 @@ local function addOne(lists, listId, record, itemId, qty, capCopper, basis, setA
         end
     end
     if #record.lines >= linesPerListMax() then return refuse("list_full") end
-    if totalLines(lists) >= linesTotalMax() then return refuse("lines_full") end
+    if totalLines(lists) >= linesTotalMax() then return refuseFull("lines_full", lists) end
     local line = {
         id = nextId(lists, "nextLine", largestLineId(lists)),
         itemId = itemId, qty = qty, bought = 0, rev = 0,
@@ -626,7 +697,7 @@ function BBB:ShoppingLocalAddItem(listId, itemId, qty, capCopper, basis)
         local lists = writableLists(self)
         if not lists then return refuse("store_unreadable") end
         local record = listId and readableList(lists.byId[listId]) or nil
-        if not record then return refuse("list_missing") end
+        if not record or listId == watchListId(lists) then return refuse("list_missing") end
         local key, code, sentence = addOne(lists, listId, record, id, count, capValue,
             basisValue)
         if not key then return nil, code, sentence end
@@ -667,7 +738,7 @@ function BBB:ShoppingLocalAddItems(listName, rows)
         local lists = writableLists(self)
         if not lists then return refuse("store_unreadable") end
         local listId
-        for _, id in ipairs(orderedIds(lists)) do
+        for _, id in ipairs(ordinaryIds(lists)) do
             if lists.byId[id].name:lower() == clean:lower() then
                 listId = id
                 break
@@ -679,7 +750,7 @@ function BBB:ShoppingLocalAddItems(listName, rows)
         if record then
             for _, line in ipairs(readableLines(record)) do present[line.itemId] = line end
         elseif countLists(lists) >= listsMax() then
-            return refuse("lists_full")
+            return refuseFull("lists_full", lists)
         end
         local fresh = 0
         for _, row in ipairs(wanted) do
@@ -692,7 +763,9 @@ function BBB:ShoppingLocalAddItems(listName, rows)
         end
         local onList = record and #record.lines or 0
         if onList + fresh > linesPerListMax() then return refuse("list_full") end
-        if totalLines(lists) + fresh > linesTotalMax() then return refuse("lines_full") end
+        if totalLines(lists) + fresh > linesTotalMax() then
+            return refuseFull("lines_full", lists)
+        end
         if not record then
             listId = nextId(lists, "nextList", largestListId(lists))
             local now = stamp()
@@ -706,6 +779,53 @@ function BBB:ShoppingLocalAddItems(listName, rows)
         end
         touched(record)
         return listId, #wanted
+    end)
+end
+
+-- The name Watch's list is made with: what an older build shows it as. Where one of the
+-- player's lists already has it, the first free numbered form; where none is free, the
+-- name itself, since only an older build ever shows it.
+local function watchListName(lists)
+    local base = cleanName(type(BBB.LocaleLabel) == "function"
+        and BBB.LocaleLabel("SHOP_WATCH_LIST_NAME", "Watch") or nil) or "Watch"
+    if not nameTaken(lists, base) then return base end
+    for n = 2, 9 do
+        local numbered = cleanName(("%s %d"):format(base, n))
+        if numbered and not nameTaken(lists, numbered) then return numbered end
+    end
+    return base
+end
+
+--- Put an item on Watch's list, making the list on the first add: one line at quantity
+--- one with no max price, which the player then types. An item already on the list
+--- writes nothing and answers its key and true. Answers the new line's key and false.
+function BBB:ShoppingLocalWatchAdd(itemId)
+    return guarded(function()
+        local id = positiveInt(itemId)
+        if not id then return refuse("item_invalid") end
+        local lists = writableLists(self)
+        if not lists then return refuse("store_unreadable") end
+        local listId = watchListId(lists)
+        local record = listId and lists.byId[listId] or nil
+        if record then
+            for _, line in ipairs(readableLines(record)) do
+                if line.itemId == id then return lineKey(listId, line.id), true end
+            end
+            if #record.lines >= watchMax() then return refuse("watch_full") end
+        else
+            if countLists(lists) >= listsMax() then return refuseFull("lists_full", lists) end
+            -- Refused before the list is made, so a refusal leaves no empty list behind.
+            if totalLines(lists) >= linesTotalMax() then return refuseFull("lines_full", lists) end
+            listId = nextId(lists, "nextList", largestListId(lists))
+            local now = stamp()
+            record = { name = watchListName(lists), at = now, up = now, lines = {}, watch = 1 }
+            lists.byId[listId] = record
+            lists.order[#lists.order + 1] = listId
+        end
+        local key, code, sentence = addOne(lists, listId, record, id, 1, nil, "manual")
+        if not key then return nil, code, sentence end
+        touched(record)
+        return key, false
     end)
 end
 

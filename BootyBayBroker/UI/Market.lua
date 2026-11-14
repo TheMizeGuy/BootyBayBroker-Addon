@@ -16,8 +16,8 @@ local UI = BBB.UI
 local label = BBB.LocaleLabel
 
 local floor = math.floor
-local find, lower, gsub, match, slice, byte = string.find, string.lower, string.gsub,
-    string.match, string.sub, string.byte
+local find, gsub, match, slice, byte = string.find, string.gsub, string.match, string.sub,
+    string.byte
 
 local M = {}   -- the model, its build and its mounts
 local W = {}   -- the name warmer
@@ -70,29 +70,9 @@ local UNKNOWN, NO, YES, UNREADABLE = 0, 1, 2, 3
 
 -- ── The search fold ─────────────────────────────────────────────────────────
 --
--- string.lower lowers ASCII alone, and the client ships German, French, Spanish, Italian,
--- Portuguese and Russian names: Latin-1 capitals (U+00C0..U+00DE but the multiplication
--- sign), the French Œ and Ÿ, and Cyrillic capitals (U+0410..U+042F and U+0401) are
--- lowered by their two UTF-8 bytes. Ÿ and the Cyrillic capitals from U+0420 lower into
--- another lead byte; a two-byte letter the table does not name is kept as it is.
-local FOLD = {}
-do
-    local char = string.char
-    for b = 0x80, 0x9E do
-        if b ~= 0x97 then FOLD["\195" .. char(b)] = "\195" .. char(b + 0x20) end
-    end
-    for b = 0x90, 0x9F do FOLD["\208" .. char(b)] = "\208" .. char(b + 0x20) end
-    for b = 0xA0, 0xAF do FOLD["\208" .. char(b)] = "\209" .. char(b - 0x20) end
-    FOLD["\208\129"] = "\209\145"
-    FOLD["\197\146"] = "\197\147"
-    FOLD["\197\184"] = "\195\191"
-end
-
-function M.fold(text)
-    text = lower(text)
-    if find(text, "[\195\197\208]") then text = gsub(text, "[\195\197\208][\128-\191]", FOLD) end
-    return text
-end
+-- The kit's (UI.FoldText), which Watch's finder folds with too, so a name matches in
+-- both alike. UI/Widgets.lua loads first on every manifest.
+M.fold = UI.FoldText
 
 -- The name order's key: the fold with each Latin letter's accent taken off (and the
 -- ligatures written out), so Étoffe files under e. A name the strip leaves unchanged keys

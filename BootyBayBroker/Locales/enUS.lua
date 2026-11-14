@@ -2492,10 +2492,15 @@ L["UI_TASKS_TASK_EXPIRED_BECAUSE"] = "this task has expired, though the rest of 
 L["UI_DOCK_TAB_STATUS"] = "Status"
 L["UI_DOCK_TAB_SCAN"] = "Scan"
 L["UI_DOCK_TAB_SHOPPING"] = "Shopping"
+-- Watch's own tab, on WoW Forever only, between Shopping and Auctioning: the mode's name
+-- (see the Watch section below). Use the shortest natural word for it, a verb where that
+-- is shorter than the noun (German "Beobachten", not "Beobachtung"): the row holds six
+-- tabs and has no room to spare.
+L["UI_DOCK_TAB_WATCH"] = "Watch"
 L["UI_DOCK_TAB_AUCTIONING"] = "Auctioning"
 L["UI_DOCK_TAB_CANCEL"] = "Cancel scan"
 -- The Market's tab in the auction house dock, its last tab. Short: on WoW Forever the row
--- holds five tabs in a 356-unit column.
+-- holds six tabs in a 356-unit column.
 L["UI_DOCK_TAB_MARKET"] = "Market"
 -- The companion mount's toggle, beside the auction house window's own tab row. It carries
 -- the ADDON'S NAME because every neighbour in that row is a noun read as a place.
@@ -2546,6 +2551,9 @@ L["UI_DOCK_SCAN_IDLE"] = "Press Scan now to read every listing in this auction h
 -- The idle prompt where no automatic scan will come (AH_TAB_IDLE_MANUAL's twin on the
 -- modern house's dock).
 L["UI_DOCK_SCAN_IDLE_MANUAL"] = "The automatic scan is off. Press Scan now to read every listing in this auction house."
+-- In that prompt's place where the desktop app's prices already price this house: how
+-- old the newest is, as an age ("6 m ago"; CMD_STATUS_VERDICT_PRICED's wording).
+L["UI_DOCK_SCAN_IDLE_DELIVERED"] = "Prices are loaded, newest %s."
 L["UI_DOCK_SCAN_WAITING"] = "The auction house has not allowed a scan yet."
 L["UI_DOCK_SCAN_ASKED"] = "Waiting for the auction house to answer."
 -- The dock's scan line while the request is out and nothing has come back yet, with the
@@ -4234,8 +4242,10 @@ L["CMD_LOCATIONS_TRUNCATED"] = " (truncated)"
 -- client's own coin marks, and the money box's `%s` an example amount in the same form.
 L["SHOP_LIST_REFUSE_STORE"] = "Your shopping lists could not be read, so nothing was changed. Type /reload, then try again."
 L["SHOP_LIST_REFUSE_LISTS_FULL"] = "You have %d shopping lists, the most this addon keeps. Delete one to make another."
+L["SHOP_LIST_REFUSE_LISTS_FULL_WATCH"] = "Your shopping lists and Watch's list together are the most this addon keeps. Delete one of your lists to make another."
 L["SHOP_LIST_REFUSE_LIST_FULL"] = "This list holds %d items, the most one list keeps. Start another list for the rest."
 L["SHOP_LIST_REFUSE_LINES_FULL"] = "Your lists hold %d items between them, the most this addon keeps. Remove some to add more."
+L["SHOP_LIST_REFUSE_LINES_FULL_WATCH"] = "Your lists and Watch's list hold %d items between them, the most this addon keeps. Remove some to add more."
 L["SHOP_LIST_REFUSE_NAME"] = "A list needs a name that is not too long and has no vertical bar in it."
 L["SHOP_LIST_REFUSE_NAME_TAKEN"] = "You already have a list with that name."
 L["SHOP_LIST_REFUSE_LIST_MISSING"] = "That list is gone; it may have been deleted."
@@ -4473,6 +4483,9 @@ L["AUC_MY_HIDE"] = "Hide"
 L["AUC_SETTINGS_NOTE"] = "How your items are posted: the undercut, the limits you accept and the duration."
 L["AUC_SKIP_FIGURES"] = "lowest listing %s · your min price %s"
 L["AUC_SKIP_FIGURES_AGED"] = "lowest listing %s · %s · your min price %s"
+-- A row its search has not priced yet, where the held min buyout already lands under
+-- the min price: that figure, its age ("6 m ago") and the min price.
+L["AUC_HELD_UNDER_MIN"] = "min buyout %s · %s · your min price %s"
 L["AUC_STATE_BELOW_FLOOR"] = "The listings are under your min price. Use it, or type a price to post anyway."
 L["AUC_SKIP_OVER_MAX"] = "this house posts whole silver · your min price %s · your max price %s"
 L["AUC_STATE_OVER_MAX"] = "Whole silver puts your min price over your max price. Use it, or type a price."
@@ -5920,99 +5933,125 @@ L["MARKET_COL_MARKET_HINT"] = "A typical price for one, steadier than any single
 L["MARKET_COL_PRICE_HINT"] = "The min buyout for one, or the market value where none is"
     .. " listed."
 
--- ── Watch (AHWatch.lua and the Shopping surface; WoW Forever only) ──────────
+-- ── Watch (AHWatch.lua and the Watch tab; WoW Forever only) ─────────────────
 --
--- Watch is a mode of the player's own shopping list. The player marks up to 10 lines,
--- each with a max price they typed, and presses Start watching at an open auction house;
--- the addon then searches those items one at a time by itself and opens a listing at or
--- under the max price in the Shopping pane (a "hit"). It never buys: every purchase is
--- the player's own press on Buy next (UI_CONFIRM_BUY_NEXT, named by its caption). No
--- sentence here may say or suggest that the addon buys on its own.
+-- Watch is a mode with its own tab in the auction house dock (UI_DOCK_TAB_WATCH). The
+-- player adds up to 10 items to Watch's own list, each with a max price they typed, and
+-- presses Start watching at an open auction house; the addon then searches those items
+-- one at a time by itself and opens a listing at or under the max price on the Watch tab
+-- (a "hit"). It never buys: every purchase is the player's own press on Buy next
+-- (UI_CONFIRM_BUY_NEXT, named by its caption). No sentence here may say or suggest that
+-- the addon buys on its own. Watch's list is its own, apart from the shopping lists:
+-- each entry on it is one "item", never a "line".
 --
 -- "Watch" is the mode's NAME. Translate it once, as one word, and use that same word for
--- the mode in every string below; where the English uses "watch" as a plain verb ("Watch
--- this line", "Start watching"), use that word's verb. Name the presses by their captions
--- in this language: Buy next, Enable Buy next (UI_CONFIRM_TRY_ENABLE over Buy next), Start
--- watching, Watch this line.
+-- the mode in every string below; where the English uses "watch" as a plain verb ("Start
+-- watching", "Can't watch"), use that word's verb. Name the presses by their captions in
+-- this language: Buy next, Enable Buy next (UI_CONFIRM_TRY_ENABLE over Buy next), Start
+-- watching, Reset bought (SHOP_RESET_BOUGHT), Run the list (SHOP_RUN_START); the Shopping
+-- tab is UI_DOCK_TAB_SHOPPING's word.
 --
--- The statement, shown once before the first Start in Shopping's idle pane: a title, the
--- statement and the press that accepts it. The statement is a WARNING: keep every limit
--- exactly as strong as the English, neither softer nor stronger. "The game's maker" is
--- the company that makes the game: do not name it. "Gold trading": selling gold for real
--- money, which the game's systems look for. "A key repeater": a tool that presses a key
--- over and over. WoW Forever is a product name and stays as written.
-L["SHOP_WATCH_STATEMENT_TITLE"] = "Before you use Watch"
-L["SHOP_WATCH_STATEMENT"] = "Watch searches by itself and buys only when you press. The game's"
-    .. " maker has not said this is allowed on WoW Forever, and no addon can promise that an"
-    .. " account is safe. The game's systems for catching gold trading make mistakes, and it is"
-    .. " not known whether they read buying far below market price and reselling as a sign. Do"
-    .. " not run Watch in one game window while you play in another, and do not use a key"
-    .. " repeater or the mouse wheel to buy."
-L["SHOP_WATCH_STATEMENT_ACCEPT"] = "I understand"
--- The mark: a checkbox row in a selected line's editor, and the one small hint line under
--- it. The hint is either SHOP_WATCH_MARK_HINT or the reason the box is greyed (the
--- _NEEDS_, _DONE, _AMBIGUOUS, _FULL, _FIXED and _DUPLICATE sentences); while Watch runs it
--- can be one of the two SHOP_WATCH_LINE_ sentences. "Marks" are the ticks on lines; they
--- are not saved, so they end at a logout or a /reload.
-L["SHOP_WATCH_MARK"] = "Watch this line"
-L["SHOP_WATCH_MARK_HINT"] = "Marks last until you log out or type /reload."
-L["SHOP_WATCH_MARK_NEEDS_CAP"] = "Type a max price to watch this line."
+-- The name Watch's own list is saved under. This version never shows it; only an older
+-- version of the addon, which reads it as one more shopping list, does. The mode's name.
+L["SHOP_WATCH_LIST_NAME"] = "Watch"
+-- Finding an item to add, in the box at the top of the Watch tab. The box takes a name
+-- (matched as the player types, against the names the addon already knows), an item
+-- number, or an item shift-clicked or dragged into it: _HINT says so on the box's hover,
+-- with how many items Watch takes. Its matches show as rows in the list's place, each row
+-- an item's icon and name and one short word at its right: _ADD, _LISTED (the item is
+-- already on Watch's list), _FULL (the list holds 10 items), or SHOP_STATUS_WATCH_CANNOT;
+-- keep those four short. _LOADING, _NONE and _NO_ID stand where the rows would, _NONE_NEXT
+-- under _NONE in smaller type saying what to do instead (shift-click the item anywhere in
+-- the game); _MORE_LOADING and _MORE are one line under the box while rows show. Every one
+-- of these is a few words: keep each as short as the English.
+L["SHOP_WATCH_FIND_PLACEHOLDER"] = "Find an item to watch"
+L["SHOP_WATCH_FIND_HINT"] = "Type a name or an item number, or shift-click or drag an item here."
+    .. " Up to 10 items."
+L["SHOP_WATCH_FIND_LOADING"] = "Reading item names…"
+L["SHOP_WATCH_FIND_MORE_LOADING"] = "Reading more names…"
+L["SHOP_WATCH_FIND_NONE"] = "No match."
+L["SHOP_WATCH_FIND_NONE_NEXT"] = "Shift-click the item or type its item number."
+L["SHOP_WATCH_FIND_NO_ID"] = "No item has that number."
+L["SHOP_WATCH_FIND_MORE"] = "More matches: type more of the name."
+L["SHOP_WATCH_FIND_ADD"] = "Add"
+L["SHOP_WATCH_FIND_LISTED"] = "On the list"
+L["SHOP_WATCH_FIND_FULL"] = "List full"
+-- Watch's list with nothing on it: one short line. "The box above" is the box the _FIND_
+-- strings above belong to.
+L["SHOP_WATCH_EMPTY"] = "Add an item with the box above."
+-- A selected item's editor on the Watch tab: the one small hint line under its max price,
+-- and the reasons Watch gives when it refuses an item, a change or a press, each one short
+-- clause. Before Start the hint says why the item is not watched (_NEEDS_TYPED,
+-- _AMBIGUOUS, _DUPLICATE, SHOP_WATCH_LINE_UNCONFIRMED) and nothing when it would be;
+-- while Watch runs it says one of the two SHOP_WATCH_LINE_ sentences. _NEEDS_CAP and
+-- _DONE stand in the bar under the editor. _FULL answers an item added past the tenth,
+-- and _FIXED a change while Watch runs. _AMBIGUOUS states a rule about kinds of item
+-- (weapons, armor and pets come in versions), not a fault of this one.
+L["SHOP_WATCH_MARK_NEEDS_CAP"] = "Type a max price to watch this item."
 L["SHOP_WATCH_MARK_NEEDS_TYPED"] = "Watch takes only a max price you typed."
-L["SHOP_WATCH_MARK_DONE"] = "Nothing is left to buy on this line."
-L["SHOP_WATCH_MARK_AMBIGUOUS"] = "Watch cannot tell this item's versions apart, so it cannot"
-    .. " watch it."
-L["SHOP_WATCH_MARK_FULL"] = "Watch takes at most 10 lines."
-L["SHOP_WATCH_MARK_FIXED"] = "Stop Watch to change the lines it watches."
-L["SHOP_WATCH_MARK_DUPLICATE"] = "Watch already watches this item on another line."
-L["SHOP_WATCH_LINE_CHANGED"] = "You changed this line, so Watch stopped watching it."
-L["SHOP_WATCH_LINE_UNCONFIRMED"] = "Watch skips this line until your last purchase is confirmed."
--- The status column's chip for a marked line, beside "Not searched", "Bought" and the
--- rest (SHOP_STATUS_*): a chip word, and NO WIDER than this language's widest status
--- word, because the column is measured from that word.
-L["SHOP_STATUS_WATCHED"] = "Watched"
--- Ready: the idle pane before Start. The title names how many lines (%d; _ONE for one).
+L["SHOP_WATCH_MARK_DONE"] = "Nothing left to buy: raise its quantity or press Reset bought."
+L["SHOP_WATCH_MARK_AMBIGUOUS"] = "Watch cannot tell the versions of weapons, armor and pets"
+    .. " apart."
+L["SHOP_WATCH_MARK_FULL"] = "Watch takes at most 10 items. Remove one to add another."
+L["SHOP_WATCH_MARK_FIXED"] = "Stop Watch to change its list."
+L["SHOP_WATCH_MARK_DUPLICATE"] = "On the list twice: Watch watches the first."
+L["SHOP_WATCH_LINE_CHANGED"] = "You changed this item, so Watch stopped watching it."
+L["SHOP_WATCH_LINE_UNCONFIRMED"] = "Watch skips this item until your last purchase of it is"
+    .. " confirmed."
+-- The shopping list's own words for a line's purchase on its way, a purchase not yet
+-- confirmed and a line changed under Buy next (SHOP_LINE_WAITING, SHOP_LINE_HELD,
+-- SHOP_BUY_LINE_CHANGED), said of an item on the Watch tab.
+L["SHOP_WATCH_ITEM_CHANGED"] = "you changed this item; check the new numbers, then press again"
+L["SHOP_WATCH_ITEM_HELD"] = "A purchase of this item is not confirmed yet; check your bags and mail first."
+L["SHOP_WATCH_ITEM_WAITING"] = "not while this item's purchase waits for the game."
+-- The status column of Watch's list, beside the words it shares with the shopping list
+-- (SHOP_STATUS_BOUGHT, _UNCONFIRMED, _PAUSED, _NO_CAP). Each is one or two short words
+-- drawn in a narrow column (test_locales holds each to the column's width): _READY, the
+-- item is watched at the next Start; _WATCHING, Watch is searching for it now; _FOUND,
+-- Watch opened a listing of it; _CANNOT, Watch cannot watch it (also a word on the
+-- finder's rows); _OUT, Watch stopped watching it since Start.
+L["SHOP_STATUS_WATCH_READY"] = "Ready"
+L["SHOP_STATUS_WATCHING"] = "Watching"
+L["SHOP_STATUS_WATCH_FOUND"] = "Found"
+L["SHOP_STATUS_WATCH_CANNOT"] = "Can't watch"
+L["SHOP_STATUS_WATCH_OUT"] = "Not watched"
+-- Ready: the idle pane before Start. The title names how many items (%d; _ONE for one).
 -- SHOP_WATCH_SPEND's %s is an amount of gold, silver and copper ("4g 20s 00c"): the most
--- the marked lines could cost in all, each line's own max price times the quantity it
--- still has to buy. It is a bound the player set, not a price the addon found.
-L["SHOP_WATCH_READY_TITLE"] = "Watch %d lines"
-L["SHOP_WATCH_READY_TITLE_ONE"] = "Watch 1 line"
-L["SHOP_WATCH_READY"] = "Watch searches the marked lines one at a time while this list is open,"
-    .. " and opens a listing here when it is at or under your max price. You buy it with Buy"
-    .. " next."
-L["SHOP_WATCH_SPEND"] = "At most %s in all: each line's max price times what is left to buy."
+-- the items could cost in all. It is a bound the player set, not a price the addon found.
+-- _SPEND_HINT, on that line's hover, says how it is reckoned: each item's own max price
+-- times the quantity it still has to buy, added up.
+L["SHOP_WATCH_READY_TITLE"] = "Watch %d items"
+L["SHOP_WATCH_READY_TITLE_ONE"] = "Watch 1 item"
+L["SHOP_WATCH_SPEND"] = "At most %s."
+L["SHOP_WATCH_SPEND_HINT"] = "Each item's max price times what is left to buy, added up."
 L["SHOP_WATCH_START"] = "Start watching"
 L["SHOP_WATCH_STOP"] = "Stop watching"
 -- Why Start watching is greyed, on its hover and in the pane. "List run": the run of
 -- searches Run the list (SHOP_RUN_START) starts. _BARRED holds until a /reload or the
 -- next login, never a game start.
 L["SHOP_WATCH_NEEDS_HOUSE"] = "Open the auction house to start Watch."
-L["SHOP_WATCH_NEEDS_BUTTON"] = "Watch needs Buy next to buy here first. Search a line and press"
-    .. " Enable Buy next once."
-L["SHOP_WATCH_NONE_MARKED"] = "Mark up to 10 lines to watch: select a line with a max price you"
-    .. " typed and tick Watch this line."
-L["SHOP_WATCH_AFTER_RUN"] = "Watch can start once the list run ends."
--- The ready pane's title, and Start watching's reason, when lines are marked but each is
--- refused for its own reason; selecting a marked line shows that reason under its mark.
-L["SHOP_WATCH_NONE_WATCHABLE"] = "None of the marked lines can be watched now. Select one to see"
-    .. " why."
-L["SHOP_WATCH_BARRED"] = "Watch stays off until you type /reload or log in again: the auction"
-    .. " house refused a purchase."
--- Running: the pane's title and body while Watch searches; the title is also the strip's
--- sentence. The two limits in SHOP_WATCH_RUNNING are exact and are not rounded.
-L["SHOP_WATCH_RUNNING_TITLE"] = "Watching %d lines"
-L["SHOP_WATCH_RUNNING_TITLE_ONE"] = "Watching 1 line"
-L["SHOP_WATCH_RUNNING"] = "A listing at or under your max price opens here. Watch stops after"
-    .. " 30 minutes, or after 5 minutes with no mouse or character movement."
+L["SHOP_WATCH_NEEDS_BUTTON"] = "First select an item that has a max price and press Enable Buy"
+    .. " next once."
+L["SHOP_WATCH_NONE_MARKED"] = "Add an item above and type its max price to start Watch."
+L["SHOP_WATCH_AFTER_RUN"] = "Watch can start once Run the list on the Shopping tab ends."
+-- The ready pane's one line, and Start watching's reason, when Watch's list holds items
+-- but each is refused for its own reason; selecting an item shows that reason under its
+-- max price. _BARRED stands under the stop's own reason (SHOP_WATCH_STOPPED_REFUSED_BUY).
+L["SHOP_WATCH_NONE_WATCHABLE"] = "No item can be watched yet: select one to see why."
+L["SHOP_WATCH_BARRED"] = "Watch stays off until you type /reload or log in again."
+-- Running: the pane's title while Watch searches.
+L["SHOP_WATCH_RUNNING_TITLE"] = "Watching %d items"
+L["SHOP_WATCH_RUNNING_TITLE_ONE"] = "Watching 1 item"
 -- The strip while Watch waits for the auction house to accept its next search.
-L["SHOP_WATCH_GATE"] = "Waiting for the auction house to take the next search."
+L["SHOP_WATCH_GATE"] = "Waiting for the auction house."
 -- Holds: Watch pauses its searches (and goes on by itself) while one of these is true.
--- Each is said in the strip and under the pane's title, and after "Waiting:" in /bbb
--- watch (CMD_WATCH_HELD). "Settled": the game said whether the purchase went through.
--- _PAGE: the auction house's own Browse (or Buy) page. _FOREIGN: a search, purchase,
--- post or cancel the player or another addon made.
-L["SHOP_WATCH_HELD_HIDDEN"] = "Watch waits while the shopping list is out of sight."
-L["SHOP_WATCH_HELD_SELECTED"] = "Watch waits while a line is selected. Click it again to go back"
-    .. " to watching."
+-- Each is one short clause, said under the pane's title or in the strip, and after
+-- "Waiting:" in /bbb watch (CMD_WATCH_HELD); _HIDDEN is also a chat line of its own.
+-- "Settled": the game said whether the purchase went through. _PAGE: the auction house's
+-- own Browse (or Buy) page. _FOREIGN: a search, purchase, post or cancel the player or
+-- another addon made.
+L["SHOP_WATCH_HELD_HIDDEN"] = "Watch waits while its tab is out of sight."
+L["SHOP_WATCH_HELD_SELECTED"] = "Watch waits while an item is selected."
 L["SHOP_WATCH_HELD_TYPING"] = "Watch waits while you type."
 L["SHOP_WATCH_HELD_OURS"] = "Watch waits for another search of yours to finish."
 L["SHOP_WATCH_HELD_BUY"] = "Watch waits until your purchase is settled."
@@ -6022,19 +6061,17 @@ L["SHOP_WATCH_HELD_SCAN"] = "Watch waits while the scan reads the auction house.
 L["SHOP_WATCH_HELD_OWNED"] = "Watch waits while your own auctions are read."
 L["SHOP_WATCH_HELD_FOREIGN"] = "Watch waits a few seconds after an auction-house action it did not"
     .. " make."
--- A hit: the listing Watch opened in the pane, with Buy next armed over it. _HIT and its
--- two variants sit in the pane's outcome line; _HIT_STRIP in the strip. _FAR_BELOW is a
--- caution, not a verdict: the listing is far below the market price the addon holds,
--- and the player should look before pressing. _HIT_NO_MARKET: the addon holds no
--- market price to compare with. _DISMISS is the quiet press that passes over this
--- listing ("this one" is the listing). _CHAT_HIT: %s is the item's link, in chat when the
--- player's chat switch is on; it carries no price.
-L["SHOP_WATCH_HIT"] = "Watch found this listing at or under your max price."
-L["SHOP_WATCH_HIT_STRIP"] = "Watch found a listing. Watch waits while you decide."
+-- A hit: the listing Watch opened in the pane, with Buy next armed over it. The pane's
+-- outcome line says nothing over an ordinary one, and one of two things otherwise.
+-- _FAR_BELOW is a caution, not a verdict: the listing is far below the market price the
+-- addon holds, and the player should look before pressing. _HIT_NO_MARKET, one short
+-- clause: the addon holds no market value (SHOP_MARKET_VALUE's words) to compare the
+-- listing with. _DISMISS is the quiet press that passes over this listing ("this one" is
+-- the listing). _CHAT_HIT: %s is the item's link, in chat when the player's chat switch
+-- is on; it carries no price.
 L["SHOP_WATCH_FAR_BELOW"] = "Far below the market price the addon holds for this item. Check the"
     .. " listing before you buy."
-L["SHOP_WATCH_HIT_NO_MARKET"] = "Watch found this listing at or under your max price. The addon"
-    .. " holds no market price for this item to compare it with."
+L["SHOP_WATCH_HIT_NO_MARKET"] = "No market value held to compare."
 L["SHOP_WATCH_DISMISS"] = "Not this one"
 L["SHOP_WATCH_CHAT_HIT"] = "Watch found %s at or under your max price."
 -- One chat line, said once for a listing, when the key bound to the auction bar's press
@@ -6043,51 +6080,57 @@ L["SHOP_WATCH_CHAT_HIT"] = "Watch found %s at or under your max price."
 -- BBB_PRESS_AUCTION_BAR below): use this language's name for it.
 L["SHOP_WATCH_WHEEL_KEY"] = "The key for Press the auction bar's button does not buy a listing"
     .. " Watch found while the mouse wheel is also bound to it: click Buy next."
--- Stopped: the pane's title, then why Watch stopped, one sentence each (also in the
--- strip, and after "Last stop:" in /bbb watch). Each says what happened, plainly; the
--- numbers are the exact limits. _BUY_OFF: buying is switched off for this release of the
--- addon. _KILL: the addon's own switch for auction-house actions. _AFK: the game's away
--- flag. _UNANSWERED: a hit stood a minute with no press. _SLOW: the auction house kept
--- asking it to search less often. _GATE: "start again" means Start watching. _KEY: the
--- key bound to the auction bar's press was pressed while nothing could be bought.
--- _NOT_SENT: the game held back the searches, so new listings could not be seen.
+-- Stopped: the pane's title, then why Watch stopped: the REASON ALONE, one short sentence
+-- that never says "Watch stopped" again, since it stands under that title (and after
+-- "Last stop:" in /bbb watch). "It" is Watch. _PLAYER is the one whole sentence: it is
+-- said in chat after /bbb watch stop, and the pane says nothing under its title for it.
+-- The numbers are the exact limits. _BUY_OFF: buying is switched off for this release of
+-- the addon. _KILL: the addon's own switch for auction-house actions. _AFK: the game's
+-- away flag. _UNANSWERED: a hit stood a minute with no press. _TIME and _SEARCHES: the
+-- most one Start runs. _SLOW: the auction house kept asking it to search less often.
+-- _GATE: "it" in "close and reopen it" is the auction house. _KEY: the key bound to the
+-- auction bar's press was pressed while nothing could be bought. _NOT_SENT: the game held
+-- back the searches.
 L["SHOP_WATCH_STOPPED_TITLE"] = "Watch stopped"
 L["SHOP_WATCH_STOPPED_PLAYER"] = "You stopped Watch."
-L["SHOP_WATCH_STOPPED_CLOSED"] = "Watch stopped: the auction house closed."
-L["SHOP_WATCH_STOPPED_COMBAT"] = "Watch stopped: you entered combat."
-L["SHOP_WATCH_STOPPED_BUY_OFF"] = "Watch stopped: buying is switched off for this version of the"
-    .. " addon."
-L["SHOP_WATCH_STOPPED_KILL"] = "Watch stopped: auction-house actions are switched off."
-L["SHOP_WATCH_STOPPED_AFK"] = "Watch stopped: the game marked you away."
-L["SHOP_WATCH_STOPPED_IDLE"] = "Watch stopped: no mouse or character movement for 5 minutes."
-L["SHOP_WATCH_STOPPED_UNANSWERED"] = "Watch stopped: a listing waited a minute for you."
-L["SHOP_WATCH_STOPPED_TIME"] = "Watch stopped after 30 minutes. Press Start watching to go on."
-L["SHOP_WATCH_STOPPED_SEARCHES"] = "Watch stopped after 1,800 searches. Press Start watching to go"
-    .. " on."
-L["SHOP_WATCH_STOPPED_REFUSALS"] = "Watch stopped: the auction house refused its searches three"
-    .. " times in 5 minutes."
-L["SHOP_WATCH_STOPPED_SLOW"] = "Watch stopped: the auction house kept slowing it down."
-L["SHOP_WATCH_STOPPED_GATE"] = "Watch stopped: the auction house took no search for a minute."
-    .. " Close it and open it again, then start again."
-L["SHOP_WATCH_STOPPED_KEY"] = "Watch stopped: the buy key was pressed with nothing to buy."
-L["SHOP_WATCH_STOPPED_REFUSED_BUY"] = "Watch stopped: the auction house refused a purchase."
-L["SHOP_WATCH_STOPPED_NOTHING"] = "Watch stopped: no marked line has anything left to buy."
-L["SHOP_WATCH_STOPPED_NOT_SENT"] = "Watch stopped: the game did not send its searches, so it could"
-    .. " not see new listings."
-L["SHOP_WATCH_STOPPED_ERROR"] = "Watch stopped after an error."
+L["SHOP_WATCH_STOPPED_CLOSED"] = "The auction house closed."
+L["SHOP_WATCH_STOPPED_COMBAT"] = "You entered combat."
+L["SHOP_WATCH_STOPPED_BUY_OFF"] = "Buying is switched off for this version of the addon."
+L["SHOP_WATCH_STOPPED_KILL"] = "Auction-house actions are switched off."
+L["SHOP_WATCH_STOPPED_AFK"] = "The game marked you away."
+L["SHOP_WATCH_STOPPED_IDLE"] = "No mouse or character movement for 5 minutes."
+L["SHOP_WATCH_STOPPED_UNANSWERED"] = "A listing waited a minute for you."
+L["SHOP_WATCH_STOPPED_TIME"] = "It ran for 30 minutes, the limit."
+L["SHOP_WATCH_STOPPED_SEARCHES"] = "It made 1,800 searches, the limit."
+L["SHOP_WATCH_STOPPED_REFUSALS"] = "The auction house refused its searches three times in 5"
+    .. " minutes."
+L["SHOP_WATCH_STOPPED_SLOW"] = "The auction house kept slowing it down."
+L["SHOP_WATCH_STOPPED_GATE"] = "The auction house took no search for a minute: close and reopen"
+    .. " it."
+L["SHOP_WATCH_STOPPED_KEY"] = "The buy key was pressed with nothing to buy."
+L["SHOP_WATCH_STOPPED_REFUSED_BUY"] = "The auction house refused a purchase."
+L["SHOP_WATCH_STOPPED_NOTHING"] = "Nothing is left to buy."
+L["SHOP_WATCH_STOPPED_NOT_SENT"] = "The game did not send its searches."
+L["SHOP_WATCH_STOPPED_ERROR"] = "The addon hit an error."
 -- The in-game Settings page: Watch's row under Sound and its row under Chat. Each _LABEL
 -- is the row's short name (the mode's name alone); the sentence beside it is the switch.
--- The sound row's hint names the command a player types exactly as written.
 L["PREF_WATCH_SOUND_LABEL"] = "Watch"
 L["PREF_WATCH_SOUND"] = "Play a sound when Watch finds a listing"
-L["PREF_WATCH_SOUND_HINT"] = "Watch also flashes the game's icon when it finds a listing. Type"
-    .. " /bbb watch about to read what to know before you use it."
+L["PREF_WATCH_SOUND_HINT"] = "Watch also flashes the game's icon when it finds a listing."
 L["PREF_CHAT_WATCH_LABEL"] = "Watch"
 L["PREF_CHAT_WATCH"] = "Say in chat when Watch finds a listing"
+-- The Watch tab shows the same two switches under its pane, each under a short word of
+-- its own (_SWITCH_SOUND, _SWITCH_CHAT: one or two words) with the Settings page's caption
+-- above on its hover. Why its sound switch is greyed: the Settings page's Sounds switch
+-- (PREF_SOUND_LABEL) is off. Name both as this language's Settings page (UI_NAV_SETTINGS)
+-- and Sounds row name it.
+L["SHOP_WATCH_SWITCH_SOUND"] = "Sound"
+L["SHOP_WATCH_SWITCH_CHAT"] = "Chat line"
+L["SHOP_WATCH_SOUND_NEEDS"] = "Turn on Sounds on the Settings page first."
 -- /bbb watch. The help row's meaning after "  watch — ", in lower case like every help
--- meaning; "/bbb watch stop" and "/bbb watch about" are typed exactly as written.
+-- meaning; "/bbb watch stop" is typed exactly as written.
 L["CMD_HELP_MEANING_WATCH"] = "what Watch is doing and how fast the auction house answers it;"
-    .. " /bbb watch stop ends it, /bbb watch about says what to know first"
+    .. " /bbb watch stop ends it"
 -- The read-out /bbb watch prints, one chat line each. No line carries a price. The
 -- figures are counts, milliseconds (ms) and seconds (s) of this Start: "Passed over":
 -- searches Watch stopped waiting for after 3 seconds, and of those, how many the game
@@ -6099,8 +6142,8 @@ L["CMD_HELP_MEANING_WATCH"] = "what Watch is doing and how fast the auction hous
 -- stopped or the hold families above.
 L["CMD_WATCH_OFF"] = "Watch is not running."
 L["CMD_WATCH_LAST_STOP"] = "Last stop: %s"
-L["CMD_WATCH_RUNNING"] = "Watching %d lines."
-L["CMD_WATCH_RUNNING_ONE"] = "Watching 1 line."
+L["CMD_WATCH_RUNNING"] = "Watching %d items."
+L["CMD_WATCH_RUNNING_ONE"] = "Watching 1 item."
 L["CMD_WATCH_COUNTS"] = "Searches sent: %d. Answered: %d. Passed over after 3 seconds: %d (%d of"
     .. " them after a response). Not sent by the game: %d."
 L["CMD_WATCH_PACE"] = "Spacing: %d ms measured, %d ms allowed. Slowest answer: %d ms. Auction"
@@ -6111,7 +6154,7 @@ L["CMD_WATCH_MEMORY_HITS"] = "Listings found from the game's memory, shown witho
 L["CMD_WATCH_TRAFFIC"] = "Auction messages the game sent in the last minute, from every sender:"
     .. " %d. Dropped: %d. Busy refusals: %d."
 L["CMD_WATCH_LEFT"] = "Left of this start: %d min and %d searches."
-L["CMD_WATCH_OUT_CHANGED"] = "No longer watched: %s. You changed the line."
+L["CMD_WATCH_OUT_CHANGED"] = "No longer watched: %s. You changed it."
 L["CMD_WATCH_OUT_NOT_SENT"] = "No longer watched: %s. The game did not send its searches three"
     .. " times in a row."
 L["CMD_WATCH_OUT_AMBIGUOUS"] = "No longer watched: %s. Watch cannot tell this item's versions"

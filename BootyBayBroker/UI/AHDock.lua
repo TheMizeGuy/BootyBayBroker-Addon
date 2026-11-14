@@ -88,6 +88,7 @@ local TEXT = {
     auctioning = function() return label("UI_DOCK_TAB_AUCTIONING", "Auctioning") end,
     cancel = function() return label("UI_DOCK_TAB_CANCEL", "Cancel scan") end,
     market = function() return label("UI_DOCK_TAB_MARKET", "Market") end,
+    watch = function() return label("UI_DOCK_TAB_WATCH", "Watch") end,
     -- The companion mount's toggle. It carries the ADDON'S name rather than a verb
     -- because it is drawn beside Blizzard's own tab row, where every neighbour is a
     -- noun the player reads as a place; the key is named for where the button puts
@@ -108,6 +109,7 @@ local CAPTION = {
     auctioning = { "UI_DOCK_TAB_AUCTIONING", "Auctioning" },
     cancel = { "UI_DOCK_TAB_CANCEL", "Cancel scan" },
     market = { "UI_DOCK_TAB_MARKET", "Market" },
+    watch = { "UI_DOCK_TAB_WATCH", "Watch" },
     toggle = { "UI_DOCK_IN_AH", "BootyBayBroker" },
     toggleLegacy = { "UI_DOCK_IN_AH_LEGACY", "Buying and selling" },
 }
@@ -307,17 +309,42 @@ local function replicateClient()
     return ok and supported == true
 end
 
--- The two section lists. Separate constants rather than a copy-and-insert, so
+-- The section lists. Separate constants rather than a copy-and-insert, so
 -- "the replicate lane adds one tab in front" is readable as one line and every other
 -- client's list is provably the one it always had.
 local AH_SECTIONS = { "shopping", "auctioning", "cancel", "market" }
 local AH_SECTIONS_SCAN = { "scan", "shopping", "auctioning", "cancel", "market" }
+-- With Watch's own tab, where Watch loaded and its surface registered.
+local AH_SECTIONS_WATCH = { "scan", "shopping", "watch", "auctioning", "cancel", "market" }
 
--- Which of the two this client carries. A function rather than a value because the
+-- The dock's tabs that are no window section, by id, each registered by the file that
+-- builds its surface.
+local DOCK_ONLY = {}
+
+--- A dock tab with no sidebar row (WoW Forever's Watch): true, or false for an id other
+--- than "watch", an entry without build/tabKey/tabFallback, or a second, different entry.
+function UI.RegisterDockOnlySurface(id, entry)
+    if id ~= "watch" then return false end
+    if type(entry) ~= "table" or type(entry.build) ~= "function"
+        or type(entry.tabKey) ~= "string" or type(entry.tabFallback) ~= "string" then
+        return false
+    end
+    if DOCK_ONLY[id] ~= nil then return DOCK_ONLY[id] == entry end
+    DOCK_ONLY[id] = entry
+    return true
+end
+
+-- Asked at call time: a client that did not load Watch's engine has no Watch tab.
+local function watchClient()
+    return type(BBB.WatchState) == "function" and DOCK_ONLY.watch ~= nil
+end
+
+-- Which of the lists this client carries. A function rather than a value because the
 -- auction dock asks it twice — once for the spec and once at the build that turns
 -- sections into tabs; see `resolveSections` for the window between them.
 local function ahSections()
-    return replicateClient() and AH_SECTIONS_SCAN or AH_SECTIONS
+    if not replicateClient() then return AH_SECTIONS end
+    return watchClient() and AH_SECTIONS_WATCH or AH_SECTIONS_SCAN
 end
 
 -- One guarded read off the addon table. Every fact this section renders comes through
@@ -498,6 +525,26 @@ local function neutralHouse()
     return ask("IsNeutralAuctionHouse") == true and not neutralKeyed()
 end
 
+-- How old the newest delivered price is ("6 m ago"), where the desktop app delivers this
+-- install with no scan, on Retail or WoW Forever, away from a goblin house (the delivery
+-- is the faction market's), while the delivery holds rows and is no older than
+-- HELD_VERDICT_MAX_AGE_SECONDS; else nil. A stamp inside the delivery's clock lead
+-- (Bridge.lua observedStamp) reads as now.
+local function deliveredAgeText()
+    local version = ask("GetGameVersion")
+    if version ~= "retail" and version ~= "forever" then return nil end
+    if ask("PricesDeliveredWithoutScan") ~= true then return nil end
+    if version == "forever" and ask("IsNeutralAuctionHouse") == true then return nil end
+    local at, now = ask("DeliveredObservedAt"), ask("ServerNow")
+    local maxAge = tonumber(BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+    if type(at) ~= "number" or type(now) ~= "number" or not maxAge then return nil end
+    if at > now then at = math.floor(now) end
+    if now - at > maxAge or ask("HasPrices") ~= true then return nil end
+    local age = ask("AgeSinceText", at)
+    if type(age) ~= "string" or age == "" then return nil end
+    return age
+end
+
 -- Would the desktop app's capability alone key this neutral house? WoW Forever, a
 -- helper-written install whose desktop app does not yet upload a neutral house
 -- (`HelperNeutralHouseScans`), and every other condition the lane keys it on
@@ -655,7 +702,7 @@ end
 -- test_locales could not read (Core.lua's `LastVisitText` keeps the same rule). An
 -- unknown outcome falls to the idle sentence. Tones: a limit of the game or house is
 -- muted, a state the player can clear or wait out a warning, danger a refused or
--- abandoned scan.
+-- abandoned scan. A fourth answer, true, marks the delivered prices' line.
 local function scanVerdict()
     local shutKey, shutFallback, shutRung = scanLaneShut()
     if shutKey then
@@ -756,6 +803,13 @@ local function scanVerdict()
     -- No automatic request comes (Bridge.lua AutoscanEnabled: the install's default or
     -- the player's off), so the prompt says the press is how this house is read.
     if ask("AutoscanEnabled") == false then
+        -- Where delivered prices already price this house, the line says how fresh they
+        -- are instead of asking for a scan the player does not need.
+        local delivered = deliveredAgeText()
+        if delivered ~= nil then
+            return BBB.FormatLabel("UI_DOCK_SCAN_IDLE_DELIVERED", "Prices are loaded, newest %s.",
+                delivered), "info", SCAN_STATE.ready, true
+        end
         return label("UI_DOCK_SCAN_IDLE_MANUAL", "The automatic scan is off. Press Scan now"
             .. " to read every listing in this auction house."), "info", SCAN_STATE.ready
     end
@@ -780,7 +834,7 @@ local function scanLastText()
         return label("UI_DOCK_SCAN_LAST_NEVER",
             "No finished scan of this auction house yet.")
     end
-    return BBB.FormatLabel("UI_DOCK_SCAN_LAST", "Last scan: %s, %s", age, phrase)
+    return BBB.FormatLabel("UI_DOCK_SCAN_LAST", "Last scan: %s, %s", age, phrase), true
 end
 
 -- ── The section's layout: one heading, one state line, the facts, one foot ──
@@ -937,7 +991,7 @@ local function paintScan(view)
     if view.last then pcall(view.last.Refresh, view.last) end
     -- THE STATE LINE, read once: the sentence, the glyph's tone and the title come off
     -- one pass of the ladder, so the three cannot describe two different states.
-    local detail, tone, title = scanVerdict()
+    local detail, tone, title, delivered = scanVerdict()
     view.detail = detail
     local state = view.state
     if state ~= nil then
@@ -961,7 +1015,9 @@ local function paintScan(view)
     if keyed then
         showCell(view.last, neutralKeyedText, true)
     else
-        showCell(view.last, scanLastText, not neutral)
+        -- Beside the delivered prices' line, only a scan that did finish is said.
+        showCell(view.last, scanLastText, not neutral
+            and (not delivered or select(2, scanLastText()) == true))
     end
     local wait = nil
     if shutKey == nil and not live and not neutral then wait = replicateWait() end
@@ -980,9 +1036,10 @@ local function paintScan(view)
     end
     -- What a scan does: never with the kill switch off, never where no scan can run,
     -- and IDLE ONLY (it promises the next press): under the "Ready to scan" title alone,
-    -- never beside a wait, a stop or a result. It names no window on any edition.
+    -- never beside a wait, a stop, a result or delivered prices, which need no scan. It
+    -- names no window on any edition.
     local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
-        and not keyed and not live and title == SCAN_STATE.ready
+        and not keyed and not live and title == SCAN_STATE.ready and not delivered
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
         earns and true or false)
     -- THE SAVE SENTENCE AND ITS PRESS, only over a sweep this session reached and has
@@ -1393,6 +1450,7 @@ local function surfaceEntry(dock, id)
     -- door: it has no sidebar row for that door to keep it in step with.
     local builtin = BUILTIN[id]
     if builtin ~= nil then return builtin end
+    if DOCK_ONLY[id] ~= nil then return DOCK_ONLY[id] end
     if type(UI.DockSurface) ~= "function" then return nil end
     local ok, entry = pcall(UI.DockSurface, id)
     if not ok or type(entry) ~= "table" then return nil end
@@ -1503,6 +1561,11 @@ local function tabHeight(bar)
         local height = button ~= nil and call(button, "GetHeight") or nil
         if type(height) == "number" and height > tallest then tallest = height end
     end
+    -- A row folded into two is as tall as the bar says its rows came to.
+    if type(bar.Rows) == "function" then
+        local ok, _, height = pcall(bar.Rows, bar)
+        if ok and type(height) == "number" and height > tallest then tallest = height end
+    end
     return tallest
 end
 
@@ -1526,6 +1589,13 @@ end
 local function navRowWidth(bar)
     if type(bar) ~= "table" or type(bar.order) ~= "table" or type(bar.tabs) ~= "table" then
         return 0
+    end
+    -- A folded bar's widest row, not the sum of every tab it holds.
+    if type(bar.Rows) == "function" then
+        local ok, rows, _, widest = pcall(bar.Rows, bar)
+        if ok and type(rows) == "number" and rows > 1 and type(widest) == "number" then
+            return widest
+        end
     end
     local gap = themeSpace("sm", 4)
     local total, shown = 0, 0
@@ -1910,9 +1980,9 @@ local function buildContent(dock)
     -- dock speaks; Blizzard's art stays where it meets Blizzard's frame (the chrome and
     -- the toggle in Blizzard's row).
     content.tabBar = UI.TabBar(content, {
-        tabs = tabs, fit = true,
+        tabs = tabs, fit = true, wrap = true,
         -- The companion's compact column: a row wider than it takes the bar's tight pass
-        -- before the companion widens to it (`measureWidth`).
+        -- and then folds into a second row, so the companion keeps its width.
         room = function()
             if dock.mode == "embedded" then return nil end
             return UI.DOCK_COMPACT_CONTENT_WIDTH
@@ -3229,6 +3299,12 @@ function Dock:Refit()
 end
 function Dock:Height() return self.height end
 function Dock:Width() return self.width end
+-- What the tab bar takes over one row of tabs (0 unless it folded), published for a
+-- surface that holds its compact height under the screen by a chrome it does not measure.
+function Dock:NavExtra()
+    local bar = self.content ~= nil and self.content.tabBar or nil
+    return math.max(0, tabHeight(bar) - tabHeight())
+end
 -- The tallest companion the overlap rung can start under the corner's controls, from
 -- the rung's own readings (`overlapReadings`): one gap under the lowest of them down to
 -- the floor. Published for a surface that holds its compact height under the corner. In

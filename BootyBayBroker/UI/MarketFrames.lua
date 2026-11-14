@@ -4797,8 +4797,10 @@ function F.dockRoom(view)
     local screen = F.call(parent, "GetHeight")
     if type(screen) ~= "number" or screen <= 0 then return nil end
     local gap = tonumber(UI.DOCK_COMPANION_GAP) or 4
-    local room = math.floor(screen - 2 * gap - F.DOCK_CHROME)
     local dock = view and view.host
+    -- A tab bar folded into a second row is chrome too.
+    local chrome = F.DOCK_CHROME + (tonumber(F.call(dock, "NavExtra")) or 0)
+    local room = math.floor(screen - 2 * gap - chrome)
     local host = F.call(dock, "Host")
     if type(host) ~= "table" or type(UI.DockSide) ~= "function" then return room end
     local width = tonumber(F.call(dock, "Width")) or tonumber(UI.DOCK_COMPANION_WIDTH) or 380
@@ -4806,7 +4808,7 @@ function F.dockRoom(view)
     if not ok or side ~= "clamp" then return room end
     local corner = tonumber(F.call(dock, "CornerRoom", width))
     if corner == nil then return room end
-    return math.min(room, math.floor(corner - F.DOCK_CHROME))
+    return math.min(room, math.floor(corner - chrome))
 end
 
 -- The dock's toolbar, the table's header and its held rows, and the band, before the band

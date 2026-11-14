@@ -21,7 +21,7 @@ local DIFF, ACK = shopping.DIFF, shopping.ACK
 local call, ask, themeSpace = shopping.call, shopping.ask, shopping.themeSpace
 local setResolver, clearLabel = shopping.setResolver, shopping.clearLabel
 local clearBlock, setShown, shownFlag = shopping.clearBlock, shopping.setShown, shopping.shownFlag
-local own, views, provider = shopping.own, shopping.views, shopping.provider
+local own, views = shopping.own, shopping.views
 local refillProvider, bindItem = shopping.refillProvider, shopping.bindItem
 local isLocal, taskByUid = shopping.isLocal, shopping.taskByUid
 local notePlanSequence, ackPromptLive = shopping.notePlanSequence, shopping.ackPromptLive
@@ -950,9 +950,6 @@ end
 -- Each is a click handler and nothing else: Start watching is the only place Watch is
 -- started from, and no timer, frame script or event reaches it.
 
--- The most lines the statement's paragraph takes (German at the largest text scale).
-own.WATCH_STATEMENT_LINES = 16
-
 function own.watchStartPress()
     if own.watchSettling(own.watchStartMovedAt) then return end
     local started = BBB:WatchStart()
@@ -965,15 +962,10 @@ function own.watchStopPress()
     BBB:WatchStop("player")
 end
 
-function own.watchAcceptPress()
-    own.watchStartMovedAt = own.watchNow()
-    BBB:WatchAcceptStatement()
-end
-
--- A CLICK MEANT FOR THE PRESS BEFORE IT DOES NOTHING: Start watching takes I understand's
--- place and Stop watching's caption, and the header's press turns between Stop and Run
--- the list as Watch starts and stops, so a click within the confirm settle of that change
--- (the second click of a double click, or one aimed at a Stop that just went) is dropped.
+-- A CLICK MEANT FOR THE PRESS BEFORE IT DOES NOTHING: Start watching takes Stop watching's
+-- caption, and the header's Stop comes and goes as Watch starts and stops, so a click
+-- within the confirm settle of that change (the second click of a double click, or one
+-- aimed at a Stop that just went) is dropped.
 function own.watchNow()
     local get = _G.GetTime
     if type(get) ~= "function" then return nil end
@@ -981,9 +973,14 @@ function own.watchNow()
     return ok and tonumber(now) or nil
 end
 
-function own.watchSettling(at)
+function own.watchSettling(at, seconds)
     local now = own.watchNow()
-    return at ~= nil and now ~= nil and (now - at) < (UI.CONFIRM_SETTLE_SECONDS or 0.4)
+    return at ~= nil and now ~= nil and (now - at) < (seconds or UI.CONFIRM_SETTLE_SECONDS or 0.4)
+end
+
+function own.watchRunning()
+    local state = ask("WatchState")
+    return type(state) == "table" and state.running == true
 end
 
 function own.watchDismissPress(detail)
@@ -992,43 +989,129 @@ function own.watchDismissPress(detail)
         BBB:ShoppingRefresh()
         return
     end
+    -- Not this one stands where Stop watching stood a frame before the listing landed: a
+    -- click inside the listing's own dwell was aimed at that, and lets nothing go.
+    local dwell = type(hit) == "table" and hit.dwell or nil
+    if type(dwell) == "table" then
+        local now = own.watchNow()
+        if dwell.at == nil or (now ~= nil and now - dwell.at < (tonumber(dwell.seconds) or 0)) then
+            return
+        end
+    end
     BBB:WatchDismiss()
 end
 
--- The mark row's box, ticked or let go on the line on the editor. A refusal puts the box
--- back as the line stands, with its reason under it.
-function own.watchMarkPress(on)
-    local key = own.editorKey
-    if key == nil or type(BBB.WatchMark) ~= "function" then return end
-    local ok = BBB:WatchMark(key, on == true)
-    if not ok then BBB:ShoppingRefresh() end
+-- The Watch tab's own Stop, in its header while Watch runs: it stops Watch and nothing
+-- else, and never starts anything.
+function own.watchTogglePress()
+    if own.watchSettling(own.watchToggleMovedAt) then return end
+    local state = ask("WatchState")
+    if type(state) == "table" and state.running == true then own.watchStopPress() end
 end
 
--- The statement, asked once before the first Start, in the idle pane's place on the same
--- well: its title, its paragraph whole (a state view's reason stops at four lines) and
--- its one press under it.
-function own.buildWatchStatement(view, detail)
-    if not own.watchOffered() then return end
-    local block = UI.Frame(detail, { material = "well" })
-    if block == nil then return end
-    detail.watchStatement = block
-    block._shopHeight = 0
-    block.ContentHeight = lineRowHeight
-    block.title = UI.Label(block, { font = "head", color = "text.head" })
-    setResolver(block.title, TEXT.watchStatementTitle)
-    block.text = UI.Label(block, { font = "body", color = "text.mid", wrap = true,
-        maxLines = own.WATCH_STATEMENT_LINES })
-    call(block.text, "SetSpacing", themeSpace("xs", 2))
-    setResolver(block.text, function()
-        local text = ask("WatchStatementText")
-        return type(text) == "string" and text or ""
-    end)
-    block.accept = UI.Button(block, { kind = "secondary", width = 140, height = view.press,
-        onClick = function() own.watchAcceptPress() end })
-    call(block.accept, "SetWords", TEXT.watchAccept)
-    fitPress(block.accept, 140, 260)
-    detail:Add(block, { measure = true })
-    call(block, "Hide")
+-- A switch of the Watch tab pressed. A click within the settle of the press above it (the
+-- second click of a double click on Start watching or Stop watching), or
+-- within the dwell after a listing ended (the switches come up where Not this one and
+-- Buy next stood, and Buy next is a press players repeat), flips nothing: the box goes
+-- back to what the setting says.
+function own.watchSwitchPress(id, on)
+    if own.watchSettling(own.watchStartMovedAt)
+        or own.watchSettling(own.watchHitEndedAt, tonumber(BBB.AHW_DWELL) or 1)
+        or BBB:SetPreference(id, on) ~= true then
+        BBB:ShoppingRefresh()
+    end
+end
+
+-- Watch's two switches under its idle pane: the sound and the chat line of a listing
+-- found, the same two settings the Settings page holds.
+function own.buildWatchSwitches(view, detail)
+    if view.kind ~= "watch" or not own.watchOffered() or type(UI.CheckBox) ~= "function" then
+        return
+    end
+    local row = lineRow(detail, 0)
+    if row == nil then return end
+    detail.watchSwitches = row
+    local height = themeRow("header", 22)
+    row._switchHeight = height
+    -- A short word on the row; the Settings page's own caption for the switch on its hover.
+    local function switch(id, words, caption, y)
+        local box = UI.CheckBox(row, {
+            row = true, fit = true, height = height, text = words,
+            point = { "TOPLEFT", row, "TOPLEFT", 0, -y },
+            onToggle = function(on) own.watchSwitchPress(id, on) end,
+        })
+        if box ~= nil then box._prefId, box._hintFn = id, caption end
+        return box
+    end
+    row.sound = switch("watch.sound", function()
+        return label("SHOP_WATCH_SWITCH_SOUND", "Sound")
+    end, function()
+        return label("PREF_WATCH_SOUND", "Play a sound when Watch finds a listing")
+    end, 0)
+    row.chat = switch("chat.watch", function()
+        return label("SHOP_WATCH_SWITCH_CHAT", "Chat line")
+    end, function()
+        return label("PREF_CHAT_WATCH", "Say in chat when Watch finds a listing")
+    end, height)
+    detail:Add(row, { measure = true })
+    call(row, "Hide")
+end
+
+-- The switches as the settings stand, shown under Watch's idle view (not beside an empty
+-- list).
+function own.paintWatchSwitches(view)
+    local detail = view.detail
+    local row = type(detail) == "table" and detail.watchSwitches or nil
+    if row == nil then return end
+    detail._switchesLive = detail._watchIdle == true
+    setShown(row, detail._switchesLive)
+    if not detail._switchesLive then return end
+    for _, box in ipairs({ row.sound or false, row.chat or false }) do
+        if box then
+            call(box, "SetChecked", BBB:Preference(box._prefId) == true)
+            call(box, "Refresh")
+            if BBB:PreferenceUsable(box._prefId) == true then
+                call(box, "SetReason", nil)
+            else
+                call(box, "SetReason", "SHOP_WATCH_SOUND_NEEDS",
+                    "Turn on Sounds on the Settings page first.")
+            end
+        end
+    end
+end
+
+-- The switches' row as tall as the two it holds, or down.
+function own.layoutWatchSwitches(detail)
+    local row = detail.watchSwitches
+    if row == nil then return end
+    local live = detail._switchesLive == true
+    setShown(row, live)
+    row._shopHeight = live and 2 * (row._switchHeight or 0) or 0
+end
+
+-- The Watch tab's first rung on a pane too short: the switches go (the Settings page still
+-- holds them) before a row of the list does. Answers whether they were up.
+function own.dropWatchSwitches(detail)
+    local row = detail.watchSwitches
+    if row == nil or not shownFlag(row) then return false end
+    setShown(row, false)
+    row._shopHeight = 0
+    return true
+end
+
+-- The spend bound's hover, over its line in Watch's ready view: how the bound is reckoned.
+-- A frame of its own, since a text region takes no pointer.
+function own.buildWatchSpendHover(view, detail)
+    local line = type(detail.state) == "table" and detail.state.nextStep or nil
+    if view.kind ~= "watch" or line == nil or type(UI.AttachTooltip) ~= "function" then return end
+    local hover = UI.Frame(detail.state, {})
+    if hover == nil then return end
+    detail.watchSpendHover = hover
+    call(hover, "SetPoint", "TOPLEFT", line, "TOPLEFT", 0, 0)
+    call(hover, "SetPoint", "BOTTOMRIGHT", line, "BOTTOMRIGHT", 0, 0)
+    call(hover, "EnableMouse", true)
+    UI.AttachTooltip(hover, { bodyFn = TEXT.watchSpendHint })
+    call(hover, "Hide")
 end
 
 local function buildDetail(view, root)
@@ -1036,6 +1119,8 @@ local function buildDetail(view, root)
     if detail == nil then return nil end
     view.detail = detail
     detail._press = view.press
+    -- Which kind of mount the pane is on: the editor and the paint read it.
+    detail._kind = view.kind
     -- The handle the CONTAINER keeps: every fence walk follows non-underscore handles.
     view.container.detail = detail
 
@@ -1044,7 +1129,8 @@ local function buildDetail(view, root)
     detail.state = UI.StateView(detail, { height = LAYOUT.STATE_HEIGHT, well = true })
     detail._stateSpec = { height = LAYOUT.STATE_HEIGHT }
     detail:Add(detail.state, detail._stateSpec)
-    own.buildWatchStatement(view, detail)
+    own.buildWatchSpendHover(view, detail)
+    own.buildWatchSwitches(view, detail)
 
     -- The task's item, tall enough to be a target: it takes the pointer for the
     -- item's tooltip and the shift-click that links it.
@@ -1319,9 +1405,9 @@ local function buildDetail(view, root)
     })
     fitPress(detail.dontBuy, 70, UI.ACTION_BAR_TERTIARY_MAX or 200)
 
-    -- Watch's listing let go (WoW Forever), in Search this item's place: the listing is
+    -- Watch's listing let go (the Watch tab), in Search this item's place: the listing is
     -- not shown again this visit and Watch goes on. Buys nothing.
-    if own.watchOffered() then
+    if view.kind == "watch" and own.watchOffered() then
         detail.watchDismiss = UI.Button(tertiarySlot, {
             kind = "ghost", width = 110,
             key = "SHOP_WATCH_DISMISS", fallback = "Not this one",
@@ -1342,7 +1428,7 @@ local function buildDetail(view, root)
         detail.quoteLine,
         detail.search, detail.loadPage, detail.ack, detail.skip, stockRow.reduce,
         stockRow.alreadyStocked, tryRow.tryAgain, detail.searchAgain, detail.dontBuy,
-        detail.watchDismiss or false, detail.watchStatement or false }
+        detail.watchDismiss or false, detail.watchSwitches or false }
     for _, region in ipairs(editorRegions) do
         detail._shopRegions[#detail._shopRegions + 1] = region
     end
@@ -1355,13 +1441,6 @@ end
 -- the list so its first row stays first. The compact mount moves the press into the
 -- header's press row (a twin), so the strip shows only while a run has something to say.
 function own.runPress()
-    if own.watchOffered() and own.watchSettling(own.watchToggleMovedAt) then return end
-    -- While Watch runs the press reads Stop and stops Watch: one Stop for both.
-    local watching = own.watchOffered() and ask("WatchState") or nil
-    if type(watching) == "table" and watching.running == true then
-        own.watchStopPress()
-        return
-    end
     local state = BBB:ShoppingRunState()
     if state.running then
         BBB:ShoppingRunStop()
@@ -1383,17 +1462,29 @@ local function buildRunStrip(view, root)
     view.runStrip = strip
     view.container.runStrip = strip
 
+    -- On the Watch tab the press is Watch's own Stop and nothing else.
+    local watching = view.kind == "watch"
     local presses = {}
     for index, parent in ipairs({ strip, view.header }) do
-        local press = parent ~= nil and UI.Button(parent, {
-            kind = "secondary", width = 120, height = view.press,
-            key = "SHOP_RUN_START", fallback = "Run the list",
-            onClick = function() own.runPress() end,
-        }) or nil
-        fitPressToWords(press, 90, 180, {
-            { "SHOP_RUN_STOP", "Stop" },
-            { "SHOP_RUN_START", "Run the list" },
-        })
+        local press
+        if parent ~= nil and watching then
+            press = UI.Button(parent, {
+                kind = "secondary", width = 60, height = view.press,
+                key = "SHOP_RUN_STOP", fallback = "Stop",
+                onClick = function() own.watchTogglePress() end,
+            })
+            fitPressToWords(press, 60, 180, { { "SHOP_RUN_STOP", "Stop" } })
+        elseif parent ~= nil then
+            press = UI.Button(parent, {
+                kind = "secondary", width = 120, height = view.press,
+                key = "SHOP_RUN_START", fallback = "Run the list",
+                onClick = function() own.runPress() end,
+            })
+            fitPressToWords(press, 90, 180, {
+                { "SHOP_RUN_STOP", "Stop" },
+                { "SHOP_RUN_START", "Run the list" },
+            })
+        end
         call(press, "Hide")
         presses[index] = press
     end
@@ -1450,7 +1541,11 @@ end
 -- since a show may be dispatched only on the frame whose own flag changed; whichever
 -- fires first paints, and the others find the mount clean.
 local function onMountShown(view)
-    if view.dirty and viewIsVisible(view) then BBB:ShoppingRefresh() end
+    if view.dirty and viewIsVisible(view) then
+        -- The Watch tab back on screen: a listing left standing runs its dwell again.
+        if view.kind == "watch" then own.watchShownAgain() end
+        BBB:ShoppingRefresh()
+    end
 end
 
 local function watchShows(view, container, host)
@@ -1464,6 +1559,12 @@ local function watchShows(view, container, host)
     for _, frame in ipairs(frames) do
         if type(frame.HookScript) == "function" then
             pcall(frame.HookScript, frame, "OnShow", function() onMountShown(view) end)
+            -- The Watch tab lets go of its press the moment it leaves the screen.
+            if view.kind == "watch" then
+                pcall(frame.HookScript, frame, "OnHide", function()
+                    own.watchMountHidden(view)
+                end)
+            end
         end
     end
 end
@@ -1517,8 +1618,96 @@ function own.prepareEmpty(view)
     model.action = own.emptyOffersNewList() and view.newListAction or nil
 end
 
-local function buildView(container, host)
-    local view = { container = container, host = host, dock = isDockHost(host) }
+-- The Watch tab's empty list: one line, where to add an item (the finder's box says the
+-- ways on its hover).
+function own.watchEmptyModel()
+    return {
+        becauseResolver = function()
+            return label("SHOP_WATCH_EMPTY", "Add an item with the box above.")
+        end,
+    }
+end
+
+-- A pick in the finder: the item goes on Watch's list (or is the one already there), and
+-- the watch list, back in the rectangle the result row stood in, takes no click for the
+-- settle that follows (the second click of a double click).
+function own.watchPick(itemId, link)
+    local key, code = BBB:ShoppingWatchAdd(itemId, link)
+    if key ~= nil then own.watchPickedAt = own.watchNow() end
+    return key ~= nil, code
+end
+
+-- The finder's own line while its results show.
+own.WATCH_FIND_WORDS = {
+    loading = function()
+        return label("SHOP_WATCH_FIND_MORE_LOADING", "Reading more names…")
+    end,
+    capped = function()
+        return label("SHOP_WATCH_FIND_MORE", "More matches: type more of the name.")
+    end,
+}
+
+-- The Watch tab's header: the item finder; while Watch runs, in its place, that the list
+-- is fixed, beside the tab's own Stop (the run strip's twin); and the line the last add or
+-- refusal is said on.
+function own.buildWatchHeader(view, root)
+    local header = UI.Frame(root, {})
+    if header == nil then return nil end
+    view.header = header
+    view.container.header = header
+    if type(UI.WatchFinder) == "function" then
+        local ok, finder = pcall(UI.WatchFinder, header, {
+            height = view.press, listParent = root, hostPlaces = true,
+            onPick = function(itemId, link) return own.watchPick(itemId, link) end,
+            onChange = function() own.scheduleRefresh() end,
+        })
+        if ok and type(finder) == "table" and type(finder.box) == "table" then
+            header.finder, view.finder = finder, finder
+            -- Handles the container keeps, so a fence walk reaches the box and the results.
+            view.container.finder, view.container.finderList = finder, finder.list
+            -- A drag released over the watch list lands in the finder's box (own.hookDrops).
+            header.drop = finder.box
+            -- The message under the box stands until the player's next keystroke in it.
+            call(finder.box, "HookScript", "OnTextChanged", function(_, userInput)
+                if userInput == true and own.watchMessage ~= nil then
+                    own.watchSay(nil)
+                    own.scheduleRefresh()
+                end
+            end)
+        end
+    end
+    header.fixedLine = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
+    header.message = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
+    -- Never shown: it measures the finder's own lines (own.finderLineRoom).
+    header.messageRoom = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
+    call(header.fixedLine, "Hide")
+    call(header.message, "Hide")
+    call(header.messageRoom, "Hide")
+    return header
+end
+
+-- The room the finder's own line takes at `width`: the taller of its two sentences. While
+-- the finder draws rows it is held whether the line says something or not, so the rows
+-- under it never move as names finish loading.
+function own.finderLineRoom(header, width)
+    local probe = header.messageRoom
+    if probe == nil then return 0 end
+    probe:SetTextWidth(width)
+    local room = 0
+    for _, words in pairs(own.WATCH_FIND_WORDS) do
+        probe:SetResolver(words)
+        room = math.max(room, probe:ContentHeight() or 0)
+    end
+    probe:Clear()
+    return room
+end
+
+-- `kind` is "shopping" (the window's section and the dock's Shopping tab) or "watch" (the
+-- dock's Watch tab on WoW Forever): one build, one state and one buy pane for both.
+local function buildView(container, host, kind)
+    local view = { container = container, host = host, dock = isDockHost(host),
+        kind = kind or "shopping" }
+    local watching = view.kind == "watch"
     view.press = own.pressHeight(view)
     -- The pane's own root, filling the container: the frame whose size the layout
     -- reads. The size script is installed BEFORE the anchors, so the client's first
@@ -1534,16 +1723,24 @@ local function buildView(container, host)
     call(root, "SetPoint", "TOPLEFT", container, "TOPLEFT", 0, 0)
     call(root, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
 
-    if not view.dock then buildTitleRow(view, root) end
-    own.buildHeader(view, root)
+    if watching then
+        own.buildWatchHeader(view, root)
+        view.provider = own.ensureWatchProvider()
+    else
+        if not view.dock then buildTitleRow(view, root) end
+        own.buildHeader(view, root)
+        view.provider = shopping.provider
+    end
 
     -- The left column: the task list, and the run strip at its foot. Laid out by hand
     -- rather than stacked: the list is sized through its own `SetListSize`, which is
     -- the one resize that arms nothing, and a stack given an explicit size queues a
     -- reflow timer on every paint a section walk makes.
-    view.emptyModel = emptyListModel(view)
+    view.emptyModel = watching and own.watchEmptyModel() or emptyListModel(view)
     local list = UI.List(root, {
-        width = BBB:ShoppingListWidth(), emptyState = view.emptyModel,
+        width = watching and (tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.SHOPPING_COMPACT_WIDTH)
+            or BBB:ShoppingListWidth(),
+        emptyState = view.emptyModel,
         -- A list with nothing to show is the pane: its state stands centred in the well.
         stateFill = true,
         -- The OPENING pool: the list sizes its rows from its frame from the first
@@ -1554,6 +1751,12 @@ local function buildView(container, host)
         -- into the list is not the player's, and is not echoed back.
         onSelectionChanged = function(announced)
             if view.mirroring then return end
+            -- Just after a finder pick put this list back under the pointer, a click
+            -- selects nothing: the list shows the selection the pick made.
+            if watching and own.watchSettling(own.watchPickedAt) then
+                pcall(mirrorSelection, view)
+                return
+            end
             local uid
             if type(announced) == "table" and type(announced.Selection) == "function" then
                 local ok, ids = pcall(announced.Selection, announced)
@@ -1917,7 +2120,7 @@ function own.layoutEditor(detail, width)
         sourceRow._shopHeight = kept and LAYOUT.STRIP_LINE_HEIGHT or 0
         setShown(sourceRow, kept)
     end
-    own.layoutWatchMark(detail, width)
+    own.layoutWatchLine(detail, width)
     call(detail.capHint, "SetTextWidth", width)
     own.layoutAges(detail, width)
     local market = detail.marketRow
@@ -2005,8 +2208,8 @@ function own.squeezeEditor(detail, rung, width)
     if rung == 1 then
         call(detail.editRow and detail.editRow.capSource, "Hide")
         call(market and market.ratio, "Hide")
-        -- Watch's mark goes with the prose: the list's status word still says it.
-        setShown(detail.watchMarkRow, false)
+        -- A watch item's own line goes with the prose: the list's status word still says it.
+        setShown(detail.watchLineRow, false)
     elseif rung == 2 then
         call(presses and presses.useBuyout, "Hide")
     elseif rung == 3 then
@@ -2126,6 +2329,58 @@ function own.layoutHeader(view, width, squeeze, toggle)
     header._shopHeight = height
     return height
 end
+-- The Watch tab's header at `width`; answers its height. The finder's box, or while Watch
+-- runs the sentence that its list is fixed with `toggle` (the tab's Stop) at its right.
+-- Then the message line, while it says something.
+function own.layoutWatchHeader(view, width, toggle)
+    local header = view.header
+    if type(header) ~= "table" then return 0 end
+    local gap, small = themeSpace("md", 8), themeSpace("sm", 4)
+    local y = 0
+    local fixed = header.fixedLine
+    local box = header.finder ~= nil and header.finder.box or nil
+    if shownFlag(box) then
+        pin(box, "TOPLEFT", header, "TOPLEFT", 0, 0)
+        call(box, "SetWidth", width)
+        y = y + view.press + small
+    elseif shownFlag(fixed) or toggle ~= nil then
+        local toggleWidth = toggle ~= nil and (frameWidth(toggle, 60) + gap) or 0
+        local height = 0
+        if shownFlag(fixed) then
+            local room = math.max(40, width - toggleWidth)
+            fixed:SetTextWidth(room)
+            call(fixed, "SetWidth", room)
+            height = fixed:ContentHeight() or 0
+            call(fixed, "SetHeight", height)
+        end
+        local used = math.max(toggle ~= nil and view.press or 0, height)
+        pin(fixed, "TOPLEFT", header, "TOPLEFT", 0,
+            -math.max(0, math.floor((used - height) / 2)))
+        if toggle ~= nil then pin(toggle, "TOPRIGHT", header, "TOPRIGHT", 0, 0) end
+        y = y + used + small
+    end
+    local finder = header.finder
+    local room = 0
+    local state = finder ~= nil and shownFlag(box) and finder:State() or nil
+    if state == "results" or state == "id_loading" then
+        room = own.finderLineRoom(header, width)
+    end
+    if shownFlag(header.message) or room > 0 then
+        local height = 0
+        if shownFlag(header.message) then
+            header.message:SetTextWidth(width)
+            call(header.message, "SetWidth", width)
+            pin(header.message, "TOPLEFT", header, "TOPLEFT", 0, -y)
+            height = header.message:ContentHeight() or 0
+            call(header.message, "SetHeight", height)
+        end
+        y = y + math.max(height, room) + small
+    end
+    local height = math.max(0, y - small)
+    header._shopHeight = height
+    return height
+end
+
 -- The list's height for `rows` rows under its header, at `pitch` (listPitch).
 local function listHeightFor(rows, pitch)
     return themeRow("header", 22) + rows * (pitch or UI.SHOPPING_LIST_ROW_HEIGHT)
@@ -2550,49 +2805,15 @@ function own.watchIdleNeed(detail, placement)
     return need ~= nil and math.ceil(need) or nil
 end
 
--- The statement's block at `width`: its title, its paragraph folded at the block less its
--- pad, and its press under them.
-function own.layoutWatchStatement(detail, width)
-    local block = detail.watchStatement
-    if block == nil then return end
-    local pad = themeSpace("md", 8)
-    local inner = math.max(1, width - 2 * pad)
-    pin(block.title, "TOPLEFT", block, "TOPLEFT", pad, -pad)
-    call(block.title, "SetWidth", inner)
-    local y = pad + themeRow("nav", 24)
-    pin(block.text, "TOPLEFT", block, "TOPLEFT", pad, -y)
-    call(block.text, "SetWidth", inner)
-    y = y + own.linesHeight(block.text, own.WATCH_STATEMENT_LINES) + pad
-    pin(block.accept, "TOPLEFT", block, "TOPLEFT", pad, -y)
-    local press = tonumber(call(block.accept, "GetHeight")) or LAYOUT.PRESS_HEIGHT
-    block._shopHeight = y + press + pad
-end
-
--- The mark row at `width`: the box and its words, the hint under the words.
-function own.layoutWatchMark(detail, width)
-    local row = detail.watchMarkRow
-    if row == nil or row.check == nil then return end
-    local check = row.check
-    local height = themeRow("header", 22)
-    local measure = tonumber(call(check, "Measure"))
-    if measure ~= nil then call(check, "SetWidth", math.min(width, measure)) end
-    pin(check, "TOPLEFT", row, "TOPLEFT", 0, 0)
-    local indent = (tonumber(UI.CHECK_BOX_SIZE) or 20) + themeSpace("sm", 4)
-    pin(row.hint, "TOPLEFT", row, "TOPLEFT", indent, -height)
-    call(row.hint, "SetWidth", math.max(1, width - indent))
-    local hint = (shownFlag(row.hint) and textWidth(row.hint) > 0)
+-- A watch item's own line at `width`: its words fold at it, and the row is as tall as they
+-- fold to (two lines at most).
+function own.layoutWatchLine(detail, width)
+    local row = detail.watchLineRow
+    if row == nil or row.hint == nil then return end
+    pin(row.hint, "TOPLEFT", row, "TOPLEFT", 0, 0)
+    call(row.hint, "SetWidth", math.max(1, width))
+    row._shopHeight = (shownFlag(row) and textWidth(row.hint) > 0)
         and own.linesHeight(row.hint, 2) or 0
-    row._shopHeight = shownFlag(row) and (height + hint) or 0
-end
-
--- WATCH'S MARK ROW IS THE FIRST THING A SHORT PANE GIVES UP, before a gap, a surface or
--- anything the pane shows without it; the list's status word still says Watched.
-function own.dropWatchMark(detail, width)
-    local row = detail.watchMarkRow
-    if row == nil or not shownFlag(row) then return false end
-    setShown(row, false)
-    own.layoutEditor(detail, width)
-    return true
 end
 
 -- The "also on" line at the pane's width: its words fold at it, and the row is as
@@ -2657,7 +2878,8 @@ end
 function own.dockColumn(view)
     local dock = view.host
     if type(dock) ~= "table" then return nil end
-    local width = tonumber(UI.DOCK_COMPANION_WIDTH) or 380
+    -- The panel's real width: a tab row its compact width cannot hold widens the companion.
+    local width = frameWidth(dock.panel, nil) or tonumber(UI.DOCK_COMPANION_WIDTH) or 380
     local gap = tonumber(UI.DOCK_COMPANION_GAP) or 4
     if call(dock, "Side") == "moved" then
         local left, right = own.edges(dock.panel)
@@ -2726,6 +2948,13 @@ function own.noteCompactNeed(view, need, chrome)
             + UI.SHOPPING_COMPACT_DETAIL_BUDGET)
     end
     latched = math.max(latched, need)
+    -- The dock's sibling tab (Shopping beside Watch) holds the same height for the visit,
+    -- so the companion's foot stays where it is as the player goes between them.
+    for _, other in ipairs(views) do
+        if other ~= view and other.dock and other.compactLatch ~= nil then
+            latched = math.max(latched, other.compactLatch)
+        end
+    end
     view.compactLatch = latched
     local room = own.dockRoom(view)
     if room ~= nil and latched > room then
@@ -2738,10 +2967,12 @@ end
 -- The dock sizes its companion from this surface's own measurement.
 function own.refitDock()
     local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
-    if dock ~= nil and type(dock.Selected) == "function"
-        and dock:Selected() == SECTION_ID and type(dock.Refit) == "function" then
-        pcall(dock.Refit, dock)
+    if dock == nil or type(dock.Selected) ~= "function" or type(dock.Refit) ~= "function" then
+        return
     end
+    -- Either tab this file builds: each holds a height of its own for the visit.
+    local selected = dock:Selected()
+    if selected == SECTION_ID or selected == "watch" then pcall(dock.Refit, dock) end
 end
 
 -- The dock's chrome as the dock drew it: its panel's height less the surface's.
@@ -2765,7 +2996,19 @@ function own.layoutRows(detail, width)
     layoutCap(detail, width)
     layoutStockPresses(detail, width)
     fitColumns(detail, width)
-    own.layoutWatchStatement(detail, detail._shopColumn or width)
+    own.layoutWatchSwitches(detail)
+end
+
+-- The finder's results in the watch list's own rectangle while they show, the watch list
+-- back in it when they do not: showing them moves nothing above or under the list.
+function own.placeFinder(view, root, x, y, width, height)
+    local finder = view.finder
+    local results = finder ~= nil and finder.list or nil
+    if type(results) ~= "table" then return end
+    local showing = finder:Showing() == true
+    if showing then placeList(results, root, x, y, width, height) end
+    setShown(results, showing)
+    setShown(view.list, not showing)
 end
 
 -- THE SURFACES ARE THE FIRST THING A SHORT PANE GIVES UP, after its gaps: a card and a
@@ -2802,9 +3045,11 @@ layoutView = function(view)
     end
     local detail = view.detail
     local listWidth = width
+    local watching = view.kind == "watch"
+    local shown = view.provider.rows
     -- Nothing to show beside an empty list: the list and its empty view take the whole
     -- width.
-    local empty = #provider.rows == 0 and not BBB:ShoppingRunState().running
+    local empty = #shown == 0 and (watching or not BBB:ShoppingRunState().running)
     local detailShown = not (empty and not compact)
     if detailShown and view._detailDown then
         -- The bar heard no size while its pane was down: it is told its width again
@@ -2861,7 +3106,12 @@ layoutView = function(view)
     call(bar, "SetFixed", detail._shortPane == true)
     own.layoutRows(detail, rowsWidth)
     -- The list header, above the list at the list's own width.
-    local headerHeight = own.layoutHeader(view, headerWidth, 0, toggle)
+    local headerHeight
+    if watching then
+        headerHeight = own.layoutWatchHeader(view, headerWidth, toggle)
+    else
+        headerHeight = own.layoutHeader(view, headerWidth, 0, toggle)
+    end
     local headerSpace = headerHeight > 0 and (headerHeight + small) or 0
     place(view.header, root, 0, -top, headerWidth, math.max(1, headerHeight))
     setShown(detail.listName, detail._listNameLive == true)
@@ -2887,7 +3137,7 @@ layoutView = function(view)
         call(bar, "SetSnug", false)
         local stripSpace = stripHeight > 0 and (stripHeight + small) or 0
         local pitch = listPitch(view)
-        local listMin = listHeightFor(math.max(1, math.min(3, #provider.rows)), pitch)
+        local listMin = listHeightFor(math.max(1, math.min(3, #shown)), pitch)
         local function listRoom(need)
             return height - top - headerSpace - need - stripSpace - small
         end
@@ -2899,11 +3149,15 @@ layoutView = function(view)
             math.ceil(chrome + listHeightFor(UI.SHOPPING_COMPACT_LIST_ROWS) + need))
         if view.dock then
             own.measureChrome(view, height)
-            own.noteCompactNeed(view, view.compactNeed, chrome)
+            -- The Watch tab's header is the finder's one row where Shopping's idle header is
+            -- two (the picker over the add box): seeded with the row it does not draw, the
+            -- sibling tabs hold one height and the list has the room.
+            own.noteCompactNeed(view, view.compactNeed,
+                chrome + (watching and (view.press + small) or 0))
         end
         local listWant = listHeightFor(math.max(1,
-            math.min(UI.SHOPPING_COMPACT_LIST_ROWS, #provider.rows)), pitch)
-        if listRoom(need) < listWant and own.dropWatchMark(detail, rowsWidth) then
+            math.min(UI.SHOPPING_COMPACT_LIST_ROWS, #shown)), pitch)
+        if watching and listRoom(need) < listWant and own.dropWatchSwitches(detail) then
             need = measureDetail(detail)
         end
         -- The groups close up before the pane gives anything up, then the surfaces.
@@ -2928,7 +3182,8 @@ layoutView = function(view)
         end
         local squeeze = 0
         local function squeezeHeader(rung)
-            if squeeze >= rung or listRoom(need) >= listMin then return end
+            -- The Watch tab's header has no row to give up.
+            if watching or squeeze >= rung or listRoom(need) >= listMin then return end
             local squeezed = own.layoutHeader(view, listWidth, rung, toggle)
             if squeezed >= headerHeight then
                 -- Nothing gained (the run press keeps the row the list's presses share):
@@ -2964,12 +3219,12 @@ layoutView = function(view)
         local listHeight = math.max(listRoom(need), listHeightFor(1, pitch))
         -- Whole rows only where the list holds more than it has room for.
         local fits = math.floor((listHeight - listHeightFor(0)) / pitch)
-        if fits < #provider.rows then
+        if fits < #shown then
             listHeight = listHeightFor(math.max(1, fits), pitch)
         end
         -- A short list's card ends at its rows in the window, whose listings well takes
         -- the room under the item; a dock's list well takes it down to the item's rows.
-        local cardNeed = surfaced and #provider.rows > 0
+        local cardNeed = surfaced and #shown > 0
             and tonumber(call(view.list, "NeedHeight")) or nil
         if cardNeed ~= nil and cardNeed > 0
             and math.ceil(cardNeed) < listHeight then
@@ -2983,6 +3238,7 @@ layoutView = function(view)
         end
         view._listHeight = listHeight
         placeList(view.list, root, 0, -listTop, width, listHeight)
+        own.placeFinder(view, root, 0, -listTop, width, listHeight)
         setShown(strip, stripHeight > 0)
         if stripHeight > 0 then
             place(strip, root, 0, -(listTop + listHeight + small), width, stripHeight)
@@ -3041,9 +3297,6 @@ layoutView = function(view)
             detail._gap = small
             own.groupGaps(detail, themeSpace("lg", 12))
             local need = roomyNeed()
-            if need > detailHeight and own.dropWatchMark(detail, rowsWidth) then
-                need = roomyNeed()
-            end
             if need > detailHeight then
                 own.groupGaps(detail, small)
                 need = roomyNeed()
@@ -3113,7 +3366,7 @@ layoutView = function(view)
         if stripShown then
             local stripTop = math.max(listTop + listHeightFor(1) + small,
                 height - stripHeight)
-            local need = (view.dock and #provider.rows > 0)
+            local need = (view.dock and #shown > 0)
                 and tonumber(call(view.list, "NeedHeight")) or nil
             if need ~= nil and need > 0 then
                 local fitted = listTop + math.max(listHeightFor(1), math.ceil(need)) + small
@@ -3123,6 +3376,8 @@ layoutView = function(view)
             listBottom = stripTop - small
         end
         placeList(view.list, root, 0, -(top + headerSpace), listWidth,
+            math.max(listHeightFor(1), listBottom - top - headerSpace))
+        own.placeFinder(view, root, 0, -(top + headerSpace), listWidth,
             math.max(listHeightFor(1), listBottom - top - headerSpace))
     end
     if wanted > 0 then view.bandRows = rows end
@@ -3192,6 +3447,7 @@ function own.clearEditor(detail)
         detail._agesBeside = nil
     end
     clearBlock(detail.capHint)
+    if detail.watchLineRow ~= nil then clearLabel(detail.watchLineRow.hint) end
     local market = detail.marketRow
     if market ~= nil then
         clearLabel(market.ratio)
@@ -3260,6 +3516,12 @@ function own.hookDrops(view)
             and type(frame.HookScript) == "function" then
             frame._shopDropHooked = true
             pcall(frame.HookScript, frame, "OnReceiveDrag", function()
+                -- While Watch runs its list is fixed and the finder's box is out of sight:
+                -- the drop is refused before the box can hold it as a query.
+                if view.kind == "watch" and own.watchRunning() then
+                    own.refuseFixed()
+                    return
+                end
                 drop:TakeCursorItem()
             end)
         end
@@ -3294,6 +3556,7 @@ local function clearDetail(detail)
     if detail.loadPage ~= nil then clearLabel(detail.loadPage.word) end
     bindItem(detail.item, nil, nil)
     detail._bandLive, detail._capCopper, detail._listNameLive = false, nil, false
+    detail._switchesLive = false
     clearBand(detail)
     -- The editor's row is NOT hidden here and shown again by the paint: hiding the
     -- row takes the keyboard from the box the player is typing in. paintView shows
@@ -3313,7 +3576,7 @@ end
 -- The lane's sentence wherever it carries more than the catalog's: a page number,
 -- both figures of a rise, or a word the catalog has no reason for. nil where the
 -- catalog's own reason sentence is already the right one.
-local function stopSentence(current)
+local function stopSentence(current, watching)
     local reason, detail = current.reason, current.detail
     local ceilingStop = reason == "cap_exceeded" and type(detail) == "table"
         and detail.field == "maxTotal"
@@ -3325,9 +3588,29 @@ local function stopSentence(current)
     -- A quote that moved under the held purchase: the difference row beside the bar
     -- carries both figures, so the sentence says what the press does with it.
     if reason == "quote_changed" then return TEXT.quoteMoved end
+    local words = watching and own.watchStopWords(reason, detail) or nil
+    if words ~= nil then return words end
     local text = ask("AHBuyRefusalText", reason, detail)
     if type(text) ~= "string" or text == "" then return nil end
     return function() return text end
+end
+
+-- The lane's stops about the line, said of the item on the Watch tab: nil for any other.
+function own.watchStopWords(reason, detail)
+    if reason == "list_changed" and not (type(detail) == "table" and detail.field == "removed") then
+        return function()
+            return label("SHOP_WATCH_ITEM_CHANGED",
+                "you changed this item; check the new numbers, then press again")
+        end
+    end
+    local pair = nil
+    if reason == "cap_missing" then
+        pair = own.WATCH_REASONS.needs_cap
+    elseif reason == "nothing_remaining" and type(detail) == "table" and detail.lane == "local" then
+        pair = own.WATCH_REASONS.done
+    end
+    if pair == nil then return nil end
+    return function() return label(pair[1], pair[2]) end
 end
 
 -- Paint the standing stop onto the bar: its sentence, and the press that clears it.
@@ -3362,7 +3645,7 @@ local function paintStopOn(view, task)
         setSecondary(bar, detail.ack)
         return true
     end
-    local sentence = stopSentence(current)
+    local sentence = stopSentence(current, view.kind == "watch")
     local refusal = current.detail
     if current.reason == "wrong_page" and type(refusal) == "table"
         and refusal.tracked ~= false and refusal.loaded ~= nil
@@ -3406,24 +3689,29 @@ function own.paintGoneStop(view, task)
     if type(current.diff) == "table" and call(bar, "ShowDiff", current.diff) == true then
         detail._stopDiff = true
     end
-    bar:SetState("review", { becauseResolver = stopSentence(current) })
+    bar:SetState("review", { becauseResolver = stopSentence(current, view.kind == "watch") })
     return true
 end
 
--- What Watch's strip says, off `BBB:WatchState()` alone: nil while Watch neither runs nor
--- has a stop to say. `millis` is the measured spacing, said only while it searches.
-function own.watchStrip()
+-- What Watch's strip says under `view`'s list: nil while Watch neither runs nor has a stop
+-- to say. ONLY WHAT THE PANE DOES NOT: with no item selected the pane holds the count, a
+-- hold and a stop's reason, and with a listing found it holds the listing, so the strip
+-- keeps the measured spacing and the gate's wait; with an item selected the pane is that
+-- item's editor, and the strip says the hold, or that Watch stopped by itself.
+function own.watchStrip(view)
     if not own.watchOffered() then return nil end
     local state = ask("WatchState")
     if type(state) ~= "table" then return nil end
     local phase = state.phase
+    local paneSays = type(view) == "table" and own.viewTask(view) == nil
+        and #view.provider.rows > 0
     if phase == "stopped" and state.lastStop ~= nil then
         local reason = state.lastStop.reason
         local seen = "stopped:" .. tostring(reason)
         -- The paint that first shows the stop moves Start watching under the pointer.
         if own.watchSeen ~= seen then own.watchStartMovedAt = own.watchNow() end
         own.watchSeen = seen
-        return { sentence = function() return ask("WatchStopText", reason) or "" end }
+        return { sentence = not paneSays and reason ~= "player" and TEXT.watchStoppedTitle or nil }
     end
     if state.running ~= true then
         own.watchSeen = nil
@@ -3438,17 +3726,16 @@ function own.watchStrip()
     own.watchSeen = table.concat({ phase, tostring(hold), tostring(gate), count, millis }, ":")
     own.armWatchTick()
     -- Shopping takes the listing before Watch names it, in the paint that shows it.
-    if phase == "hit" or own.watchHit ~= nil then
-        return { running = true, sentence = TEXT.watchHitStrip }
-    end
+    if phase == "hit" or own.watchHit ~= nil then return { running = true } end
     if hold ~= nil then
-        return { running = true, sentence = function() return ask("WatchHoldText", hold) or "" end }
+        return { running = true, sentence = not paneSays
+            and function() return ask("WatchHoldText", hold) or "" end or nil }
     end
     if gate then
         return { running = true, sentence = function() return ask("WatchHoldText", "gate") or "" end }
     end
-    return { running = true, millis = millis > 0 and millis or nil,
-        sentence = function() return TEXT.watchRunningTitle(count) end }
+    return { running = true,
+        sentence = millis > 0 and function() return TEXT.runPace(millis) end or nil }
 end
 
 own.WATCH_PACE_STEP = 100
@@ -3470,7 +3757,8 @@ end
 -- WHILE WATCH RUNS THE STRIP KEEPS UP WITH IT: the engine repaints the surface when a
 -- listing or a stop comes, not when its hold or its pace moves, so once a second the
 -- strip's words are read again and the surface repaints only when they changed. It
--- redraws words and arms nothing; it stops with the session, or with no mount on screen.
+-- redraws words and arms nothing; it stops with the session, or with the Watch tab out of
+-- sight.
 own.WATCH_TICK_SECONDS = 1
 
 function own.armWatchTick()
@@ -3485,11 +3773,7 @@ function own.watchTick()
     local said = own.watchSeen
     local state = ask("WatchState")
     if type(state) ~= "table" or state.running ~= true then return end
-    local visible = false
-    for _, view in ipairs(views) do
-        if viewIsVisible(view) then visible = true end
-    end
-    if not visible then return end
+    if not own.watchViewVisible() then return end
     own.watchStrip()
     if own.watchSeen ~= said then
         BBB:ShoppingRefresh()
@@ -3505,36 +3789,21 @@ local function paintRunStrip(view)
     local strip = view.runStrip
     if type(strip) ~= "table" then return false end
     local state = BBB:ShoppingRunState()
-    -- Watch's own sentence (WoW Forever) takes the strip while a session runs or its last
-    -- stop has something to say; the press reads Stop while it runs, and stops it.
-    local watch = own.watchStrip()
-    local watching = watch ~= nil and watch.running == true
-    -- Watch's last stop yields the strip to a list run that has something to say.
-    if watch ~= nil and not watching and (state.running or (tonumber(state.total) or 0) > 0
-        or own.runRefusal ~= nil) then
-        watch = nil
-    end
-    if own.watchOffered() then
-        if own.watchToggleWas ~= nil and own.watchToggleWas ~= watching then
-            own.watchToggleMovedAt = own.watchNow()
-        end
-        own.watchToggleWas = watching
-    end
     -- Nothing to run: no press that could only do nothing, and no empty track under
     -- it. A run in flight keeps its Stop whatever the list holds. The track shows once
     -- a run has counted something; the compact strip itself shows only while it has
     -- a track or a sentence (layoutView decides, from what this paint wrote).
-    local offered = state.running or watching or #provider.rows > 0
+    local offered = state.running or #view.provider.rows > 0
     view.runOffered = offered and true or false
     local compact = view.mode == "compact"
     setShown(strip.toggle, offered and not compact)
     setShown(view.header and view.header.run, offered and compact)
     setShown(strip, offered)
-    view.runTrack = watch == nil and (state.running or (tonumber(state.total) or 0) > 0)
+    view.runTrack = state.running or (tonumber(state.total) or 0) > 0
     -- A run started while buy is switched off for this addon release, or away from the
     -- auction house, could only refuse, so the press greys with the reason; a running
     -- list keeps its Stop.
-    local stopping = state.running or watching
+    local stopping = state.running
     local releaseOff = not stopping and ask("ActionFamilyReleaseOff", "buy") == true
     local away = false
     if not stopping and not releaseOff then
@@ -3562,18 +3831,6 @@ local function paintRunStrip(view)
     end
     if strip.bar ~= nil and type(strip.bar.SetProgress) == "function" then
         strip.bar:SetProgress(state.searched, state.total)
-    end
-    if watch ~= nil then
-        strip.progress:SetResolver(watch.sentence)
-        local millis = watch.millis
-        if millis ~= nil then
-            setResolver(strip.pace, function() return TEXT.runPace(millis) end)
-            call(strip.pace, "Show")
-        else
-            clearLabel(strip.pace)
-            call(strip.pace, "Hide")
-        end
-        return true
     end
     -- The last Run the list press that could not start, in its own words, until the
     -- next run starts or the visit moves.
@@ -3623,6 +3880,79 @@ local function paintRunStrip(view)
     return true
 end
 
+-- The Watch tab's strip: Watch's one line (own.watchStrip) while a session runs or its
+-- last stop has something to say. Its press is the tab's Stop, shown only while Watch runs.
+function own.paintWatchStrip(view)
+    local strip = view.runStrip
+    if type(strip) ~= "table" then return false end
+    local watch = own.watchStrip(view)
+    local watching = watch ~= nil and watch.running == true
+    -- The paint that shows or takes the Stop moves a press under the pointer.
+    if own.watchToggleWas ~= nil and own.watchToggleWas ~= watching then
+        own.watchToggleMovedAt = own.watchNow()
+    end
+    own.watchToggleWas = watching
+    view.runOffered = watching
+    view.runTrack = false
+    local compact = view.mode == "compact"
+    setShown(strip.toggle, watching and not compact)
+    setShown(view.header and view.header.run, watching and compact)
+    setShown(strip, watch ~= nil)
+    clearLabel(strip.pace)
+    call(strip.pace, "Hide")
+    if watch == nil or watch.sentence == nil then
+        clearBlock(strip.progress)
+        return true
+    end
+    strip.progress:SetResolver(watch.sentence)
+    return true
+end
+
+-- The Watch tab's header: the finder's box; while Watch runs, in its place, that the list
+-- is fixed (the paint that first finds it running empties the finder and lets a Shopping
+-- reading go). The message line says the last add or refusal, else the finder's own line
+-- while it shows rows (its other states say theirs in the list's place).
+function own.paintWatchHeader(view)
+    local header = view.header
+    if type(header) ~= "table" then return end
+    local running = own.watchRunning()
+    local finder = header.finder
+    if running then
+        if not view.watchRunSeen then
+            view.watchRunSeen = true
+            if finder ~= nil then finder:Clear() end
+            own.watchSay(nil)
+            own.watchLetShoppingReadingGo()
+        end
+        -- A query in a box the player cannot see would hold Watch on typing for good.
+        if finder ~= nil and (finder:Typed() or finder:Showing()) then finder:Clear() end
+        setResolver(header.fixedLine, own.watchFixedWords)
+        call(header.fixedLine, "Show")
+    else
+        -- What was said while Watch ran (that its list is fixed) is no longer true.
+        if view.watchRunSeen then own.watchSay(nil) end
+        view.watchRunSeen = nil
+        clearBlock(header.fixedLine)
+        call(header.fixedLine, "Hide")
+    end
+    if finder ~= nil then setShown(finder.box, not running) end
+    clearBlock(header.message)
+    call(header.message, "Hide")
+    if own.watchMessage ~= nil then
+        header.message:SetUntrusted(own.watchMessage.text)
+        call(header.message, "Show")
+    elseif finder ~= nil and finder:State() == "results" then
+        local words = (finder:Loading() and own.WATCH_FIND_WORDS.loading)
+            or (finder:Capped() and own.WATCH_FIND_WORDS.capped) or nil
+        if words ~= nil then
+            setResolver(header.message, words)
+            call(header.message, "Show")
+        end
+    end
+end
+
+own.watchFixedWords = own.watchSaying("WatchRefusalText", "fixed")
+
 -- A mount off screen lets go of the task its press held (so the visible mount can arm
 -- it), takes its values off the tree, drops any stop it showed, and waits for its OnShow.
 -- A stop past stage one hands the client its purchase back first, as a reselect does
@@ -3647,9 +3977,36 @@ local function releaseHidden(view)
     end
 end
 
+-- The Watch tab out of sight holds nothing armed: beyond what any hidden mount lets go
+-- of, a press standing armed past its first stage (a commodity at Complete purchase)
+-- hands the client its purchase back. A press waiting on the game is left alone: its
+-- purchase is on its way, and the lane observes it.
+function own.releaseWatchMount(view)
+    local detail = view.detail
+    if type(detail) == "table" then
+        for _, button in ipairs({ detail.buy or false, detail.buyCommodity or false }) do
+            local stage = button and call(button, "Stage") or nil
+            if type(stage) == "number" and stage > 1 and call(button, "Phase") == "armed" then
+                ask("AHBuyCancelPurchase")
+                call(button, "Disarm")
+            end
+        end
+    end
+    releaseHidden(view)
+end
+
+-- The Watch view's hide hooks (watchShows): whichever fires, once the tab is off screen.
+function own.watchMountHidden(view)
+    if not viewIsVisible(view) then own.releaseWatchMount(view) end
+end
+
 local function repaint(view)
     if not viewIsVisible(view) then
-        releaseHidden(view)
+        if view.kind == "watch" then
+            own.releaseWatchMount(view)
+        else
+            releaseHidden(view)
+        end
         return false
     end
     view.dirty = false
@@ -3657,14 +4014,15 @@ local function repaint(view)
         pcall(own.prepareEmpty, view)
         -- The SAME provider every time: the list keeps its scroll, filter, sort and
         -- selection.
-        pcall(view.list.SetProvider, view.list, provider)
+        pcall(view.list.SetProvider, view.list, view.provider)
         -- An empty list's view stands in the middle of the room the list has, which
         -- is the whole section while there is nothing to show beside it.
         call(view.list.stateView, "SetPlacement", "center")
     end
-    pcall(paintRunStrip, view)
+    local watching = view.kind == "watch"
+    pcall(watching and own.paintWatchStrip or paintRunStrip, view)
     pcall(paintView, view)
-    pcall(own.paintHeader, view)
+    pcall(watching and own.paintWatchHeader or own.paintHeader, view)
     pcall(paintTitle, view)
     pcall(layoutView, view)
     pcall(mirrorSelection, view)
@@ -3686,6 +4044,9 @@ end
 function BBB:ShoppingRefresh()
     notePlanSequence()
     own.settle()
+    -- With the Watch tab on screen Watch searches over the page a Shopping reading read,
+    -- whenever that reading landed: it goes before any mount arms a press over it.
+    if own.watchViewVisible() then own.watchLetShoppingReadingGo() end
     refillProvider()
     -- A write reached from inside these paints (a box losing the keyboard as its row
     -- hides) repaints on the next frame rather than re-entering this loop.
@@ -3801,4 +4162,24 @@ if type(UI.RegisterSection) == "function" then
 end
 if type(UI.RegisterDockSurface) == "function" then
     pcall(UI.RegisterDockSurface, SECTION_ID, entry)
+end
+
+-- The Watch tab (WoW Forever): a dock tab with no window section, built as the second
+-- kind of this file's view. Registered on every client and inert where Watch's engine
+-- did not load: the dock offers the tab, and this builds, only there.
+own.watchEntry = {
+    contentWidth = entry.contentWidth, contentHeight = entry.contentHeight,
+    contentMinimum = true, layout = entry.layout,
+    build = function(container, host)
+        if not own.watchOffered() then return false end
+        local view = buildView(container, host, "watch")
+        if view == nil then return false end
+        bindLatePainters(view)
+        BBB:ShoppingRefresh()
+        return true
+    end,
+    tabKey = "UI_DOCK_TAB_WATCH", tabFallback = "Watch",
+}
+if type(UI.RegisterDockOnlySurface) == "function" then
+    pcall(UI.RegisterDockOnlySurface, "watch", own.watchEntry)
 end

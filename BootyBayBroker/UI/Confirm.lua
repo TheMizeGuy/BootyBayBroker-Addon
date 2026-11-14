@@ -25,7 +25,7 @@ local UI = BBB.UI
 -- Where Watch loaded (WoW Forever), a key named after an empty first one counts too, but
 -- only for a press over a listing Watch found, whose wheel rule reads every key of the
 -- binding. Watch hears each press as the player's input, and one with nothing to press on
--- the Shopping list with no line selected as one it counts toward its stop.
+-- the Watch tab with no item selected as one it counts toward its stop.
 function _G.BBB_PressAuctionBar(keystate)
     if keystate ~= "down" then return false end
     local bound = rawget(_G, "GetBindingKey")
