@@ -6160,6 +6160,237 @@ L["CMD_WATCH_OUT_NOT_SENT"] = "No longer watched: %s. The game did not send its 
 L["CMD_WATCH_OUT_AMBIGUOUS"] = "No longer watched: %s. Watch cannot tell this item's versions"
     .. " apart."
 L["CMD_WATCH_HELD"] = "Waiting: %s"
+-- ── The Leveling tab (WoW Forever) ────────────────────────────────────────
+
+-- WoW Forever's Leveling tab in the Crafting section (LevelingView.lua): the cheapest
+-- route found from a character's profession skill to its cap. "Route" is the one word for
+-- it. The tab's caption; the heading reads "Crafting · Leveling" (CRAFT_HEADING_TAB).
+L["CRAFT_TAB_LEVELING"] = "Leveling"
+
+-- The title row's counts ("9 steps · about 214 crafts") and the detail head's parts,
+-- joined with " · "; the crafts are an expected count, so "about". Fragments.
+L["CRAFT_LEVEL_STEPS"] = "%s steps"
+L["CRAFT_LEVEL_STEPS_ONE"] = "1 step"
+L["CRAFT_LEVEL_CRAFTS"] = "about %s crafts"
+L["CRAFT_LEVEL_CRAFTS_ONE"] = "about 1 craft"
+
+-- The card at the top of the tab: the skill beside its bar ("147 / 300"), the rank's
+-- ceiling while the next rank is not yet trained (a fragment), the money lines and
+-- the compact card's hover title. The headline is the expected cost net of selling what
+-- the route makes to a vendor, and says so. "Nine runs in ten stay under" heads the
+-- figure that cost stays under in nine runs out of ten. "From your bags" is what the
+-- materials already carried are worth (what using them gives up), shown only when the
+-- route uses some; the vendor's line is drawn with a minus. On the hover, materials to
+-- buy and the one-off costs (trainer fees, recipe items and stations) part To buy; the
+-- note counts trainer fees not yet seen.
+L["CRAFT_LEVEL_SKILL"] = "%s / %s"
+L["CRAFT_LEVEL_TRAINED_TO"] = "trained to %d"
+L["CRAFT_LEVEL_EXPECTED"] = "Expected cost after vendoring"
+L["CRAFT_LEVEL_NINETY"] = "Nine runs in ten stay under"
+-- The card's outlay: the materials still to buy plus the one-off costs, in cash.
+L["CRAFT_LEVEL_TO_BUY"] = "To buy"
+L["CRAFT_LEVEL_MATERIALS"] = "Materials to buy"
+L["CRAFT_LEVEL_FROM_BAGS"] = "From your bags"
+L["CRAFT_LEVEL_ONE_OFF"] = "One-off costs"
+L["CRAFT_LEVEL_ONE_OFF_UNSEEN"] = "plus %d trainer fees not seen yet"
+L["CRAFT_LEVEL_ONE_OFF_UNSEEN_ONE"] = "plus 1 trainer fee not seen yet"
+L["CRAFT_LEVEL_BACK"] = "Back if you vendor what you make"
+L["CRAFT_LEVEL_TOTALS_HOVER"] = "Where the cost goes"
+L["CRAFT_LEVEL_CHOOSER_HINT"] = "Choose which profession's route to show."
+
+-- This character's own crafts of the profession against what the skill-up odds
+-- expected: on the card's hover, or on the card as a warning when points come slow. The
+-- counts are the two fragments below.
+L["CRAFT_LEVEL_TALLY"] = "So far: %s gave %s (%s expected)."
+L["CRAFT_LEVEL_TALLY_SLOW"] = "Points are coming slower than expected: %s gave %s, not %s."
+L["CRAFT_LEVEL_N_CRAFTS"] = "%s crafts"
+L["CRAFT_LEVEL_N_CRAFTS_ONE"] = "1 craft"
+L["CRAFT_LEVEL_N_POINTS"] = "%s points"
+L["CRAFT_LEVEL_N_POINTS_ONE"] = "1 point"
+
+-- The tab's line under the heading, drawn only to warn, at most two clauses: why the
+-- route is kept with no prices (with the no-prices clause below), the rank's ceiling,
+-- the first gap, recipes left out for a missing price, steps whose trainer was not
+-- seen. NAMES join two or three item names.
+L["CRAFT_LEVEL_BANNER_NO_FIGURES"] = "Route kept from your last prices."
+L["CRAFT_LEVEL_RANK_CEILING"] = "Train the next rank to pass %d."
+L["CRAFT_LEVEL_GAP_VEINS"] = "Points %d to %d come from mining veins."
+L["CRAFT_LEVEL_GAP_NONE"] = "No recipe gives points %d to %d."
+L["CRAFT_LEVEL_GAP_UNPRICED"] = "No recipe with a price gives points %d to %d."
+L["CRAFT_LEVEL_LEFT_OUT"] = "%s recipes left out: no price for %s."
+L["CRAFT_LEVEL_LEFT_OUT_ONE"] = "1 recipe left out: no price for %s."
+-- Recipes no item teaches, or that a trainer's whole list left out.
+L["CRAFT_LEVEL_LEFT_OUT_TRAINER"] = "%s recipes are left out until a trainer lists them."
+L["CRAFT_LEVEL_LEFT_OUT_TRAINER_ONE"] = "1 recipe is left out until a trainer lists it."
+L["CRAFT_LEVEL_NAMES_TWO"] = "%s and %s"
+L["CRAFT_LEVEL_NAMES_THREE"] = "%s, %s and %s"
+L["CRAFT_LEVEL_TENTATIVE"] = "%s steps not seen at a trainer: skill guessed, fee not counted."
+L["CRAFT_LEVEL_TENTATIVE_ONE"] = "1 step not seen at a trainer: skill guessed, fee not counted."
+
+-- The list's own state where there is no route to show: a title, and a clause only
+-- where the title does not say what keeps the route away.
+L["CRAFT_LEVEL_NONE_TITLE"] = "Nothing to level by crafting"
+L["CRAFT_LEVEL_UNREAD_TITLE"] = "Open %s once"
+L["CRAFT_LEVEL_NO_PRICES_TITLE"] = "No prices for a route yet"
+-- The no-prices clause, by what keeps the prices away.
+L["CRAFT_LEVEL_NO_PRICES_SCAN"] = "Scan the auction house."
+L["CRAFT_LEVEL_NO_PRICES_DELIVERY"] = "Prices come with the next delivery."
+L["CRAFT_LEVEL_NO_PRICES_ENDED"] = "Your prices ended; the next delivery brings more."
+L["CRAFT_LEVEL_NO_PRICES_ENDED_SCAN"] = "Your prices ended; scan the auction house again."
+L["CRAFT_LEVEL_NO_PRICES_OFF"] = "Prices are switched off in the addon."
+L["CRAFT_LEVEL_NO_PRICES_NO_POOL"] = "This realm has no market prices."
+L["CRAFT_LEVEL_GAP_TITLE"] = "Nothing to craft from %d"
+L["CRAFT_LEVEL_AT_CAP_TITLE"] = "%s is at %d"
+L["CRAFT_LEVEL_NOTHING_TITLE"] = "No route yet"
+L["CRAFT_LEVEL_NOTHING"] = "No price yet for %s."
+L["CRAFT_LEVEL_NOTHING_BARE"] = "No recipe from %d has a price for every material yet."
+
+-- The route's list: its column titles, a step's skill span and its chance of a point
+-- at its first and last skill, the Status words, and a gap row's words.
+L["CRAFT_LEVEL_COL_SKILL"] = "Skill"
+L["CRAFT_LEVEL_COL_CRAFTS"] = "Crafts"
+L["CRAFT_LEVEL_COL_CHANCE"] = "Chance"
+L["CRAFT_LEVEL_COL_COST"] = "Cost"
+L["CRAFT_LEVEL_SPAN"] = "%d – %d"
+L["CRAFT_LEVEL_CHANCE"] = "%d%%"
+L["CRAFT_LEVEL_CHANCE_RANGE"] = "%d – %d%%"
+L["CRAFT_LEVEL_MARK_KNOWN"] = "Known"
+L["CRAFT_LEVEL_MARK_LEARN"] = "Learn"
+L["CRAFT_LEVEL_MARK_RECIPE"] = "Buy recipe"
+L["CRAFT_LEVEL_MARK_STATION"] = "Place station"
+L["CRAFT_LEVEL_MARK_RANK"] = "Train rank"
+L["CRAFT_LEVEL_GAP_ROW_VEINS"] = "Mining veins: nothing to craft"
+L["CRAFT_LEVEL_GAP_ROW"] = "No recipe gives these points"
+L["CRAFT_LEVEL_GAP_ROW_UNPRICED"] = "No recipe with a price gives these points"
+
+-- The quiet row under the card: a cheaper route on offer (with Switch), or why the
+-- route the player was following was replaced. OFFER_STEP is one changed step on the
+-- row's hover: the points, the new recipe, the one it replaces.
+L["CRAFT_LEVEL_OFFER"] = "A cheaper route saves %s; %s steps change."
+L["CRAFT_LEVEL_OFFER_ONE"] = "A cheaper route saves %s; 1 step changes."
+L["CRAFT_LEVEL_OFFER_STEP"] = "%s: %s instead of %s"
+L["CRAFT_LEVEL_SWITCH"] = "Switch"
+L["CRAFT_LEVEL_SWITCH_HINT"] = "Takes the cheaper route; your queue and lists stay as they are."
+L["CRAFT_LEVEL_REPLACED_NO_PRICE"] = "Your route changed: %s has no price now."
+L["CRAFT_LEVEL_REPLACED_GREY"] = "Your route changed: %s no longer gives points."
+L["CRAFT_LEVEL_REPLACED_TRAINER"] = "Your route changed: a trainer teaches %s only from %d."
+L["CRAFT_LEVEL_REPLACED_OTHER"] = "Your route changed: a step could no longer be followed."
+-- On the replaced route's hover, while the profession's list exists.
+L["CRAFT_LEVEL_REPLACED_LIST"] = "Your shopping list still holds the old route's materials."
+
+-- The selected step's card: a figure line's name, then its source (a lower-case
+-- fragment after the figure; LEARN_UNSEEN follows LEARN_TRAINER after " · " for a recipe
+-- no trainer has shown yet). A long shot is a step whose last point takes four
+-- crafts or more on average.
+L["CRAFT_LEVEL_GAP_HEAD"] = "Points %d – %d"
+L["CRAFT_LEVEL_LONG_SHOT"] = "A long shot: by %d, about %d crafts give one point."
+L["CRAFT_LEVEL_LEARN_TRAINER"] = "Learn at a trainer from skill %d"
+L["CRAFT_LEVEL_SEEN_AT_TRAINER"] = "seen at a trainer · %s"
+L["CRAFT_LEVEL_LEARN_UNSEEN"] = "not seen there yet"
+L["CRAFT_LEVEL_BUY_RECIPE"] = "Buy %s"
+L["CRAFT_LEVEL_BOUND_RECIPE"] = "binds when picked up: no auction price"
+L["CRAFT_LEVEL_PLACE_STATION"] = "Place %s"
+L["CRAFT_LEVEL_TRAIN_RANK"] = "Train the next rank to go past %d"
+L["CRAFT_LEVEL_HELD_UNPRICED"] = "no price · you hold enough"
+L["CRAFT_LEVEL_MAKES"] = "Makes about %d"
+L["CRAFT_LEVEL_MAKES_ONE"] = "Makes 1"
+L["CRAFT_LEVEL_SOLD_BACK"] = "a vendor pays this for %d"
+L["CRAFT_LEVEL_SOLD_BACK_ONE"] = "a vendor pays this for 1"
+L["CRAFT_LEVEL_SOLD_BACK_USED"] = "a vendor pays this for %d; %d go into later steps"
+L["CRAFT_LEVEL_NEXT_BEST"] = "Next best: %s"
+L["CRAFT_LEVEL_NEXT_BEST_MORE"] = "more for these points"
+L["CRAFT_LEVEL_NEXT_BEST_SAME"] = "costs the same for these points"
+
+-- A step's row hover: the Crafts figure (a fragment), and one sentence per thing the
+-- step needs; FEE labels a trainer's fee.
+L["CRAFT_LEVEL_HOVER_CRAFTS"] = "about %s; nine runs in ten need at most %s"
+L["CRAFT_LEVEL_HOW_READY"] = "You know it and it gives points now."
+L["CRAFT_LEVEL_HOW_KNOWN"] = "You know it."
+L["CRAFT_LEVEL_HOW_TRAINER"] = "Learn it from a %s trainer from skill %d."
+L["CRAFT_LEVEL_FEE"] = "Fee"
+L["CRAFT_LEVEL_HOW_UNSEEN"] = "Not seen at a trainer: skill %d guessed, fee not counted."
+L["CRAFT_LEVEL_HOW_RECIPE"] = "Learn it from %s."
+L["CRAFT_LEVEL_HOW_BOUND"] = "%s binds when picked up: no auction price."
+L["CRAFT_LEVEL_HOW_REPUTATION"] = "%s needs a reputation with its seller."
+L["CRAFT_LEVEL_HOW_LEVEL"] = "%s needs character level %d."
+L["CRAFT_LEVEL_HOW_STATION"] = "Crafted at a station: place %s first."
+L["CRAFT_LEVEL_HOW_RANK"] = "Train the next rank to pass %d."
+
+-- The bar: Shop missing (CRAFT_NEEDS_SHOP) writes the profession's own shopping list,
+-- named by SHOP_LIST ("Tailoring route"), its margin said on its hover; the note after
+-- the total; Queue next step
+-- and what its hover and its sentence after a press say. A greyed press's reason is a
+-- lower-case clause.
+L["CRAFT_LEVEL_SHOP_HINT"] = "Adds what the route still needs to your list '%s', with a margin on"
+    .. " each material."
+L["CRAFT_LEVEL_SHOP_LIST"] = "%s route"
+L["CRAFT_LEVEL_SHOP_NOTE"] = "to buy, with a margin"
+L["CRAFT_LEVEL_SHOP_NONE"] = "you hold everything the route needs."
+L["CRAFT_LEVEL_SHOP_NO_ROUTE"] = "there is no route to shop for yet."
+-- Both presses wait for prices: which items the route buys is chosen at prices.
+-- A merchant's share of what is short never goes on the auction list.
+L["CRAFT_LEVEL_NEEDS_PRICES"] = "the route needs prices first."
+L["CRAFT_LEVEL_SHOP_MERCHANT"] = "the %s materials still short are sold by a merchant."
+L["CRAFT_LEVEL_SHOP_MERCHANT_ONE"] = "the 1 material still short is sold by a merchant."
+L["CRAFT_LEVEL_SHOP_NOTE_MERCHANT"] = "to buy, with a margin; %s more from a merchant"
+L["CRAFT_LEVEL_SHOP_NOTE_MERCHANT_ONE"] = "to buy, with a margin; 1 more from a merchant"
+L["CRAFT_LEVEL_SHOP_MERCHANT_MORE"] = "%s more are sold by a merchant."
+L["CRAFT_LEVEL_SHOP_MERCHANT_MORE_ONE"] = "1 more is sold by a merchant."
+L["CRAFT_LEVEL_QUEUE"] = "Queue next step"
+L["CRAFT_LEVEL_QUEUE_HINT"] = "Puts %s crafts of %s on your queue: points %d to %d."
+L["CRAFT_LEVEL_QUEUE_HINT_ONE"] = "Puts 1 craft of %s on your queue: point %d."
+-- Part of the step is already queued: what the press adds, and the total.
+L["CRAFT_LEVEL_QUEUE_HINT_MORE"] = "Puts %s more crafts of %s on your queue, %s in all: points %d"
+    .. " to %d."
+L["CRAFT_LEVEL_QUEUE_LEARN_FIRST"] = "learn %s first."
+L["CRAFT_LEVEL_QUEUE_RANK_FIRST"] = "train the next rank to pass %d."
+L["CRAFT_LEVEL_QUEUE_GAP"] = "nothing to craft for these points."
+L["CRAFT_LEVEL_QUEUE_ALREADY"] = "%s crafts of it are already on your queue."
+L["CRAFT_LEVEL_QUEUE_NO_ROUTE"] = "there is no route yet."
+L["CRAFT_LEVEL_QUEUED"] = "On your queue: %s crafts of %s."
+L["CRAFT_LEVEL_QUEUED_ONE"] = "On your queue: 1 craft of %s."
+L["CRAFT_LEVEL_QUEUED_MORE"] = "On your queue: %s more crafts of %s, %s in all."
+L["CRAFT_LEVEL_QUEUE_ALREADY_ONE"] = "1 craft of it is already on your queue."
+-- A detail line's name for a recipe item the bags already hold (the route charges
+-- nothing for it). The card's hover where the expected cost is the simulated mean
+-- rather than the steps' sum: a pair label before the sum, then why the two differ.
+L["CRAFT_LEVEL_USE_RECIPE"] = "Use %s from your bags"
+L["CRAFT_LEVEL_STEPS_SUM"] = "The steps add up to"
+L["CRAFT_LEVEL_HELD_BINDS"] = "Some runs outlast your stock and buy the rest."
+-- What the two presses say when the route refuses one: whole sentences on the bar's
+-- note, where the greyed press's reasons above are lower-case clauses.
+L["CRAFT_LEVEL_REFUSE_NO_ROUTE"] = "There is no route to shop for yet."
+L["CRAFT_LEVEL_REFUSE_SHOP_NONE"] = "You hold everything the route needs."
+L["CRAFT_LEVEL_REFUSE_NEEDS_PRICES"] = "The route needs prices first."
+L["CRAFT_LEVEL_REFUSE_SHOP_MERCHANT"] = "Nothing to add: the %d materials still short are sold by"
+    .. " a merchant."
+L["CRAFT_LEVEL_REFUSE_SHOP_MERCHANT_ONE"] = "Nothing to add: the 1 material still short is sold by"
+    .. " a merchant."
+L["CRAFT_LEVEL_REFUSE_NO_LISTS"] = "Your shopping lists cannot be changed right now. Type /reload,"
+    .. " then try again."
+L["CRAFT_LEVEL_REFUSE_QUEUE_NO_ROUTE"] = "There is no route yet."
+L["CRAFT_LEVEL_REFUSE_QUEUE_GAP"] = "Nothing can be crafted for these points."
+L["CRAFT_LEVEL_REFUSE_QUEUE_RANK"] = "Train the next rank to pass %d."
+L["CRAFT_LEVEL_REFUSE_QUEUE_LEARN"] = "Learn %s first."
+L["CRAFT_LEVEL_REFUSE_QUEUE_ALREADY"] = "%s crafts of it are already on your queue."
+L["CRAFT_LEVEL_REFUSE_QUEUE_ALREADY_ONE"] = "1 craft of it is already on your queue."
+-- A first solve shows in the list's working state, its bar the work done against the cap:
+-- a title, and a clause while combat pauses the solve.
+L["CRAFT_LEVEL_SOLVING_TITLE"] = "Working out your route"
+L["CRAFT_LEVEL_SOLVING_COMBAT"] = "Paused in combat."
+-- A step that needs a material the route makes first: the detail line's name, and its
+-- source ("about 12 crafts", then why the queue leaves it out). Queue next step's hover
+-- and the sentences after a press, which name what went on the queue ahead of the step.
+L["CRAFT_LEVEL_MAKE_FIRST"] = "Make %s first"
+L["CRAFT_LEVEL_MAKE_FIRST_LEARN"] = "%s · learn it first"
+L["CRAFT_LEVEL_QUEUE_HINT_FIRST"] = "What it needs made first goes on ahead of it."
+L["CRAFT_LEVEL_QUEUE_HINT_ONLY_FIRST"] = "Puts what %s needs made first on your queue."
+L["CRAFT_LEVEL_QUEUED_SIDE"] = "%s crafts of %s"
+L["CRAFT_LEVEL_QUEUED_SIDE_ONE"] = "1 craft of %s"
+L["CRAFT_LEVEL_QUEUED_FIRST_ONLY"] = "On your queue: %s, to make first for %s."
+L["CRAFT_LEVEL_QUEUED_FIRST"] = "Ahead of them: %s."
+L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN"] = "%s is not on your queue: you do not know it yet."
+L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN_MANY"] = "%s are not on your queue: you do not know them yet."
 
 -- ── Bag space (UI/BagSpaceFrame.lua; Retail and WoW Forever) ─────────────────
 -- The small window a full-bags error brings up while looting, and /bbb space. It lists

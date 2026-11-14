@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.64.2"
+BBB.PACKAGE_VERSION = "0.65.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1825,6 +1825,14 @@ BBB.CRAFT_KNOWN_MAX_CHARS = BBB.PROFESSIONS_MAX_RECIPE_CHARS
 -- Re-creatable, per character: what a merchant charges for the reagents it sells,
 -- recorded at MERCHANT_SHOW (`BootyBayBrokerCharDB.vendorPrices`, VendorHistory.lua).
 BBB.VENDOR_PRICES_MAX = 300
+
+-- Re-creatable, per character, WoW Forever: what the game's own windows showed the
+-- leveling route (`BootyBayBrokerCharDB.leveling`, LevelingObserve.lua). The entries
+-- each of its four tables keeps (profession lines; tally buckets), the recipes one
+-- trainer list keeps, and the bytes of one held route. Past a cap the oldest goes.
+BBB.LEVELING_MAX_LINES = 16
+BBB.LEVELING_TRAINER_MAX = 400
+BBB.LEVELING_HELD_MAX_BYTES = 900
 
 -- Player history, per character: what the player sold to a merchant
 -- (`BootyBayBrokerCharDB.vendorHistory`, VendorHistory.lua). History is never evicted:

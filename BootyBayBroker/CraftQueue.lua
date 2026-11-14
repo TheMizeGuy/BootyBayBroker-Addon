@@ -1,7 +1,8 @@
 -- CraftQueue.lua — the crafting menu's model: the recipes this character knows, the queue
--- the player builds in game, and what each recipe costs and earns. No frames and no client
--- writes (Crafting.lua is the view, CraftAdapter.lua crafts). Price reads live here, at the
--- quote tier only (`BBB:ItemUnitValue`), so the view stays off the price fence's allowlist.
+-- the player builds in game, and what each recipe costs and earns; on WoW Forever its quote
+-- also prices the recipes of a profession's leveling route (Leveling.lua), learned or not.
+-- No frames and no client writes (Crafting.lua is the view, CraftAdapter.lua crafts).
+-- Price reads live here, at the quote tier only (`BBB:ItemUnitValue`), so the view stays off the price fence's allowlist.
 -- Stores in BootyBayBrokerCharDB, never read by the helper: `craftQueue` is
 -- player-authored (a write past a cap is refused, never evicted); `craftKnown` is
 -- re-creatable, rebuilt from walks of this character's own windows only.

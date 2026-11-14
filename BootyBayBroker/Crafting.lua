@@ -80,6 +80,25 @@ local TAB_TEXT = {
     gather = function() return label("CRAFT_TAB_GATHER", "Gather") end,
 }
 
+--- One tab another file contributes (WoW Forever's Leveling), taken once and only before
+--- the section is built: `spec = { id, key, fallback, title (resolver), build(pane, kit),
+--- paint(self, ctx) -> banner, meta, drewFigures, leave(self), opensInto? }`. Its pane
+--- stands before Gather, which stays last. Answers whether it was taken; a late or
+--- second registration is refused, never half-applied.
+function BBB:RegisterCraftingPane(spec)
+    if view.extra ~= nil or view.container ~= nil or type(spec) ~= "table" then return false end
+    local id = spec.id
+    if type(id) ~= "string" or TAB_TEXT[id] ~= nil or type(spec.key) ~= "string"
+        or type(spec.title) ~= "function" or type(spec.build) ~= "function"
+        or type(spec.paint) ~= "function" then
+        return false
+    end
+    view.extra = spec
+    table.insert(TABS, #TABS, id)
+    TAB_TEXT[id] = spec.title
+    return true
+end
+
 -- ── The queue's states ──────────────────────────────────────────────────────
 -- Seven, each with its own sentence. `window-closed` is apart from `blocked` because "no
 -- profession window is open" is a one-click fix.
@@ -4598,6 +4617,24 @@ function view.eachText(self, figure)
     return BBB.FormatLabel("CRAFT_FIGURE_EACH_SOURCE", "each · %s", text)
 end
 
+--- What a registered tab's build is handed (`BBB:RegisterCraftingPane`): this file's own
+--- figure lines, detail metrics and helpers, so its detail matches the Recipes detail and
+--- a change to one moves both. Built here, past every helper it names.
+function view.extraKit(container)
+    return {
+        container = container, tabs = container.tabs, sectionId = SECTION_ID,
+        PANE = PANE, DETAIL = DETAIL,
+        figureLine = figureLine, paintFigureLine = paintFigureLine,
+        clearFigureLine = clearFigureLine, pinAcross = pinAcross, setShown = setShown,
+        bindMoney = bindMoney, memoCell = memoCell, bindItem = view.bindItem,
+        safeName = view.safeName, listColumns = view.listColumns,
+        badgeWidth = view.badgeWidth, eachText = view.eachText,
+        followBar = view.followBar, holdPaneForm = view.holdPaneForm,
+        paneForm = view.paneForm, followGround = view.followGround,
+        openShoppingOn = openShoppingOn, shopSaid = shopSaid, repaint = scheduleRefresh,
+    }
+end
+
 --- The source-and-age words for the oldest figure behind a sum ("oldest price: …"), with
 --- `still` as `BBB:CraftFigureText` takes it. Also answers the words alone and that
 --- figure's stamp, for a surface comparing two figures' ages (the overlay block).
@@ -6953,6 +6990,25 @@ function BBB:RefreshCraftingSection()
     if view.clearArmed ~= nil and (view.tab ~= "queue" or view.clearArmed ~= localCount) then
         view.clearArmed = nil
     end
+    -- The registered tab is asked on every paint: off screen it puts its own controls
+    -- away and does nothing more; on screen it answers its banner, its counts and
+    -- whether it drew a figure. A paint that raised clears every figure it held. One
+    -- context table for the life of the file, so an off-screen paint allocates nothing.
+    local extraMeta = nil
+    if view.extra ~= nil then
+        local shown = view.tab == view.extra.id
+        local ctx = view.extraCtx or {}
+        view.extraCtx = ctx
+        ctx.shown, ctx.memo, ctx.carried = shown, memo, carried
+        local ok, banner, counts, drew = pcall(view.extra.paint, self, ctx)
+        ctx.memo, ctx.carried = nil, nil
+        if not ok and callable(view.extra.leave) then pcall(view.extra.leave, self) end
+        if shown then
+            text = ok and banner or nil
+            extraMeta = ok and counts or nil
+            pricesOpen = ok and drew == true
+        end
+    end
     if view.banner then view.banner:SetUntrusted(text) end
 
     if view.provider and view.list then
@@ -6985,6 +7041,8 @@ function BBB:RefreshCraftingSection()
             view.meta:SetUntrusted(self:CraftBomFooterText(bomTotal, bomMakeable))
         elseif view.tab == "materials" then
             view.meta:SetUntrusted(self:CraftNeedsFooterText(needTotal, needShort))
+        elseif view.extra ~= nil and view.tab == view.extra.id then
+            view.meta:SetUntrusted(extraMeta)
         else
             view.meta:SetUntrusted(self:CraftFooterText(view.queuedCrafts(rows), crafts))
         end
@@ -7193,7 +7251,10 @@ function view.followGround()
     local pane = view.panes and view.panes[view.tab] or nil
     local header = pane and pane.list and pane.list.header or nil
     local token = nil
-    if header == nil or call(header, "IsShown") ~= true then
+    -- A pane that stands something of its own under the tab says what it opens into.
+    if pane ~= nil and callable(pane.opensInto) then
+        token = pane:opensInto()
+    elseif header == nil or call(header, "IsShown") ~= true then
         local theme, recipe = UI.Theme, nil
         if type(theme) == "table" and callable(theme.material) then
             local ok, found = pcall(theme.material, "well")
@@ -7345,13 +7406,18 @@ local function buildSection(self, container, win)
         view.tabRowWidth = tonumber(width)
         paintSearchBoxes()
     end)
+    local tabSpecs = {
+        { id = "queue", key = "CRAFT_TAB_QUEUE", fallback = "Queue" },
+        { id = "recipes", key = "CRAFT_TAB_RECIPES", fallback = "Recipes" },
+        { id = "materials", key = "CRAFT_TAB_MATERIALS", fallback = "Materials" },
+        { id = "gather", key = "CRAFT_TAB_GATHER", fallback = "Gather" },
+    }
+    if view.extra ~= nil then
+        table.insert(tabSpecs, 4, { id = view.extra.id, key = view.extra.key,
+            fallback = view.extra.fallback })
+    end
     container.tabs = UI.TabBar(tabRow, {
-        tabs = {
-            { id = "queue", key = "CRAFT_TAB_QUEUE", fallback = "Queue" },
-            { id = "recipes", key = "CRAFT_TAB_RECIPES", fallback = "Recipes" },
-            { id = "materials", key = "CRAFT_TAB_MATERIALS", fallback = "Materials" },
-            { id = "gather", key = "CRAFT_TAB_GATHER", fallback = "Gather" },
-        },
+        tabs = tabSpecs,
         -- As wide as their words, as every section's tabs are (the kit's `fit`). The
         -- chosen tab wears the list's header band, the surface it opens into.
         fit = true, tabWidth = METRICS.TAB_WIDTH, ground = "bg.card",
@@ -7645,6 +7711,18 @@ local function buildSection(self, container, win)
     end
     if view.pane then clearPane(false) end
 
+    -- The registered tab's pane, built once into the stack the loop made for it. A build
+    -- that raises takes its tab out of the bar, and every later branch reads nothing.
+    if view.extra ~= nil and view.panes[view.extra.id] ~= nil then
+        local ok = pcall(view.extra.build, view.panes[view.extra.id], view.extraKit(container))
+        if not ok then
+            if container.tabs ~= nil and callable(container.tabs.SetTabShown) then
+                container.tabs:SetTabShown(view.extra.id, false)
+            end
+            view.extra = nil
+        end
+    end
+
     -- A list's band comes and goes with its state (the kit's own, and a search that
     -- matched nothing), and the chosen tab's ground follows it.
     view.ground = nil
@@ -7835,6 +7913,7 @@ entry.deactivate = function()
     chooser.close()
     clearPane()
     disarmLane(BBB, "queueLocal")
+    if view.extra ~= nil and callable(view.extra.leave) then pcall(view.extra.leave, BBB) end
     -- No figure outlives the section it was drawn on.
     if view.container ~= nil and callable(UI.StandDownPriceRetraction) then
         pcall(UI.StandDownPriceRetraction, view.container)
