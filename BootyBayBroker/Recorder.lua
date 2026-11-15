@@ -345,6 +345,74 @@ for _, name in ipairs(MAIL_EVENTS) do
     WATCHED_EVENTS[#WATCHED_EVENTS + 1] = name
 end
 
+-- WoW Forever only: the loot window and the casts the loot sightings capture reads
+-- (Sightings.lua), watched beside the list above. A LOOT_READY or LOOT_OPENED takes a row
+-- of its own whose `args` carries, after the event's payload, a reading of every slot
+-- made inside the event: `s<slot>:<type>/<link read: L or ->/<pairs>/<first source's GUID
+-- type>:<its quantity>`. The GUID itself is never kept.
+local Loot = {
+    EVENTS = { "LOOT_READY", "LOOT_OPENED", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_LOOT" },
+    READS = { LOOT_READY = true, LOOT_OPENED = true },
+    MAX_SLOTS = 64,
+    armed = false,
+}
+
+function Loot.onForever()
+    local version = BBB.GetGameVersion
+    if type(version) ~= "function" then return false end
+    local ok, answer = pcall(version, BBB)
+    return ok and answer == "forever"
+end
+
+-- A getter's returns, packed with their count `n`, or nil where it is absent or raised.
+function Loot.pack(ok, ...)
+    if not ok then return nil end
+    local results = { n = select("#", ...) }
+    for i = 1, results.n do results[i] = (select(i, ...)) end
+    return results
+end
+
+function Loot.call(name, ...)
+    local f = globalValue(name)
+    if type(f) ~= "function" then return nil end
+    return Loot.pack(pcall(f, ...))
+end
+
+function Loot.slot(slot)
+    local kind = Loot.call("GetLootSlotType", slot)
+    local link = Loot.call("GetLootSlotLink", slot)
+    link = link and link[1]
+    local read = "-"
+    if isSecret(link) then read = SECRET_TOKEN elseif type(link) == "string" then read = "L" end
+    local sources = Loot.call("GetLootSourceInfo", slot)
+    local pairCount, first = 0, "none"
+    if sources == nil then
+        first = READ_RAISED
+    else
+        pairCount = math.floor(sources.n / 2)
+        local guid = sources[1]
+        if isSecret(guid) then
+            first = SECRET_TOKEN
+        elseif type(guid) == "string" then
+            first = guid:match("^(%a+)%-") or "other"
+        end
+        if pairCount > 0 then first = first .. ":" .. token(sources[2]) end
+    end
+    return ("s%d:%s/%s/%d/%s"):format(slot, kind and token(kind[1]) or READ_RAISED, read,
+        pairCount, first)
+end
+
+-- Every slot of the open loot window, as the client answers inside the event.
+function Loot.reading()
+    local count = Loot.call("GetNumLootItems")
+    if count == nil then return "loot:" .. READ_RAISED end
+    local n = count[1]
+    if isSecret(n) or type(n) ~= "number" or n ~= n then return "loot:" .. token(n) end
+    local cells = { "loot:" .. token(n) }
+    for slot = 1, math.min(math.floor(n), Loot.MAX_SLOTS) do cells[#cells + 1] = Loot.slot(slot) end
+    return table.concat(cells, " ")
+end
+
 --- One observed event. It stamps the newest row if that row has no event yet (the
 --- first event after a call explains it); otherwise it takes its own row. A mail
 --- event's stamp is `evmail`, so the row's own `mail` reading survives beside it.
@@ -352,8 +420,9 @@ local function recordEvent(event, ...)
     if not recording then return end
     local now = elapsed()
     local mailEvent = isMailEvent[event] == true
+    local lootEvent = Loot.armed and Loot.READS[event] == true
     local newest = rows[#rows]
-    if type(newest) == "table" and (newest.ev == nil or newest.ev == "") then
+    if not lootEvent and type(newest) == "table" and (newest.ev == nil or newest.ev == "") then
         newest.ev = safe(token(event) .. "+" .. tenths(now - (newest.t or now)),
             MAX_EVENT_BYTES)
         if mailEvent then newest.evmail = mailReading(1) end
@@ -368,6 +437,11 @@ local function recordEvent(event, ...)
         ret = safe(RET_UNOBSERVED, MAX_RET_BYTES),
     }
     if mailEvent then row.mail = mailReading(1) end
+    if lootEvent then
+        local ok, reading = pcall(Loot.reading)
+        row.args = safe(row.args .. " " .. (ok and reading or ("loot:" .. READ_RAISED)),
+            MAX_ARGS_BYTES)
+    end
     appendRow(row)
 end
 
@@ -397,6 +471,16 @@ local function armEvents()
     for _, name in ipairs(WATCHED_EVENTS) do
         pcall(frame.RegisterEvent, frame, name)
     end
+    if Loot.onForever() then
+        for _, name in ipairs(Loot.EVENTS) do
+            if name == "UNIT_SPELLCAST_SUCCEEDED" and type(frame.RegisterUnitEvent) == "function" then
+                pcall(frame.RegisterUnitEvent, frame, name, "player")
+            else
+                pcall(frame.RegisterEvent, frame, name)
+            end
+        end
+        Loot.armed = true
+    end
     eventsArmed = true
     return true
 end
@@ -405,9 +489,14 @@ local function disarmEvents()
     if not eventsArmed then return end
     local frame = recorderFrame
     eventsArmed = false
+    local loot = Loot.armed
+    Loot.armed = false
     if not frame or type(frame.UnregisterEvent) ~= "function" then return end
     for _, name in ipairs(WATCHED_EVENTS) do
         pcall(frame.UnregisterEvent, frame, name)
+    end
+    if loot then
+        for _, name in ipairs(Loot.EVENTS) do pcall(frame.UnregisterEvent, frame, name) end
     end
 end
 

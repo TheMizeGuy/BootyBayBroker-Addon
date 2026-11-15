@@ -132,6 +132,10 @@ function BBB:ApplyCollectionPolicy()
         local db = BBB.CharacterDb()
         if type(db) == "table" then db.professions = nil end
     end
+    if self.appInfo.sightingsSyncEnabled == false and type(BBB.CharacterDb) == "function" then
+        local db = BBB.CharacterDb()
+        if type(db) == "table" then db.sightings = nil end
+    end
 end
 
 -- AceAddon runs OnInitialize/OnEnable under safecall, which protects the caller but not
@@ -381,6 +385,7 @@ local RULESET_RETRACTIONS = {
     "RetractRulesetDashboard",            -- Dashboard.lua
     "ReleaseRulesetLedgerBinding",        -- Ledger.lua
     "ReleaseRulesetProfessionsIdentity",  -- Professions.lua
+    "RetractRulesetSightings",            -- Sightings.lua
 }
 
 function BBB:ResetRulesetIdentity()

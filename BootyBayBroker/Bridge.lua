@@ -348,8 +348,10 @@ end
 -- per-lane guess. The upload watermarks are deliberately NOT in the tuple: they are
 -- evidence of what was sent, not policy, and the helper's own fingerprint cannot see
 -- them either, so an acknowledgement at an equal sequence must not read as new policy.
--- `rule = 4` marks a tuple recorded by a build that reads the v4 key; a tuple without it
--- was recorded by an older build that could not see that key (sameAsOlderRecording).
+-- `sightingsSyncEnabled` is one more compared field that moves no version, so a build
+-- that cannot see it still reads this build's recording as its own policy. `rule` names
+-- the recording build: 5 reads the sightings key, 4 only the v4 key, and a tuple without
+-- one was recorded before either (sameAsOlderRecording).
 local function appInfoSemanticTuple(payload)
     local tuple = {
         marketCollectionEnabled = payload.marketCollectionEnabled,
@@ -357,8 +359,9 @@ local function appInfoSemanticTuple(payload)
         localGoldCaptureEnabled = payload.localGoldCaptureEnabled,
         collectionGeneration = validSafeInteger(payload.collectionGeneration)
             and payload.collectionGeneration or nil,
+        sightingsSyncEnabled = payload.sightingsSyncEnabled,
         tupleVersion = "v1",
-        rule = 4,
+        rule = 5,
     }
     if payload.taskSyncEnabled ~= nil then
         tuple.tupleVersion = "v2"
@@ -394,21 +397,24 @@ local function sameAppInfoTuple(a, b)
         and a.ledgerSyncEnabled == b.ledgerSyncEnabled
         and a.professionsSyncEnabled == b.professionsSyncEnabled
         and a.itemHistorySyncEnabled == b.itemHistorySyncEnabled
+        and a.sightingsSyncEnabled == b.sightingsSyncEnabled
 end
 
--- An addon build that predates the v4 key may have recorded this very sequence from the
--- same payload (an addon swapped in while the game ran, the sequence carried in by a live
+-- An addon build that predates a key may have recorded this very sequence from the same
+-- payload (an addon swapped in while the game ran, the sequence carried in by a live
 -- slot): it saw the payload without that key. Equal to what that build would have
--- recorded is the same policy, since the helper mints one tuple per sequence. Forward
--- only: a tuple this build recorded carries `rule`, and is never compared this way.
+-- recorded is the same policy, since the helper mints one tuple per sequence. A
+-- recording without `rule` saw neither the v4 key nor the sightings key, one with
+-- `rule = 4` all but the sightings key; any other is this build's own and is never
+-- compared this way.
 local function sameAsOlderRecording(payload, stored)
-    if type(stored) ~= "table" or stored.rule ~= nil
-        or payload.itemHistorySyncEnabled == nil then
+    if type(stored) ~= "table" or (stored.rule ~= nil and stored.rule ~= 4) then
         return false
     end
     local older = {}
     for key, value in pairs(payload) do older[key] = value end
-    older.itemHistorySyncEnabled = nil
+    older.sightingsSyncEnabled = nil
+    if stored.rule == nil then older.itemHistorySyncEnabled = nil end
     return sameAppInfoTuple(appInfoSemanticTuple(older), stored)
 end
 
@@ -465,9 +471,28 @@ end
 -- Fail closed PER ENTRY (a store with a bad ref or ordinal reads as unacknowledged); a
 -- bad generation or table, or more than 256 entries (upload_ledger.rs
 -- MAX_RENDERED_LEDGER_STORE_STAMPS), drops the whole map. A storeRef is sixteen
--- lowercase hex characters (Ledger.lua LEDGER_STORE_REF_BYTES). The bounds are literals
--- inside applyAppInfoWatermarks: this file's main chunk is at Lua's 200-local ceiling.
+-- lowercase hex characters (Ledger.lua LEDGER_STORE_REF_BYTES). The `sightings` lane's
+-- `sightingStoresUploadedThrough` is a map of its own on the same terms, read whether or
+-- not the ledger's is there.
 local ledgerStoreWatermarks = nil
+local sightingStoreWatermarks = nil
+
+local function storeStampMap(raw)
+    if type(raw) ~= "table" or not validSafeInteger(raw.generation)
+        or type(raw.stores) ~= "table" then
+        return nil
+    end
+    local stores, count = {}, 0
+    for storeRef, ordinal in pairs(raw.stores) do
+        count = count + 1
+        if count > 256 then return nil end
+        if type(storeRef) == "string" and #storeRef == 16
+            and storeRef:find("^[0-9a-f]+$") and validSafeInteger(ordinal) then
+            stores[storeRef] = ordinal
+        end
+    end
+    return { generation = raw.generation, stores = stores }
+end
 
 local function applyAppInfoWatermarks(payload)
     local stamps = { priorRefs = {} }
@@ -495,23 +520,8 @@ local function applyAppInfoWatermarks(payload)
         stamps.priorRefs.receipts = prior
     end
     appInfoWatermarks = stamps
-
-    ledgerStoreWatermarks = nil
-    local rawStores = payload.ledgerStoresUploadedThrough
-    if type(rawStores) ~= "table" or not validSafeInteger(rawStores.generation)
-        or type(rawStores.stores) ~= "table" then
-        return
-    end
-    local stores, count = {}, 0
-    for storeRef, ordinal in pairs(rawStores.stores) do
-        count = count + 1
-        if count > 256 then return end
-        if type(storeRef) == "string" and #storeRef == 16
-            and storeRef:find("^[0-9a-f]+$") and validSafeInteger(ordinal) then
-            stores[storeRef] = ordinal
-        end
-    end
-    ledgerStoreWatermarks = { generation = rawStores.generation, stores = stores }
+    ledgerStoreWatermarks = storeStampMap(payload.ledgerStoresUploadedThrough)
+    sightingStoreWatermarks = storeStampMap(payload.sightingStoresUploadedThrough)
 end
 
 -- The named lane's acknowledgement, as a FRESH table per call so a consumer
@@ -555,6 +565,15 @@ function BBB:LedgerStoreUploadedThrough(storeRef)
     return { captureOrdinal = ordinal, generation = held.generation }
 end
 
+-- One sightings store's acknowledgement, on LedgerStoreUploadedThrough's terms.
+function BBB:SightingStoreUploadedThrough(storeRef)
+    local held = sightingStoreWatermarks
+    if type(held) ~= "table" or type(storeRef) ~= "string" then return nil end
+    local ordinal = held.stores[storeRef]
+    if ordinal == nil then return nil end
+    return { captureOrdinal = ordinal, generation = held.generation }
+end
+
 -- ── Why the last policy was refused ─────────────────────────────────────────
 -- applyAppInfo refuses a policy fail-closed (an unreadable sequence or floor, an
 -- unsequenced payload once a floor exists, a regression, a different policy at the
@@ -580,10 +599,12 @@ function BBB:AppInfoRefusal()
     return appInfoRefusal
 end
 
--- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua), which
--- listen for their events only while armed.
+-- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua) and the
+-- sightings capture (Sightings.lua), which listen for their events only while armed.
 local function appInfoAccepted(self)
     local changed = self.ItemFlowPolicyChanged
+    if type(changed) == "function" then pcall(changed, self) end
+    changed = self.SightingsPolicyChanged
     if type(changed) == "function" then pcall(changed, self) end
 end
 
@@ -1003,6 +1024,17 @@ function BBB:HelperMaxLedgerSchema()
     return 1
 end
 
+--- The highest sightings store shape the helper drains (`APP_INFO.maxSightingsSchema`),
+--- or 0. Capture (Sightings.lua BBB:SightingsArmed) needs 1, so a helper that would never
+--- drain the store never meets a row of it. A capability on HelperMaxLedgerSchema's
+--- terms: outside the semantic tuple, read at call time.
+function BBB:HelperMaxSightingsSchema()
+    local p = policy(self)
+    local advertised = p and p.maxSightingsSchema
+    if validSafeInteger(advertised) then return advertised end
+    return 0
+end
+
 --- Whether the desktop app uploads a WoW Forever sweep of a neutral goblin auction house
 --- as a market of its own (`APP_INFO.neutralHouseScans`). Only an explicit `true` counts:
 --- an older desktop app writes none, and the scan lane then stands down at that house. A
@@ -1318,6 +1350,25 @@ end
 function BBB:ItemHistoryCaptureFloor()
     local p = policy(self)
     local floor = p and p.itemHistoryCaptureFloor
+    if validSafeInteger(floor) then return floor end
+    return 0
+end
+
+-- The `loot_sightings` lane: its own key, never another lane's grant reused. It gates
+-- CAPTURE, as item history does (Sightings.lua BBB:SightingsArmed).
+function BBB:SightingsSyncAllowed()
+    local p = policy(self)
+    return p ~= nil
+        and p.sightingsSyncEnabled == true
+        and validGeneration(p.collectionGeneration)
+end
+
+-- The `loot_sightings` lane's capture floor, the item-history floor's contract: rows
+-- captured at or before it never upload, so the store drops them. Not in
+-- appInfoSemanticTuple.
+function BBB:SightingsCaptureFloor()
+    local p = policy(self)
+    local floor = p and p.sightingsCaptureFloor
     if validSafeInteger(floor) then return floor end
     return 0
 end

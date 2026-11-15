@@ -1119,6 +1119,124 @@ local FOREVER_READ_OUT_CELLS = {
     "commodity2589", "commodity6948", "rulesetGlobals",
 }
 
+-- ── The loot sightings block (WoW Forever only) ─────────────────────────────
+-- The getters Sightings.lua stands on, read where the probe is typed: the player's map
+-- position and world position, indoors and the instance, what an open loot window's first
+-- source names as an item, and the gathering and opening spells' names. Pure local reads,
+-- each cell contained on its own; printed and stored on WoW Forever alone.
+local Loot = {
+    SPELLS = { 2575, 2366, 8613, 921, 3365, 22810, 13262, 51005, 31252, 49383 },
+}
+
+-- A coordinate at `places` decimals, or the token of what the client answered instead.
+function Loot.decimal(value, places)
+    if type(value) ~= "number" or value ~= value or value >= 1e9 or value <= -1e9 then
+        return token(value)
+    end
+    return ("%." .. places .. "f"):format(value)
+end
+
+function Loot.member(namespace, name)
+    local ns = globalValue(namespace)
+    if type(ns) ~= "table" then return nil, "no-namespace" end
+    local ok, value = pcall(readMember, ns, name)
+    if not ok then return nil, "unreadable" end
+    if type(value) ~= "function" then return nil, callableVerdict(value) end
+    return value
+end
+
+function Loot.mapPosition()
+    local best, missing = Loot.member("C_Map", "GetBestMapForUnit")
+    if not best then return "map:" .. missing end
+    local position, absent = Loot.member("C_Map", "GetPlayerMapPosition")
+    if not position then return "position:" .. absent end
+    local okMap, map = pcall(best, "player")
+    if not okMap then return "map:raised" end
+    if type(map) ~= "number" then return "map=" .. token(map) end
+    local okVector, vector = pcall(position, map, "player")
+    if not okVector then return "map=" .. token(map) .. "/raised" end
+    if type(vector) ~= "table" then return "map=" .. token(map) .. "/" .. token(vector) end
+    local okXY, x, y = pcall(vector.GetXY, vector)
+    if not okXY then return "map=" .. token(map) .. "/unreadable" end
+    return ("map=%s/x=%s/y=%s"):format(token(map), Loot.decimal(x, 4), Loot.decimal(y, 4))
+end
+
+-- UnitPosition's four returns: north, west, height, instance.
+function Loot.unitPosition()
+    local f = globalValue("UnitPosition")
+    if type(f) ~= "function" then return callableVerdict(f) end
+    local ok, y, x, z, instance = pcall(f, "player")
+    if not ok then return "raised" end
+    return ("y=%s/x=%s/z=%s/instance=%s"):format(Loot.decimal(y, 1), Loot.decimal(x, 1),
+        Loot.decimal(z, 1), token(instance))
+end
+
+function Loot.indoors()
+    local f = globalValue("IsIndoors")
+    if type(f) ~= "function" then return callableVerdict(f) end
+    local ok, indoors = pcall(f)
+    if not ok then return "raised" end
+    return token(indoors)
+end
+
+-- IsInInstance's two returns beside GetInstanceInfo's instance id (its eighth return).
+function Loot.instance()
+    local inside, kind = "absent", "absent"
+    local isIn = globalValue("IsInInstance")
+    if type(isIn) == "function" then
+        local ok, a, b = pcall(isIn)
+        inside, kind = ok and token(a) or "raised", ok and token(b) or "raised"
+    end
+    local id = "absent"
+    local info = globalValue("GetInstanceInfo")
+    if type(info) == "function" then
+        local ok, _, _, _, _, _, _, _, instanceId = pcall(info)
+        id = ok and token(instanceId) or "raised"
+    end
+    return ("in=%s/type=%s/id=%s"):format(inside, kind, id)
+end
+
+-- With a loot window open, the first slot's first source: its GUID's type and the item id
+-- C_Item.GetItemIDByGUID gives it. The GUID itself is never printed.
+function Loot.itemByGuid()
+    local resolve, missing = Loot.member("C_Item", "GetItemIDByGUID")
+    if not resolve then return missing end
+    local count = clientValue("GetNumLootItems")
+    if type(count) ~= "number" or count < 1 then return "function/no-window" end
+    local sources = globalValue("GetLootSourceInfo")
+    if type(sources) ~= "function" then return "function/" .. callableVerdict(sources) end
+    local ok, guid = pcall(sources, 1)
+    if not ok then return "function/raised" end
+    if type(guid) ~= "string" then return "function/" .. token(guid) end
+    local kind = guid:match("^(%a+)%-") or "other"
+    local okId, id = pcall(resolve, guid)
+    return ("function/%s:%s"):format(kind, okId and token(id) or "raised")
+end
+
+function Loot.spellName(id)
+    local name, missing = Loot.member("C_Spell", "GetSpellName")
+    if not name then return missing end
+    local ok, value = pcall(name, id)
+    if not ok then return "raised" end
+    return token(value)
+end
+
+-- The block's cells, `name=value` each, in print order.
+function Loot.readOut()
+    local cells = {}
+    local function add(name, read, ...)
+        local ok, value = pcall(read, ...)
+        cells[#cells + 1] = name .. "=" .. ((ok and type(value) == "string") and value or "raised")
+    end
+    add("mapPosition", Loot.mapPosition)
+    add("unitPosition", Loot.unitPosition)
+    add("indoors", Loot.indoors)
+    add("instance", Loot.instance)
+    add("itemIdByGuid", Loot.itemByGuid)
+    for _, id in ipairs(Loot.SPELLS) do add("spell" .. id, Loot.spellName, id) end
+    return cells
+end
+
 -- One handler per descriptor kind, `(descriptor, self)` -> one verdict token. None
 -- raises by contract (runDescriptor contains any that do). Only `arity`, `call`,
 -- `mailArity` and `mailSample` call a client function; test_probe.lua pins that set
@@ -1442,6 +1560,13 @@ function BBB:RunCapabilityProbe()
     end
     emitCells(self, "forever", foreverCells)
 
+    -- The loot sightings block, on WoW Forever alone.
+    local sightings = nil
+    if guardedString(self, "GetGameVersion") == "forever" then
+        sightings = Loot.readOut()
+        emitCells(self, "sightings", sightings)
+    end
+
     local stored = storeRecord(self, {
         at = guardedNumber(self, "ServerNow"),
         version = BBB.version,
@@ -1460,6 +1585,7 @@ function BBB:RunCapabilityProbe()
         -- the file agree; own keys because `rowCount` bills descriptors only.
         craftread = craft,
         forever = forever,
+        sightings = sightings,
         -- The LIVE table, even when empty: SavedVariables serialize what the record
         -- references at flush time, so refusals the listener appends after this run
         -- still reach disk without a second run.
