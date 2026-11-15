@@ -21,9 +21,9 @@ AceAddon:NewAddon(BBB, ADDON_NAME, "AceConsole-3.0", "AceEvent-3.0")
 local DB_DEFAULTS = {
     profile = {
         -- Toggled by `/bbb tooltip`. AceDB persists the profile, so the choice
-        -- survives a reload. `market` has NO default: unset, the client decides
-        -- (Tooltip.lua TooltipMarketApartOnly), and AceDB would strip a stored value
-        -- equal to a default at logout, losing the player's choice.
+        -- survives a reload. `market` (unset: on) and `variants` (unset: off) have NO
+        -- default: AceDB strips a stored value equal to a default at logout, so a
+        -- player's choice equal to it would be lost if that default ever moved.
         tooltip = { enabled = true, stack = true, trend = true, change = "3d" },
         -- Toggled by `/bbb bags` (Bags.lua). Its own sub-table: a corrupt scalar in one
         -- surface's settings must not close the other.

@@ -183,7 +183,7 @@ local MAX_ITEM_VARIANT = 99999
 --   7   suffixID     — the Classic carrier: positive a random PROPERTY id, negative a
 --                      random SUFFIX id; the key grammar carries only the positive form.
 --   13  numBonusIDs  — the Retail carrier: any non-zero count is unrepresentable.
---   14  bonusID1     — read only by PriceVariantOf.
+--   14  bonusID1     — read only by PriceVariantOf and LinkVersionOf.
 -- Both carriers are read on every client: the parser branches on the LINK, never the
 -- flavor. The grammar is documented, not observed live, so every unreadable component
 -- fails toward "not representable".
@@ -292,6 +292,33 @@ local function PriceVariantOf(link)
     end
     if not variant or variant < 1 or variant > MAX_ITEM_VARIANT then return nil end
     return variant, id
+end
+
+-- LinkVersionOf(link) -> id, bonus, why
+--
+-- Which one bonus list a link names, read as PriceVariantOf reads it but on every client
+-- (its callers are gated): `id, 0` for a link with no bonus id and no field-7 suffix,
+-- `id, bonus` for exactly one bonus id, else nil, nil and why: "many" for two or more
+-- bonus ids, "suffix" for a non-zero field 7 (no WoW Forever link carries one), and
+-- "unreadable" for anything else.
+local function LinkVersionOf(link)
+    if type(link) ~= "string" then return nil, nil, "unreadable" end
+    local payload = link:match("item:([^|%[%]]*)")
+    if not payload then return nil, nil, "unreadable" end
+    local idField, suffixField, bonusField, bonusIdField =
+        itemLinkFields(payload, FIRST_BONUS_FIELD)
+    local id = linkNumber(idField)
+    if not id or id < 1 or id > MAX_ITEM_ID then return nil, nil, "unreadable" end
+    local bonusCount = linkNumber(bonusField)
+    if bonusCount == false or (bonusCount and bonusCount < 0) then return nil, nil, "unreadable" end
+    if bonusCount and bonusCount >= 2 then return nil, nil, "many" end
+    local suffix = linkNumber(suffixField)
+    if suffix == false then return nil, nil, "unreadable" end
+    if suffix and suffix ~= 0 then return nil, nil, "suffix" end
+    if not bonusCount or bonusCount == 0 then return id, 0 end
+    local bonus = linkNumber(bonusIdField)
+    if not bonus or bonus < 1 or bonus > MAX_ITEM_VARIANT then return nil, nil, "unreadable" end
+    return id, bonus
 end
 
 -- ── The raw slot read (Bags.lua, Tooltip.lua, Inventory.lua) ────────────────
@@ -439,6 +466,7 @@ Containers.carriedBags = carriedBags
 Containers.bankContainersToScan = bankContainersToScan
 Containers.ParseItemLink = ParseItemLink
 Containers.PriceVariantOf = PriceVariantOf
+Containers.LinkVersionOf = LinkVersionOf
 -- MoveAdapter.lua and Locations.lua bound their own container walks by this ceiling;
 -- Tooltip.lua reads both bounds for its stack-row bag index.
 Containers.MIN_CONTAINER_INDEX = MIN_CONTAINER_INDEX

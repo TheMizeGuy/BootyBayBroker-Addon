@@ -345,8 +345,16 @@ local REFUSAL_TEXT = {
             "Nothing left to buy: raise its quantity or press Reset bought.")
     end,
     ambiguous = function()
-        return label("SHOP_WATCH_MARK_AMBIGUOUS",
-            "Watch cannot tell the versions of weapons, armor and pets apart.")
+        return label("SHOP_WATCH_MARK_AMBIGUOUS", "Watch cannot tell pets apart.")
+    end,
+    needs_version = function()
+        return label("SHOP_WATCH_MARK_NEEDS_VARIANT", "Remove it and add a variant.")
+    end,
+    version_unknown = function()
+        return label("SHOP_WATCH_VARIANT_UNKNOWN", "This addon does not know that variant.")
+    end,
+    versions_many = function()
+        return label("SHOP_WATCH_VARIANTS_MANY", "That link names more than one variant.")
     end,
     full = function()
         return label("SHOP_WATCH_MARK_FULL",
@@ -379,17 +387,53 @@ local OUT_TEXT = {
     end,
     ambiguous = function(name)
         return BBB.FormatLabel("CMD_WATCH_OUT_AMBIGUOUS",
-            "No longer watched: %s. Watch cannot tell this item's versions apart.", name)
+            "No longer watched: %s. The auction house cannot address it.", name)
+    end,
+    version_unknown = function(name)
+        return BBB.FormatLabel("CMD_WATCH_OUT_VARIANT_UNKNOWN",
+            "No longer watched: %s. The game would not address that variant.", name)
     end,
 }
 
-local function itemName(self, itemId)
+-- A line's name: a variant's (the game's own, else composed from the shipped suffix name).
+local function itemName(self, itemId, suffix)
+    if suffix ~= nil then
+        local full = ask(self, "ItemVersionName", itemId, suffix)
+        if type(full) == "string" and full ~= "" then return full end
+    end
     local name = ask(self, "AHSearchItemName", itemId)
     if type(name) == "string" and name ~= "" then return name end
     return "#" .. tostring(itemId)
 end
 
 -- ── Lines ───────────────────────────────────────────────────────────────────
+
+-- What makes two lines one: the item alone for a line that names no variant, else the item
+-- and its suffix. A saved phrase (a newer build's entry) is its own.
+local function identity(line)
+    if line.phrase ~= nil then return "p:" .. string.lower(tostring(line.phrase)) end
+    if line.suffix == nil then return line.itemId end
+    return tostring(line.itemId) .. ":" .. tostring(line.suffix)
+end
+
+-- Why the house cannot address `itemId` (and `suffix`, its variant) for Watch, or nil.
+-- A piece of gear named by its id alone, or a green named as plain gear, needs a variant.
+-- Gear the addon knows is decided before any house read: the key info of an id-only key
+-- nobody listed may never arrive. Gear it does not know waits on the house's own refusal.
+local function addressWord(self, itemId, suffix)
+    local okId, addressable = pcall(self.AHSearchIdentityRefusal, self,
+        { itemId = itemId, houseSuffix = suffix })
+    if not okId or addressable ~= true then return "ambiguous" end
+    local kind = ask(self, "ItemVersionKind", itemId)
+    if suffix == nil and (kind == "versions" or kind == "plain") then return "needs_version" end
+    if suffix == 0 and kind == "versions" then return "needs_version" end
+    if suffix ~= nil and suffix > 0 and ask(self, "ItemSuffixBonus", itemId, suffix) == nil then
+        return "version_unknown"
+    end
+    local verdict, reason = ask(self, "AHSearchKeyVerdict", itemId, suffix)
+    if verdict == "refuse" and reason == "item_key_ambiguous" then return "ambiguous" end
+    return nil
+end
 
 -- Whether a line of Watch's list may be watched: nil and true where it may, else the
 -- word and whether a Start still takes it (`unconfirmed`: the line is skipped while its
@@ -399,10 +443,10 @@ local function lineVerdict(self, line)
     if tonumber(line.capCopper) == nil then return "needs_cap", false end
     if line.capBasis ~= "manual" then return "needs_typed", false end
     if (tonumber(line.remaining) or 0) <= 0 then return "done", false end
-    local okId, addressable = pcall(self.AHSearchIdentityRefusal, self, { itemId = line.itemId })
-    if not okId or addressable ~= true then return "ambiguous", false end
-    local verdict, reason = ask(self, "AHSearchKeyVerdict", line.itemId)
-    if verdict == "refuse" and reason == "item_key_ambiguous" then return "ambiguous", false end
+    -- A newer build's saved phrase is set aside: this build neither searches nor buys one.
+    if line.phrase ~= nil or line.itemId == nil then return "version_unknown", false end
+    local word = addressWord(self, line.itemId, line.suffix)
+    if word ~= nil then return word, false end
     if ask(self, "AHBuyRenderState", line.key) == "unconfirmed" then return "unconfirmed", true end
     return nil, true
 end
@@ -432,12 +476,13 @@ end
 local function eligibleLines(self)
     local lines, spend, overflow, wanted = {}, 0, false, {}
     local pending = pendingUnits(self)
-    -- One line an item: the first is the one watched.
+    -- One line an item and variant: the first is the one watched.
     local seen = {}
     for _, line in ipairs(watchLines(self)) do
         local word, markable = lineVerdict(self, line)
-        local first = not seen[line.itemId]
-        seen[line.itemId] = true
+        local id = identity(line)
+        local first = not seen[id]
+        seen[id] = true
         if first and markable and (word == nil or word == "unconfirmed") then
             lines[#lines + 1] = line
             local cap = tonumber(line.capCopper) or 0
@@ -687,6 +732,10 @@ local function close(self, s, record, ok, result, reason, now)
         end
     end
     stats.answered = stats.answered + 1
+    if ok and type(result) == "table" then
+        stats.versionDropped = stats.versionDropped + (tonumber(result.versionDropped) or 0)
+        stats.versionUnread = stats.versionUnread + (tonumber(result.versionUnread) or 0)
+    end
     if record.via == "new_results" then
         stats.byNewResults = stats.byNewResults + 1
     elseif record.via == "response" then
@@ -754,6 +803,10 @@ local function onDone(self, token, ok, result, reason, issued)
         end
         if reason == "item_key_ambiguous" then
             leave(s, record.line, "ambiguous")
+        elseif reason == "search_shape_unverified" and record.line.suffix ~= nil then
+            -- The game would not make this variant's key: tried again it would take every
+            -- round's send slot from the other lines.
+            leave(s, record.line, "version_unknown")
         elseif reason == "item_info_unavailable" then
             record.line.skipRound = s.round
         elseif reason == "adapter_disabled" then
@@ -775,7 +828,8 @@ local function pickLine(self, s)
         if line.out == nil and line.committed < line.wanted
             and (line.skipRound == nil or line.skipRound < round) then
             local current = ask(self, "ShoppingLocalLine", line.key)
-            if type(current) ~= "table" or current.rev ~= line.rev then
+            if type(current) ~= "table" or current.rev ~= line.rev
+                or current.suffix ~= line.suffix then
                 leave(s, line, "changed")
             elseif (tonumber(current.remaining) or 0) <= 0 then
                 -- Bought out outside Watch: the line keeps its revision, and is done.
@@ -810,8 +864,8 @@ local function send(self, s, now)
     s.pending = record
     W.issuing = true
     local okCall, started, _, requestId = pcall(self.AHSearchWatch, self, {
-        itemId = line.itemId, capCopper = line.capCopper, qty = line.wanted - line.committed,
-        taskUid = line.key, family = "buy",
+        itemId = line.itemId, houseSuffix = line.suffix, capCopper = line.capCopper,
+        qty = line.wanted - line.committed, taskUid = line.key, family = "buy",
         onDone = function(ok, result, reason, issued)
             return onDone(self, token, ok, result, reason, issued)
         end,
@@ -953,7 +1007,7 @@ local function alert(self, line)
     local chat = ask(self, "ProfileTable", "chat")
     if not (type(chat) == "table" and chat.watch == false) and callable(self.Print) then
         pcall(self.Print, self, BBB.FormatLabel("SHOP_WATCH_CHAT_HIT",
-            "Watch found %s at or under your max price.", itemName(self, line.itemId)))
+            "Watch found %s at or under your max price.", itemName(self, line.itemId, line.suffix)))
     end
 end
 
@@ -1028,7 +1082,9 @@ stop = function(self, word)
     end
     local out = {}
     for _, line in ipairs(s.lines) do
-        if OUT_TEXT[line.out] then out[#out + 1] = { itemId = line.itemId, out = line.out } end
+        if OUT_TEXT[line.out] then
+            out[#out + 1] = { itemId = line.itemId, suffix = line.suffix, out = line.out }
+        end
     end
     W.lastOut = out
     W.lastStop = { reason = word, at = clock() }
@@ -1099,8 +1155,11 @@ local function onEvent(self, event, first)
     elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
         s.stats.ready = s.stats.ready + 1
     elseif event == NEW_RESULTS_EVENT then
+        -- A variant's answer names its suffix too: another variant's late event is not it.
         if record ~= nil and record.requestId ~= nil and type(first) == "table"
-            and tonumber(first.itemID) == record.line.itemId then
+            and tonumber(first.itemID) == record.line.itemId
+            and (record.line.suffix == nil
+                or (tonumber(first.itemSuffix) or 0) == record.line.suffix) then
             record.via = "new_results"
             local taken = ask(self, "AHRequestAnswered", record.requestId, event, first)
             if taken ~= true and s.pending == record then record.via = nil end
@@ -1163,10 +1222,11 @@ function BBB:WatchStart()
     local now = clock()
     local copies = {}
     for _, line in ipairs(lines) do
-        local _, _, commodity = ask(self, "AHSearchKeyVerdict", line.itemId)
-        copies[#copies + 1] = { key = line.key, itemId = line.itemId, capCopper = line.capCopper,
-            rev = line.rev, qty = line.qty, wanted = wanted[line.key] or 0, committed = 0,
-            commodity = commodity, status = "watching", neverSent = 0 }
+        local _, _, commodity = ask(self, "AHSearchKeyVerdict", line.itemId, line.suffix)
+        copies[#copies + 1] = { key = line.key, itemId = line.itemId, suffix = line.suffix,
+            capCopper = line.capCopper, rev = line.rev, qty = line.qty,
+            wanted = wanted[line.key] or 0, committed = 0, commodity = commodity,
+            status = "watching", neverSent = 0 }
     end
     local state = ask(self, "AHCoordinatorState")
     local cursorX, cursorY
@@ -1183,7 +1243,7 @@ function BBB:WatchStart()
         stats = { sent = 0, answered = 0, passedOver = 0, passedOverAfterResponse = 0,
             neverSent = 0, byResults = 0, byNewResults = 0, byResponse = 0, memoryHits = 0,
             slowestMillis = 0, gateShutSeconds = 0, drops = 0, busy = 0, signs = 0,
-            queued = 0, ready = 0 },
+            queued = 0, ready = 0, versionDropped = 0, versionUnread = 0 },
     }
     W.lastStop, W.lastOut = nil, nil
     installHooks()
@@ -1210,9 +1270,9 @@ function BBB:WatchLineVerdict(key)
         if line.key == key then
             local word = lineVerdict(self, line)
             if word ~= nil then return word end
-            return earlier[line.itemId] and "duplicate" or nil
+            return earlier[identity(line)] and "duplicate" or nil
         end
-        earlier[line.itemId] = true
+        earlier[identity(line)] = true
     end
     return "changed"
 end
@@ -1222,27 +1282,30 @@ function BBB:WatchLineVerdicts()
     local out, earlier = {}, {}
     for _, line in ipairs(watchLines(self)) do
         local word = lineVerdict(self, line)
-        if word == nil and earlier[line.itemId] then word = "duplicate" end
+        local id = identity(line)
+        if word == nil and earlier[id] then word = "duplicate" end
         out[line.key] = word or false
-        earlier[line.itemId] = true
+        earlier[id] = true
     end
     return out
 end
 
---- Whether an item can go on Watch's list: nil where it can, else the word (and the line
---- key for "listed"). Reads the house's own key for the item, so it is asked on the
---- player's pick and nowhere else.
-function BBB:WatchItemVerdict(itemId)
+--- Whether an item, or with `suffix` one variant of it (0 for plain gear), can go on
+--- Watch's list: nil where it can, else the word (and the line key for "listed"). Reads
+--- the house's own key for it, so it is asked on the player's pick and nowhere else.
+function BBB:WatchItemVerdict(itemId, suffix)
     local id = tonumber(itemId)
     if id == nil or id <= 0 or id ~= math.floor(id) then return "invalid" end
+    if suffix ~= nil and (type(suffix) ~= "number" or suffix < 0 or suffix ~= math.floor(suffix)) then
+        return "invalid"
+    end
+    local wanted = identity({ itemId = id, suffix = suffix })
     local lines = watchLines(self)
     for _, line in ipairs(lines) do
-        if line.itemId == id then return "listed", line.key end
+        if identity(line) == wanted then return "listed", line.key end
     end
-    local okId, addressable = pcall(self.AHSearchIdentityRefusal, self, { itemId = id })
-    if not okId or addressable ~= true then return "ambiguous" end
-    local verdict, reason = ask(self, "AHSearchKeyVerdict", id)
-    if verdict == "refuse" and reason == "item_key_ambiguous" then return "ambiguous" end
+    local word = addressWord(self, id, suffix)
+    if word ~= nil then return word end
     if W.session ~= nil then return "fixed" end
     if #lines >= number(BBB.AHW_MAX_LINES, 10) then return "full" end
     return nil
@@ -1388,6 +1451,20 @@ local function lineCount(self, s)
     return #(eligibleLines(self))
 end
 
+-- Where the shipped gear table was made from another game build than this client's, the
+-- line that says so: its proofs then set aside what the game retuned.
+local function dataBuildLine(self)
+    local made = ask(self, "ItemSuffixDataBuild")
+    local read = _G.GetBuildInfo
+    if type(made) ~= "string" or not callable(read) then return nil end
+    local ok, version, build = pcall(read)
+    if not ok or version == nil or build == nil then return nil end
+    local client = tostring(version) .. "." .. tostring(build)
+    if client == made then return nil end
+    return BBB.FormatLabel("CMD_WATCH_DATA_BUILD", "Gear data is from game build %s; this game is %s.",
+        made, client)
+end
+
 local function phaseOf(self)
     local s = W.session
     if s ~= nil then
@@ -1449,8 +1526,9 @@ function BBB:WatchReadout()
         end
         if W.sessionBarred ~= nil then out[#out + 1] = REFUSAL_TEXT.barred() end
         for _, line in ipairs(W.lastOut or {}) do
-            out[#out + 1] = OUT_TEXT[line.out](itemName(self, line.itemId))
+            out[#out + 1] = OUT_TEXT[line.out](itemName(self, line.itemId, line.suffix))
         end
+        out[#out + 1] = dataBuildLine(self)
         return out
     end
     local stats = state.stats
@@ -1474,12 +1552,23 @@ function BBB:WatchReadout()
         .. " Busy refusals: %d.", stats.clientSentMinute, stats.drops, stats.busy)
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_LEFT", "Left of this start: %d min and %d searches.",
         math.floor(state.secondsLeft / 60), state.searchesLeft)
+    if stats.versionDropped > 0 then
+        out[#out + 1] = BBB.FormatLabel("CMD_WATCH_OTHER_VARIANTS",
+            "Listings set aside as another variant: %d.", stats.versionDropped)
+    end
+    if stats.versionUnread > 0 then
+        out[#out + 1] = BBB.FormatLabel("CMD_WATCH_UNREAD_VARIANTS",
+            "Listings set aside unread: %d.", stats.versionUnread)
+    end
     for _, line in ipairs(s.lines) do
-        if OUT_TEXT[line.out] then out[#out + 1] = OUT_TEXT[line.out](itemName(self, line.itemId)) end
+        if OUT_TEXT[line.out] then
+            out[#out + 1] = OUT_TEXT[line.out](itemName(self, line.itemId, line.suffix))
+        end
     end
     if state.hold ~= nil and s.pending == nil and s.hit == nil then
         out[#out + 1] = BBB.FormatLabel("CMD_WATCH_HELD", "Waiting: %s", self:WatchHoldText(state.hold))
     end
+    out[#out + 1] = dataBuildLine(self)
     return out
 end
 

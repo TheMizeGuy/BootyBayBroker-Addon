@@ -4766,6 +4766,24 @@ function grid.prefs.paint(row)
     return true
 end
 
+-- A switch declared `beside` another stands on that switch's line, a gutter after its
+-- words, where the line has room, its label standing down; else on a row of its own under
+-- its label. `line` is that switch's line as placed this pass. Answers whether it did.
+function grid.prefs.beside(panel, row, line, step, right)
+    if row.def.beside == nil or row.check == nil then return false end
+    local w = line ~= nil and row.check:Measure() or 0
+    local x = line ~= nil and line.right + step or 0
+    if line == nil or x + w > right then
+        call(row.label, "Show")
+        return false
+    end
+    call(row.label, "Hide")
+    call(row.check, "SetWidth", w)
+    layoutRow(panel, row.label, row.check, x, line.y)
+    line.right = x + w
+    return true
+end
+
 -- A registry group's rows down the label column: a dependent switch one step in from
 -- the control column, a choice's hint under its track. Answers the group's height.
 function grid.prefs.layout(section, panel, width)
@@ -4773,15 +4791,17 @@ function grid.prefs.layout(section, panel, width)
     local column = labelColumn(section)
     local step = themeSpace("lg", 12)
     local y = grid.groupHead(panel)
-    local placed = 0
+    local placed, lines = 0, {}
     for i = 1, #panel.prefRows do
         local row = panel.prefRows[i]
-        if row.shown then
+        if row.shown and not grid.prefs.beside(panel, row, lines[row.def.beside], step, width) then
             if placed > 0 then y = y + gapY end
             placed = placed + 1
             if row.check ~= nil then
-                y = layoutCheck(panel, row.label, row.check,
-                    column + (row.indent and step or 0), width, y)
+                local x = column + (row.indent and step or 0)
+                lines[row.id] = { y = y }
+                y = layoutCheck(panel, row.label, row.check, x, width, y)
+                lines[row.id].right = x + (tonumber(call(row.check, "GetWidth")) or 0)
             else
                 y = layoutChoices(panel, row.choice, column, width, y)
                 y = grid.placeUnder(row.hint, panel, row.choice._x or column, y, width)

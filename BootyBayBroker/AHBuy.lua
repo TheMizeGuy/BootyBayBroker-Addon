@@ -382,10 +382,11 @@ end
 -- Whether the client says this item is a commodity (`GetItemKeyInfo`'s `isCommodity`),
 -- or nil where it has no answer. `GetItemCommodityStatus` takes a bag slot and raises on
 -- a key; an unresolved struct is nil, not "item", since a guess picks a client call.
-local function clientCommodityVerdict(itemId)
+-- `key` is a version line's own key, so no other key of the item is read.
+local function clientCommodityVerdict(itemId, key)
     local ns = modernNamespace()
     if not ns or not callable(ns.GetItemKeyInfo) then return nil end
-    local key = modernItemKey(itemId)
+    key = key or modernItemKey(itemId)
     if not key then return nil end
     local ok, info = guarded(ns.GetItemKeyInfo, key)
     if not ok or type(info) ~= "table" then return nil end
@@ -414,15 +415,39 @@ local function validIndex(value)
     return index
 end
 
+-- The name a listing's own link shows: its bracketed text with the client's inline
+-- atlas and texture marks taken out, or nil.
+local function linkName(link)
+    if type(link) ~= "string" then return nil end
+    local text = link:match("|h%[(.-)%]|h")
+    if not text then return nil end
+    text = text:gsub("|A.-|a", ""):gsub("|T.-|t", "")
+    text = text:match("^%s*(.-)%s*$")
+    if text == "" then return nil end
+    return text
+end
+
 -- The addressed auction, by the SAME index the ranker recorded. A modern
 -- `auctionID` is absolute, so the identity comparison above catches an index that
 -- now addresses another listing — which is why this lane needs no page rule.
-local function readModernItemRow(self, indexOnPage, row)
+-- `version` (`{ suffix, key }`) is a version line's: the row is read under that line's
+-- own key, never the item's id-only key, and carries its key for check 6v.
+local function readModernItemRow(self, indexOnPage, row, version)
     local ns = modernNamespace()
     if not ns or not callable(ns.GetItemSearchResultInfo) then return nil end
     local index = validIndex(indexOnPage)
     if not index or type(row) ~= "table" then return nil end
-    local key = modernItemKey(row.itemId)
+    local key
+    if version ~= nil then
+        key = version.key
+        if key == nil and callable(self.AHSearchVersionKey) then
+            local okKey, built = pcall(self.AHSearchVersionKey, self, tonumber(row.itemId),
+                version.suffix)
+            key = okKey and built or nil
+        end
+    else
+        key = modernItemKey(row.itemId)
+    end
     if not key then return nil end
     rowReads = rowReads + 1
     local ok, info = guarded(ns.GetItemSearchResultInfo, key, index)
@@ -448,6 +473,10 @@ local function readModernItemRow(self, indexOnPage, row)
         auctionId = tonumber(info.auctionID),
         own = (modernRowShare(self, info, false)),
         commodity = false,
+        itemLink = info.itemLink,
+        name = linkName(info.itemLink),
+        itemKey = version ~= nil and info.itemKey or nil,
+        keySent = version ~= nil and key or nil,
     }
 end
 
@@ -482,11 +511,11 @@ local function readModernCommodityRow(self, indexOnPage, row)
     }
 end
 
-local function readModernAddressedRow(self, indexOnPage, row)
+local function readModernAddressedRow(self, indexOnPage, row, version)
     if type(row) == "table" and row.commodity == true then
         return readModernCommodityRow(self, indexOnPage, row)
     end
-    return readModernItemRow(self, indexOnPage, row)
+    return readModernItemRow(self, indexOnPage, row, version)
 end
 
 -- The re-read port, keyed by generation. Both readers ship here, so the ten
@@ -907,6 +936,14 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.FormatLabel("AH_BUY_WRONG_PAGE",
             "load page %d to buy this listing", page)
     elseif reason == "listing_moved" then
+        if type(detail) == "table" and detail.field == "version" then
+            if detail.unread then
+                return BBB.LocaleLabel("AH_BUY_VARIANT_UNREAD",
+                    "that listing's variant could not be read")
+            end
+            return BBB.LocaleLabel("AH_BUY_OTHER_VARIANT",
+                "that listing is another variant of this item")
+        end
         return BBB.LocaleLabel("AH_BUY_LISTING_MOVED",
             "that listing changed while you were reading it; search again")
     elseif reason == "own_auction_only" then
@@ -1448,6 +1485,9 @@ localInputs = function(self, request, uid)
         taskRevision = line.rev,
         remaining = line.remaining,
         requestedQty = line.qty,
+        -- The one version a Watch line names, from the stored line alone: the row the
+        -- surface hands back is compared against it, never trusted.
+        version = line.suffix ~= nil and { suffix = line.suffix } or nil,
     }
 end
 
@@ -1508,6 +1548,22 @@ sharedChecks = function(self, request, uid, row, inputs)
         return nil, "wrong_generation"
     end
 
+    -- Check 4v. A version line buys only on the modern house, never a commodity, and only
+    -- a row its own version's search ranked; a version's row never arms a line with none.
+    local version = inputs.version
+    if version ~= nil then
+        if generation ~= "modern" or row.commodity == true or action.commodity == true then
+            return nil, "item_key_ambiguous", { field = "version" }
+        end
+        if tonumber(row.houseSuffix) ~= version.suffix then
+            return nil, "listing_moved", { field = "version", unread = false }
+        end
+        local okKey, key = guarded(self.AHSearchVersionKey, self, taskItemId, version.suffix)
+        version = { suffix = version.suffix, key = okKey and key or nil }
+    elseif row.houseSuffix ~= nil then
+        return nil, "listing_moved", { field = "version", unread = false }
+    end
+
     -- Check 4c. The evidence queue can still take this purchase's rows (§9.7's
     -- all-protected case): refusing to arm neither drops money evidence nor grows the
     -- file, and writes nothing. Only for a lane that writes receipts: a plan row with
@@ -1535,7 +1591,12 @@ sharedChecks = function(self, request, uid, row, inputs)
             return nil, "unsupported_client",
                 { field = "commodity", was = action.commodity, now = commodity }
         end
-        local live = clientCommodityVerdict(row.itemId)
+        local live
+        if version == nil then
+            live = clientCommodityVerdict(row.itemId)
+        elseif version.key ~= nil then
+            live = clientCommodityVerdict(row.itemId, version.key)
+        end
         if live ~= nil and live ~= commodity then
             return nil, "unsupported_client",
                 { field = "commodity", was = commodity, now = live }
@@ -1585,7 +1646,7 @@ sharedChecks = function(self, request, uid, row, inputs)
         local reader = BBB.AH_BUY_READERS[generation]
         if not callable(reader) then return nil, "unsupported_client" end
         local okRead
-        okRead, fresh = pcall(reader, self, row.indexOnPage, row)
+        okRead, fresh = pcall(reader, self, row.indexOnPage, row, version)
         if not okRead or type(fresh) ~= "table" then return nil, "listing_moved" end
 
         -- Check 6. The identity tuple, field by field, in one declared order.
@@ -1596,6 +1657,25 @@ sharedChecks = function(self, request, uid, row, inputs)
             local was, now = row[field], fresh[field]
             if was ~= nil and was ~= now then
                 return nil, "listing_moved", { field = field, was = was, now = now }
+            end
+        end
+
+        -- Check 6v, required: the fresh row is the line's own version by its own key and
+        -- link, whatever the ranked row states. A client that cannot prove it buys nothing.
+        if version ~= nil then
+            local okProof, proven, unread = pcall(self.AHSearchVersionProven, self, fresh,
+                fresh.keySent, taskItemId, version.suffix)
+            if not okProof or proven ~= true then
+                return nil, "listing_moved", { field = "version", unread = unread == true }
+            end
+        elseif generation == "modern" and not commodity and callable(self.ItemSuffixOfBonus)
+            and type(fresh.itemLink) == "string" then
+            -- Check 6w: where a link's bonus list is a version (the shipped table is
+            -- loaded), a line with none never pays for a listing whose link names one.
+            local versionOf = BBB.Containers and BBB.Containers.LinkVersionOf
+            local okLink, _, bonus, why = pcall(versionOf, fresh.itemLink)
+            if not okLink or (tonumber(bonus) or 0) > 0 or why == "many" then
+                return nil, "item_key_ambiguous", { field = "variant", was = action.itemKey }
             end
         end
 
@@ -1799,6 +1879,9 @@ sharedChecks = function(self, request, uid, row, inputs)
         -- name stands in there. Without it a modern purchase's invoice could never
         -- be matched to it — neither confirmed nor claimed.
         itemName = fresh.name or row.name or clientItemName(self, fresh.itemId),
+        -- A version's invoice may name the item's base name rather than the version's
+        -- (`invoiceGap`), so a version line's purchase carries both.
+        baseName = inputs.version ~= nil and clientItemName(self, fresh.itemId) or nil,
         page = rowPage,
         indexOnPage = tonumber(row.indexOnPage),
         auctionId = tonumber(row.auctionId),
@@ -2152,6 +2235,7 @@ local function bookConfirmed(self, row)
         local okNow, now = guarded(self.ServerNow, self)
         rememberBooked(self, {
             itemName = row.itemName,
+            baseName = row.baseName,
             count = count,
             buyoutCopper = total,
             realmFaction = (okRealm and type(realmKey) == "string" and realmKey ~= "")
@@ -2190,6 +2274,7 @@ local function pendingRow(self, row, failedOnError)
         requestedQty = (not isLocal) and row.requestedQty or nil,
         itemId = row.itemId,
         itemName = row.itemName,
+        baseName = row.baseName,
         count = row.count,
         buyoutCopper = row.totalCopper,
         at = row.at,
@@ -2540,6 +2625,7 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         deviceRef = prepared.deviceRef,
         itemId = prepared.itemId,
         itemName = prepared.itemName,
+        baseName = prepared.baseName,
         auctionId = prepared.auctionId,
         count = prepared.count,
         totalCopper = prepared.totalCopper,
@@ -3793,7 +3879,9 @@ end
 -- the other faction's market, never answers for it), sent no later than the match window
 -- after it (`sentForBooking`) and no earlier than `notBefore` allows.
 local function invoiceGap(held, cells, expiry, notBefore)
-    if type(held) ~= "table" or held.itemName ~= cells.itemName
+    if type(held) ~= "table"
+        or (held.itemName ~= cells.itemName
+            and (held.baseName == nil or held.baseName ~= cells.itemName))
         or tonumber(held.count) ~= cells.count
         or tonumber(held.buyoutCopper) ~= cells.paid
         or not pendingIsHere(held, cells.realmKey, cells.who)
@@ -3897,6 +3985,20 @@ local function livePending(self, now)
     return rows
 end
 
+-- Whether the attempt `held` took this invoice through its base name alone while another
+-- line's attempt could own it too: two versions of one item share that name, and the
+-- invoice names neither, so it confirms neither and the player's own check settles both.
+local function sharedBaseName(rows, held, cells, expiry)
+    if held.itemName == cells.itemName then return false end
+    for _, other in ipairs(rows) do
+        if other ~= held and type(other) == "table" and other.taskUid ~= held.taskUid
+            and invoiceGap(other, cells, expiry, sentSinceAttempt) then
+            return true
+        end
+    end
+    return false
+end
+
 -- The outstanding attempt this invoice belongs to, or nil: of the attempts it could be
 -- the invoice of (`invoiceGap`, no earlier than the attempt less the mark's tolerance,
 -- `sentSinceAttempt`), the one made nearest to when the mail was sent, the oldest on a
@@ -3912,6 +4014,7 @@ local function matchPending(self, cells, expiry, peek)
         if gap and (best == nil or gap < bestGap) then best, bestGap = index, gap end
     end
     if best == nil then return nil, nil end
+    if sharedBaseName(rows, rows[best], cells, expiry) then return nil, nil end
     -- Asked only once a row matched, so an inbox of mails no attempt could own costs
     -- the ledger's store nothing.
     if not peek and ledgerHoldsMail(self, cells.itemName, cells.count, cells.paid, expiry) then
@@ -4189,6 +4292,7 @@ local function assignTwins(self, read, cells)
                 local open
                 for order, held in ipairs(rows) do
                     local gap = invoiceGap(held, cells, entry.expiry, sentSinceAttempt)
+                    if gap and sharedBaseName(rows, held, cells, entry.expiry) then gap = nil end
                     if gap and open == nil then
                         open = not ledgerHoldsMail(self, cells.itemName, cells.count,
                             cells.paid, entry.expiry)

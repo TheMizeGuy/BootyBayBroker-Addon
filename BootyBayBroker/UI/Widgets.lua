@@ -7285,6 +7285,222 @@ function ctl.inkName(cell, quality)
     if not cell._qualityName then paintText(cell.text, "text.hi") end
 end
 
+ctl.ELLIPSIS = "..."
+
+-- How wide the client draws the head's words cut to `room`: the longest start that fits
+-- with the ellipsis after it, cut between characters with no space before the ellipsis;
+-- 0 where none fits. Measured on the head itself, which is left holding its whole words.
+function ctl.headCut(cell, head, room)
+    local ok, full = call(head, "GetText")
+    if not ok or type(full) ~= "string" or full == "" then return 0 end
+    local path, size
+    if type(head.GetFont) == "function" then
+        local okFont, p, n = pcall(head.GetFont, head)
+        if okFont then path, size = p, n end
+    end
+    if cell._cutText == full and cell._cutRoom == room and cell._cutPath == path
+        and cell._cutSize == size then
+        return cell._cutW
+    end
+    local best, lo, hi = 0, 1, #full - 1
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        local stop = mid
+        local nextByte = full:byte(stop + 1)
+        while stop > 0 and nextByte ~= nil and nextByte >= 0x80 and nextByte <= 0xBF do
+            stop = stop - 1
+            nextByte = full:byte(stop + 1)
+        end
+        local start = (full:sub(1, stop):gsub("%s+$", ""))
+        local w = nil
+        if start ~= "" and applyText(head, start .. ctl.ELLIPSIS) then w = UI.TextWidth(head, 0) end
+        if w ~= nil and w <= room then best, lo = w, mid + 1 else hi = mid - 1 end
+    end
+    applyText(head, full)
+    cell._cutText, cell._cutRoom, cell._cutPath, cell._cutSize, cell._cutW = full, room, path, size, best
+    return best
+end
+
+-- The END of a variant's tail that fits `room` behind `lead` (" " after a cut head, whose
+-- own ellipsis marks the omission; " ... " after a whole head; "... " with no head): its
+-- last whole words, as many as fit; with `glyphs`, where not one word fits, its last glyphs
+-- against the ellipsis.
+-- The end is what tells two variants apart ("с защитой от огня", "с защитой от льда"), so
+-- a tail too long for its room loses its beginning. Answers the text and its width, nil
+-- where nothing fits. Leaves the tail holding `full`.
+function ctl.tailCut(tail, full, room, lead, glyphs)
+    local best, bestW = nil, 0
+    local function try(start, mark)
+        local kept = (full:sub(start):gsub("^%s+", ""))
+        if kept == "" or not applyText(tail, mark .. kept) then return false end
+        local w = UI.TextWidth(tail, 0)
+        -- The unit the box keeps past its words has to fit too.
+        if math.ceil(w) + 1 > room then return false end
+        best, bestW = mark .. kept, w
+        return true
+    end
+    -- From the longest end: the first that fits is the most words.
+    for start in full:gmatch("()%S+") do
+        if start > 1 and try(start, lead) then break end
+    end
+    if best == nil and glyphs then
+        -- Glyphs stand against their ellipsis; whole words stand a space off it.
+        local mark = (lead:gsub("%s+$", ""))
+        if not mark:find(ctl.ELLIPSIS, 1, true) then mark = lead .. ctl.ELLIPSIS end
+        local lo, hi = 2, #full
+        while lo <= hi do
+            local mid = math.floor((lo + hi) / 2)
+            local start = mid
+            local byte = full:byte(start)
+            while byte ~= nil and byte >= 0x80 and byte <= 0xBF do
+                start = start + 1
+                byte = full:byte(start)
+            end
+            if start <= #full and try(start, mark) then hi = mid - 1 else lo = mid + 1 end
+        end
+    end
+    applyText(tail, full)
+    return best, bestW
+end
+
+-- A name whose end must stay whole (a gear variant's " of the Bear"): the tail at its
+-- natural width, the head in what is left of the cell, cut there. The tail starts where
+-- the head's words end, whole or cut, so an uncut name looks as one string does; each box
+-- keeps a unit past its words, which the client measures a little wider than the read.
+-- Without this the client cuts a name at its end, and two variants of one item draw the
+-- same text.
+--
+-- WHERE THE TAIL LEAVES THE HEAD NOTHING (under `TAIL_HEAD_LEAST`, two or three letters and
+-- the ellipsis), in the order tried:
+--   the tail without its first word (the connector every variant of a language opens
+--     with: "of", "des", "с"), where that leaves the head its least: "Abju... arkanen
+--     Zorns". A row that says only "des arkanen Zorns" does not say which item it is.
+--   the whole tail and no head, where the tail fits the cell by itself: "of Arcane
+--     Protection" stays whole, since "Protection" alone names five variants.
+--   a tail longer than the cell: its END (`ctl.tailCut`) beside a head at its floor, or
+--     at its least where that lets a whole word in; in a cell under two floors, no head.
+-- A head with no room for its ellipsis draws nothing.
+ctl.TAIL_HEAD_FLOOR = 40
+ctl.TAIL_HEAD_LEAST = 24
+
+-- The head in `room`: its drawn width and whether that is the whole of it (0 for none).
+function ctl.headIn(cell, head, headW, room)
+    if room >= headW then return headW, true end
+    if room <= 0 then return 0, false end
+    return ctl.headCut(cell, head, room), false
+end
+
+function ctl.placeTail(cell, head, tail, inset)
+    local full = cell._boundTail
+    if type(full) == "string" then applyText(tail, full) end
+    local tailW, headW = UI.TextWidth(tail), UI.TextWidth(head)
+    cell._tailNatural = tailW
+    local w = cell._cellWidth
+    if w == nil then
+        local ok, got = call(cell, "GetWidth")
+        w = ok and tonumber(got) or nil
+        if w ~= nil and w <= 0 then w = nil end
+    end
+    local headBox, tailX, tailBox, drawn = math.ceil(headW) + 1, headW, math.ceil(tailW) + 1, true
+    local shown = full
+    if w ~= nil then
+        local inner = w - inset
+        if inner < 0 then inner = 0 end
+        if headW + tailW > inner then
+            local least = math.min(ctl.TAIL_HEAD_LEAST, headW)
+            local floor = math.min(ctl.TAIL_HEAD_FLOOR, headW)
+            local room = inner - math.min(tailBox, inner)
+            local cut, whole, text, width = nil, false, nil, nil
+            if type(full) == "string" and room < least then
+                if tailBox <= inner then
+                    -- Without its connector, only where the head it buys is a cut head
+                    -- that draws: the head's own ellipsis marks what went.
+                    local rest = full:match("^%s*%S+%s+(.+)$")
+                    if rest ~= nil and applyText(tail, " " .. rest) then
+                        local restW = UI.TextWidth(tail, 0)
+                        applyText(tail, full)
+                        local held = inner - (math.ceil(restW) + 1)
+                        if held >= least and held < headW then
+                            local got = ctl.headCut(cell, head, held)
+                            if got > 0 then
+                                text, width, room, cut = " " .. rest, restW, held, got
+                            end
+                        end
+                    end
+                elseif inner - floor >= ctl.TAIL_HEAD_FLOOR then
+                    -- Whole words beside the floored head, then beside its least; then the
+                    -- tail's last glyphs beside the floored head.
+                    for pass = 1, 3 do
+                        local got, all = ctl.headIn(cell, head, headW, pass == 2 and least or floor)
+                        if got > 0 then
+                            text, width = ctl.tailCut(tail, full, inner - got,
+                                all and (" " .. ctl.ELLIPSIS .. " ") or " ", pass == 3)
+                            if text ~= nil then
+                                cut, whole = got, all
+                                break
+                            end
+                        end
+                    end
+                end
+                if text == nil and tailBox > inner then
+                    room = 0
+                    text, width = ctl.tailCut(tail, full, inner, ctl.ELLIPSIS .. " ", true)
+                end
+            end
+            if cut == nil then cut, whole = ctl.headIn(cell, head, headW, room) end
+            if whole then
+                tailX = headW
+            elseif cut > 0 then
+                headBox, tailX = math.min(cut + 1, math.max(room, cut + 1)), cut
+            else
+                -- A font string of width 0 is not bounded at all: the hidden head keeps one.
+                headBox, tailX, drawn = 1, 0, false
+            end
+            -- The tail takes all the head left.
+            local left = inner - tailX
+            if text ~= nil then
+                shown, tailBox = text, math.min(math.ceil(width) + 1, math.max(left, 1))
+            else
+                tailBox = math.max(math.min(tailBox, left), 1)
+            end
+        else
+            tailBox = math.min(tailBox, inner - headW)
+        end
+    end
+    if shown ~= full and type(shown) == "string" then applyText(tail, shown) end
+    if cell._nameWidth ~= headBox then
+        cell._nameWidth = headBox
+        call(head, "SetWidth", headBox)
+    end
+    if cell._headDrawn ~= drawn then
+        cell._headDrawn = drawn
+        call(head, "SetAlpha", drawn and 1 or 0)
+    end
+    if cell._tailX ~= tailX then
+        cell._tailX = tailX
+        call(tail, "ClearAllPoints")
+        call(tail, "SetPoint", "LEFT", head, "LEFT", tailX, 0)
+    end
+    if cell._tailWidth ~= tailBox then
+        cell._tailWidth = tailBox
+        call(tail, "SetWidth", tailBox)
+    end
+end
+
+-- The tail region painted in the head's ink, shown or put away with the binding.
+function ctl.inkTail(cell)
+    local tail = cell.tailText
+    if tail == nil then return end
+    if cell._boundTail == nil then
+        call(tail, "Hide")
+        return
+    end
+    if not (cell._qualityName and ctl.paintQuality(tail, cell._itemQuality)) then
+        paintText(tail, "text.hi")
+    end
+    call(tail, "Show")
+end
+
 -- The waiting set is bounded (a list of ten thousand uncached items would hold every
 -- cell): at the cap the whole set is dropped, the documented no-retry state. The
 -- watcher's memory of refused ids shares the cap.
@@ -7455,6 +7671,28 @@ function UI.ItemCell(parent, opts)
 
     function frame:ShowsIcon() return self._iconShown == true end
 
+    -- The whole name the cell is bound to, a variant's tail included, whatever of it the
+    -- cell's width lets it draw; nil while the name is still the client's to answer.
+    function frame:BoundName() return self._boundName end
+
+    -- The whole name of a variant where the cell draws less than all of it (a cut or
+    -- hidden head, a tail without its connector or cut to its end), nil where it draws it
+    -- whole: what a row's hover says, never the head joined to a cut tail.
+    function frame:CutName()
+        local name, tail = self._boundName, self._boundTail
+        if name == nil or tail == nil or self.text == nil or self.tailText == nil then
+            return nil
+        end
+        if self._headDrawn == false then return name end
+        local ok, cut = call(self.text, "IsTruncated")
+        if ok and cut == true then return name end
+        local read, words = call(self.tailText, "GetText")
+        if read and type(words) == "string" and words ~= tail then return name end
+        ok, cut = call(self.tailText, "IsTruncated")
+        if ok and cut == true then return name end
+        return nil
+    end
+
     -- The name's left edge at the inset and its width the cell's less it, so a client
     -- (and the harness) truncates it at the column's edge. Latched on both, so a
     -- rebind that moves nothing re-anchors nothing.
@@ -7462,12 +7700,24 @@ function UI.ItemCell(parent, opts)
         local text = self.text
         if text == nil then return end
         local inset = self:NameInset()
-        if self._nameInset ~= inset then
-            self._nameInset = inset
+        local tail = self._boundTail ~= nil and self.tailText or nil
+        local tailed = tail ~= nil
+        if self._nameInset ~= inset or (self._nameTailed or false) ~= tailed then
+            if (self._nameTailed or false) ~= tailed then
+                self._nameWidth = nil
+                -- The head's own width goes with its tail: the two anchors size it again.
+                if not tailed and self._cellWidth == nil then call(text, "SetWidth", 0) end
+                if not tailed and self._headDrawn == false then
+                    self._headDrawn = nil
+                    call(text, "SetAlpha", 1)
+                end
+            end
+            self._nameInset, self._nameTailed = inset, tailed
             call(text, "ClearAllPoints")
             call(text, "SetPoint", "LEFT", self, "LEFT", inset, 0)
-            call(text, "SetPoint", "RIGHT", self, "RIGHT", 0, 0)
+            if not tailed then call(text, "SetPoint", "RIGHT", self, "RIGHT", 0, 0) end
         end
+        if tailed then return ctl.placeTail(self, text, tail, inset) end
         local w = self._cellWidth
         if w ~= nil then
             local inner = w - inset
@@ -7553,6 +7803,20 @@ function UI.ItemCell(parent, opts)
     function frame:Invalidate()
         local id = self._itemId
         if id == nil then return false end
+        -- A bound name is the caller's (a variant's, whose link names it): put back as
+        -- bound, never the item id's own name and link.
+        local bound, tail = self._bindLatched and self._boundName or nil, self._boundTail
+        if bound ~= nil and self.text ~= nil then
+            applyText(self.text, tail ~= nil and bound:sub(1, #bound - #tail) or bound)
+            -- Placed again: the box was sized for what the cell drew of the tail.
+            if tail ~= nil then
+                applyText(self.tailText, tail)
+                placeName(self)
+            end
+            ctl.inkName(self, self._itemQuality)
+            ctl.inkTail(self)
+            return true
+        end
         local name, link = itemInfo(id)
         self._link = link
         if self.icon then
@@ -7614,6 +7878,11 @@ function UI.ItemCell(parent, opts)
         end
         self._latched = true
         if self._bindLatched then self._bindLatched, self._boundName = false, nil end
+        if self._boundTail ~= nil then
+            self._boundTail, self._boundLink = nil, nil
+            ctl.inkTail(self)
+            placeName(self)
+        end
         self._itemId, self._itemQuality, self._fallbackName = id, quality, name
         self._resolved = false
         if id == nil then
@@ -7641,17 +7910,33 @@ function UI.ItemCell(parent, opts)
     -- read, so a scroll asks the client nothing per row; a nil name draws "Item <id>" in
     -- the low text (the client composes it, so the row allocates nothing) and waits for
     -- nothing. Latched on all three; the link is read on first ask.
-    function frame:BindItem(id, name, quality)
+    --
+    -- `link`, optional: the exact item the name is (a gear variant's own link), answered
+    -- by ItemLink at once, so the hover and a modified click carry it. `tail`, optional:
+    -- the end of `name` that is never cut (ctl.placeTail).
+    function frame:BindItem(id, name, quality, link, tail)
         if type(name) ~= "string" or name == "" then name = nil end
+        if type(link) ~= "string" or link == "" then link = nil end
+        if type(tail) ~= "string" or tail == "" or name == nil or #tail >= #name
+            or name:sub(-#tail) ~= tail then
+            tail = nil
+        end
         if self._bindLatched and self._itemId == id and self._boundName == name
-            and self._itemQuality == quality then
+            and self._itemQuality == quality and self._boundLink == link
+            and self._boundTail == tail then
             return name ~= nil
         end
         local iconStale = not self._bindLatched or self._itemId ~= id
         self._bindLatched, self._latched = true, false
         self._itemId, self._itemQuality, self._boundName = id, quality, name
         self._fallbackName, self._resolved = nil, name ~= nil
-        self._link, self._linkAsked = nil, false
+        self._link, self._linkAsked, self._boundLink = link, false, link
+        local hadTail = self._boundTail ~= nil
+        self._boundTail = tail
+        if tail ~= nil and self.text ~= nil and self.tailText == nil then
+            self.tailText = UI.Label(self, { font = self._font, color = "text.hi",
+                point = { "LEFT", self.text, "LEFT", 0, 0 } })
+        end
         if iconStale and self.icon then
             local path = nil
             if id ~= nil then path = ctl.instantIcon(id) end
@@ -7668,9 +7953,17 @@ function UI.ItemCell(parent, opts)
                     applyText(self.text, ctl.mutedGlyph())
                 end
                 ctl.paintLowInk(self)
+            elseif tail ~= nil then
+                applyText(self.text, name:sub(1, #name - #tail))
+                applyText(self.tailText, tail)
+                ctl.inkName(self, quality)
             else
                 applyText(self.text, name)
                 ctl.inkName(self, quality)
+            end
+            if tail ~= nil or hadTail then
+                ctl.inkTail(self)
+                placeName(self)
             end
         end
         return name ~= nil
@@ -7706,6 +7999,7 @@ function UI.ItemCell(parent, opts)
         self._frameInk = nil
         ctl.frameQuality(self)
         if self._qualityName and self.text then ctl.paintQuality(self.text, self._itemQuality) end
+        if self._boundTail ~= nil then ctl.inkTail(self) end
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(frame) end
 
@@ -9299,6 +9593,8 @@ function UI.TextBlock(parent, opts)
             { "TOPRIGHT", frame, "TOPRIGHT", 0, 0 } },
     })
     if not frame.text then return nil end
+    -- Shown by the first Fit that gives the block words (and so a height).
+    call(frame.text, "Hide")
     frame._lineSpacing = 0
     if maxLines > 1 then
         local spacing = tonumber(opts.spacing) or themeSpace("xs", 2)
@@ -9353,6 +9649,9 @@ function UI.TextBlock(parent, opts)
         if self._fitHeight ~= h then
             self._fitHeight = h
             call(self, "SetHeight", h)
+            -- An empty block is a frame of no height, which the game gives no rectangle:
+            -- its words region stands down with it rather than hang from nothing.
+            call(self.text, h > 0 and "Show" or "Hide")
         end
         local wants = self:IsTruncated()
         if self._hover ~= wants then

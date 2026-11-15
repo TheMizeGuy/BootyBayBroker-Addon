@@ -2569,6 +2569,11 @@ function UI.ActionBar(parent, opts)
     -- itself. Answers the cell's width, a cut name's own so the count sits at its gap.
     local function fitName(self, cell, cellWidth, whole)
         local name = self._contextName
+        if cell._boundTail ~= nil then
+            -- A variant's name keeps its tail whole: the cell cuts the head in what is left.
+            self._contextCut = cellWidth < whole or nil
+            return cellWidth
+        end
         local cut, drawn = nil, nil
         if name ~= nil and cell.text ~= nil and cellWidth < whole then
             cut, drawn = cutName(self, name, cellWidth - nameInset(cell))
@@ -2682,6 +2687,14 @@ function UI.ActionBar(parent, opts)
         local whole = item ~= nil and itemNeed(self, false) or 0
         local weighed = itemShown and math.min(whole, ACTION_BAR_ITEM_WIDTH) or 0
         local floor = math.min(whole, ACTION_BAR_ITEM_MIN)
+        -- A variant's tail is part of the name's floor: the figures' words give way
+        -- before it is cut, and the head before it, down to its ellipsis.
+        if item ~= nil and item._boundTail ~= nil and item.tailText ~= nil then
+            local kept = math.ceil(nameInset(item)
+                + (item._tailNatural or UI.TextWidth(item.tailText, 0))
+                + (nameWidth(self, ELLIPSIS) or 0))
+            floor = math.min(whole, math.max(floor, kept))
+        end
         local keepPair, keepLabel, keepSpare = pair > 0, word ~= nil, spare > 0
         local keepCount = counted
         if width ~= nil then
@@ -3533,11 +3546,20 @@ function UI.ActionBar(parent, opts)
             wholeName(self)
             self.contextItem._contextShown = ctx.item ~= nil
             -- Whether the client has named the item: the cell answers that, and it is
-            -- what lets the line measure the name rather than keep the old 180.
-            self._contextItemNamed = ctx.item ~= nil
-                and self.contextItem:SetItem(ctx.item) == true
+            -- what lets the line measure the name rather than keep the old 180. A
+            -- surface that names the exact item (a gear variant) hands its name, link
+            -- and the tail that is never cut.
+            if ctx.item ~= nil and type(ctx.itemName) == "string" and ctx.itemName ~= "" then
+                self._contextItemNamed = self.contextItem:BindItem(ctx.item, ctx.itemName,
+                    ctx.itemQuality, ctx.itemLink, ctx.itemTail) == true
+            else
+                self._contextItemNamed = ctx.item ~= nil
+                    and self.contextItem:SetItem(ctx.item) == true
+            end
             self._contextName = nil
-            if self._contextItemNamed then
+            if self._contextItemNamed and self.contextItem._boundTail ~= nil then
+                self._contextName = ctx.itemName
+            elseif self._contextItemNamed then
                 local ok, name = call(self.contextItem.text, "GetText")
                 if ok and type(name) == "string" and name ~= "" then self._contextName = name end
             end

@@ -590,6 +590,7 @@ end
 --   band        "P0" | "P0b" | "P1" | "W" (P2 is the crawl and is never queued here)
 --   family      the action family whose kill switch also gates it, or nil
 --   itemKey     the modern lane's correlation key ({ itemID = n, ... })
+--   exactKey    true when only an event under `itemKey`'s four cells answers it
 --   name        the legacy lane's search text
 --   exactMatch  the legacy lane's exact-match flag
 --   page        the legacy page index
@@ -680,6 +681,7 @@ function BBB:AHRequest(spec)
         family = spec.family,
         generation = generation,
         itemKey = spec.itemKey,
+        exactKey = spec.exactKey == true,
         name = spec.name,
         exactMatch = spec.exactMatch and true or false,
         page = tonumber(spec.page) or 0,
@@ -877,10 +879,22 @@ end
 -- The modern lane's claim: (1) the event's itemKey must equal the request's; (2) with no
 -- usable key, the read is the identity check; (3) a non-matching event is ignored; (4) a
 -- zero-row completion behind a non-matching event refuses `search_shape_unverified`.
+local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID" }
+
 local function keyMatches(request, payload)
     if payload == nil then return nil end          -- no usable key: fall back
     local wanted = request.itemKey
     if type(wanted) ~= "table" then return nil end
+    -- A keyed request (one version of an item) is answered under its own key alone: the
+    -- house can still be answering another suffix of the same item.
+    if request.exactKey then
+        if type(payload) ~= "table" then return false end
+        for _, cell in ipairs(KEY_CELLS) do
+            local got, want = tonumber(payload[cell] or 0), tonumber(wanted[cell] or 0)
+            if got == nil or got ~= want then return false end
+        end
+        return true
+    end
     if type(payload) == "number" then
         return tonumber(wanted.itemID) == payload
     end

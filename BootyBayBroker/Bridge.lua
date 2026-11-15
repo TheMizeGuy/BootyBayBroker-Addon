@@ -15,8 +15,8 @@ local _, BBB = ...
 -- FILE-LOCAL, not a BBB field: BBB is registered with AceAddon where any addon can read
 -- it, and a public index would let a read skip currentBucket's read-time expiry check.
 -- No other shipped file may even name it (test_locales' INDEX_INTERNALS). Every read is
--- public and answers only through that check: the per-item reads, and PricedItemIds,
--- which answers ids alone.
+-- public and answers only through that check: the per-item reads, and PricedItemIds and
+-- PriceVariantIds, which answer ids alone.
 local priceIndex = {}
 
 -- Price chunks the desktop wrote, still undecoded, under the literal key it used
@@ -1595,7 +1595,7 @@ end
 -- use if SettlePrices never ran. THE ONE READ-ELIGIBILITY AND EXPIRY CHOKE POINT:
 -- every delivered-price route reaches the index through here (HasPrices, GetPriceRow,
 -- GetField and the money accessors, PriceWindowExpiresAt/Text, PriceSurfaceExpiresAt,
--- ItemPriceQuote and ItemUnitValue through GetPriceRow, and PricedItemIds;
+-- ItemPriceQuote and ItemUnitValue through GetPriceRow, PricedItemIds and PriceVariantIds;
 -- test_entitlement's every_price_surface_inherits_the_one_expiry_check enumerates them),
 -- so pool and window checks live here, never at a surface. Only the current realm's
 -- chunk is decoded. An expired bucket stays resident but unreadable.
@@ -1970,16 +1970,13 @@ local function priceVariantId(variant)
         and variant == math.floor(variant)
 end
 
--- The delivered row of one price variant, its min buyout (validated copper above zero,
--- else nil) and its own observation instant: only on a continuous WoW Forever bucket that
--- carries the item's base row, else nil. A row with neither figure (the server's value
--- gate emptied both) is nil too, so the base item answers it. The bucket is
--- currentBucket's, so the variant read inherits every read-time choke the base read has.
-local function variantReading(self, bucket, itemId, variant)
+-- One item's decoded variant rows, decoded once per bucket, or false: only on a continuous
+-- WoW Forever bucket that carries the item's base row.
+local function decodedVariants(self, bucket, itemId)
     local memo = bucket.variantMemo
     if not memo or not listableItemId(itemId) or bucket.rows[itemId] == nil
         or not continuousDelivery(self, bucket) then
-        return nil
+        return false
     end
     local rows = memo[itemId]
     if rows == nil then
@@ -1987,6 +1984,16 @@ local function variantReading(self, bucket, itemId, variant)
         rows = ok and decoded or false
         memo[itemId] = rows
     end
+    return rows
+end
+
+-- The delivered row of one price variant, its min buyout (validated copper above zero,
+-- else nil) and its own observation instant: only on a continuous WoW Forever bucket that
+-- carries the item's base row, else nil. A row with neither figure (the server's value
+-- gate emptied both) is nil too, so the base item answers it. The bucket is
+-- currentBucket's, so the variant read inherits every read-time choke the base read has.
+local function variantReading(self, bucket, itemId, variant)
+    local rows = decodedVariants(self, bucket, itemId)
     local row = rows and rows[variant]
     if not row then return nil end
     local buyout = drawableCopper(row[VARIANT_BUYOUT_COL])
@@ -2061,6 +2068,32 @@ function BBB:GetPriceRow(itemId, variant)
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
         ownBuyout, ownFromScan, false
+end
+
+--- BBB:PriceVariantIds(itemId, into) -> n
+--- The WoW Forever price variants (bonus list ids) the current realm's delivery holds a
+--- figure for, for one item: ascending, into a caller-owned array (cleared past n).
+--- 0 behind every read-time choke (the kill switch, the pool, the window: currentBucket),
+--- on a finite chunk, on any client but WoW Forever, for an item with no base row or in
+--- UNPRICEABLE_ITEM_IDS, and for an item whose string does not decode. A variant whose
+--- buyout and market value are both empty or zero is not listed (variantReading's rule).
+--- Ids only: each figure is read through the quote.
+function BBB:PriceVariantIds(itemId, into)
+    if type(into) ~= "table" then return 0 end
+    local n = 0
+    local ok, bucket = pcall(currentBucket, self)
+    local rows = ok and type(bucket) == "table" and decodedVariants(self, bucket, itemId)
+    if rows then
+        for id in pairs(rows) do
+            if variantReading(self, bucket, itemId, id) then
+                n = n + 1
+                into[n] = id
+            end
+        end
+    end
+    for i = #into, n + 1, -1 do into[i] = nil end
+    if n > 1 then table.sort(into) end
+    return n
 end
 
 -- When the current realm's delivered prices were observed, or nil: the stamp a peer ask

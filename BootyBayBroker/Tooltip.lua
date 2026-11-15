@@ -620,11 +620,11 @@ local function retailOrForever(addon)
     return ok and (version == "retail" or version == "forever")
 end
 
--- THE MARKET ROW UNDER A BUYOUT, on Retail and WoW Forever: off until the player turns
--- it on, and then drawn only where the two figures are far apart (marketApart). WoW
--- Forever's market value is taken from the cheapest listings, so beside a buyout it nearly
--- always repeats it, and Retail is held to the same rule. On every other client the row
--- is on until switched off and drawn wherever the row carries the figure.
+-- THE MARKET ROW UNDER A BUYOUT, on Retail and WoW Forever: on until the player turns it
+-- off, and drawn only where the two figures are far apart (marketApart). WoW Forever's
+-- market value is taken from the cheapest listings, so beside a buyout it nearly always
+-- repeats it, and Retail is held to the same rule. On every other client the row is drawn
+-- wherever the row carries the figure.
 function BBB:TooltipMarketApartOnly()
     return retailOrForever(self)
 end
@@ -650,20 +650,19 @@ end
 
 -- The player's tooltip switches: the price line, then the stack row and the market row
 -- under a buyout and the sales and trend rows, which only hide within it, the trend's
--- span, and whether the market row is drawn only where the figures are far apart. All
--- false for every way the preference cannot be read: Bridge:ProfileTable contains AceDB's
--- raising section read and the index, and the containment at the call covers the cell
--- dereferences. An unset stack or trend cell is on, and an unset market cell is what the
--- client decides, as the Settings page reads them. A file-local function, so the
--- containment allocates nothing on Retail's re-dispatch path.
+-- span, whether the market row is drawn only where the figures are far apart, and the
+-- list of variants, which only hides within it too. All false for every way the
+-- preference cannot be read: Bridge:ProfileTable contains AceDB's raising section read
+-- and the index, and the containment at the call covers the cell
+-- dereferences. An unset stack, market or trend cell is on and an unset variants cell is
+-- off, as the Settings page reads them. A file-local function, so the containment
+-- allocates nothing on Retail's re-dispatch path.
 local function tooltipSwitches(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
     if not preference or not preference.enabled then return false, false, false, false end
-    local apartOnly = retailOrForever(addon)
-    local market = preference.market
-    if type(market) ~= "boolean" then market = not apartOnly end
-    return true, preference.stack ~= false, market, preference.trend ~= false,
-        preference.change, apartOnly
+    return true, preference.stack ~= false, preference.market ~= false,
+        preference.trend ~= false, preference.change, retailOrForever(addon),
+        preference.variants == true
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -1032,6 +1031,156 @@ local function addTrendRows(tooltip, sold, changeLabel, change)
     if change then addFigureRow(tooltip, layout.block, changeLabel, change) end
 end
 
+-- ── Every held variant (WoW Forever) ────────────────────────────────────────
+--
+-- Under the shipped rows of a weapon or armor piece: each variant the delivery holds a
+-- figure for (BBB:PriceVariantIds), one row a variant (its suffix, then its min buyout,
+-- else its market value), the hovered one first and marked, the rest cheapest first.
+-- Every figure is read through the quote, so the list shows nothing the quote would not;
+-- it is drawn text, and nothing reads it back. A hover folds a long list; the pinned
+-- window and a held Shift show it whole.
+BBB.TOOLTIP_VARIANT_ROWS = BBB.TOOLTIP_VARIANT_ROWS or 10
+BBB.TOOLTIP_VARIANT_MIN_HIDDEN = BBB.TOOLTIP_VARIANT_MIN_HIDDEN or 3
+
+--- Whether this client draws the list of variants and offers its switch: WoW Forever,
+--- where the shipped suffix names load.
+function BBB:TooltipVariantsOffered()
+    local getVersion = self.GetGameVersion
+    if type(getVersion) ~= "function" or type(self.ItemSuffixName) ~= "function" then
+        return false
+    end
+    local ok, version = pcall(getVersion, self)
+    return ok and version == "forever"
+end
+
+-- One table reused across draws: the held ids, a quote per position and the drawn order
+-- (held positions, the hovered one left out).
+local variantScratch = { ids = {}, quotes = {}, order = {} }
+
+-- Every buyout before the rows priced by their market value alone, each cheapest first,
+-- ties by variant id.
+local function variantBefore(a, b)
+    local qa, qb = variantScratch.quotes[a], variantScratch.quotes[b]
+    if (qa.buyout ~= nil) ~= (qb.buyout ~= nil) then return qa.buyout ~= nil end
+    local fa, fb = qa.buyout or qa.market, qb.buyout or qb.market
+    if fa ~= fb then return fa < fb end
+    return variantScratch.ids[a] < variantScratch.ids[b]
+end
+
+-- A variant's suffix in the game's locale (English where the client ships no text of its
+-- own). A bonus list the shipped table does not know is named by the game's own name for
+-- it, past the item's name (before it on koKR), else neutrally.
+local function variantName(itemId, variant)
+    local suffix = BBB:ItemSuffixOfBonus(variant)
+    local name = suffix and BBB:ItemSuffixName(suffix)
+    if name then return name end
+    local items = rawget(_G, "C_Item")
+    local byId = type(items) == "table" and items.GetItemNameByID or nil
+    if type(byId) == "function" then
+        local okFull, full = pcall(byId, ("item:%d::::::::::::1:%d"):format(itemId, variant))
+        local okBase, base = pcall(byId, itemId)
+        full, base = okFull and readableString(full), okBase and readableString(base)
+        if full and base and #full > #base + 1 then
+            local getLocale = rawget(_G, "GetLocale")
+            local okLocale, locale = false, nil
+            if type(getLocale) == "function" then okLocale, locale = pcall(getLocale) end
+            if okLocale and locale == "koKR" then
+                if full:sub(-#base - 1) == " " .. base then return full:sub(1, #full - #base - 1) end
+            elseif full:sub(1, #base + 1) == base .. " " then
+                return full:sub(#base + 2)
+            end
+        end
+    end
+    return label("TOOLTIP_VARIANT_UNNAMED", "unnamed variant")
+end
+
+-- `leadStamp` is the instant the leading row's delivered age states, where it states one.
+local function addVariantRows(tooltip, itemId, priceVariant, leadStamp)
+    if not BBB:TooltipVariantsOffered() then return end
+    local scratch = variantScratch
+    local ids, quotes, order = scratch.ids, scratch.quotes, scratch.order
+    local n = BBB:PriceVariantIds(itemId, ids)
+    if n == 0 then return end
+    local held, hoveredAt = 0, nil
+    for i = 1, n do
+        local quote = quotes[i]
+        if quote == nil then
+            quote = {}
+            quotes[i] = quote
+        end
+        local read = BBB:ItemPriceQuote(itemId, quote, ids[i])
+        if read and read.variantExact and (read.buyout or read.market) then
+            if ids[i] == priceVariant then
+                hoveredAt = i
+            else
+                held = held + 1
+                order[held] = i
+            end
+        end
+    end
+    for i = #order, held + 1, -1 do order[i] = nil end
+    -- One held row that is the hovered variant says nothing the leading row does not.
+    if held == 0 then return end
+    table.sort(order, variantBefore)
+    local lead = priceVariant ~= nil and 1 or 0
+    local rows = held + lead
+    local shown = rows
+    local shift = rawget(_G, "IsShiftKeyDown")
+    local whole = tooltip == rawget(_G, "ItemRefTooltip")
+    if not whole and type(shift) == "function" then
+        local okShift, down = pcall(shift)
+        whole = okShift and down and true or false
+    end
+    if not whole and rows - BBB.TOOLTIP_VARIANT_ROWS >= BBB.TOOLTIP_VARIANT_MIN_HIDDEN then
+        shown = BBB.TOOLTIP_VARIANT_ROWS
+    end
+    -- The shown rows' ages, whether one row can date them all, and whether the leading
+    -- row already dates that instant.
+    local shared, same, stated = nil, true, leadStamp ~= nil
+    for k = 1, shown do
+        local at = k > lead and order[k - lead] or hoveredAt
+        local quote = at and quotes[at]
+        if quote then
+            local stamp = quote.buyout and quote.asOf or quote.marketAsOf
+            local age = itemAgeText(stamp, false, true)
+            noteStillAgeChange(stamp)
+            if shared == nil then shared = age elseif age ~= shared then same = false end
+            if stamp ~= leadStamp or quote.fromScan or quote.fromPeer then stated = false end
+        end
+    end
+    local labelR, labelG, labelB = layout.labelColor()
+    for k = 1, shown do
+        local at = k > lead and order[k - lead] or hoveredAt
+        local quote = at and quotes[at]
+        local text = variantName(itemId, at and ids[at] or priceVariant)
+        if quote and not quote.buyout then
+            text = BBB.FormatLabel("TOOLTIP_VARIANT_MARKET", "%s · market value", text)
+        end
+        if k <= lead then
+            text = BBB.FormatLabel("TOOLTIP_VARIANT_THIS", "%s · this one", text)
+        end
+        if quote and not same then
+            ageQuery.asOf, ageQuery.fromScan = quote.buyout and quote.asOf or quote.marketAsOf, false
+            local age = BBB:PriceAgeText(ageQuery, nil, true, true)
+            if type(age) == "string" then text = text .. " · " .. age end
+        end
+        local r, g, b = labelR, labelG, labelB
+        if k <= lead then r, g, b = 1, 0.82, 0 end
+        if quote then
+            tooltip:AddDoubleLine(layout.block .. text,
+                BBB:FormatMoneyIcons(quote.buyout or quote.market), r, g, b, 1, 1, 1)
+        else
+            local mr, mg, mb = layout.ageColor()
+            tooltip:AddDoubleLine(layout.block .. text, "—", r, g, b, mr, mg, mb)
+        end
+    end
+    if same and not stated and type(shared) == "string" then addAgeRow(tooltip, shared) end
+    if shown < rows then
+        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_VARIANTS_FOLDED",
+            "%d of %d variants · hold Shift for all", shown, rows))
+    end
+end
+
 local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be refilled with another item with no clear dispatch: stop any
@@ -1044,7 +1193,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- unless a source is open.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     -- The player's switches, resolved whole inside one containment; unreadable fails closed.
-    local readable, enabled, showStack, showMarket, showTrend, span, apartOnly =
+    local readable, enabled, showStack, showMarket, showTrend, span, apartOnly, showVariants =
         pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
     -- The hovered link, and the WoW Forever price variant it names for this item.
@@ -1148,6 +1297,11 @@ local function addPriceLine(tooltip, itemId, slotOf)
         local dates = not marketValue and "trend" or (sold or change) and "both" or "market"
         addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous,
             dates)
+    end
+    if showVariants then
+        local leadStamp = deliveredContinuous and not fromScan and not fromPeer and itemObservedAt
+            or nil
+        addVariantRows(tooltip, itemId, priceVariant, leadStamp)
     end
     -- Re-run the frame's layout: on Classic the vendor price is a MoneyFrame anchored to
     -- the LAST line when it was attached, so appended rows could overlap it. Show() is

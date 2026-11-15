@@ -264,11 +264,80 @@ function BBB:AHSearchIdentityRefusal(request)
     if request.houseKey ~= nil and not BBB:AHSearchHouseKey(request.houseKey, itemId) then
         return false, "item_key_ambiguous"
     end
+    -- A line's own version (the house's suffix, 0 for plain gear): one addressing at a
+    -- time, and only where the shipped table can prove what the rows are.
+    local houseSuffix = request.houseSuffix
+    if houseSuffix ~= nil then
+        if type(houseSuffix) ~= "number" or houseSuffix ~= math.floor(houseSuffix)
+            or houseSuffix < 0 or houseSuffix > 999999 or request.houseKey ~= nil
+            or not callable(BBB.ItemSuffixBonus) then
+            return false, "item_key_ambiguous"
+        end
+    end
     local variants = BBB.AH_SEARCH_VARIANT_ITEM_IDS
     if type(variants) == "table" and variants[itemId] then
         return false, "item_key_ambiguous"
     end
     return true, nil
+end
+
+--- The house's key for one version of `itemId` (`houseSuffix` 0 for plain gear), as
+--- C_AuctionHouse.MakeItemKey makes it with no level of ours (the game fills it in), or
+--- nil where the client makes no key for exactly that item and suffix. Never a key built
+--- by hand: one the game did not make is answered under another key.
+function BBB:AHSearchVersionKey(itemId, houseSuffix)
+    local ns = _G.C_AuctionHouse
+    if type(ns) ~= "table" or not callable(ns.MakeItemKey) then return nil end
+    local ok, key
+    if houseSuffix == 0 then
+        ok, key = pcall(ns.MakeItemKey, itemId)
+    else
+        ok, key = pcall(ns.MakeItemKey, itemId, 0, houseSuffix)
+    end
+    if not ok or type(key) ~= "table" or tonumber(key.itemID) ~= itemId
+        or tonumber(key.itemSuffix or 0) ~= houseSuffix
+        or tonumber(key.battlePetSpeciesID or 0) ~= 0 then
+        return nil
+    end
+    return key
+end
+
+local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID" }
+
+-- A key's four cells, an absent one read as 0.
+local function keyCellsEqual(a, b)
+    for _, cell in ipairs(KEY_CELLS) do
+        local left, right = tonumber(a[cell] or 0), tonumber(b[cell] or 0)
+        if left == nil or left ~= right then return false end
+    end
+    return true
+end
+
+--- Whether one item search row (`info`, as the client answered it) is the version a line
+--- names: its own key equals `sentKey` (the key the rows were read under) in all four
+--- cells, `sentKey` is `itemId`'s at `houseSuffix`, and its link names the item's own
+--- bonus list for that suffix, or no bonus list for suffix 0. The second answer says the
+--- version could not be read at all (no key, no link, a link that names two bonus lists or
+--- one the shipped table gives no suffix), where false is a version read and found to be
+--- another. The one rule the search's reader and the buy lane's press both ask.
+function BBB:AHSearchVersionProven(info, sentKey, itemId, houseSuffix)
+    if type(info) ~= "table" or type(info.itemKey) ~= "table" then return false, true end
+    if type(sentKey) ~= "table" or type(houseSuffix) ~= "number" then return false, false end
+    if not keyCellsEqual(info.itemKey, sentKey) or tonumber(sentKey.itemID) ~= itemId
+        or tonumber(sentKey.itemSuffix or 0) ~= houseSuffix then
+        return false, false
+    end
+    local versionOf = BBB.Containers and BBB.Containers.LinkVersionOf
+    if type(info.itemLink) ~= "string" or not callable(versionOf) then return false, true end
+    local ok, linkId, bonus = pcall(versionOf, info.itemLink)
+    if not ok or linkId == nil or type(bonus) ~= "number" then return false, true end
+    if bonus > 0 and not (callable(self.ItemSuffixOfBonus) and self:ItemSuffixOfBonus(bonus)) then
+        return false, true
+    end
+    if linkId ~= itemId then return false, false end
+    if houseSuffix == 0 then return bonus == 0, false end
+    if bonus == 0 or not callable(self.ItemSuffixBonus) then return false, false end
+    return bonus == self:ItemSuffixBonus(itemId, houseSuffix), false
 end
 
 -- ── The shape proof ─────────────────────────────────────────────────────────
@@ -581,6 +650,16 @@ end
 -- house, posted where guided buying does not buy.
 function BBB:AHSearchOutcomeText(result)
     if type(result) ~= "table" then return nil end
+    -- Rows set aside unread are not an empty market: the count is what can be said.
+    local unread = tonumber(result.versionUnread) or 0
+    if unread > 0 and type(result.rows) == "table" and #result.rows == 0 then
+        if unread == 1 then
+            return BBB.LocaleLabel("AH_SEARCH_VARIANT_UNREAD_ONE",
+                "1 listing could not be read as this variant")
+        end
+        return BBB.FormatLabel("AH_SEARCH_VARIANT_UNREAD",
+            "%d listings could not be read as this variant", unread)
+    end
     if not result.soldOut then return nil end
     local bidOnly = tonumber(result.bidOnlyCount) or 0
     if bidOnly == 1 then
@@ -802,8 +881,11 @@ local function completeSearch(self, search)
     end
     local sampleSpeaksForTheMarket = search.sortPinned and sorted and search.matched > 0
         and not ceilingRuledOut
+    local versionDropped = tonumber(search.versionDropped) or 0
+    local versionUnread = tonumber(search.versionUnread) or 0
+    -- A reading whose rows were set aside as other versions did not find the market empty.
     local soldOut = #eligible == 0 and search.shapeProven
-        and (whole or sampleSpeaksForTheMarket)
+        and (whole or sampleSpeaksForTheMarket) and versionDropped == 0 and versionUnread == 0
 
     local result = {
         generation = search.generation,
@@ -823,6 +905,8 @@ local function completeSearch(self, search)
         ownCount = search.ownCount,
         bidOnlyCount = search.bidOnlyCount,
         droppedRows = search.droppedRows,
+        versionDropped = versionDropped,
+        versionUnread = versionUnread,
         pagesRead = search.pagesRead,
         pagesSpent = pagesSpent(search.identity),
         canCheckMore = (not whole)
@@ -1075,8 +1159,8 @@ end
 function BBB:AHSearchLegacy(request)
     local search = request.__search
     if not search then return false, "client_error" end
-    -- The legacy query is a name, which no house key reaches.
-    if search.houseKey then
+    -- The legacy query is a name, which no house key or version reaches.
+    if search.houseKey or search.houseSuffix ~= nil then
         finish(self, search, false, nil, "item_key_ambiguous")
         return false, "item_key_ambiguous"
     end
@@ -1277,6 +1361,8 @@ local function readModernRows(self, search, request)
     -- events for one page give one list.
     search.rows = {}
     search.matched, search.ownCount, search.bidOnlyCount, search.droppedRows = 0, 0, 0, 0
+    search.versionDropped, search.versionUnread = 0, 0
+    local version = search.houseSuffix
     resetSortEvidence(search)
     local names = search.ownNames
     local count
@@ -1328,9 +1414,25 @@ local function readModernRows(self, search, request)
                     end
                 end
             end
+            local proven = true
+            if version ~= nil and quantity and quantity > 0 and buyout ~= nil then
+                -- Every row under a line's key is proven that line's version before it
+                -- can rank; one that is not still says how the listing is sorted.
+                local unreadVersion
+                proven, unreadVersion = self:AHSearchVersionProven(info, search.itemKey,
+                    search.itemId, version)
+                if not proven then
+                    if unreadVersion then
+                        search.versionUnread = search.versionUnread + 1
+                    else
+                        search.versionDropped = search.versionDropped + 1
+                    end
+                    noteSortEvidence(search, buyout, quantity)
+                end
+            end
             if not quantity or quantity <= 0 or buyout == nil then
                 search.droppedRows = search.droppedRows + 1
-            else
+            elseif proven then
                 local band
                 if search.commodity then
                     band = bandFromSeconds(ns, info.timeLeftSeconds)
@@ -1359,6 +1461,9 @@ local function readModernRows(self, search, request)
                     entry.buyoutCopper = tonumber(info.unitPrice) * competing
                 end
                 if unread then entry.hasAllInfo, entry.ownerUnread = false, true end
+                if version ~= nil then
+                    entry.houseSuffix, entry.itemLink = version, info.itemLink
+                end
                 search.matched = search.matched + 1
                 if entry.own then
                     search.ownCount = search.ownCount + 1
@@ -1404,6 +1509,8 @@ local function issueModernSearch(self, search)
         family = search.family,
         runToken = search.runToken,
         itemKey = search.itemKey,
+        -- A version's answer is its own key's, never another suffix's of the item.
+        exactKey = search.houseSuffix ~= nil,
         resume = search.resume == true,
         timeout = watching and search.timeout or nil,
         __deferredOnce = true,
@@ -1493,6 +1600,44 @@ local function issueModernSearch(self, search)
     return false
 end
 
+-- The price sort the query carries, then the query; a missing sort enum refuses (wrong
+-- sorts return nothing silently, which would read as sold out).
+local function modernIssue(self, search)
+    local enum = _G.Enum
+    local order = type(enum) == "table" and enum.AuctionHouseSortOrder or nil
+    if type(order) ~= "table" or order.Price == nil then
+        finish(self, search, false, nil, "search_shape_unverified")
+        return false, "search_shape_unverified"
+    end
+    search.sorts = { { sortOrder = order.Price, reverseSort = false } }
+    -- `separateOwnerItems = true` splits the player's own listings out on the client.
+    search.sortPinned = true
+    return issueModernSearch(self, search)
+end
+
+-- A line's version (`search.houseSuffix`): the key the game makes, then the ladder read
+-- for it. A level-0 key is an item the client has not loaded, whose query the house
+-- would answer under another key, so it waits. A key info that answers nothing does not
+-- wait (a version nobody has listed may never have one): every row is proven by its own
+-- key and link instead, and gear is never a commodity. Answers `proceed`, `wait` or
+-- `refuse` with its word.
+local function versionLadder(self, ns, search)
+    local key = self:AHSearchVersionKey(search.itemId, search.houseSuffix)
+    if not key then return "refuse", "search_shape_unverified" end
+    search.itemKey = key
+    if tonumber(key.itemLevel or 0) == 0 then return "wait", nil end
+    if not callable(ns.GetItemKeyInfo) then return "refuse", "search_shape_unverified" end
+    local verdict, reason, info = itemKeyVerdict(self, ns, key, search.itemId, true)
+    if verdict == "refuse" then return verdict, reason end
+    if verdict == "wait" then
+        requestItemData(search.itemId)
+    elseif info.isCommodity == true then
+        return "refuse", "item_key_ambiguous"
+    end
+    search.commodity = false
+    return "proceed", nil
+end
+
 -- The modern targeted search: the item key is built, its ambiguity detected, the
 -- commodity status picks the result lane, and a missing sort enum refuses (wrong sorts
 -- return nothing silently, which would read as sold out). Same `request` and answers as
@@ -1505,6 +1650,25 @@ function BBB:AHSearchModern(request)
         return finish(self, search, false, nil, "adapter_disabled") or false
     end
     local exact = search.houseKey
+    if search.houseSuffix ~= nil then
+        local verdict, reason = versionLadder(self, ns, search)
+        if verdict == "refuse" then
+            finish(self, search, false, nil, reason)
+            return false, reason
+        end
+        if verdict == "wait" then
+            if search.watch then
+                requestItemData(search.itemId)
+                finish(self, search, false, nil, "item_info_unavailable")
+                return false, "item_info_unavailable"
+            end
+            return self:AHSearchAwaitItemInfo(search, function()
+                search.itemKey = nil
+                return self:AHSearchModern(request)
+            end)
+        end
+        return modernIssue(self, search)
+    end
     if not search.itemKey then
         local built = nil
         if callable(ns.MakeItemKey) then
@@ -1553,17 +1717,7 @@ function BBB:AHSearchModern(request)
     if search.commodity == nil and type(keyInfo) == "table" then
         search.commodity = keyInfo.isCommodity == true
     end
-
-    local enum = _G.Enum
-    local order = type(enum) == "table" and enum.AuctionHouseSortOrder or nil
-    if type(order) ~= "table" or order.Price == nil then
-        finish(self, search, false, nil, "search_shape_unverified")
-        return false, "search_shape_unverified"
-    end
-    search.sorts = { { sortOrder = order.Price, reverseSort = false } }
-    -- `separateOwnerItems = true` splits the player's own listings out on the client.
-    search.sortPinned = true
-    return issueModernSearch(self, search)
+    return modernIssue(self, search)
 end
 
 -- ── The wait, shared by both lanes ──────────────────────────────────────────
@@ -1688,6 +1842,9 @@ newSearch = function(self, request, generation)
         itemId = tonumber(request.itemId),
         houseKey = request.houseKey ~= nil
             and self:AHSearchHouseKey(request.houseKey, tonumber(request.itemId)) or nil,
+        houseSuffix = tonumber(request.houseSuffix),
+        versionDropped = 0,
+        versionUnread = 0,
         capCopper = tonumber(request.capCopper),
         maxTotalCopper = tonumber(request.maxTotalCopper),
         qty = tonumber(request.qty),
@@ -1746,7 +1903,8 @@ function BBB:AHSearchWatch(request)
     local search = newSearch(self, request, generation)
     search.watch = true
     search.band = "W"
-    search.identity = "watch:" .. tostring(search.itemId)
+    search.identity = "watch:" .. tostring(search.itemId) .. ":"
+        .. tostring(search.houseSuffix or "-")
     search.timeout = tonumber(BBB.AHW_ANSWER_TIMEOUT) or 3
     request.__search = search
     watchSearch = search
@@ -1754,14 +1912,28 @@ function BBB:AHSearchWatch(request)
     return started and true or false, refused, search.requestId
 end
 
---- Whether the modern house can address `itemId` by its id alone, read with no query and
---- no wait: `proceed`, `wait` (the item is asked for) or `refuse`; the refusal word; and
---- whether it is a commodity, where the client said.
-function BBB:AHSearchKeyVerdict(itemId)
+--- Whether the modern house can address `itemId` by its id alone, or with `houseSuffix`
+--- that one version of it, read with no query and no wait: `proceed`, `wait` (the item is
+--- asked for) or `refuse`; the refusal word; and whether it is a commodity, where the
+--- client said (never, for a version).
+function BBB:AHSearchKeyVerdict(itemId, houseSuffix)
     local id = tonumber(itemId)
     if not id or id <= 0 or id ~= math.floor(id) then return "refuse", "client_error", nil end
     local ns = modernNamespace()
     if not ns then return "refuse", "adapter_disabled", nil end
+    if houseSuffix ~= nil then
+        if type(houseSuffix) ~= "number" or houseSuffix < 0
+            or houseSuffix ~= math.floor(houseSuffix) then
+            return "refuse", "item_key_ambiguous", nil
+        end
+        local verdict, reason = versionLadder(self, ns, { itemId = id, houseSuffix = houseSuffix })
+        if verdict == "refuse" then return verdict, reason, nil end
+        if verdict == "wait" then
+            requestItemData(id)
+            return verdict, nil, nil
+        end
+        return verdict, nil, false
+    end
     local key = nil
     if callable(ns.MakeItemKey) then
         local okKey, built = pcall(ns.MakeItemKey, id)

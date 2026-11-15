@@ -412,6 +412,12 @@ function TEXT.capInvalid()
 end
 function TEXT.marketLabel() return label("SHOP_MARKET_VALUE", "Market value") end
 function TEXT.buyoutLabel() return label("SHOP_LOWEST_BUYOUT", "Min buyout") end
+function TEXT.anyVariantBuyout()
+    return label("SHOP_ANY_VARIANT_MIN_BUYOUT", "Min buyout, any variant")
+end
+function TEXT.noVariantPrice()
+    return label("SHOP_NO_VARIANT_PRICE", "No price held for this variant")
+end
 function TEXT.noMarket()
     return label("SHOP_NO_MARKET_PRICE", "No market price for this item right now.")
 end
@@ -939,6 +945,8 @@ function own.localRows()
                 listName = list.name,
                 listKey = listKey or ("local:" .. tostring(list.id)),
                 itemId = line.itemId,
+                -- Watch's list alone holds a line naming a variant.
+                suffix = scope == "watch" and line.suffix or nil,
                 requestedQty = line.qty,
                 progress = { qty = line.bought, requestedQty = line.qty },
                 remaining = line.remaining,
@@ -1390,8 +1398,8 @@ end
 -- here can become a saved max price, so where another player's scan leads the min
 -- buyout this answers a copy carrying the min buyout, source and age the delivery and
 -- the player's own sweep give without it (`peerLed` marks the copy).
-function own.quote(itemId)
-    local quote = ask("ItemPriceQuote", itemId)
+function own.quote(itemId, variant)
+    local quote = ask("ItemPriceQuote", itemId, nil, variant)
     if type(quote) ~= "table" then return nil end
     if not quote.fromPeer then return quote end
     local copy = {}
@@ -1402,6 +1410,39 @@ function own.quote(itemId)
     copy.source, copy.asOf = quote.ownSource, quote.ownAsOf
     copy.fromPeer, copy.peerFrom, copy.peerLed = false, nil, true
     return copy
+end
+
+-- The quote a line's editor and far-below words read, and whether the line names a
+-- variant whose own figure is not held. A variant line reads only its own delivered row,
+-- never the item's any-variant figure as its own (nil, true where none is held).
+function own.lineQuote(task)
+    local suffix = type(task) == "table" and tonumber(task.suffix) or nil
+    if suffix == nil or suffix == 0 then return own.quote(task.itemId), false end
+    local variant = ask("ItemSuffixBonus", task.itemId, suffix)
+    if variant == nil then return nil, true end
+    local quote = own.quote(task.itemId, variant)
+    if quote == nil or quote.variantExact ~= true then return nil, true end
+    return quote, false
+end
+
+-- A Watch line's name: a variant's full name (the game's, else composed) and the end of
+-- it that is never cut, else the item's own name.
+function own.versionName(itemId, suffix)
+    suffix = tonumber(suffix)
+    if suffix ~= nil and suffix > 0 then
+        local name, _, tail = ask("ItemVersionName", itemId, suffix)
+        if type(name) == "string" and name ~= "" then return name, tail end
+    end
+    return own.itemName(itemId), nil
+end
+
+-- The item's quality from the client's item data, or nil.
+function own.itemQuality(itemId)
+    local ns = _G.C_Item
+    local read = type(ns) == "table" and ns.GetItemQualityByID or nil
+    if type(read) ~= "function" then return nil end
+    local ok, quality = pcall(read, itemId)
+    return ok and tonumber(quality) or nil
 end
 
 -- The figure a max price nobody typed is held against at the press (AHBuy.lua check
@@ -2436,6 +2477,9 @@ function own.searchFields(task)
         local remaining = tonumber(task.remaining) or 0
         return {
             itemId = task.itemId,
+            -- A Watch line's variant: without it the search goes out by id alone and
+            -- the house cannot answer for gear.
+            houseSuffix = own.scopeOf(task) == "watch" and task.suffix or nil,
             capCopper = task.capCopper,
             qty = remaining > 0 and remaining or (tonumber(task.requestedQty) or 1),
         }
@@ -2508,6 +2552,7 @@ function BBB:ShoppingSearch(runToken)
         itemId = fields.itemId,
         suffixId = fields.suffixId,
         variant = fields.variant,
+        houseSuffix = fields.houseSuffix,
         capCopper = fields.capCopper,
         maxTotalCopper = fields.maxTotalCopper,
         qty = fields.qty,
@@ -3411,10 +3456,22 @@ end
 -- the item's own art replaces it.
 UI.SHOPPING_TITLE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
-local function bindItem(cell, itemId, title)
+-- `suffix`: a Watch line's variant, named in full with its tail kept whole and linked as
+-- that variant; until the item's own name is cached the cell binds the item as today.
+-- `link`: the exact listing's own link, where the surface holds one (a hit's row).
+local function bindItem(cell, itemId, title, suffix, link)
     if cell == nil or type(cell.SetItem) ~= "function" then return end
     local titled = itemId == nil and type(title) == "string" and title ~= ""
-    if itemId ~= nil then
+    local name, tail
+    if itemId ~= nil and tonumber(suffix) ~= nil and suffix > 0
+        and type(cell.BindItem) == "function" then
+        local got, _, cut = ask("ItemVersionName", itemId, suffix)
+        if type(got) == "string" and got ~= "" then name, tail = got, cut end
+    end
+    if name ~= nil then
+        cell:BindItem(itemId, name, own.itemQuality(itemId),
+            link or ask("ItemVersionString", itemId, suffix), tail)
+    elseif itemId ~= nil then
         cell:SetItem(itemId)
     else
         cell:SetItem(nil, nil, titled and title or nil, true)
@@ -3441,7 +3498,7 @@ function own.PROVIDER:bind(row, index)
     if type(cells) ~= "table" then return end
     local task = self.rows[index]
     if task == nil then return end
-    bindItem(cells.item, self.itemIds[index], task.title)
+    bindItem(cells.item, self.itemIds[index], task.title, task.suffix)
     -- THROUGH THE WIDGET'S OWN UNTRUSTED SETTER, never a raw `SetText`: `addon/UI/`
     -- carries exactly ONE text sink, and the setter LATCHES on the value, so a row
     -- rebound to the same memoized string costs one comparison.
@@ -3571,7 +3628,8 @@ function own.watchStatusToken(task)
         if word ~= nil or verdict == nil or verdict == false then return "watch_out" end
     end
     if verdict == "needs_cap" then return "needs_cap" end
-    if verdict == "needs_typed" or verdict == "ambiguous" or verdict == "duplicate" then
+    if verdict == "needs_typed" or verdict == "ambiguous" or verdict == "duplicate"
+        or verdict == "needs_version" or verdict == "version_unknown" then
         return "watch_cannot"
     end
     if verdict == "done" then return "bought" end
@@ -4518,6 +4576,15 @@ function own.buildEditor(detail, block)
         hint.glyph = UI.Badge(hint, { state = "warn", width = UI.BADGE_GLYPH_SLOT or 12,
             point = { "TOPLEFT", hint, "TOPLEFT", 0, 1 } })
         call(hint.glyph, "SetState", "warn")
+        -- The mark stands only beside words: an empty block has no height, and so no
+        -- rectangle in the game to hang it from.
+        call(hint.glyph, "Hide")
+        local fit = hint.Fit
+        function hint:Fit()
+            local height = fit(self)
+            call(self.glyph, height > 0 and "Show" or "Hide")
+            return height
+        end
         call(hint.text, "ClearAllPoints")
         call(hint.text, "SetPoint", "TOPLEFT", hint, "TOPLEFT", own.HINT_GLYPH_ROOM, 0)
         call(hint.text, "SetPoint", "TOPRIGHT", hint, "TOPRIGHT", 0, 0)
@@ -4555,6 +4622,11 @@ function own.buildEditor(detail, block)
         watchRow.hint = UI.Label(watchRow, { font = "small", color = "text.low", wrap = true,
             maxLines = 2 })
     end
+
+    -- Above the figures: a variant with no price held is said first, and the any-variant
+    -- floor stands under it.
+    detail.noMarket = UI.TextBlock(block, { maxLines = 2, font = "small", color = "text.mid" })
+    block:Add(detail.noMarket, { measure = true })
 
     -- THE MARKET LINE: the market value and the min buyout, each a one-row grid whose
     -- label column the layout holds as wide as the editor's (`own.layoutEditor`). Each
@@ -4597,9 +4669,6 @@ function own.buildEditor(detail, block)
     marketRow.buyAge = buyoutGrid.ageChip
     marketRow.ratio = UI.Label(marketRow, { font = "small", color = "text.mid" })
     call(marketRow.ratio, "SetPoint", "TOPLEFT", marketRow, "TOPLEFT", 0, -2)
-
-    detail.noMarket = UI.TextBlock(block, { maxLines = 2, font = "small", color = "text.mid" })
-    block:Add(detail.noMarket, { measure = true })
 
     -- The line's presses: the two that save a market figure as its max price, then the
     -- line's own two on a row of their own at the right, apart from the figures.
@@ -4822,14 +4891,33 @@ function own.paintEditor(detail, task)
     -- THE MARKET LINE, for this one item and nothing else, through the quote the
     -- in-game menus may read. nil under the kill switch or with every window shut:
     -- then no figure, no sentence about one, and no press to save one.
-    local quote = own.quote(task.itemId)
-    -- The same read answers Watch's far-below words on this paint (own.farBelow).
-    own.editorQuote, own.editorQuoteItem, own.editorQuotePaint = quote, task.itemId, paintCount
+    local quote, unheld = own.lineQuote(task)
+    -- The same read answers Watch's far-below words on this paint (own.farBelow), keyed
+    -- by the line: two variants of one item never share a figure.
+    own.editorQuote, own.editorQuoteItem, own.editorQuotePaint = quote, task.taskUid, paintCount
     local shownFigure = false
     local market = detail.marketRow
     local presses = detail.pressRow
     setShown(presses, true)
-    if quote ~= nil then
+    local buyoutField = detail.buyoutGrid and detail.buyoutGrid[own.FIELD.buyout]
+    setResolver(buyoutField and buyoutField.label, TEXT.buyoutLabel)
+    if unheld then
+        -- No figure for this variant: said so, and the item's min buyout shown only as a
+        -- floor labelled for any variant; no ratio or far-below word reads it.
+        setResolver(detail.noMarket, TEXT.noVariantPrice)
+        setShown(detail.noMarket, true)
+        local floor = own.quote(task.itemId)
+        local grid = detail.buyoutGrid
+        if floor ~= nil and floor.buyout ~= nil and grid ~= nil then
+            setResolver(buyoutField and buyoutField.label, TEXT.anyVariantBuyout)
+            setShown(grid, true)
+            grid:SetMoney(own.FIELD.buyout, floor.buyout)
+            if grid.ageChip ~= nil then grid.ageChip:SetQuote(floor, nil) end
+            grid:ShowRow(own.FIELD.buyout, true)
+            setShown(market, true)
+            shownFigure = true
+        end
+    elseif quote ~= nil then
         for _, spec in ipairs(own.FIGURES) do
             local copper = quote[spec.field]
             local grid = detail[spec.grid]
@@ -4851,7 +4939,7 @@ function own.paintEditor(detail, task)
         setShown(market, shownFigure)
         -- Another player's figure alone is held but not one to save, so nothing claims
         -- the item has no price.
-        if not shownFigure and not quote.peerLed then
+        if not shownFigure and not quote.peerLed and own.watchLineUnsearchable(detail, task) == nil then
             setResolver(detail.noMarket, TEXT.noMarket)
             setShown(detail.noMarket, true)
         end
@@ -4999,7 +5087,11 @@ end
 
 local function paintIdentity(detail, task, action, itemId)
     setShown(detail.item, true)
-    bindItem(detail.item, itemId, task.title)
+    -- A variant line over a reading of its own: the hover is the listing's own link.
+    local listing = task.suffix ~= nil and task.taskUid == selected and BBB:ShoppingListing()
+        or nil
+    bindItem(detail.item, itemId, task.title, task.suffix,
+        type(listing) == "table" and listing.itemLink or nil)
     -- The list name is website-authored text off disk — or the player's own — so it
     -- takes the untrusted path, the boundary every file-borne string crosses before
     -- it reaches a FontString.
@@ -5384,9 +5476,21 @@ end
 
 -- The bar's context line: the numbers of the action the primary will take, and
 -- nothing else (spec 2026-09-22 section 2.4; the section 4.2 fence).
-local function paintContext(bar, itemId, count, unit, total)
+local function paintContext(bar, itemId, count, unit, total, task, row)
     if type(bar) ~= "table" or type(bar.SetContext) ~= "function" then return end
     local ctx = { item = itemId }
+    -- A Watch line's variant: its full name with the tail kept, and the listing's own
+    -- link where a reading stands, else the variant's built one.
+    local suffix = type(task) == "table" and tonumber(task.suffix) or nil
+    if itemId ~= nil and suffix ~= nil and suffix > 0 then
+        local name, _, tail = ask("ItemVersionName", itemId, suffix)
+        if type(name) == "string" and name ~= "" then
+            ctx.itemName, ctx.itemTail = name, tail
+            ctx.itemQuality = own.itemQuality(itemId)
+            ctx.itemLink = type(row) == "table" and type(row.itemLink) == "string"
+                and row.itemLink or ask("ItemVersionString", itemId, suffix)
+        end
+    end
     if type(count) == "number" then
         ctx.qtyResolver = function() return ("%d"):format(count) end
     end
@@ -5446,13 +5550,13 @@ local function paintNoticeOn(view, task)
     if kind == "confirmed" then
         state, text = "done", ask("AHBuyOutcomeText", "confirmed")
         -- What the purchase bought and paid, off the lane's own outcome record.
+        -- A Watch line names the variant it bought.
+        local bought = own.versionName(itemIdFor(task.taskUid), task.suffix)
         if notice.count ~= nil and notice.total ~= nil and notice.quoted ~= nil then
             -- The house charged other than it quoted: what left the purse, then the quote.
-            text = TEXT.boughtCharged(notice.count, own.itemName(itemIdFor(task.taskUid)),
-                notice.total, notice.quoted)
+            text = TEXT.boughtCharged(notice.count, bought, notice.total, notice.quoted)
         elseif notice.count ~= nil and notice.total ~= nil then
-            text = TEXT.bought(notice.count, own.itemName(itemIdFor(task.taskUid)),
-                notice.total)
+            text = TEXT.bought(notice.count, bought, notice.total)
         end
     elseif kind == "failure" then
         state = code == "protection_refused" and "refused" or "disarmed"
@@ -5482,7 +5586,8 @@ local function paintUnconfirmed(detail, itemId)
     setTertiary(bar, nil)
     local shown = held or elsewhere
     if shown ~= nil then
-        paintContext(bar, itemId, tonumber(shown.count), nil, tonumber(shown.buyoutCopper))
+        paintContext(bar, itemId, tonumber(shown.count), nil, tonumber(shown.buyoutCopper),
+            taskByUid(selected))
     end
     if elsewhere ~= nil then
         local character = elsewhere.character
@@ -5705,6 +5810,8 @@ local function paintView(view)
                 or { "SHOP_BUY_LINE_DONE", "Everything on this line is bought. Raise the"
                     .. " quantity or press Reset bought." }
         end
+        local unsearchable = watching and own.watchLineUnsearchable(detail, task) or nil
+        if unsearchable ~= nil then call(detail.search, "SetReason", unsearchable[1], unsearchable[2]) end
     else
         -- A plan row the lane will never arm. Nothing the player does here changes
         -- that, so the search press is greyed with the same sentence: a search would
@@ -5854,18 +5961,18 @@ local function paintView(view)
                 if type(quote) == "table" and quote.taskUid == task.taskUid
                     and quote.totalSource == "quote" then
                     paintContext(bar, itemId, tonumber(quote.quantity), nil,
-                        tonumber(quote.totalCopper))
+                        tonumber(quote.totalCopper), task)
                 else
                     paintContext(bar, itemId, own.watchFill(task, ctx)
-                        or BBB:ShoppingRemaining(task), nil, nil)
+                        or BBB:ShoppingRemaining(task), nil, nil, task)
                 end
             elseif tonumber(target.perAuctionCopper) ~= nil then
                 -- One auction of a modern item row, at its own price, is what one press buys.
                 paintContext(bar, itemId, 1, tonumber(target.perAuctionCopper),
-                    tonumber(target.perAuctionCopper))
+                    tonumber(target.perAuctionCopper), task, target)
             else
                 paintContext(bar, itemId, tonumber(target.count), unitOf(target),
-                    tonumber(target.buyoutCopper))
+                    tonumber(target.buyoutCopper), task, target)
             end
             own.paintWatchWords(detail, task, target)
         end
@@ -6272,7 +6379,10 @@ end
 --- Put an item on Watch's list from the Watch tab's finder, and open it in the editor: the
 --- line key (a new line, or the one the item already has), or nil and the refusal word.
 --- The house's own key for the item is read here, at the player's pick, and nowhere before.
-function BBB:ShoppingWatchAdd(itemId, link)
+--- `suffix`: the variant the finder's row names (0 for a piece of gear with one); a link
+--- names its own and wins. A green named by no variant answers "needs_version" unsaid:
+--- the finder lists its variants.
+function BBB:ShoppingWatchAdd(itemId, link, suffix)
     if not own.watchOffered() then return nil, "adapter_disabled" end
     local function refuse(code, sentence)
         own.watchSay(sentence or ask("WatchRefusalText", code) or code, "error")
@@ -6281,8 +6391,27 @@ function BBB:ShoppingWatchAdd(itemId, link)
     end
     local state = ask("WatchState")
     if type(state) == "table" and state.running == true then return refuse("fixed") end
-    if type(link) == "string" and own.linkNamesSuffix(link) then return refuse("ambiguous") end
-    local verdict, listed = ask("WatchItemVerdict", itemId)
+    if type(link) == "string" then
+        local lid, named, why = ask("ItemVersionOfLink", link)
+        if why == "many" then return refuse("versions_many") end
+        if why == "unknown" then return refuse("version_unknown") end
+        if why == "needs_version" and lid == itemId then return nil, "needs_version" end
+        -- A link of one item whose class the client has not read yet goes on by its id
+        -- alone: the house's own verdict below still refuses gear named so.
+        if lid ~= itemId or (why ~= nil and why ~= "unreadable") then
+            return refuse("ambiguous")
+        end
+        suffix = named
+    else
+        local kind = ask("ItemVersionKind", itemId)
+        if suffix == nil and kind == "versions" then return nil, "needs_version" end
+        if suffix == nil and kind == "plain" then suffix = 0 end
+        if type(suffix) == "number" and suffix > 0
+            and ask("ItemSuffixBonus", itemId, suffix) == nil then
+            return refuse("version_unknown")
+        end
+    end
+    local verdict, listed = ask("WatchItemVerdict", itemId, suffix)
     if verdict == "listed" and listed ~= nil then
         own.watchSay(nil)
         BBB:ShoppingSelect(listed)
@@ -6292,7 +6421,7 @@ function BBB:ShoppingWatchAdd(itemId, link)
     elseif verdict ~= nil then
         return refuse(verdict)
     end
-    local key, code, sentence = BBB:ShoppingLocalWatchAdd(itemId)
+    local key, code, sentence = BBB:ShoppingLocalWatchAdd(itemId, suffix)
     if key == nil then return refuse(code or "client_error", sentence) end
     own.watchSay(nil)
     own.focusCapFor = key
@@ -6482,8 +6611,10 @@ own.WATCH_REASONS = {
     needs_typed = { "SHOP_WATCH_MARK_NEEDS_TYPED", "Watch takes only a max price you typed." },
     done = { "SHOP_WATCH_MARK_DONE", "Nothing left to buy: raise its quantity or press Reset"
         .. " bought." },
-    ambiguous = { "SHOP_WATCH_MARK_AMBIGUOUS", "Watch cannot tell the versions of weapons, armor"
-        .. " and pets apart." },
+    ambiguous = { "SHOP_WATCH_MARK_AMBIGUOUS", "Watch cannot tell pets apart." },
+    needs_version = { "SHOP_WATCH_MARK_NEEDS_VARIANT", "Remove it and add a variant." },
+    version_unknown = { "SHOP_WATCH_VARIANT_UNKNOWN", "This addon does not know that variant." },
+    versions_many = { "SHOP_WATCH_VARIANTS_MANY", "That link names more than one variant." },
     full = { "SHOP_WATCH_MARK_FULL", "Watch takes at most 10 items. Remove one to add another." },
     fixed = { "SHOP_WATCH_MARK_FIXED", "Stop Watch to change its list." },
     duplicate = { "SHOP_WATCH_MARK_DUPLICATE", "On the list twice: Watch watches the first." },
@@ -6621,8 +6752,8 @@ end
 function own.farBelow(task, row)
     if type(task) ~= "table" or type(row) ~= "table" then return nil end
     local quote = own.editorQuote
-    if own.editorQuotePaint ~= paintCount or own.editorQuoteItem ~= task.itemId then
-        quote = own.quote(task.itemId)
+    if own.editorQuotePaint ~= paintCount or own.editorQuoteItem ~= task.taskUid then
+        quote = own.lineQuote(task)
     end
     local market = type(quote) == "table" and tonumber(quote.market) or nil
     if market == nil or market <= 0 then return "no_market" end
@@ -6651,6 +6782,17 @@ function own.paintWatchWords(detail, task, row)
     if words == nil then return end
     detail.outcome:SetResolver(words)
     setShown(detail.outcome, true)
+end
+
+-- A watch line no search of its item alone can serve (a gear line naming no variant, or a
+-- variant this addon does not know): the line's own reason, else nil.
+function own.watchLineUnsearchable(detail, task)
+    if detail._kind ~= "watch" or not own.watchOffered() then return nil end
+    local verdict = ask("WatchLineVerdict", task.taskUid)
+    if verdict == "needs_version" or verdict == "version_unknown" then
+        return own.WATCH_REASONS[verdict]
+    end
+    return nil
 end
 
 -- The line under a watch item's max price, the first that applies: while Watch runs, that

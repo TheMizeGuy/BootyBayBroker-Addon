@@ -538,7 +538,13 @@ function own.hoverAge(grid, spec)
     -- The sentence as drawn (GetText), not the chip's own latch: the harness keeps its
     -- shown flag in a field of the same name.
     return (pcall(UI.AttachTooltip, grid, {
-        captionFn = spec.label,
+        -- The row's label as drawn: a variant line's floor is labelled for any variant.
+        captionFn = function()
+            local row = type(grid._rows) == "table" and grid._rows[spec.id] or nil
+            local text = row ~= nil and call(row.label, "GetText") or nil
+            if type(text) == "string" and text ~= "" then return text end
+            return spec.label()
+        end,
         bodyFn = function()
             local text = call(grid.ageChip, "GetText")
             return type(text) == "string" and text or nil
@@ -1135,13 +1141,9 @@ local function buildDetail(view, root)
     -- The task's item, tall enough to be a target: it takes the pointer for the
     -- item's tooltip and the shift-click that links it.
     -- The pane's heading: the item's name in the heading face.
-    detail.item = UI.ItemCell(detail, { height = LAYOUT.ITEM_HEIGHT, size = LAYOUT.ITEM_ICON })
+    detail.item = UI.ItemCell(detail, { height = LAYOUT.ITEM_HEIGHT, size = LAYOUT.ITEM_ICON,
+        font = "head" })
     detail:Add(detail.item, { height = LAYOUT.ITEM_HEIGHT })
-    local theme = UI.Theme
-    if detail.item ~= nil and detail.item.text ~= nil and type(theme) == "table"
-        and type(theme.applyFont) == "function" then
-        pcall(theme.applyFont, detail.item.text, "head")
-    end
 
     -- In the window the item's rows stand on a card under its heading and what the
     -- auction house said of it on a well down to the bar; a dock's pane keeps them on
@@ -1631,8 +1633,8 @@ end
 -- A pick in the finder: the item goes on Watch's list (or is the one already there), and
 -- the watch list, back in the rectangle the result row stood in, takes no click for the
 -- settle that follows (the second click of a double click).
-function own.watchPick(itemId, link)
-    local key, code = BBB:ShoppingWatchAdd(itemId, link)
+function own.watchPick(itemId, link, suffix)
+    local key, code = BBB:ShoppingWatchAdd(itemId, link, suffix)
     if key ~= nil then own.watchPickedAt = own.watchNow() end
     return key ~= nil, code
 end
@@ -1658,7 +1660,9 @@ function own.buildWatchHeader(view, root)
     if type(UI.WatchFinder) == "function" then
         local ok, finder = pcall(UI.WatchFinder, header, {
             height = view.press, listParent = root, hostPlaces = true,
-            onPick = function(itemId, link) return own.watchPick(itemId, link) end,
+            onPick = function(itemId, link, suffix)
+                return own.watchPick(itemId, link, suffix)
+            end,
             onChange = function() own.scheduleRefresh() end,
         })
         if ok and type(finder) == "table" and type(finder.box) == "table" then

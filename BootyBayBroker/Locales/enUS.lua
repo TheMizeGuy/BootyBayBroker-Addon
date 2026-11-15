@@ -108,6 +108,19 @@ L["TOOLTIP_TREND_AGED"] = "sales and trend · %s"
 -- under the other source's figure: one age dates all of them, so the row names them all.
 -- Compose it from TOOLTIP_MARKET_AGED's and TOOLTIP_TREND_AGED's own words, in that order.
 L["TOOLTIP_MARKET_TREND_AGED"] = "market value, sales and trend · %s"
+-- WoW Forever: a weapon's or armor's tooltip lists each variant of the item ("of the Bear")
+-- the addon holds a price for, one muted row each, a label on the left and its figure on
+-- the right in a narrow tooltip: keep each as short as the English. A variant is the
+-- item's suffix form; use one word for it everywhere, the one the "any variant" rows above
+-- use. %s in _THIS and _MARKET is the variant's name as the game writes it ("of the Bear").
+-- _THIS marks the row of the variant the player is hovering; _MARKET marks a row whose
+-- figure is the market value because no min buyout is held. _FOLDED is the row under ten
+-- of them when more are held: the first %d is how many are shown, the second how many
+-- there are. _UNNAMED stands where the game gives no name for a variant.
+L["TOOLTIP_VARIANT_THIS"] = "%s · this one"
+L["TOOLTIP_VARIANT_MARKET"] = "%s · market value"
+L["TOOLTIP_VARIANTS_FOLDED"] = "%d of %d variants · hold Shift for all"
+L["TOOLTIP_VARIANT_UNNAMED"] = "unnamed variant"
 -- The four units the age above is written in, two at a time ("3 d 2 h", "2 m 14 s").
 -- READ ONLY ON A CLIENT THAT PUBLISHES NONE: the game's own DAY_ONELETTER_ABBR,
 -- HOUR_ONELETTER_ABBR, MINUTE_ONELETTER_ABBR and SECOND_ONELETTER_ABBR win wherever
@@ -2207,6 +2220,13 @@ L["PREF_TOOLTIP_MARKET"] = "Show the market value under the min buyout"
 L["PREF_TOOLTIP_MARKET_APART"] = "Show the market value where it is far from the min buyout"
 L["PREF_TOOLTIP_MARKET_HINT"] = "An item with no buyout to show still shows its market value."
 L["PREF_TOOLTIP_MARKET_APART_HINT"] = "Far means one figure is at least one and a half times the other and a silver or more from it. An item with no buyout to show, or whose min buyout is out of line, shows its market value either way."
+-- WoW Forever: the switch for the tooltip's list of variants (TOOLTIP_VARIANT_*). Its text
+-- is drawn on the Stack row after Stack's own text, so keep it as short as the English;
+-- _HINT is its hover. "of the Bear" is an example variant: write it as your client names
+-- that suffix, in your language's quotation marks.
+L["PREF_TOOLTIP_VARIANTS_LABEL"] = "Variants"
+L["PREF_TOOLTIP_VARIANTS"] = "List each variant's price"
+L["PREF_TOOLTIP_VARIANTS_HINT"] = "Weapons and armor such as \"of the Bear\", each variant with its own price."
 -- The tooltip's two delivered rows under the prices: how many of the item sell per day
 -- (an estimate with its range) and how far its price moved over one span the player picks.
 -- The three spans are the choice's members: keep them as short as the English.
@@ -2712,6 +2732,11 @@ L["AH_SEARCH_SOLD_OUT_BID_ONLY"] =
 L["AH_SEARCH_SOLD_OUT_BID_ONLY_ONE"] =
     "nothing at or below your max price (%d bid-only listing not shown; guided buying buys at"
     .. " buyout)"
+-- WoW Forever, a search for one variant of an item ("of the Bear"): it found listings but
+-- could not read any of them as that variant, so it does not claim the item is sold out.
+-- %d is how many listings; _ONE is the same clause for one.
+L["AH_SEARCH_VARIANT_UNREAD"] = "%d listings could not be read as this variant"
+L["AH_SEARCH_VARIANT_UNREAD_ONE"] = "1 listing could not be read as this variant"
 
 -- ── The post family's write half (AHPost.lua) ───────────────────────────────
 --
@@ -2907,6 +2932,10 @@ L["AH_BUY_PAGE_UNTRACKED"] = "the game will not say which page the auction house
 -- fires it, which is why this sentence names one rather than a page.
 L["AH_BUY_PAGE_UNKNOWN"] = "search again so the page is known"
 L["AH_BUY_LISTING_MOVED"] = "that listing changed while you were reading it; search again"
+-- The same refusal for a variant of an item ("of the Bear"): the final check found the
+-- listing is another variant than the one bought, or could not read which one it is.
+L["AH_BUY_OTHER_VARIANT"] = "that listing is another variant of this item"
+L["AH_BUY_VARIANT_UNREAD"] = "that listing's variant could not be read"
 L["AH_BUY_OWN_AUCTION"] = "that listing is your own"
 L["AH_BUY_OVER_DELIVERY"] = "this buys %d; you asked for %d more"
 L["AH_BUY_CAP_EXCEEDED"] = "that costs more than your max price allows"
@@ -4293,6 +4322,12 @@ L["SHOP_EDIT_CAP_INVALID"] = "Type a price like %s, then press Enter."
 L["SHOP_MARKET_VALUE"] = "Market value"
 L["SHOP_LOWEST_BUYOUT"] = "Min buyout"
 L["SHOP_NO_MARKET_PRICE"] = "No market price for this item right now."
+-- WoW Forever, an item on Watch's list that is one variant of a piece of gear ("of the
+-- Bear") with no price held for that variant: _NO_VARIANT_PRICE says so, and
+-- _ANY_VARIANT_MIN_BUYOUT labels the item's min buyout of any variant where one is held.
+-- The label sits in the editor's label column: keep it as short as the English.
+L["SHOP_ANY_VARIANT_MIN_BUYOUT"] = "Min buyout, any variant"
+L["SHOP_NO_VARIANT_PRICE"] = "No price held for this variant"
 L["SHOP_CAP_RATIO"] = "Your max price is %d%% of market value."
 L["SHOP_CAP_BASIS_MANUAL"] = "your price"
 L["SHOP_CAP_BASIS_MARKET"] = "from market value"
@@ -5956,17 +5991,21 @@ L["MARKET_COL_PRICE_HINT"] = "The min buyout for one, or the market value where 
 L["SHOP_WATCH_LIST_NAME"] = "Watch"
 -- Finding an item to add, in the box at the top of the Watch tab. The box takes a name
 -- (matched as the player types, against the names the addon already knows), an item
--- number, or an item shift-clicked or dragged into it: _HINT says so on the box's hover,
--- with how many items Watch takes. Its matches show as rows in the list's place, each row
--- an item's icon and name and one short word at its right: _ADD, _LISTED (the item is
--- already on Watch's list), _FULL (the list holds 10 items), or SHOP_STATUS_WATCH_CANNOT;
--- keep those four short. _LOADING, _NONE and _NO_ID stand where the rows would, _NONE_NEXT
+-- number, or an item shift-clicked or dragged into it: _HINT says so on the box's hover.
+-- Any part of a name matches, such as a gear variant's "of the Bear": write that example
+-- as your client names the suffix, in your language's quotation marks. Its matches show
+-- as rows in the list's place, each row an item's icon and name and one short word at its
+-- right: _ADD, _LISTED (the item is already on Watch's list), _FULL (the list holds 10
+-- items), SHOP_STATUS_WATCH_CANNOT, or _VARIANTS on a row that stands for every matching
+-- variant of one item (%d is how many, up to 41); keep those five short. A variant is a
+-- piece of gear's suffix form: use the one word the tooltip's "any variant" rows use for
+-- it. _LOADING, _NONE and _NO_ID stand where the rows would, _NONE_NEXT
 -- under _NONE in smaller type saying what to do instead (shift-click the item anywhere in
 -- the game); _MORE_LOADING and _MORE are one line under the box while rows show. Every one
 -- of these is a few words: keep each as short as the English.
 L["SHOP_WATCH_FIND_PLACEHOLDER"] = "Find an item to watch"
-L["SHOP_WATCH_FIND_HINT"] = "Type a name or an item number, or shift-click or drag an item here."
-    .. " Up to 10 items."
+L["SHOP_WATCH_FIND_HINT"] = "Type any part of a name, such as \"of the Bear\", or an item"
+    .. " number, or shift-click or drag an item here."
 L["SHOP_WATCH_FIND_LOADING"] = "Reading item names…"
 L["SHOP_WATCH_FIND_MORE_LOADING"] = "Reading more names…"
 L["SHOP_WATCH_FIND_NONE"] = "No match."
@@ -5976,6 +6015,7 @@ L["SHOP_WATCH_FIND_MORE"] = "More matches: type more of the name."
 L["SHOP_WATCH_FIND_ADD"] = "Add"
 L["SHOP_WATCH_FIND_LISTED"] = "On the list"
 L["SHOP_WATCH_FIND_FULL"] = "List full"
+L["SHOP_WATCH_FIND_VARIANTS"] = "%d variants"
 -- Watch's list with nothing on it: one short line. "The box above" is the box the _FIND_
 -- strings above belong to.
 L["SHOP_WATCH_EMPTY"] = "Add an item with the box above."
@@ -5985,13 +6025,18 @@ L["SHOP_WATCH_EMPTY"] = "Add an item with the box above."
 -- _AMBIGUOUS, _DUPLICATE, SHOP_WATCH_LINE_UNCONFIRMED) and nothing when it would be;
 -- while Watch runs it says one of the two SHOP_WATCH_LINE_ sentences. _NEEDS_CAP and
 -- _DONE stand in the bar under the editor. _FULL answers an item added past the tenth,
--- and _FIXED a change while Watch runs. _AMBIGUOUS states a rule about kinds of item
--- (weapons, armor and pets come in versions), not a fault of this one.
+-- and _FIXED a change while Watch runs. _AMBIGUOUS states a rule about a kind of item
+-- (pets), not a fault of this one. On WoW Forever a piece of gear is watched as one
+-- variant ("of the Bear"; the word the tooltip's "any variant" rows use): _NEEDS_VARIANT
+-- is the hint of a gear item added with no variant ("it" is that item), _VARIANT_UNKNOWN
+-- a variant this addon's data does not have, _VARIANTS_MANY a link that names several.
 L["SHOP_WATCH_MARK_NEEDS_CAP"] = "Type a max price to watch this item."
 L["SHOP_WATCH_MARK_NEEDS_TYPED"] = "Watch takes only a max price you typed."
 L["SHOP_WATCH_MARK_DONE"] = "Nothing left to buy: raise its quantity or press Reset bought."
-L["SHOP_WATCH_MARK_AMBIGUOUS"] = "Watch cannot tell the versions of weapons, armor and pets"
-    .. " apart."
+L["SHOP_WATCH_MARK_AMBIGUOUS"] = "Watch cannot tell pets apart."
+L["SHOP_WATCH_MARK_NEEDS_VARIANT"] = "Remove it and add a variant."
+L["SHOP_WATCH_VARIANT_UNKNOWN"] = "This addon does not know that variant."
+L["SHOP_WATCH_VARIANTS_MANY"] = "That link names more than one variant."
 L["SHOP_WATCH_MARK_FULL"] = "Watch takes at most 10 items. Remove one to add another."
 L["SHOP_WATCH_MARK_FIXED"] = "Stop Watch to change its list."
 L["SHOP_WATCH_MARK_DUPLICATE"] = "On the list twice: Watch watches the first."
@@ -6139,7 +6184,11 @@ L["CMD_HELP_MEANING_WATCH"] = "what Watch is doing and how fast the auction hous
 -- the addon read through the game's own functions. CMD_WATCH_TRAFFIC counts every
 -- auction message the game sent, from this addon and every other. %s in CMD_WATCH_OUT_*
 -- is an item's name; in CMD_WATCH_LAST_STOP and CMD_WATCH_HELD a whole sentence from the
--- stopped or the hold families above.
+-- stopped or the hold families above. On WoW Forever, where Watch watches a piece of gear as
+-- one variant ("of the Bear", the tooltip's word): _OTHER_VARIANTS and _UNREAD_VARIANTS
+-- count the listings it passed over as another variant or as unreadable, and
+-- _DATA_BUILD says the addon's gear data was made from another game build: the first %s
+-- is that build, the second this game's ("1.60.1.70938").
 L["CMD_WATCH_OFF"] = "Watch is not running."
 L["CMD_WATCH_LAST_STOP"] = "Last stop: %s"
 L["CMD_WATCH_RUNNING"] = "Watching %d items."
@@ -6154,12 +6203,16 @@ L["CMD_WATCH_MEMORY_HITS"] = "Listings found from the game's memory, shown witho
 L["CMD_WATCH_TRAFFIC"] = "Auction messages the game sent in the last minute, from every sender:"
     .. " %d. Dropped: %d. Busy refusals: %d."
 L["CMD_WATCH_LEFT"] = "Left of this start: %d min and %d searches."
+L["CMD_WATCH_OTHER_VARIANTS"] = "Listings set aside as another variant: %d."
+L["CMD_WATCH_UNREAD_VARIANTS"] = "Listings set aside unread: %d."
 L["CMD_WATCH_OUT_CHANGED"] = "No longer watched: %s. You changed it."
 L["CMD_WATCH_OUT_NOT_SENT"] = "No longer watched: %s. The game did not send its searches three"
     .. " times in a row."
-L["CMD_WATCH_OUT_AMBIGUOUS"] = "No longer watched: %s. Watch cannot tell this item's versions"
-    .. " apart."
+L["CMD_WATCH_OUT_AMBIGUOUS"] = "No longer watched: %s. The auction house cannot address it."
+L["CMD_WATCH_OUT_VARIANT_UNKNOWN"] = "No longer watched: %s. The game would not address that"
+    .. " variant."
 L["CMD_WATCH_HELD"] = "Waiting: %s"
+L["CMD_WATCH_DATA_BUILD"] = "Gear data is from game build %s; this game is %s."
 -- ── The Leveling tab (WoW Forever) ────────────────────────────────────────
 
 -- WoW Forever's Leveling tab in the Crafting section (LevelingView.lua): the cheapest

@@ -13,6 +13,10 @@ local STORE_VERSION = 1
 local BASES = { manual = true, market = true, buyout = true, synced = true }
 -- The cap cell alone admits a sign: `decodeLine` reads an older build's wrapped cap.
 local LINE_PATTERN = "^(%d+):(%d+):(%d+):(%-?%d+):(%a+):(%d+):(%d+):(%d+)$"
+-- A watch line of gear: the eight cells and the auction house's suffix. Only Watch's own
+-- reads try it; an older build's pattern, anchored after the eighth cell, never matches.
+local LINE_PATTERN_SUFFIX = "^(%d+):(%d+):(%d+):(%-?%d+):(%a+):(%d+):(%d+):(%d+):(%d+)$"
+local SUFFIX_MAX = 999999
 -- Integer fields are held under this, so a hand-edited "1e300" never reaches the
 -- arithmetic: comfortably past every cap and every epoch stamp, and inside 2^53.
 local MAX_STORED_INT = 2 ^ 52
@@ -209,7 +213,9 @@ end
 -- One packed string per line (one PUC 5.1 constant):
 -- "<lineId>:<itemId>:<qty>:<cap>:<basis>:<setAt>:<bought>:<rev>". `basis` is manual,
 -- market, buyout or synced; `bought` counts confirmed purchases; `rev` moves on every
--- player edit, so an armed purchase of an edited line stops.
+-- player edit, so an armed purchase of an edited line stops. A line on Watch's list may
+-- carry a ninth cell, the auction house's suffix of the item (0 for plain gear); no write
+-- sets or clears it after the add.
 
 -- One integer cell, `%.0f` never `%d`: PUC 5.1's `%d` casts through a 32-bit C long on
 -- Windows and a cap may reach LOCAL_MAX_MONEY_COPPER (5e10). Zero is spelled by hand,
@@ -221,15 +227,28 @@ local function intCell(value)
 end
 
 local function encodeLine(line)
-    return table.concat({ intCell(line.id), intCell(line.itemId), intCell(line.qty),
+    local raw = table.concat({ intCell(line.id), intCell(line.itemId), intCell(line.qty),
         intCell(line.capCopper), line.capBasis or "manual", intCell(line.capSetAt),
         intCell(line.bought), intCell(line.rev) }, ":")
+    if line.suffix ~= nil then raw = raw .. ":" .. intCell(line.suffix) end
+    return raw
 end
 
 -- A stored line string as a fresh table, or nil when it is not one this file wrote.
-local function decodeLine(raw)
+-- `versions`: the line may carry the ninth cell (Watch's list alone); elsewhere such a
+-- line is hidden and kept, as an older build hides it.
+local function decodeLine(raw, versions)
     if type(raw) ~= "string" then return nil end
     local id, itemId, qty, capCopper, basis, setAt, bought, rev = raw:match(LINE_PATTERN)
+    local suffix
+    if not id and versions then
+        id, itemId, qty, capCopper, basis, setAt, bought, rev, suffix =
+            raw:match(LINE_PATTERN_SUFFIX)
+        if id then
+            suffix = nonNegativeInt(suffix, SUFFIX_MAX)
+            if not suffix then return nil end
+        end
+    end
     if not id then return nil end
     -- A negative cap was written by an older `%d` encoder; the line reads back with no
     -- max price rather than staying hidden.
@@ -244,7 +263,7 @@ local function decodeLine(raw)
     if not BASES[basis] then return nil end
     local line = {
         id = id, itemId = itemId, qty = qty, bought = bought, rev = rev,
-        capBasis = basis,
+        capBasis = basis, suffix = suffix,
     }
     if capCopper > 0 then
         line.capCopper = capCopper
@@ -352,11 +371,12 @@ local function refuseFull(code, lists)
 end
 
 -- The readable lines of one stored list, in order, each a fresh table, with the
--- raw index it came from. A line id seen twice keeps its first row.
-local function readableLines(record)
+-- raw index it came from. A line id seen twice keeps its first row. `versions` is true
+-- for Watch's list alone (decodeLine).
+local function readableLines(record, versions)
     local out, seen = {}, {}
     for index, raw in ipairs(record.lines) do
-        local line = decodeLine(raw)
+        local line = decodeLine(raw, versions)
         if line and not seen[line.id] then
             seen[line.id] = true
             line.index = index
@@ -451,6 +471,7 @@ local function publicLine(listId, listName, line)
         capBasis = line.capBasis,
         capSetAt = line.capSetAt,
         rev = line.rev,
+        suffix = line.suffix,
     }
 end
 
@@ -468,13 +489,13 @@ end
 
 -- ── Reads ───────────────────────────────────────────────────────────────────
 
-local function listEntry(id, record)
+local function listEntry(id, record, versions)
     local entry = {
         id = id, name = record.name,
         createdAt = nonNegativeInt(record.at), updatedAt = nonNegativeInt(record.up),
         lines = {},
     }
-    for _, line in ipairs(readableLines(record)) do
+    for _, line in ipairs(readableLines(record, versions)) do
         entry.lines[#entry.lines + 1] = publicLine(id, record.name, line)
     end
     return entry
@@ -483,15 +504,15 @@ end
 --- Every readable list of the player's own, in the player's order, as fresh copies:
 --- `{ id, name, createdAt, updatedAt, lines = { line, ... } }`, each line
 --- `{ key, listId, listName, id, itemId, qty, bought, remaining, capCopper,
---- capBasis, capSetAt, rev }`. An empty array when there are none. Watch's list is
---- never in it (ShoppingLocalWatchList reads that one).
+--- capBasis, capSetAt, rev, suffix }`. An empty array when there are none. Watch's list
+--- is never in it (ShoppingLocalWatchList reads that one), and no line here has a suffix.
 function BBB:ShoppingLocalLists()
     local ok, result = pcall(function()
         local out = {}
         local lists = storedLists(self)
         if not lists or lists.v ~= STORE_VERSION then return out end
         for _, id in ipairs(ordinaryIds(lists)) do
-            out[#out + 1] = listEntry(id, lists.byId[id])
+            out[#out + 1] = listEntry(id, lists.byId[id], false)
         end
         return out
     end)
@@ -500,14 +521,15 @@ function BBB:ShoppingLocalLists()
 end
 
 --- Watch's list in the shape one entry of ShoppingLocalLists has, or nil when none
---- was made yet. Its lines resolve by key through every line call below.
+--- was made yet. Its lines resolve by key through every line call below; a line of gear
+--- carries `suffix`.
 function BBB:ShoppingLocalWatchList()
     local ok, result = pcall(function()
         local lists = storedLists(self)
         if not lists or lists.v ~= STORE_VERSION then return nil end
         local id = watchListId(lists)
         if not id then return nil end
-        return listEntry(id, lists.byId[id])
+        return listEntry(id, lists.byId[id], true)
     end)
     if not ok or type(result) ~= "table" then return nil end
     return result
@@ -522,7 +544,7 @@ function BBB:ShoppingLocalLine(key)
         if not lists or lists.v ~= STORE_VERSION then return nil end
         local record = readableList(lists.byId and lists.byId[listId])
         if not record then return nil end
-        for _, line in ipairs(readableLines(record)) do
+        for _, line in ipairs(readableLines(record, listId == watchListId(lists))) do
             if line.id == lineId then return publicLine(listId, record.name, line) end
         end
         return nil
@@ -636,7 +658,7 @@ end
 -- replaced; a new item is appended under the per-list and total bounds. Answers the
 -- row key.
 local function addOne(lists, listId, record, itemId, qty, capCopper, basis, setAt)
-    for _, line in ipairs(readableLines(record)) do
+    for _, line in ipairs(readableLines(record, false)) do
         if line.itemId == itemId then
             local raised = line.qty + qty
             if raised > qtyMax() then return refuse("qty_invalid") end
@@ -748,7 +770,9 @@ function BBB:ShoppingLocalAddItems(listName, rows)
         local record = listId and lists.byId[listId] or nil
         local present = {}
         if record then
-            for _, line in ipairs(readableLines(record)) do present[line.itemId] = line end
+            for _, line in ipairs(readableLines(record, false)) do
+                present[line.itemId] = line
+            end
         elseif countLists(lists) >= listsMax() then
             return refuseFull("lists_full", lists)
         end
@@ -796,20 +820,42 @@ local function watchListName(lists)
     return base
 end
 
+-- Append one watch line at quantity one with no max price: never merged, since every
+-- (item, suffix) is its own entry. Answers the row key.
+local function addWatchLine(lists, listId, record, itemId, suffix)
+    if #record.lines >= linesPerListMax() then return refuse("list_full") end
+    if totalLines(lists) >= linesTotalMax() then return refuseFull("lines_full", lists) end
+    local line = {
+        id = nextId(lists, "nextLine", largestLineId(lists)),
+        itemId = itemId, qty = 1, bought = 0, rev = 0, capBasis = "manual", suffix = suffix,
+    }
+    record.lines[#record.lines + 1] = encodeLine(line)
+    return lineKey(listId, line.id)
+end
+
 --- Put an item on Watch's list, making the list on the first add: one line at quantity
---- one with no max price, which the player then types. An item already on the list
---- writes nothing and answers its key and true. Answers the new line's key and false.
-function BBB:ShoppingLocalWatchAdd(itemId)
+--- one with no max price, which the player then types. `suffix` names one version of a
+--- piece of gear (the auction house's suffix, 0 for plain gear), or nil for the item
+--- alone; each (item, suffix) is one entry, and 0 is another entry than nil. An entry
+--- already on the list writes nothing and answers its key and true. Answers the new
+--- line's key and false.
+function BBB:ShoppingLocalWatchAdd(itemId, suffix)
     return guarded(function()
         local id = positiveInt(itemId)
         if not id then return refuse("item_invalid") end
+        if suffix ~= nil then
+            suffix = type(suffix) == "number" and nonNegativeInt(suffix, SUFFIX_MAX) or nil
+            if suffix == nil then return refuse("item_invalid") end
+        end
         local lists = writableLists(self)
         if not lists then return refuse("store_unreadable") end
         local listId = watchListId(lists)
         local record = listId and lists.byId[listId] or nil
         if record then
-            for _, line in ipairs(readableLines(record)) do
-                if line.itemId == id then return lineKey(listId, line.id), true end
+            for _, line in ipairs(readableLines(record, true)) do
+                if line.itemId == id and line.suffix == suffix then
+                    return lineKey(listId, line.id), true
+                end
             end
             if #record.lines >= watchMax() then return refuse("watch_full") end
         else
@@ -822,7 +868,7 @@ function BBB:ShoppingLocalWatchAdd(itemId)
             lists.byId[listId] = record
             lists.order[#lists.order + 1] = listId
         end
-        local key, code, sentence = addOne(lists, listId, record, id, 1, nil, "manual")
+        local key, code, sentence = addWatchLine(lists, listId, record, id, suffix)
         if not key then return nil, code, sentence end
         touched(record)
         return key, false
@@ -837,7 +883,7 @@ local function lineAt(self, key)
     if not lists then return refuse("store_unreadable") end
     local record = readableList(lists.byId[listId])
     if not record then return refuse("list_missing") end
-    for _, line in ipairs(readableLines(record)) do
+    for _, line in ipairs(readableLines(record, listId == watchListId(lists))) do
         if line.id == lineId then return record, line end
     end
     return refuse("line_missing")

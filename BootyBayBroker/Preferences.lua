@@ -23,9 +23,11 @@
 -- A declaration: `id`, `page` ("general", "game", "auction"), `group`, `kind` ("toggle",
 -- "choice", "number", "money"), `default` (a value, or a function for one the install
 -- decides), `read(self)` and `write(self, value)`, and optionally `offered(self)`,
--- `needs` (the id of the toggle it depends on), `choices(self)` for a choice,
--- `apply(self, value)` run after a write, `reset(self)` where putting the default back is
--- not writing it, `atDefault(self)`, `command`, and the resolvers `label`, `text`, `hint`.
+-- `needs` (the id of the toggle it depends on), `beside` (the id of a toggle whose line
+-- the page draws this one on, after its words, where that line has room), `choices(self)`
+-- for a choice, `apply(self, value)` run after a write, `reset(self)` where putting the
+-- default back is not writing it, `atDefault(self)`, `command`, and the resolvers `label`,
+-- `text`, `hint`.
 -- `account = true` marks a cell kept for the whole account rather than the character:
 -- a page's Restore defaults leaves it as it is, so a reset on one character never turns
 -- a switch the player turned off back on for every other.
@@ -334,21 +336,17 @@ declare({
     end,
 }, cell("tooltip", "stack"))
 
--- The market row under a buyout. Where the client draws it only for figures that are far
--- apart (Tooltip.lua TooltipMarketApartOnly) it is off until asked for; an unset cell is
--- the client's answer, so Restore defaults clears the cell rather than writing one.
-local function marketRowDefault(self) return not answers(self, "TooltipMarketApartOnly") end
-
+-- The market row under a buyout, on until switched off; where the client draws it only for
+-- figures that are far apart (Tooltip.lua TooltipMarketApartOnly) the switch says so. The
+-- cell declares no AceDB default, so Restore defaults clears it rather than writing one.
 declare({
-    id = "tooltip.market", page = "game", group = "tooltip", kind = "toggle",
-    default = marketRowDefault,
+    id = "tooltip.market", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip") end,
     read = function(self)
         local t = self:ProfileTable("tooltip")
         if not t then return nil end
-        if type(t.market) == "boolean" then return t.market end
-        return marketRowDefault(self)
+        return t.market ~= false
     end,
     reset = function(self)
         local t = self:ProfileTable("tooltip")
@@ -375,6 +373,24 @@ declare({
             "An item with no buyout to show still shows its market value.")
     end,
 }, cell("tooltip", "market"))
+
+-- The list of a weapon's or armor piece's variants, each at its own delivered figure
+-- (Tooltip.lua), WoW Forever only, off until asked for. Declared before sales and trend,
+-- whose span switch follows them, so it never reads as part of that pair. Drawn on Stack's
+-- line: the In game tab has no row to spare there.
+declare({
+    id = "tooltip.variants", page = "game", group = "tooltip", kind = "toggle", default = false,
+    needs = "tooltip", beside = "tooltip.stack", apply = refillPinned,
+    offered = function(self)
+        return self:PreferenceOffered("tooltip") and answers(self, "TooltipVariantsOffered")
+    end,
+    label = function() return label("PREF_TOOLTIP_VARIANTS_LABEL", "Variants") end,
+    text = function() return label("PREF_TOOLTIP_VARIANTS", "List each variant's price") end,
+    hint = function()
+        return label("PREF_TOOLTIP_VARIANTS_HINT",
+            "Weapons and armor such as \"of the Bear\", each variant with its own price.")
+    end,
+}, cell("tooltip", "variants", true))
 
 -- The delivered row's units sold per day and price change (Tooltip.lua), where this
 -- client's prices carry them: a row with neither draws nothing either way.

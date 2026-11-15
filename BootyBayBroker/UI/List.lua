@@ -646,6 +646,8 @@ end
 --
 -- A TRUNCATED text cell keeps its whole string on the region (GetText answers what was
 -- set), so a row with no item can show the rest. Only shown text-bearing cells are read.
+-- A variant's item cell answers for itself (`ItemCell:CutName`): its whole name where it
+-- draws less than all of it, never its head joined to what it drew of the tail.
 local function cutText(region)
     if type(region) ~= "table" or type(region.IsTruncated) ~= "function" then return nil end
     if type(region.IsShown) == "function" then
@@ -655,8 +657,18 @@ local function cutText(region)
     local ok, truncated = pcall(region.IsTruncated, region)
     if not (ok and truncated) then return nil end
     local read, text = pcall(region.GetText, region)
-    if read and type(text) == "string" and text ~= "" then return text end
-    return nil
+    if not (read and type(text) == "string" and text ~= "") then return nil end
+    return text
+end
+
+-- An item cell's cut words: a variant's from the cell itself, any other name's from its
+-- text region.
+local function cutItemText(cell)
+    if cell._boundTail ~= nil and type(cell.CutName) == "function" then
+        local ok, name = pcall(cell.CutName, cell)
+        return ok and name or nil
+    end
+    return cutText(cell.text)
 end
 
 -- One line of ours on the shared tooltip, by role, through the kit's one writer
@@ -696,7 +708,12 @@ local function showCutText(list, row, tip, head, headKeys)
             -- A status word its badge cut at the cell's edge (UI.Badge bounds it).
             region = cell.text
         end
-        local text = cutText(region)
+        local text
+        if cell ~= nil and column.cell == "item" then
+            text = cutItemText(cell)
+        else
+            text = cutText(region)
+        end
         if text ~= nil and head ~= nil and headKeys ~= nil and headKeys[column.key] then
             headCut = true
         elseif text ~= nil then
@@ -733,9 +750,16 @@ local function addCutText(list, row, tip)
         elseif cell ~= nil and (column.cell == "badge" or column.cell == "item") then
             region = cell.text
         end
-        local text = cutText(region)
-        if text ~= nil and column.cell == "item" and type(UI.ItemName) == "function"
-            and text == UI.ItemName(cell._itemId) then
+        local text
+        if cell ~= nil and column.cell == "item" then
+            text = cutItemText(cell)
+        else
+            text = cutText(region)
+        end
+        -- A variant's whole name, head and tail, is the name its link titles the tooltip with.
+        if text ~= nil and column.cell == "item" and (cell._boundTail ~= nil
+            and text == cell._boundName
+            or type(UI.ItemName) == "function" and text == UI.ItemName(cell._itemId)) then
             text = nil
         end
         if text ~= nil and not said[text] then
