@@ -2211,15 +2211,17 @@ L["PREF_CHAT_VENDOR_HINT_SHOWN"] = "Chat names the item unless the panel beside 
 L["PREF_TOOLTIP_LABEL"] = "Prices"
 L["PREF_TOOLTIP"] = "Show prices on item tooltips"
 L["PREF_TOOLTIP_HINT"] = "Each figure says where it came from and how old it is."
+-- The min buyout row's switch (Retail and WoW Forever). The market value switch's text
+-- (PREF_TOOLTIP_MARKET_SHOW) is drawn on the same row after it: keep both as short as the
+-- English.
+L["PREF_TOOLTIP_BUYOUT_LABEL"] = "Min buyout"
+L["PREF_TOOLTIP_BUYOUT"] = "Show the min buyout"
 L["PREF_TOOLTIP_STACK_LABEL"] = "Stack"
 L["PREF_TOOLTIP_STACK"] = "Add the total for the whole stack"
 L["PREF_TOOLTIP_MARKET_LABEL"] = "Market value"
 L["PREF_TOOLTIP_MARKET"] = "Show the market value under the min buyout"
--- The same switch on Retail and WoW Forever, where the row is drawn only when the two
--- figures are far apart (one at least one and a half times the other).
-L["PREF_TOOLTIP_MARKET_APART"] = "Show the market value where it is far from the min buyout"
+L["PREF_TOOLTIP_MARKET_SHOW"] = "Show the market value"
 L["PREF_TOOLTIP_MARKET_HINT"] = "An item with no buyout to show still shows its market value."
-L["PREF_TOOLTIP_MARKET_APART_HINT"] = "Far means one figure is at least one and a half times the other and a silver or more from it. An item with no buyout to show, or whose min buyout is out of line, shows its market value either way."
 -- WoW Forever: the switch for the tooltip's list of variants (TOOLTIP_VARIANT_*). Its text
 -- is drawn on the Stack row after Stack's own text, so keep it as short as the English;
 -- _HINT is its hover. "of the Bear" is an example variant: write it as your client names

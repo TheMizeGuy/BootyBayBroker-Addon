@@ -620,49 +620,29 @@ local function retailOrForever(addon)
     return ok and (version == "retail" or version == "forever")
 end
 
--- THE MARKET ROW UNDER A BUYOUT, on Retail and WoW Forever: on until the player turns it
--- off, and drawn only where the two figures are far apart (marketApart). WoW Forever's
--- market value is taken from the cheapest listings, so beside a buyout it nearly always
--- repeats it, and Retail is held to the same rule. On every other client the row is drawn
--- wherever the row carries the figure.
-function BBB:TooltipMarketApartOnly()
+-- THE MIN BUYOUT AND MARKET VALUE ROWS on Retail and WoW Forever: each switch is a plain
+-- show or hide, the market value leading where the min buyout is hidden. On every other
+-- client the min buyout always draws and the market switch hides only the row under it.
+function BBB:TooltipBuyoutOffered()
     return retailOrForever(self)
 end
 
--- Far apart: the larger figure at least one and a half times the smaller, and a silver
--- or more between them.
-local MARKET_APART_COPPER = 100
-
-local function marketApart(buyout, market)
-    local low, high = buyout, market
-    if low > high then low, high = high, low end
-    return high - low >= MARKET_APART_COPPER and high * 2 >= low * 3
-end
-
--- Is the market row drawn under this buyout? `valuedByMarket`: the delivered row's own
--- verdict values the item by its market value and not by the buyout
--- (Bridge:RowValuedByMarket); the row then stays whatever the switch says, as the only
--- figure does, since the buyout above it is not what the addon holds the item worth.
-local function marketRowDraws(showMarket, apartOnly, buyout, market, valuedByMarket)
-    if not apartOnly then return showMarket end
-    return valuedByMarket or (showMarket and marketApart(buyout, market)) or false
-end
-
--- The player's tooltip switches: the price line, then the stack row and the market row
--- under a buyout and the sales and trend rows, which only hide within it, the trend's
--- span, whether the market row is drawn only where the figures are far apart, and the
--- list of variants, which only hides within it too. All false for every way the
--- preference cannot be read: Bridge:ProfileTable contains AceDB's raising section read
--- and the index, and the containment at the call covers the cell
--- dereferences. An unset stack, market or trend cell is on and an unset variants cell is
--- off, as the Settings page reads them. A file-local function, so the containment
--- allocates nothing on Retail's re-dispatch path.
+-- The player's tooltip switches: the price line, then the stack row, the market row and
+-- the sales and trend rows, which only hide within it, the trend's span, whether both
+-- figure rows are plain switches (TooltipBuyoutOffered), the list of variants and the min
+-- buyout row, which only hide within it too. All false for every way the preference
+-- cannot be read: Bridge:ProfileTable contains AceDB's raising section read and the
+-- index, and the containment at the call covers the cell dereferences. An unset stack,
+-- market, trend or buyout cell is on and an unset variants cell is off, as the Settings
+-- page reads them. A file-local function, so the containment allocates nothing on
+-- Retail's re-dispatch path.
 local function tooltipSwitches(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
     if not preference or not preference.enabled then return false, false, false, false end
+    local plain = retailOrForever(addon)
     return true, preference.stack ~= false, preference.market ~= false,
-        preference.trend ~= false, preference.change, retailOrForever(addon),
-        preference.variants == true
+        preference.trend ~= false, preference.change, plain,
+        preference.variants == true, not plain or preference.buyout ~= false
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -920,17 +900,6 @@ function BBB:TooltipTrendOffered()
     return retailOrForever(self)
 end
 
---- Would the item tooltip draw the market row under this buyout, by the player's switches
---- and the rule above? For a surface that adds the market value where the tooltip beside
---- it does not carry one (the Market's row hover). False wherever the price line is off
---- or unreadable.
-function BBB:TooltipMarketRowDraws(buyout, market, valuedByMarket)
-    if type(buyout) ~= "number" or type(market) ~= "number" then return false end
-    local readable, enabled, _, showMarket, _, _, apartOnly = pcall(tooltipSwitches, self)
-    if not (readable and enabled) then return false end
-    return marketRowDraws(showMarket, apartOnly, buyout, market, valuedByMarket == true)
-end
-
 local MAX_TREND_PERMILLE = 100000
 
 local function wholeCell(fields, row, name)
@@ -1023,12 +992,22 @@ local function trendRows(fields, row, span)
     return sold, changeLabel, change
 end
 
-local function addTrendRows(tooltip, sold, changeLabel, change)
-    if sold then
-        addFigureRow(tooltip, layout.block,
-            label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"), sold)
+-- `lead`: no figure row drew above them, so the first carries the brand and the leading
+-- row's palette, as a leading figure does.
+local function addTrendRow(tooltip, lead, text, figure)
+    if lead then
+        tooltip:AddDoubleLine("BootyBayBroker · " .. text, figure, 1, 0.82, 0, 1, 1, 1)
+    else
+        addFigureRow(tooltip, layout.block, text, figure)
     end
-    if change then addFigureRow(tooltip, layout.block, changeLabel, change) end
+end
+
+local function addTrendRows(tooltip, sold, changeLabel, change, lead)
+    if sold then
+        addTrendRow(tooltip, lead, label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"), sold)
+        lead = false
+    end
+    if change then addTrendRow(tooltip, lead, changeLabel, change) end
 end
 
 -- ── Every held variant (WoW Forever) ────────────────────────────────────────
@@ -1095,7 +1074,9 @@ local function variantName(itemId, variant)
 end
 
 -- `leadStamp` is the instant the leading row's delivered age states, where it states one.
-local function addVariantRows(tooltip, itemId, priceVariant, leadStamp)
+-- A figure the player's row switches hide is no figure here either: a variant left with
+-- none is not listed.
+local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyout, showMarket)
     if not BBB:TooltipVariantsOffered() then return end
     local scratch = variantScratch
     local ids, quotes, order = scratch.ids, scratch.quotes, scratch.order
@@ -1109,6 +1090,10 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp)
             quotes[i] = quote
         end
         local read = BBB:ItemPriceQuote(itemId, quote, ids[i])
+        if read then
+            if not showBuyout then read.buyout = nil end
+            if not showMarket then read.market = nil end
+        end
         if read and read.variantExact and (read.buyout or read.market) then
             if ids[i] == priceVariant then
                 hoveredAt = i
@@ -1153,7 +1138,8 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp)
         local at = k > lead and order[k - lead] or hoveredAt
         local quote = at and quotes[at]
         local text = variantName(itemId, at and ids[at] or priceVariant)
-        if quote and not quote.buyout then
+        -- Under a hidden min buyout every row is a market value, as the leading row says.
+        if quote and not quote.buyout and showBuyout then
             text = BBB.FormatLabel("TOOLTIP_VARIANT_MARKET", "%s · market value", text)
         end
         if k <= lead then
@@ -1193,8 +1179,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- unless a source is open.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     -- The player's switches, resolved whole inside one containment; unreadable fails closed.
-    local readable, enabled, showStack, showMarket, showTrend, span, apartOnly, showVariants =
-        pcall(tooltipSwitches, BBB)
+    local readable, enabled, showStack, showMarket, showTrend, span, plain, showVariants,
+        showBuyout = pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
     -- The hovered link, and the WoW Forever price variant it names for this item.
     local link = shownLink(tooltip)
@@ -1225,16 +1211,20 @@ local function addPriceLine(tooltip, itemId, slotOf)
     local marketCell = marketValue and tonumber(row[marketCol])
     if marketValue and not (marketCell and marketCell >= 1) then marketValue = nil end
     if not (minBuyout or marketValue) then return end
-    -- The market row under a buyout is the player's to hide, and the block then has one
-    -- provenance; a market value with no buyout above it is the only figure and stays.
-    if minBuyout and marketValue and not marketRowDraws(showMarket, apartOnly, buyout,
-        marketCell, apartOnly and BBB:RowValuedByMarket(row, fields, buyout,
-            deliveredContinuous)) then
-        marketValue = nil
+    -- A hidden min buyout takes the sweep's and the guildmate's halves with it: every row
+    -- left is the delivery's, so the block has that one provenance and its close.
+    if not showBuyout then
+        minBuyout = nil
+        fromScan, scanContinuous, scanEndsAt, fromPeer, peerEndsAt = false, false, nil, false, nil
     end
+    -- Where both rows are plain switches the market row is the player's to show or hide
+    -- wherever it would draw; elsewhere a market value with no buyout above it is the only
+    -- figure and stays.
+    if marketValue and not showMarket and (plain or minBuyout) then marketValue = nil end
     -- The delivered row's sales and trend figures, drawn after the market row.
     local sold, changeLabel, change
     if showTrend and row then sold, changeLabel, change = trendRows(fields, row, span) end
+    if not (minBuyout or marketValue or sold or change) then return end
     -- A variant priced at its base item says so; an exact variant figure is that
     -- variant's, under the plain labels.
     local variant = not variantExact and namesVariantOf(link, itemId)
@@ -1267,8 +1257,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
                 or label("TOOLTIP_MARKET_LABEL", "market value each")
             addFigureRow(tooltip, layout.block, secondary, marketValue)
         end
-    else
-        -- PROMOTED, not orphaned: without a min buyout the market row is drawn as the
+    elseif marketValue then
+        -- PROMOTED, not orphaned: without a min buyout row the market row is drawn as the
         -- leading row, with its label and palette.
         local only = variant
             and label("TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT",
@@ -1281,10 +1271,10 @@ local function addPriceLine(tooltip, itemId, slotOf)
             addStackLine(tooltip, marketCopper, stack)
         end
         -- Only here: a buyout that leads (the player's or a guildmate's newer scan) is
-        -- itself the listing the line would deny.
-        addLastSeenLine(tooltip, fields, row, itemObservedAt)
+        -- itself the listing the line would deny. It is a buyout, so it hides with that row.
+        if showBuyout then addLastSeenLine(tooltip, fields, row, itemObservedAt) end
     end
-    addTrendRows(tooltip, sold, changeLabel, change)
+    addTrendRows(tooltip, sold, changeLabel, change, not (minBuyout or marketValue))
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true
     if not twoSources then
@@ -1298,10 +1288,11 @@ local function addPriceLine(tooltip, itemId, slotOf)
         addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous,
             dates)
     end
-    if showVariants then
+    -- The list's rows are the figures the two switches show, so it hangs only under one.
+    if showVariants and (minBuyout or marketValue) then
         local leadStamp = deliveredContinuous and not fromScan and not fromPeer and itemObservedAt
             or nil
-        addVariantRows(tooltip, itemId, priceVariant, leadStamp)
+        addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyout, showMarket)
     end
     -- Re-run the frame's layout: on Classic the vendor price is a MoneyFrame anchored to
     -- the LAST line when it was attached, so appended rows could overlap it. Show() is

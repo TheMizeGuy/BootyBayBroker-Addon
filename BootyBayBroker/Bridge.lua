@@ -2346,28 +2346,6 @@ local function marketUnsupported(market, boundFloor, disagrees, notListed)
         or (boundFloor ~= nil and market > boundFloor)) or false
 end
 
---- Does the delivered row's own verdict value the item by its market value and not by
---- `buyout`, the min buyout a caller already arbitrated beside that row: ItemPriceQuote's
---- `buyoutUnsupported` with `marketUnsupported` false, over the row and columns the
---- caller holds, so the tooltip asks without a second read. Only a continuous row
---- carries a verdict.
-function BBB:RowValuedByMarket(row, fields, buyout, continuous)
-    if not continuous or type(row) ~= "table" or type(fields) ~= "table"
-        or type(buyout) ~= "number" then
-        return false
-    end
-    local marketCol, auctionsCol, confidenceCol, flagsCol = quoteColumns(fields)
-    local market = marketCol and marketCopper(row[marketCol]) or nil
-    if not market then return false end
-    local flags = flagsCol and row[flagsCol]
-    local boundFloor, disagrees = rowVerdict(confidenceCol and row[confidenceCol], flags,
-        auctionCount(auctionsCol and row[auctionsCol]))
-    if not (boundFloor or disagrees) then return false end
-    local notListed = notListedFlags(flags)
-    if marketUnsupported(market, boundFloor, disagrees, notListed) then return false end
-    return buyoutUnsupported(buyout, market, boundFloor, disagrees and not notListed)
-end
-
 -- A stamp a quote may carry: `validExpiry`'s shape (a positive safe integer of epoch
 -- seconds), which is the class every price stamp in this file is held to.
 local function quoteStamp(stamp)

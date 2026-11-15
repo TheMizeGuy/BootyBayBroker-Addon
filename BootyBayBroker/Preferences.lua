@@ -326,6 +326,18 @@ declare({
     end,
 }, cell("tooltip", "enabled", true))
 
+-- The min buyout row (Tooltip.lua TooltipBuyoutOffered: Retail and WoW Forever), on until
+-- switched off; the market value switch stands on its line.
+declare({
+    id = "tooltip.buyout", page = "game", group = "tooltip", kind = "toggle", default = true,
+    needs = "tooltip", apply = refillPinned,
+    offered = function(self)
+        return self:PreferenceOffered("tooltip") and answers(self, "TooltipBuyoutOffered")
+    end,
+    label = function() return label("PREF_TOOLTIP_BUYOUT_LABEL", "Min buyout") end,
+    text = function() return label("PREF_TOOLTIP_BUYOUT", "Show the min buyout") end,
+}, cell("tooltip", "buyout"))
+
 declare({
     id = "tooltip.stack", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", apply = refillPinned,
@@ -336,12 +348,14 @@ declare({
     end,
 }, cell("tooltip", "stack"))
 
--- The market row under a buyout, on until switched off; where the client draws it only for
--- figures that are far apart (Tooltip.lua TooltipMarketApartOnly) the switch says so. The
--- cell declares no AceDB default, so Restore defaults clears it rather than writing one.
+-- The market value row, on until switched off: where the min buyout has its own switch
+-- (Retail and WoW Forever) a plain show or hide drawn on that switch's line, elsewhere the
+-- row under a buyout. Declared after Stack so the clients without the min buyout switch
+-- keep it on its own row there. The cell declares no AceDB default, so Restore defaults
+-- clears it rather than writing one.
 declare({
     id = "tooltip.market", page = "game", group = "tooltip", kind = "toggle", default = true,
-    needs = "tooltip", apply = refillPinned,
+    needs = "tooltip", beside = "tooltip.buyout", apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip") end,
     read = function(self)
         local t = self:ProfileTable("tooltip")
@@ -356,19 +370,13 @@ declare({
     end,
     label = function() return label("PREF_TOOLTIP_MARKET_LABEL", "Market value") end,
     text = function()
-        if answers(BBB, "TooltipMarketApartOnly") then
-            return label("PREF_TOOLTIP_MARKET_APART",
-                "Show the market value where it is far from the min buyout")
+        if answers(BBB, "TooltipBuyoutOffered") then
+            return label("PREF_TOOLTIP_MARKET_SHOW", "Show the market value")
         end
         return label("PREF_TOOLTIP_MARKET", "Show the market value under the min buyout")
     end,
     hint = function()
-        if answers(BBB, "TooltipMarketApartOnly") then
-            return label("PREF_TOOLTIP_MARKET_APART_HINT",
-                "Far means one figure is at least one and a half times the other and a"
-                .. " silver or more from it. An item with no buyout to show, or whose"
-                .. " min buyout is out of line, shows its market value either way.")
-        end
+        if answers(BBB, "TooltipBuyoutOffered") then return nil end
         return label("PREF_TOOLTIP_MARKET_HINT",
             "An item with no buyout to show still shows its market value.")
     end,

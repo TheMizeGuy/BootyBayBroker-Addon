@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.67.0"
+BBB.PACKAGE_VERSION = "0.67.1"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -453,8 +453,10 @@ end
 BBB.PEER_PRICE_WINDOW_SECONDS = BBB.PEER_PRICE_WINDOW_SECONDS or 3 * 60 * 60
 
 -- How old a held min buyout may be and still give a verdict without a search (Bridge.lua
--- PriceQuoteShowsCheaper, AHPost.lua steps.heldUnderMin, the dock's delivered line).
-BBB.HELD_VERDICT_MAX_AGE_SECONDS = 8 * 3600
+-- PriceQuoteShowsCheaper, AHPost.lua steps.heldUnderMin, the dock's delivered line): the
+-- longest delivery interval a lane has, eight hours, and two hours of slack, so a price
+-- still gives its verdict at the end of its own cycle.
+BBB.HELD_VERDICT_MAX_AGE_SECONDS = 10 * 3600
 
 -- The in-game SHELL kill switch, here so it is readable on a build where the shell
 -- failed to load. False severs the window, the auction-house dock and the minimap

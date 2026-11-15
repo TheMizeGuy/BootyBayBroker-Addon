@@ -4577,18 +4577,17 @@ function grid.prefs.body(def)
     return table.concat(out, "\n")
 end
 
--- The hover of one control of a row. An entry with nothing to add to its own words
--- speaks only while it has a reason (greyed under its parent, or a write refused).
+-- The hover of one control of a row. An entry with nothing to add to its own words where
+-- it is drawn (no hint there, no command, a cell of its character's) speaks only while it
+-- has a reason (greyed under its parent, or a write refused).
 function grid.prefs.tip(row, control)
     if control == nil or type(UI.AttachTooltip) ~= "function" then return end
     local def = row.def
-    local quiet = type(def.hint) ~= "function" and type(def.command) ~= "string"
-        and def.account ~= true
     UI.AttachTooltip(control, {
         captionFn = (def.kind == "toggle" and def.text) or def.label,
         bodyFn = function() return grid.prefs.body(def) end,
         reasonFn = function() return row.reason end,
-        reasonOnly = quiet,
+        reasonOnly = true,
     })
 end
 
