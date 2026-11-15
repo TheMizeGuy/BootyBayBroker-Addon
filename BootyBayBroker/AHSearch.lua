@@ -618,6 +618,8 @@ function BBB:AHSearchRefusalText(reason)
     elseif reason == "adapter_disabled" then
         return BBB.LocaleLabel("AH_SEARCH_DISABLED",
             "auction-house searching is switched off")
+    elseif reason == "timeout" and BBB.FIRST_OPEN == true then
+        return BBB.LocaleLabel("AH_SEARCH_NO_ANSWER", "the auction house did not answer")
     end
     return nil
 end
@@ -638,6 +640,12 @@ function BBB:AHSearchCoverageText(result)
     if result.totalTrusted and result.numTotal then
         return BBB.FormatLabel("AH_SEARCH_CHECKED_OF", "checked %d of %d listings",
             read, result.numTotal)
+    end
+    -- An answer of no rows that the client does not call whole claims nothing about the
+    -- market, and "the first 0 listings" is no reading a player can act on (Retail and
+    -- WoW Forever; the Classic manifests keep their sentence).
+    if read == 0 and BBB.FIRST_OPEN == true then
+        return BBB.LocaleLabel("AH_SEARCH_NONE_SENT", "the auction house sent no listings")
     end
     if read == 1 then
         return BBB.LocaleLabel("AH_SEARCH_CHECKED_FIRST_ONE", "checked the first listing")

@@ -261,6 +261,10 @@ local STOP_TEXT = {
     refused_buy = function()
         return label("SHOP_WATCH_STOPPED_REFUSED_BUY", "The auction house refused a purchase.")
     end,
+    refused_press = function()
+        return label("SHOP_TRY_REFUSED", "The game refused Buy next on this visit; buy in the"
+            .. " auction house's own window.")
+    end,
     nothing = function()
         return label("SHOP_WATCH_STOPPED_NOTHING", "Nothing is left to buy.")
     end,
@@ -321,10 +325,6 @@ local REFUSAL_TEXT = {
     end,
     ah_closed = function()
         return label("SHOP_WATCH_NEEDS_HOUSE", "Open the auction house to start Watch.")
-    end,
-    needs_button = function()
-        return label("SHOP_WATCH_NEEDS_BUTTON",
-            "First select an item that has a max price and press Enable Buy next once.")
     end,
     none_marked = function()
         return label("SHOP_WATCH_NONE_MARKED",
@@ -514,14 +514,10 @@ local function startChecks(self)
         or BBB.AH_SEARCH_ENABLED ~= true then
         return "adapter_disabled"
     end
+    -- No buy mechanism is asked for: Watch only searches, and a hit on a client that has
+    -- not yet taken the addon's Buy next offers the same try the item's pane does.
     local ready, why = ask(self, "AHReady", "buy", true)
     if ready ~= true then return why or "adapter_disabled" end
-    local shell = BBB.UI
-    local okMechanism, mechanism = false, nil
-    if type(shell) == "table" and callable(shell.ConfirmMechanism) then
-        okMechanism, mechanism = pcall(shell.ConfirmMechanism, "buy")
-    end
-    if not okMechanism or mechanism ~= "insecure-call" then return "needs_button" end
     if #watchLines(self) > number(BBB.AHW_MAX_LINES, 10) then return "full" end
     local lines, spend, overflow, wanted = eligibleLines(self)
     if #lines == 0 then return "none_marked" end
@@ -1214,6 +1210,8 @@ end
 
 --- Start Watch on the player's press: true, or false and the refusal word.
 function BBB:WatchStart()
+    -- A figure typed and not yet saved is the line's before its revision is copied.
+    ask(self, "ShoppingSettleDrafts")
     local refusal, lines, _, wanted = startChecks(self)
     if refusal ~= nil then return false, refusal end
     local frame = ensureFrame(self)
@@ -1393,10 +1391,10 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
             return true
         end
     end
-    -- The game's own protection refused the call, not the house: no bar, and no sentence
-    -- that says the house refused it.
+    -- The game's own protection refused the addon's press, not the house: no bar, and the
+    -- stop says where the player can still buy.
     if outcome.failure == "protection_refused" then
-        stop(self, "error")
+        stop(self, "refused_press")
         return true
     end
     W.sessionBarred = "refused_buy"

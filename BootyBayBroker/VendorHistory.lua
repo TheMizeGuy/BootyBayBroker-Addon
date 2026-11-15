@@ -1869,6 +1869,17 @@ function BBB:VendorDockListsWorthMore()
     return ok and type(section) == "table" and section.worthMore == true
 end
 
+--- Once per profile, return the opening tab to the list to sell: two panel presses once
+--- wrote the same cell the Settings switch now owns, so a stored true may never have been
+--- the player's choice. The marker beside it keeps the reset from ever running again.
+function BBB:SettleVendorDockOpening()
+    if not sell.offered() then return end
+    local section = self:ProfileTable("merchantdock")
+    if section == nil or section.worthMoreReset == true then return end
+    section.worthMore = nil
+    section.worthMoreReset = true
+end
+
 --- Choose the merchant dock's list (`on`: the stacks worth more): the Settings switch's own
 --- cell, written through its entry, so the page and an open dock follow at once. Answers
 --- true, or false and why.
@@ -2135,7 +2146,8 @@ function BBB:VendorDockShouldShow()
             return true
         end
     end
-    if self:VendorDockListsWorthMore() then return false end
+    -- Both lists stand in the dock where the list to sell is offered, whichever it opens on.
+    if not sell.offered() then return false end
     local memo = sell.memo()
     for _, held in pairs(bags.byKey) do
         for _, slot in ipairs(held.slots) do
@@ -2312,8 +2324,6 @@ local TEXT = {
             or label("VENDOR_DOCK_NO_PRICES",
                 "No market prices here yet. Scan the auction house to check these before you sell.")
     end,
-    -- The list to sell names its purpose, never a price claim: its junk rows carry none.
-    dockSell = function() return label("VENDOR_DOCK_SELL", "Sell to a vendor") end,
     -- What the list holds, never what the bags hold: a grey it leaves out is still junk.
     dockSellEmpty = function()
         return label("VENDOR_DOCK_SELL_EMPTY", "Nothing to sell here.")
@@ -2328,16 +2338,20 @@ local TEXT = {
     dockSellNoPool = function()
         return label("VENDOR_DOCK_SELL_NO_POOL", "No auction prices on this realm: junk only.")
     end,
-    -- The standing line over the list to sell: a count, never a figure.
-    worthMoreOne = function()
-        return label("VENDOR_DOCK_WORTH_MORE_ONE", "1 item is worth far more at auction.")
+    -- The two tabs over the dock's lists (Retail and WoW Forever), each with its list's
+    -- count: a count, never a figure, and none at zero.
+    tabSell = function(count)
+        if (count or 0) <= 0 then return label("VENDOR_DOCK_TAB_SELL", "To sell") end
+        return BBB.FormatLabel("VENDOR_DOCK_TAB_SELL_COUNT", "To sell (%d)", count)
     end,
-    worthMoreCount = function(count)
-        return BBB.FormatLabel("VENDOR_DOCK_WORTH_MORE_COUNT",
-            "%d items are worth far more at auction.", count)
+    tabWorth = function(count)
+        if (count or 0) <= 0 then return label("VENDOR_DOCK_TAB_WORTH", "Worth more") end
+        return BBB.FormatLabel("VENDOR_DOCK_TAB_WORTH_COUNT", "Worth more (%d)", count)
     end,
-    seeWorthMore = function() return label("VENDOR_DOCK_SEE_WORTH_MORE", "See which") end,
-    seeSellList = function() return label("VENDOR_DOCK_SEE_SELL_LIST", "Show what to sell") end,
+    settingsTip = function()
+        return BBB.FormatLabel("VENDOR_DOCK_SETTINGS_TIP", "Opens Settings: %s",
+            label("UI_SETTINGS_TAB_GAME", "In game"))
+    end,
     sellPress = function() return label("VENDOR_DOCK_SELL_PRESS", "Sell") end,
     -- The bar's whole line while no row is selected: the title alone, no sentence.
     pickSale = function() return label("VENDOR_DOCK_PICK", "Select an item to sell.") end,
@@ -3662,6 +3676,9 @@ local function makeWorthProvider(host)
             -- label may still hold these words while the screen holds the bare name.
             local words = self.cache:Get(position, "item")
             item:SetItem(record.itemId, nil, words)
+            -- A version row's hover is that version's own tooltip, which says whose price
+            -- its Auction figure is.
+            call(item, "SetExactLink", record.variant ~= nil and record.link or nil)
             local name = item.text
             local list = self.list
             if words ~= nil and list ~= nil and callable(item.NameInset) then
@@ -3674,6 +3691,11 @@ local function makeWorthProvider(host)
             end
         end
         if cells.vendor then cells.vendor:SetCopper(record.vendorTotal) end
+        -- A WoW Forever version the delivery holds no figure for is judged by its item's,
+        -- the other variants' price: drawn in the muted ink, never as its own.
+        local quote = record.quote
+        call(cells.auction, "SetInk", (record.variant ~= nil and type(quote) == "table"
+            and quote.variantExact ~= true) and "text.low" or "text.hi")
         -- A junk row makes no auction claim: its cell is blank, never a figure of nothing.
         if cells.auction and record.auctionTotal == nil and record.rule == "junk" then
             cells.auction:Clear()
@@ -4144,16 +4166,10 @@ function saleBar.stepAside(block)
 end
 
 -- Where the parts above the bar need more than the dock has, they give way in this order,
--- each only while the stack still runs past the foot: the list's heading, the visit and
--- full lines cut to one line, the visit line, and last the list's floor. The callout, the
--- worth-more line, the one-line source line and the bar never give way; a cut line keeps
--- the whole on its hover.
+-- each only while the stack still runs past the foot: the visit and full lines cut to one
+-- line, the visit line, and last the list's floor. The tab row, the callout, the one-line
+-- source line and the bar never give way; a cut line keeps the whole on its hover.
 saleBar.YIELDS = {
-    function(c)
-        if not c.headWanted then return false end
-        call(c.headRow, "Hide")
-        return true
-    end,
     function(c)
         local moved = (call(c.visit, "SetMaxLines", 1))
         return (call(c.full, "SetMaxLines", 1)) or moved
@@ -4179,7 +4195,6 @@ function saleBar.fit(container)
         end
         call(container.visit, saleBar.said(container.visit) and "Show" or "Hide")
     end
-    if container.headWanted then call(container.headRow, "Show") end
     local need = tonumber((call(stack, "Reflow"))) or 0
     if not sell.offered() then return end
     saleBar.keepAge(container)
@@ -4317,6 +4332,69 @@ function saleBar.switchedOff(owner)
             or "VENDOR_REFUSAL_SALE_UNSUPPORTED"
 end
 
+-- The dock's first row on Retail and WoW Forever: a tab for each list and, at its end, the
+-- press that opens this panel's settings. A tab chosen is this showing's view only; the
+-- stored choice (BBB:VendorDockListsWorthMore) is the tab the dock opens on.
+function sell.buildTabs(container, stack, height)
+    local row = UI.Frame(stack:Host(), { height = height })
+    if row == nil then return end
+    container.tabRow = row
+    stack:Add(row, { height = height })
+    if callable(UI.ShowSettings) and callable(UI.IconButton) then
+        container.settings = UI.IconButton(row, {
+            glyph = "navSettings", size = height, glyphSize = 14,
+            point = { "TOPRIGHT", row, "TOPRIGHT", 0, 0 },
+            tooltipFn = TEXT.settingsTip,
+            onClick = function() UI.ShowSettings("game") end,
+        })
+    end
+    container.tabs = UI.TabBar(row, {
+        tabs = { { id = "sell", key = "VENDOR_DOCK_TAB_SELL", fallback = TEXT.tabSell() },
+            { id = "worth", key = "VENDOR_DOCK_TAB_WORTH", fallback = TEXT.tabWorth() } },
+        fit = true,
+        room = function() return sell.tabRoom(container) end,
+        point = { "TOPLEFT", row, "TOPLEFT", 0, 0 },
+        onSelect = function(id) sell.chooseTab(container, id) end,
+    })
+    local bar = container.tabs
+    if bar == nil then return end
+    -- Direct handles: the bar keeps its buttons in a table a frame walk does not descend.
+    container.tabSell, container.tabWorth = bar.tabs.sell, bar.tabs.worth
+    call(container.tabSell, "SetWords", function() return TEXT.tabSell(container.sellCount) end)
+    call(container.tabWorth, "SetWords",
+        function() return TEXT.tabWorth(container.worthCount) end)
+    bar:Layout()
+    call(row, "SetScript", "OnSizeChanged", function() bar:Layout() end)
+end
+
+-- The tabs' room on their row: what the settings press and a gap before it leave.
+function sell.tabRoom(container)
+    local width = tonumber((call(container.tabRow, "GetWidth"))) or 0
+    if width <= 0 then width = UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end
+    local press = tonumber((call(container.settings, "GetWidth"))) or 0
+    if press > 0 then width = width - press - themeSpace("sm", 4) end
+    return width
+end
+
+-- A tab pressed: that list, for this showing. The bar's own first selection, made as it is
+-- built, and the paint's own selection both find the list already shown.
+function sell.chooseTab(container, id)
+    if container.tabs == nil then return end
+    local worth = id == "worth"
+    if container.worth == worth then return end
+    container.view = worth
+    call(container, "Repaint")
+end
+
+-- Each tab's count, laid out again only when one moved.
+function sell.countTabs(container, sellCount, worthCount)
+    if container.sellCount == sellCount and container.worthCount == worthCount then return end
+    container.sellCount, container.worthCount = sellCount, worthCount
+    call(container.tabSell, "Refresh")
+    call(container.tabWorth, "Refresh")
+    call(container.tabs, "Layout")
+end
+
 local function buildDock(owner, container)
     if not widgetsReady() then return false end
     local stack = UI.Stack(container, {
@@ -4329,6 +4407,7 @@ local function buildDock(owner, container)
     container.flights, container.calls = {}, {}
     local host = stack:Host()
     local rowHeight = themeRow("header", 22)
+    if sell.offered() then sell.buildTabs(container, stack, rowHeight) end
     container.visit = UI.TextBlock(host, { maxLines = 3, font = "body", color = "text.hi" })
     stack:Add(container.visit, { measure = true })
     -- A full history on its own muted line under the visit's, not appended to its sentence.
@@ -4386,45 +4465,20 @@ local function buildDock(owner, container)
             pcall(part.HookScript, part, "OnSizeChanged", remeasure)
         end
     end
-    -- The worth-more warning's carrier over the list to sell (Retail and WoW Forever): how
-    -- many carried stacks the auction house pays far more for, with no figure, and a quiet
-    -- press beside it that swaps the list in place.
-    if sell.offered() then
-        local standing = UI.Frame(host, {})
-        container.standing = standing
-        standing.press = UI.Button(standing, {
-            kind = "ghost", width = 80, fit = true, minWidth = 60,
-            key = "VENDOR_DOCK_SEE_WORTH_MORE", fallback = TEXT.seeWorthMore(),
-            point = { "TOPRIGHT", standing, "TOPRIGHT", 0, 0 },
-            onClick = function() owner:SetVendorDockListsWorthMore(true) end,
-        })
-        standing.text = UI.TextBlock(standing, { maxLines = 2, font = "small",
-            color = "text.mid",
-            point = { { "TOPLEFT", standing, "TOPLEFT", 0, -3 },
-                { "TOPRIGHT", standing.press or standing,
-                    standing.press and "TOPLEFT" or "TOPRIGHT", -themeSpace("sm", 4), -3 } } })
-        function standing:ContentHeight()
-            if type(self.IsShown) == "function" and not self:IsShown() then return 0 end
-            local words = self.text and callable(self.text.ContentHeight)
-                and self.text:ContentHeight() or 0
-            local press = tonumber((call(self.press, "GetHeight"))) or 0
-            return math.max(press, words + 6)
-        end
-        call(standing, "Hide")
-        stack:Add(standing, { measure = true })
-        if standing.text and callable(standing.text.HookScript) then
-            pcall(standing.text.HookScript, standing.text, "OnSizeChanged", remeasure)
-        end
+    -- The Classic dock names its one list over it; the tabs name both elsewhere.
+    if not sell.offered() then
+        local headRow = UI.Frame(host, { height = 16 })
+        container.headRow = headRow
+        container.heading = UI.Label(headRow, { font = "body", color = "text.head",
+            point = { "LEFT", headRow, "LEFT", 0, 0 } })
+        if container.heading then container.heading:SetResolver(TEXT.dockWorthMore) end
+        stack:Add(headRow, { height = 16 })
     end
-    local headRow = UI.Frame(host, { height = 16 })
-    container.headRow = headRow
-    container.heading = UI.Label(headRow, { font = "body", color = "text.head",
-        point = { "LEFT", headRow, "LEFT", 0, 0 } })
-    if container.heading then container.heading:SetResolver(TEXT.dockWorthMore) end
-    stack:Add(headRow, { height = 16 })
     container.list = UI.List(host, {
+        -- Under a tab that names the list, its empty state is the one clause.
         emptyState = { titleResolver = function()
-                return container.worth == false and TEXT.dockSell() or TEXT.dockWorthMore()
+                if sell.offered() then return nil end
+                return TEXT.dockWorthMore()
             end,
             becauseResolver = function() return container.emptyText or TEXT.dockNothingWorth() end },
         -- The row the player picked, by its stable id. Another pick disarms the press, and
@@ -4483,16 +4537,6 @@ local function buildDock(owner, container)
         point = { "RIGHT", foot, "RIGHT", 0, 0 },
         onClick = function() openVendorTab(container.openTab or "history") end,
     })
-    -- The worth-more list's way back to the list to sell, quiet at the foot's left.
-    if sell.offered() then
-        container.backToSell = UI.Button(foot, {
-            kind = "ghost", width = 90, height = rowHeight, fit = true, minWidth = 60,
-            key = "VENDOR_DOCK_SEE_SELL_LIST", fallback = TEXT.seeSellList(),
-            point = { "LEFT", foot, "LEFT", 0, 0 },
-            onClick = function() owner:SetVendorDockListsWorthMore(false) end,
-        })
-        call(container.backToSell, "Hide")
-    end
     stack:Add(foot, { height = rowHeight })
 
     -- The source line under the list, from the figures on screen now. Answers whether
@@ -4627,7 +4671,9 @@ local function buildDock(owner, container)
                     "Your vendor history is full, so %d sales at this visit were not recorded; clear older sales in the Vendor section's History tab.",
                     unrecorded)
         end
+        -- The tab chosen at this showing, else the stored one the dock opens on.
         local worth = owner:VendorDockListsWorthMore()
+        if terse and container.view ~= nil then worth = container.view end
         -- With the history off nothing is recorded, and the list to sell has no press: one
         -- muted line says so under that list, and nothing else does.
         if terse and BBB.VENDOR_HISTORY_ENABLED == false then
@@ -4664,32 +4710,27 @@ local function buildDock(owner, container)
         local warned = paintWarnings()
         local poolless = noPricePool(owner)
         if container.worth ~= worth then
-            -- The other list: nothing picked in this one stands for a row of that one.
+            -- The other list: nothing picked in this one stands for a row of that one. The
+            -- list to sell's pick, and what a sale's outcome said over it, wait for its tab.
+            if container.worth == false then container.sellPick = container.selectedId end
+            container.backPick = (not worth) and container.sellPick or nil
             container.worth = worth
-            call(container.heading, "SetResolver", worth and TEXT.dockWorthMore or TEXT.dockSell)
+            call(container.tabs, "Select", worth and "worth" or "sell")
+            -- Cleared first, so letting the pick go is not read as the player's new pick.
+            container.selectedId = nil
             if container.list and callable(container.list.SetSelection) then
                 container.list:SetSelection({})
             end
-            container.selectedId = nil
             -- A stop standing over the other list's press goes with it.
             local phase = call(container.press, "Phase")
             if phase ~= "pending" and phase ~= "blizzard_confirm" then
                 call(container.press, "Disarm")
             end
-            container.line, container.said = nil, nil
+            container.line = nil
         end
         -- One reading of the bags for the whole paint: the visit's own, or one walk where
         -- no visit is open.
         local bags = currentBags()
-        -- The worth-more warning's own line over the list to sell, and the way back.
-        local carrier = container.standing
-        if carrier ~= nil then
-            local count = (not worth) and owner:VendorWorthMoreCount(bags) or 0
-            say(carrier.text, (count == 1 and TEXT.worthMoreOne())
-                or (count > 1 and TEXT.worthMoreCount(count)) or nil)
-            call(carrier, count > 0 and "Show" or "Hide")
-        end
-        call(container.backToSell, worth and "Show" or "Hide")
         local list, priced
         if worth then
             -- With no price pool the list of stacks worth more could never fill: the dock
@@ -4728,6 +4769,11 @@ local function buildDock(owner, container)
             container.provider.columns = #priced > 0 and container.provider.sellColumns
                 or container.provider.junkColumns
         end
+        -- Each tab carries its list's count: the worth-more one is the warning's carrier.
+        if container.tabs ~= nil then
+            sell.countTabs(container, worth and #owner:VendorSellListCarried(bags) or #list,
+                poolless and 0 or owner:VendorWorthMoreCount(bags))
+        end
         -- The heading names the list; an empty list's own state carries the same
         -- words, so the heading steps aside rather than say them twice.
         container.headWanted = #list > 0
@@ -4741,6 +4787,13 @@ local function buildDock(owner, container)
             and container.list and callable(container.list.SetSelection) then
             container.list:SetSelection({})
             container.selectedId = nil
+        end
+        local pick = container.backPick
+        container.backPick = nil
+        if pick ~= nil and container.provider:HasId(pick) and container.list
+            and callable(container.list.SetSelection) then
+            container.selectedId = pick
+            container.list:SetSelection({ pick })
         end
         -- Only figures on screen now: the priced rows listed and the warnings valued now.
         local figures = {}
@@ -4801,26 +4854,28 @@ local function buildDock(owner, container)
     end
     listen(function() container:RepaintSoon() end)
     call(container, "SetScript", "OnShow", function(self) self:Repaint() end)
-    call(container, "SetScript", "OnHide", function() warnUnlessDocked(owner) end)
+    call(container, "SetScript", "OnHide", function(self)
+        -- The next showing opens on the stored tab, with nothing picked.
+        self.view, self.sellPick = nil, nil
+        warnUnlessDocked(owner)
+    end)
     sell.docks[container] = true
     paint()
     return true
 end
 
--- A change of the dock's list, from Settings or the dock: every dock built repaints at once
+-- A change of the tab the dock opens on, from Settings: every dock built turns to it at once
 -- (a hidden one when it next shows), and at an open merchant chat names the stacks worth
--- more that the dock no longer lists.
+-- more that the opening list no longer shows.
 sell.docks = setmetatable({}, { __mode = "k" })
 function sell.modeChanged(self)
     if looked ~= nil and worthMore ~= nil and callable(self.Print)
         and not self:VendorDockListsWorthMore() then
         pcall(function() tellInChat(self, worthMore(self, nil)) end)
     end
-    for container in pairs(sell.docks) do pcall(container.Repaint, container) end
-    -- The two lists stand at different heights: the companion is measured again for this one.
-    local dock = callable(UI.DockById) and UI.DockById("merchant") or nil
-    if type(dock) == "table" and callable(dock.IsOpen) and dock:IsOpen() then
-        pcall(dock.Refit, dock)
+    for container in pairs(sell.docks) do
+        container.view = nil
+        pcall(container.Repaint, container)
     end
 end
 if callable(BBB.OnPreferenceChanged) then
@@ -4832,7 +4887,7 @@ end
 -- stacks the list to sell holds, junk withheld for a figure included: it repaints then.
 if callable(BBB.RegisterPriceSourcesListener) then
     BBB:RegisterPriceSourcesListener(function()
-        if BBB:VendorDockListsWorthMore() then return end
+        if not sell.offered() then return end
         for container in pairs(sell.docks) do pcall(container.Repaint, container) end
     end)
 end
@@ -4842,23 +4897,26 @@ function BBB:VendorDockSurface()
     return {
         tabKey = "VENDOR_DOCK_TAB", tabFallback = TEXT.dockTab(),
         build = function(container) return buildDock(BBB, container) end,
+        -- Retail and WoW Forever: the tab row is the pane's first row, in the heading's place.
+        headsItself = function() return sell.offered() end,
         contentWidth = function() return UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end,
         contentHeight = function(container)
+            -- One height on both tabs: the row the dock's heading took, and the bar's rest
+            -- over the plain foot wherever the list to sell's bar can stand.
+            if sell.offered() then
+                local height = 320 + themeRow("header", 22) + (UI.DOCK_NAV_GAP or 8)
+                if BBB.VENDOR_HISTORY_ENABLED ~= false and callable(UI.ActionBarRestHeight) then
+                    height = height + math.max(0, UI.ActionBarRestHeight(
+                        UI.DOCK_COMPACT_CONTENT_WIDTH or 356, 1) - themeRow("header", 22))
+                end
+                return height
+            end
             -- A dock without the list is as tall as what it still says.
             if type(container) == "table" and container.poolless and container.stack then
                 local ok, height = pcall(container.stack.Reflow, container.stack)
                 if ok and type(height) == "number" and height > 0 then
                     return math.ceil(height)
                 end
-            end
-            -- The list to sell's bar stands where the plain foot does, taller by what its
-            -- rest adds over that foot; the companion still ends at the merchant window's
-            -- foot, where the dock holds it.
-            if sell.offered() and not BBB:VendorDockListsWorthMore()
-                and BBB.VENDOR_HISTORY_ENABLED ~= false and callable(UI.ActionBarRestHeight) then
-                local width = UI.DOCK_COMPACT_CONTENT_WIDTH or 356
-                return 320 + math.max(0, UI.ActionBarRestHeight(width, 1)
-                    - themeRow("header", 22))
             end
             return 320
         end,

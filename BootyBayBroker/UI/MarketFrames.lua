@@ -1,6 +1,6 @@
--- UI/MarketFrames.lua — the Market browser's frames: each mount (the window's section, the
--- auction dock's tab on either house) built, laid out for the room it is given, painted in
--- the state the model reports, and registered with the window and the dock. It names no
+-- UI/MarketFrames.lua — the Market browser's frames: the window's section built, laid out
+-- for the room it is given, painted in the state the model reports, and registered with
+-- the window. It names no
 -- price reader: the model in UI/Market.lua binds every row, and the detail band's figures
 -- come from the model's one detail quote, drawn through the kit's money regions with each
 -- figure's own source-and-age chip. UI/Market.lua shares its operations on
@@ -20,8 +20,6 @@ if type(market) ~= "table" or type(UI) ~= "table" then return end
 
 local SECTION_ID = "market"
 
--- The subline rows the dock's table holds for the visit, above the detail band.
-UI.MARKET_COMPACT_LIST_ROWS = 10
 -- The categories pane: its width's floor and cap (between them, what its widest name
 -- measures; never under what the All row and the total's count measure), and the nav rows
 -- under which it gives way to the toolbar's Category field.
@@ -34,7 +32,7 @@ UI.MARKET_ITEM_FLOOR = 150
 
 local F = {}      -- every function of the file (the 200-local ceiling)
 local TEXT = {}   -- every string, as a resolver holding its literal key and fallback
-local views = {}  -- one per mount
+local views = {}  -- the window's mount, once built
 
 -- ── Words ───────────────────────────────────────────────────────────────────
 
@@ -91,20 +89,12 @@ TEXT.closedScanNext = function()
     return label("MARKET_STATE_CLOSED_SCAN_NEXT",
         "Scan it at an auctioneer; the Market fills when the scan finishes.")
 end
-TEXT.closedScanNextDock = function()
-    return label("MARKET_STATE_CLOSED_SCAN_NEXT_DOCK",
-        "Scan it from the Scan tab; the Market fills when the scan finishes.")
-end
-TEXT.goScan = function() return label("MARKET_GO_SCAN", "Go to Scan") end
 TEXT.showAll = function() return label("MARKET_SHOW_ALL", "Show all") end
-TEXT.showUnlisted = function() return label("MARKET_SHOW_UNLISTED", "Show unlisted") end
 TEXT.noMatchTitle = function()
     if type(UI.ListNoMatchTitle) == "function" then return UI.ListNoMatchTitle() end
     return nil
 end
 TEXT.categoryAll = function() return label("MARKET_CATEGORY_ALL", "All categories") end
-TEXT.chipAll = function() return label("MARKET_CHIP_ALL", "All") end
-TEXT.chipListed = function() return label("MARKET_CHIP_LISTED", "Listed now") end
 TEXT.stampHead = function()
     return label("MARKET_STAMP_HEAD", "Where these prices come from")
 end
@@ -112,11 +102,6 @@ TEXT.pick = function()
     return label("MARKET_PICK",
         "Select an item to see its prices and how many you have, or add it to a shopping"
         .. " list.")
-end
--- The well's one-row band draws no figure: its sentence promises only what it shows.
-TEXT.pickWell = function()
-    return label("MARKET_PICK_WELL",
-        "Pick an item to see how many you have and add it to a shopping list.")
 end
 TEXT.gone = function() return label("MARKET_GONE", "No price for this item right now.") end
 TEXT.colBuyout = function() return label("MARKET_COL_BUYOUT", "Min buyout") end
@@ -139,6 +124,16 @@ TEXT.colPriceHint = function()
         "The min buyout for one, or the market value where none is listed.")
 end
 TEXT.lastSeen = function() return label("MARKET_LABEL_LAST_SEEN", "Last seen") end
+-- The sales and trend rows in the tooltip's own words (BBB:SalesTrendRows), opened on a
+-- capital as the band's other labels are; the change row's names the player's span.
+TEXT.trendLabels = function()
+    if type(BBB.SalesTrendRows) ~= "function" then return nil end
+    local ok, sold, _, change = pcall(BBB.SalesTrendRows, BBB)
+    if not ok or type(sold) ~= "string" or type(change) ~= "string" then return nil end
+    return UI.OpenOnCapital(sold), UI.OpenOnCapital(change)
+end
+TEXT.sold = function() return (TEXT.trendLabels()) or "" end
+TEXT.change = function() return select(2, TEXT.trendLabels()) or "" end
 TEXT.have = function() return label("MARKET_LABEL_HAVE", "You have") end
 TEXT.percent = function()
     return BBB.FormatLabel("MARKET_LABEL_PERCENT", "%% of market value")
@@ -205,7 +200,7 @@ function TEXT.categorySub(class, sub)
     return BBB.FormatLabel("MARKET_CATEGORY_SUB", "%s: %s", class, sub)
 end
 
--- The picked category holds no priced item, with no search or chip in force.
+-- The picked category holds no priced item, with no search in force.
 function TEXT.categoryEmpty(word)
     return BBB.FormatLabel("MARKET_NO_MATCH_CATEGORY_EMPTY",
         "No item in %s has a price at this auction house.", word)
@@ -221,15 +216,6 @@ function TEXT.noMatch(word)
         return BBB.FormatLabel("MARKET_NO_MATCH_IN", "No item in %s matches your search.", word)
     end
     return label("MARKET_NO_MATCH", "No item with a price matches your search.")
-end
-
--- The Listed now chip is what leaves nothing: no item in view has an auction up.
-function TEXT.noMatchListed(word)
-    if word ~= nil then
-        return BBB.FormatLabel("MARKET_NO_MATCH_LISTED_IN", "Nothing in %s is listed right now.",
-            word)
-    end
-    return label("MARKET_NO_MATCH_LISTED", "No item is listed right now.")
 end
 
 function TEXT.noMatchLoading(pending)
@@ -589,8 +575,7 @@ function F.refreshPhrases()
     end
     -- A model building, released or closed keeps the phrases of the one it replaces: the
     -- widths they decide (the Updated column, the band's held height) describe the
-    -- sources about to come back, and a dock held for a visit must not measure shorter
-    -- while its table refills. Before any model stood they are the phrases of the sources
+    -- sources about to come back. Before any model stood they are the phrases of the sources
     -- the enumeration found able to lead, the guildmate by the name it gave (by the longest
     -- name the peer lane keeps where it gave none).
     local planned = per == nil
@@ -735,7 +720,7 @@ end
 -- compact rows carry none and the stamp says it once.
 function F.columnSet(kind, updated, fits, one)
     local set
-    if kind == "narrow" or kind == "dock" then
+    if kind == "narrow" then
         set = "compact"
     elseif not updated then
         set = "wide"
@@ -961,10 +946,6 @@ F.SORT_ACROSS = {
 
 -- ── Building a mount ────────────────────────────────────────────────────────
 
-local function isDockHost(host)
-    return type(host) == "table" and type(host.Refit) == "function"
-end
-
 -- The working state the model stands on the first build, titled in the Market's words,
 -- the count its bar draws written under the title (the model fills `progress`).
 -- Over an open model the working state is the filters' facts being read: titled with how
@@ -984,7 +965,7 @@ function F.workingModel()
 end
 
 -- The list's own empty state: the section's own words, read at paint time, never the
--- shell's model (which says the list is at the auction house while the dock holds it).
+-- shell's model.
 function F.emptyModel()
     return { titleResolver = TEXT.emptyTitle, becauseResolver = TEXT.empty }
 end
@@ -1032,13 +1013,6 @@ function F.buildToolbar(view, root)
     })
     root.category = category
     view.category = category
-    local chips = UI.ChipGroup(root, {
-        chips = { { id = "all", text = TEXT.chipAll }, { id = "listed", text = TEXT.chipListed } },
-        selected = "all", height = F.control(),
-        onSelect = function(id) F.onChip(view, id) end,
-    })
-    root.chips = chips
-    view.chips = chips
 end
 
 function F.buildBand(view, root)
@@ -1073,14 +1047,13 @@ function F.buildBand(view, root)
     band.primary = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
         onClick = function() F.onPrimary(view) end })
     band.auctioning = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
-        onClick = function() F.goTo(view, "auctioning") end })
+        onClick = function() F.goTo("auctioning") end })
     if band.auctioning then band.auctioning:SetWords(TEXT.showAuctioning) end
     band.presses = { band.primary, band.auctioning }
-    -- A source that does not fit after its figure folds under it, on every mount. The
+    -- A source that does not fit after its figure folds under it. The
     -- chips are still: the model's age tick repaints the band (F.onModel), so no chip
     -- keeps a clock of its own.
-    local figures = UI.FieldRows(band, { labelMin = view.dock and 80 or 96, foldSource = true,
-        still = true })
+    local figures = UI.FieldRows(band, { labelMin = 96, foldSource = true, still = true })
     band.figures = figures
     if figures then
         figures:AddRow("buyout", { labelResolver = TEXT.colBuyout, kind = "money", chip = true })
@@ -1097,14 +1070,36 @@ function F.buildBand(view, root)
         band.auctionCount = UI.Value(counts, { width = 44, justify = "LEFT" })
         counts:AddRow("auctions", { labelResolver = TEXT.colAuctions, kind = "control",
             control = band.auctionCount, controlWidth = 44, chip = true, figure = "row" })
+        -- The sales and change rows, on a client that draws them: dated by the delivered row,
+        -- as the auction count is (F.shareAges), and shown only where their figure draws
+        -- (F.setTrendRow).
+        if F.answers("TooltipTrendOffered") then
+            band.soldValue = UI.Label(counts, { font = "body", color = "text.hi" })
+            F.call(band.soldValue, "SetWordWrap", false)
+            counts:AddRow("sold", { labelResolver = TEXT.sold, kind = "control",
+                control = band.soldValue, controlWidth = 1, chip = true, figure = "row" })
+            band.changeValue = UI.Label(counts, { font = "body", color = "text.hi" })
+            F.call(band.changeValue, "SetWordWrap", false)
+            counts:AddRow("change", { labelResolver = TEXT.change, kind = "control",
+                control = band.changeValue, controlWidth = 1, chip = true, figure = "row" })
+            counts:ShowRow("sold", false)
+            counts:ShowRow("change", false)
+        end
         band.haveValue = UI.Label(counts, { font = "body", color = "text.hi" })
         F.call(band.haveValue, "SetWordWrap", false)
         counts:AddRow("have", { labelResolver = TEXT.have, kind = "control",
             control = band.haveValue })
-        band.percentValue = UI.Label(counts, { font = "body", color = "text.hi" })
+    end
+    -- The share of the market value: beside the sales and change rows, under the two figures
+    -- it compares, so the grids stand within a row of each other (F.gridsFloor), ending on
+    -- the money column's edge with its label running on across it (F.alignPercent); else
+    -- the counts' last row.
+    local shareGrid = F.shareInFigures() and figures or counts
+    if shareGrid then
+        band.percentValue = UI.Label(shareGrid, { font = "body", color = "text.hi" })
         F.call(band.percentValue, "SetWordWrap", false)
-        counts:AddRow("percent", { labelResolver = TEXT.percent, kind = "control",
-            control = band.percentValue })
+        shareGrid:AddRow("percent", { labelResolver = TEXT.percent, kind = "control",
+            control = band.percentValue, labelSpan = shareGrid == figures and 0 or nil })
     end
     view.quote = {}
 end
@@ -1125,10 +1120,10 @@ function F.ensureRefusal(band)
 end
 
 function F.build(container, host)
-    local view = { container = container, host = host, dock = isDockHost(host),
-        query = "", raw = "", node = nil, nodeKey = false, listed = false,
+    local view = { container = container, host = host,
+        query = "", raw = "", node = nil, nodeKey = false,
         linkId = false, selectedId = nil, goneId = nil, kind = nil, set = nil,
-        latch = nil, declared = nil, dirty = true, built = false, geo = {},
+        dirty = true, built = false, geo = {},
         rows = {}, fieldItems = {}, f = F.defaultFilters({}) }
     local root = UI.Frame(container, {})
     if root == nil then return nil end
@@ -1174,10 +1169,8 @@ function F.build(container, host)
         return answer
     end
     F.buildBand(view, root)
-    view.goScan = { captionResolver = TEXT.goScan, onClick = function() F.goTo(view, "scan") end }
     view.noMatch = F.noMatchModel(view, false)
-    view.noMatchListed = F.noMatchModel(view, true)
-    view.noMatchFilters = F.noMatchModel(view, false, true)
+    view.noMatchFilters = F.noMatchModel(view, true)
     view.scanModel = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedScan,
         nextResolver = TEXT.closedScanNext }
     view.retract = function() F.refresh(view) end
@@ -1199,8 +1192,7 @@ function F.build(container, host)
     view.wantSort = F.storedSort()
     local sort = F.sortFor(view, view.wantSort)
     view.p = market.attach(list, F.columnsOf(view), {
-        mode = (view.kind == "well" and "band") or (F.compactSet(view.set) and "compact")
-            or "wide",
+        mode = F.compactSet(view.set) and "compact" or "wide",
         working = F.workingModel(), reading = F.workingModel(), sort = sort,
     })
     F.call(list, "SetSubline", view.set == "compact")
@@ -1208,8 +1200,7 @@ function F.build(container, host)
     if type(UI.OnThemeChange) == "function" then
         -- A new face or scale measures every held width and height again.
         root.OnThemeChanged = function()
-            view.bandNeed, view.needs, view.foldsOff = nil, nil, nil
-            view.bandWidth, view.bandHeld = nil, nil
+            view.needs, view.bandWidth, view.bandHeld = nil, nil, nil
             view.measured, view.categoryFor, view.captionW = nil, nil, nil
             view.paneWant, view.blockNeed = nil, nil
             F.UPD.known, F.floorKnown = false, false
@@ -1288,16 +1279,6 @@ end
 -- one hooked.
 function F.watch(view)
     local container = view.container
-    if view.dock then
-        local content = F.call(view.host, "Content")
-        -- The dock's held height is the visit's: the next visit measures afresh.
-        if type(content) == "table" and type(content.HookScript) == "function" then
-            pcall(content.HookScript, content, "OnHide", function()
-                view.latch, view.declared, view.bandNeed = nil, nil, nil
-                view.shownAt, view.rowForm, view.foldsOff = nil, nil, nil
-            end)
-        end
-    end
     if type(container.HookScript) == "function" then
         pcall(container.HookScript, container, "OnShow", function() F.onShown(view) end)
         pcall(container.HookScript, container, "OnHide", function() F.releaseHidden(view) end)
@@ -1313,113 +1294,24 @@ function F.frameNow()
     return nil
 end
 
--- ── One Market for the session ──────────────────────────────────────────────
---
--- The window's section and the dock's tab are one Market to the player: the search, the
--- category, the chip, the pick and the first row on screen are held here once, each
--- stamped with the generation of its last write, and a mount shown after another wrote
--- takes them on (the hand-off press lands on the view the player left). Session state
--- only: nothing here reaches SavedVariables.
-F.session = { gen = 0, from = nil, query = "", raw = "", linked = nil, node = false,
-    listed = false, filters = nil, selectedId = nil, firstId = nil }
-
--- One field written by `view`, which is then current with it. A mount behind the session
--- (built, or last shown, before the other wrote) writes nothing until it takes it on.
-function F.note(view, field, value)
-    local s = F.session
-    if F.adopting or view.adopted ~= s.gen then return end
-    if s[field] == value and s.from == view then return end
-    s[field] = value
-    s.gen, s.from = s.gen + 1, view
-    view.adopted = s.gen
-end
-
--- The session's view taken on by a mount another mount wrote after: filters first, then
--- the pick and the first row, which wait for the model's swap while it builds. Paints
--- wait for the refresh that follows.
-function F.adopt(view)
-    local s = F.session
-    if view.adopted == s.gen then return false end
-    view.adopted = s.gen
-    if s.from == nil or s.from == view or view.p == nil then return false end
-    F.adopting = true
-    view.dirty = true
-    pcall(F.adoptInto, view, s)
-    F.adopting = false
-    return true
-end
-
-function F.adoptInto(view, s)
-    local p = view.p
-    if s.node ~= view.nodeKey then
-        F.applyNode(view, s.node and F.nodeAt(s.node) or nil)
-        view.categoriesOwed = true
-    end
-    local filters = s.filters or F.DEFAULT_FILTERS
-    if not F.sameFilters(filters, view.f) then
-        F.copyFilters(filters, view.f)
-        F.pushFilters(view)
-    end
-    if s.listed ~= view.listed then
-        view.listed = s.listed
-        F.call(view.chips, "Select", s.listed and "listed" or "all", true)
-        market.setChip(p, "listed", s.listed)
-    end
-    if s.raw ~= view.raw or s.query ~= view.query or s.linked ~= view.linked then
-        F.call(view.search, "SetContents", s.raw)
-        F.onQuery(view, s.query, s.linked)
-    end
-    view.pickOwed, view.firstOwed = nil, nil
-    if s.selectedId ~= view.selectedId then
-        if s.selectedId == nil then
-            F.call(view.list, "SetSelection", {})
-        else
-            view.pickOwed = s.selectedId
-        end
-    end
-    view.firstOwed = s.firstId
-    F.settleOwed(view)
-end
-
--- The carried pick and first row, once the model holds them; kept for the next swap
--- while it builds, let go once a swap could not place them.
-function F.settleOwed(view, final)
-    local p = view.p
-    if p == nil or market.state() ~= "open" then
-        if final then view.pickOwed, view.firstOwed = nil, nil end
-        return
-    end
-    local pick, first = view.pickOwed, view.firstOwed
-    view.pickOwed, view.firstOwed = nil, nil
-    if pick ~= nil and p:indexOfId(pick) ~= nil then
-        F.call(view.list, "SetSelection", { pick })
-    end
-    if first ~= nil and p:indexOfId(first) ~= nil then F.call(view.list, "ScrollToId", first) end
-end
-
 -- One refresh a show: the window's arrival edge and the show itself land in one frame.
 function F.onShown(view)
     if not F.visible(view) then return end
     F.refreshFilterSet(view)
-    F.adopt(view)
     local now = F.frameNow()
     if now ~= nil and view.shownAt == now and not view.dirty then return end
     view.shownAt = now
     F.refresh(view)
 end
 
--- Off screen: the band's figures leave the tree (a hidden region keeps its text), the
--- first row it showed is the session's, and the next show paints the mount afresh.
+-- Off screen: the band's figures leave the tree (a hidden region keeps its text), and the
+-- next show paints the mount afresh.
 function F.releaseHidden(view)
     if F.visible(view) then return end
     view.dirty = true
     view.shownAt = nil
     F.closeMenu(view)
     F.closeFilterMenu(view)
-    if view.built and view.p ~= nil and market.state() == "open" then
-        local first = (tonumber(F.call(view.list, "Offset")) or 0) + 1
-        F.note(view, "firstId", market.idAt(view.p, first))
-    end
     F.clearBand(view)
     -- The first build's count follows the bar only on screen: off it, it is let go, and
     -- the show's refresh writes it again.
@@ -1457,8 +1349,8 @@ function F.wear(frame, name)
     if ok and type(surface) == "table" then frame.surface = surface end
 end
 
--- The pane's size: what the client said, else what it answers, else what the mount
--- declares (the dock's contract, or the window's default well).
+-- The pane's size: what the client said, else what it answers, else the window's
+-- default content.
 function F.size(view)
     local root = view.root
     local width, height = root._mkW, root._mkH
@@ -1471,33 +1363,19 @@ function F.size(view)
         if type(h) == "number" and h > 0 then height = h end
     end
     if width == nil or height == nil then
-        local dw, dh
-        if view.dock and view.forced == "wide" then
-            dw, dh = 712, 278
-        elseif view.dock then
-            dw = tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or 356
-            dh = view.declared or F.seedHeight(view)
-        else
-            local pad = tonumber(UI.WINDOW_CONTENT_PADDING) or 12
-            dw = (tonumber(UI.WINDOW_DEFAULT_WIDTH) or 880)
-                - (tonumber(UI.WINDOW_SIDEBAR_WIDTH) or 168) - 2 * pad
-            dh = (tonumber(UI.WINDOW_DEFAULT_HEIGHT) or 720)
-                - (tonumber(UI.WINDOW_TITLE_BAR_HEIGHT) or 28)
-                - (tonumber(UI.WINDOW_STATUS_BAR_HEIGHT) or 22) - 2 * pad
-        end
+        local pad = tonumber(UI.WINDOW_CONTENT_PADDING) or 12
+        local dw = (tonumber(UI.WINDOW_DEFAULT_WIDTH) or 880)
+            - (tonumber(UI.WINDOW_SIDEBAR_WIDTH) or 168) - 2 * pad
+        local dh = (tonumber(UI.WINDOW_DEFAULT_HEIGHT) or 720)
+            - (tonumber(UI.WINDOW_TITLE_BAR_HEIGHT) or 28)
+            - (tonumber(UI.WINDOW_STATUS_BAR_HEIGHT) or 22) - 2 * pad
         width, height = width or dw, height or dh
     end
     return width, height
 end
 
--- The layout a mount takes: the dock's companion (compact rows, the band held for the
--- visit), the legacy house's well (wide columns, a one-row band), or the window at its
--- width (wide wherever the wide columns fit, measured).
+-- The layout the window takes at its width: wide wherever the wide columns fit, measured.
 function F.kindFor(view, width)
-    if view.dock then
-        if view.forced == "wide" then return "well" end
-        return "dock"
-    end
     F.wideNeed(view)
     if type(width) == "number" and not F.fits(view, "wideShort", width) then return "narrow" end
     return "wide"
@@ -1607,15 +1485,18 @@ function F.layout(view)
     if width == nil or height == nil or width <= 0 or height <= 0 then return false end
     local kind = F.kindFor(view, width)
     view.kind = kind
+    view.layoutWidth = width
+    -- The band's ages run down one column where its grids stack: a width that stacks or
+    -- unstacks them says them again.
+    if view.agesOver ~= nil and view.bandState == "priced"
+        and F.gridsStacked(view, width) ~= view.agesOver then
+        pcall(F.paintBand, view)
+    end
     F.tellSublineRoom(view, width)
     F.applyColumns(view, width)
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local ctrl = F.control()
     local open = not view.noSource
-    local chipsShown = open and view.chipsWanted == true
-    -- The chips' row keeps its room through a read or a build (F.chipsSlot), so the open
-    -- model changes the rows and never moves the frame.
-    local chipsRoom = open and (chipsShown or view.chipsSlot == true)
     -- The pane where the room holds it (F.paneWidth across, then the height floor); with
     -- it the Category field leaves the toolbar.
     view.pass = (view.pass or 0) + 1
@@ -1624,10 +1505,7 @@ function F.layout(view)
     local paneW = open and F.paneWidth(view, kind, width) or nil
     local inPane = false
     if paneW ~= nil then
-        local paneTop = ctrl + md
-        if kind ~= "well" then
-            paneTop = F.titleHeight(view) + (chipsRoom and (sm + ctrl) or 0) + md
-        end
+        local paneTop = F.titleHeight(view) + md
         local listH = F.tableRoom(view, kind, width, height, paneTop)
         local least = UI.MARKET_PANE_MIN_ROWS * F.navRow()
         if listH < least then paneW = nil end
@@ -1638,8 +1516,6 @@ function F.layout(view)
     view.paneW = paneW
     local field = open and paneW == nil
     F.shown(view.category, field)
-    F.shown(view.chips, chipsShown)
-    local chipsWidth = chipsRoom and (tonumber(F.call(view.chips, "Layout")) or 0) or 0
     -- The legacy house's filters stand in the pane, else behind the toolbar's Filters
     -- press; the modern house's behind its Filter press beside the search.
     local button = set ~= nil and not inPane
@@ -1647,87 +1523,34 @@ function F.layout(view)
     F.shown(view.filterButton, button)
     if not button then F.closeFilterMenu(view) end
     local buttonW = button and F.filterButtonWidth(view) or 0
-    local top
-    if kind == "wide" or kind == "narrow" then
-        F.shown(view.title, true)
-        local titleH = F.titleHeight(view)
-        local mid = -titleH / 2
-        local reserve = math.min(math.ceil(F.textWidth(view.title)), UI.SECTION_TITLE_MIN or 120)
-        -- The modern press stands right of the search, as the client's Filter button does;
-        -- the legacy one beside the Category field where that stands.
-        local right = width
-        if button and not (legacy and field) then
-            right = width - buttonW - sm
-            F.place(view.filterButton, root, right + sm, mid + ctrl / 2, buttonW, ctrl)
-        end
-        local searchW = F.searchWidth(view, right - reserve - md,
-            math.min(UI.SECTION_SEARCH_WIDTH or 220, math.floor(width * 0.4)),
-            F.SEARCH_FLOOR.window)
-        F.place(view.search, root, right - searchW, mid + ctrl / 2, searchW, ctrl)
-        local metaW = F.fitMeta(view, math.max(1, right - searchW - md - reserve - md))
-        F.line(view.meta, root, right - searchW - md - metaW, mid, metaW)
-        F.line(view.title, root, 0, mid, math.max(1, right - searchW - md - metaW - md))
-        top = titleH
-        if field then
-            top = top + sm
-            local fieldButton = (button and legacy) and (buttonW + md) or 0
-            local catW = math.min(F.categoryWidth(view, 180),
-                width - (chipsRoom and (chipsWidth + md) or 0) - fieldButton)
-            F.place(view.category, root, 0, -top, catW, ctrl)
-            F.fitCaption(view, catW)
-            local x = catW + md
-            if fieldButton > 0 then
-                F.place(view.filterButton, root, x, -top, buttonW, ctrl)
-                x = x + fieldButton
-            end
-            F.place(view.chips, root, x, -top, nil, ctrl)
-            top = top + ctrl
-        elseif chipsRoom then
-            top = top + sm
-            F.place(view.chips, root, 0, -top, nil, ctrl)
-            top = top + ctrl
-        end
-        top = top + md
-    elseif kind == "dock" then
-        F.shown(view.title, false)
-        local catW = open and math.max(0, math.min(F.categoryWidth(view, 140),
-            width - md - F.SEARCH_FLOOR.dock)) or 0
-        F.place(view.category, root, width - catW, 0, catW, ctrl)
-        F.fitCaption(view, catW)
-        local searchW = width - (catW > 0 and (catW + md) or 0)
-        F.place(view.search, root, 0, 0, searchW, ctrl)
-        top = ctrl + sm
-        -- The compact dock's Filter press opens its chip row.
-        local x = 0
-        if button then
-            F.place(view.filterButton, root, 0, -top, buttonW, ctrl)
-            x = buttonW + md
-        end
-        F.place(view.chips, root, x, -top, nil, ctrl)
-        local metaX = x + (chipsRoom and (chipsWidth + md) or 0)
-        F.fitMeta(view, math.max(1, width - metaX))
-        F.line(view.meta, root, metaX, -(top + ctrl / 2), math.max(1, width - metaX))
-        -- With nothing to filter or count, the second row is empty and takes no room.
-        top = open and (top + ctrl + md) or (ctrl + md)
-    else
-        F.shown(view.title, false)
-        local catW = field and F.categoryWidth(view, 150) or 0
-        F.place(view.category, root, 0, 0, catW, ctrl)
-        F.fitCaption(view, catW)
-        local x = catW > 0 and (catW + md) or 0
-        if button then
-            F.place(view.filterButton, root, x, 0, buttonW, ctrl)
-            x = x + buttonW + md
-        end
-        F.place(view.chips, root, x, 0, nil, ctrl)
-        if chipsRoom then x = x + chipsWidth + md end
-        local searchW = F.searchWidth(view, width - x - md,
-            math.min(F.WELL_SEARCH_MAX, math.floor(width * 0.3)), F.SEARCH_FLOOR.well)
-        F.place(view.search, root, width - searchW, 0, searchW, ctrl)
-        F.fitMeta(view, math.max(1, width - searchW - md - x))
-        F.line(view.meta, root, x, -ctrl / 2, math.max(1, width - searchW - md - x))
-        top = ctrl + md
+    F.shown(view.title, true)
+    local titleH = F.titleHeight(view)
+    local mid = -titleH / 2
+    local reserve = math.min(math.ceil(F.textWidth(view.title)), UI.SECTION_TITLE_MIN or 120)
+    -- The modern press stands right of the search, as the client's Filter button does;
+    -- the legacy one beside the Category field where that stands.
+    local right = width
+    if button and not (legacy and field) then
+        right = width - buttonW - sm
+        F.place(view.filterButton, root, right + sm, mid + ctrl / 2, buttonW, ctrl)
     end
+    local searchW = F.searchWidth(view, right - reserve - md,
+        math.min(UI.SECTION_SEARCH_WIDTH or 220, math.floor(width * 0.4)), F.SEARCH_FLOOR)
+    F.place(view.search, root, right - searchW, mid + ctrl / 2, searchW, ctrl)
+    local metaW = F.fitMeta(view, math.max(1, right - searchW - md - reserve - md))
+    F.line(view.meta, root, right - searchW - md - metaW, mid, metaW)
+    F.line(view.title, root, 0, mid, math.max(1, right - searchW - md - metaW - md))
+    local top = titleH
+    if field then
+        top = top + sm
+        local fieldButton = (button and legacy) and (buttonW + md) or 0
+        local catW = math.min(F.categoryWidth(view, 180), width - fieldButton)
+        F.place(view.category, root, 0, -top, catW, ctrl)
+        F.fitCaption(view, catW)
+        if fieldButton > 0 then F.place(view.filterButton, root, catW + md, -top, buttonW, ctrl) end
+        top = top + ctrl
+    end
+    top = top + md
     F.placeTable(view, kind, width, height, top, paneW)
     view.laidKind, view.laidWidth = kind, width
     return true
@@ -1750,10 +1573,9 @@ end
 -- where they fit, else with Market value dropped (the list's own drop order); else
 -- narrower, down to the All row's own need, its names cut, beside the columns Market value
 -- leaves; else none. A wider room gives Market value back first; room past what the names
--- measure goes to the table. Only the window's wide layout and the legacy house's well can
--- hold it.
+-- measure goes to the table. Only the window's wide layout can hold it.
 function F.paneWidth(view, kind, width)
-    if kind ~= "wide" and kind ~= "well" then return nil end
+    if kind ~= "wide" then return nil end
     local short = F.paneShort(view)
     if not short then return nil end
     local gap = F.space("md", 8)
@@ -1792,8 +1614,7 @@ end
 -- The search box's width: at most `most`; but where the stamp carries the rows' only age
 -- the box yields to it, down to `least`, before the stamp gives its count up. `room` holds
 -- the stamp, the gap and the box.
-F.SEARCH_FLOOR = { window = 140, dock = 140, well = 120 }
-F.WELL_SEARCH_MAX = 200
+F.SEARCH_FLOOR = 140
 
 function F.searchWidth(view, room, most, least)
     local forms = view.metaForms
@@ -1907,8 +1728,8 @@ end
 
 -- The table and the band under it. The table keeps its whole room over the band however
 -- few rows it holds, its well showing under the last, so a search or a pick that leaves few
--- rows moves neither the band nor the pane under the pointer; the well's band takes what
--- its whole rows leave. Where the table holds no row to pick and nothing is picked, the
+-- rows moves neither the band nor the pane under the pointer. Where the table holds no row
+-- to pick and nothing is picked, the
 -- band hides and the table's own state takes the room; a search that matched nothing keeps
 -- it, blank. The band spans the content under the pane and the table, and spells its
 -- money in the form the table does.
@@ -1931,7 +1752,7 @@ function F.placeTable(view, kind, width, height, top, paneW)
         end
         F.bandForm(view, tight)
         F.place(view.band, view.root, 0, -(top + listH + gap), width, bandH)
-        F.layoutBand(view, kind, width, bandH)
+        F.layoutBand(view, width, bandH)
     end
 end
 
@@ -2000,29 +1821,19 @@ function F.measureRoom(view, kind, width, height, top)
         and (rows > 0 or noMatch or view.bandState ~= "idle")
     local room = height - top
     local listH, bandH, gap = room, 0, md
-    if bandShown and kind == "well" then
-        local least = F.control() + 2 * sm
-        local fit = math.max(1, math.floor((room - md - least - header) / pitch + 1e-6))
-        listH = header + fit * pitch
-        bandH = room - listH - md
-    elseif bandShown then
+    if bandShown then
         bandH = F.bandHeight(view, kind, width)
         if view.geo.pad ~= md then gap = sm end
-        local fit = math.max(1, math.floor((room - gap - bandH - header) / pitch + 1e-6))
         -- The large head is decoration: where it costs the table a whole row, the band takes
-        -- the one-row head. The dock's need is held at the large one (F.dockBandNeed).
-        local dock = kind == "dock"
-        if not (dock and view.rowForm) then
-            local body = bandH - (dock and F.largeRow() or F.titleRow(view))
-            local cut = math.floor((room - gap - body - F.ONE_ROW - header) / pitch + 1e-6)
-                > math.floor((room - gap - body - F.largeRow() - header) / pitch + 1e-6)
-            if cut ~= (view.headCut == true) then
-                view.headCut = cut
-                bandH = F.bandHeight(view, kind, width)
-            end
-            if dock and cut then bandH = bandH - F.largeRow() + F.ONE_ROW end
-            fit = math.max(1, math.floor((room - gap - bandH - header) / pitch + 1e-6))
+        -- the one-row head.
+        local body = bandH - F.titleRow(view)
+        local cut = math.floor((room - gap - body - F.ONE_ROW - header) / pitch + 1e-6)
+            > math.floor((room - gap - body - F.largeRow() - header) / pitch + 1e-6)
+        if cut ~= (view.headCut == true) then
+            view.headCut = cut
+            bandH = F.bandHeight(view, kind, width)
         end
+        local fit = math.max(1, math.floor((room - gap - bandH - header) / pitch + 1e-6))
         if F.bandFolded(view) then
             -- Measured whole above, so what the first pick opens is held already; the rows
             -- take the room the sentence leaves, and the band what the whole rows leave.
@@ -2065,10 +1876,7 @@ function F.revealSelected(view)
     if at >= first + rows then F.call(view.list, "ScrollTo", math.max(1, at - rows + 1)) end
 end
 
--- The band's height (the well's is what its rows leave, F.placeTable). In the dock what
--- its rows and presses measure, held for the visit, or the item's own row and its
--- presses alone once the screen holds the dock short (F.declaredHeight): the rows keep
--- every figure. In the window what its grids measure (placed first, so a folded source is
+-- The band's height: what its grids measure (placed first, so a folded source is
 -- measured), held at the tallest seen at this width so picking another item never moves
 -- the list. `view.geo` keeps what the layout reads back: the edge's padding, whether the
 -- grids stand one over the other and where they start, and the press rows.
@@ -2077,19 +1885,9 @@ function F.bandHeight(view, kind, width)
     local ctrl = F.control()
     local geo = view.geo
     local title = F.titleRow(view)
-    local rows, stacked = F.pressPlan(view, kind, width, false)
+    local rows, stacked = F.pressPlan(view, width)
     geo.pressRows, geo.pressStacked = rows, stacked
     local pressH = rows > 0 and (rows * ctrl + (rows - 1) * sm) or 0
-    if kind == "dock" then
-        geo.pad, geo.stacked, geo.gridTop = md, true, md + title + sm
-        geo.refusalBlock = view.rowForm and F.refusalBlock(view, width) or 0
-        if view.rowForm then
-            local refusal = geo.refusalBlock > 0 and (sm + geo.refusalBlock) or 0
-            return md + title + refusal + (rows > 0 and (sm + pressH) or 0) + md
-        end
-        F.placeGrids(view, width)
-        return F.dockBandNeed(view, width)
-    end
     -- One over the other, the band's edges and its gap above at sm: the small window.
     local over = F.gridsStacked(view, width)
     local pad = over and sm or md
@@ -2122,20 +1920,24 @@ end
 
 -- The most the grids can take for the sources open now (`most`: for any source, before a
 -- model opens). A last-seen buyout stands only where no buyout leads and the share of
--- the market value only beside a buyout, so the two never show together; a source that
+-- the market value only beside a buyout, so the two never show together and take one row
+-- of the figures between them; a source that
 -- folds (`figFold`, `cntFold`) takes a line under its figure, and only the buyout, the
--- market value or the last-seen buyout and the auction count carry one, two figures at
--- most.
+-- market value or the last-seen buyout and the first of the delivered row's counts (one
+-- run, F.shareAges) carry one, two figures at most.
 function F.gridsFloor(over, figFold, cntFold, most)
     local sm, sub = F.space("sm", 4), F.subRow()
-    local seen, auctions, have, share = F.gridFill(most)
+    local seen, auctions, have, share, sold, change = F.gridFill(most)
+    local dated = auctions + sold + change
     local tallest = 0
     for lastSeen = 0, seen do
-        local figures = F.gridFloor(2 + lastSeen) + (figFold and 2 * sub or 0)
-        local rows = auctions + have + (lastSeen == 1 and 0 or share)
+        local shareRow = lastSeen == 1 and 0 or share
+        local inFigures = F.shareInFigures() and shareRow or 0
+        local figures = F.gridFloor(2 + lastSeen + inFigures) + (figFold and 2 * sub or 0)
+        local rows = dated + have + shareRow - inFigures
         local counts = 0
         if rows > 0 then
-            counts = F.gridFloor(rows) + ((cntFold and auctions > 0) and sub or 0)
+            counts = F.gridFloor(rows) + ((cntFold and dated > 0) and sub or 0)
         end
         local h = over and (figures + sm + counts) or math.max(figures, counts)
         if h > tallest then tallest = h end
@@ -2145,22 +1947,28 @@ end
 
 -- The rows the grids can fill, each 1 or 0: a last-seen buyout (beside a continuous
 -- delivery's rows alone), an auction count (where a source carries one), the player's own
--- count (where the client counts bags) and the share of the market value (where a row
--- holds a market value beside its buyout). Before a model opens, every one the sources
+-- count (where the client counts bags), the share of the market value (where a row holds
+-- a market value beside its buyout), and the sales and the price change (where a row
+-- carries them, on a client that draws them). Before a model opens, every one the sources
 -- could bring (`most`), else the two a pick always draws.
 function F.gridFill(most)
     local ns = _G.C_Item
     local counter = (type(ns) == "table" and ns.GetItemCount) or _G.GetItemCount
     local have = type(counter) == "function" and 1 or 0
-    if market.state() ~= "open" then return most and 1 or 0, 1, have, 1 end
+    if market.state() ~= "open" then return most and 1 or 0, 1, have, 1, 0, 0 end
     local rows, _, _, perSource = market.counts()
-    if type(perSource) ~= "table" or (tonumber(rows) or 0) <= 0 then return 0, 1, have, 1 end
+    if type(perSource) ~= "table" or (tonumber(rows) or 0) <= 0 then
+        return 0, 1, have, 1, 0, 0
+    end
     rows = tonumber(rows)
     local seen = F.figureRows() == 3 and 1 or 0
     local auctions = F.columnHolds("auctions", rows, perSource) and 1 or 0
     local share = (tonumber(perSource.withMarket) or rows) > (tonumber(perSource.marketOnly) or 0)
         and 1 or 0
-    return seen, auctions, have, share
+    local offered = F.answers("TooltipTrendOffered")
+    local sold = (offered and (tonumber(perSource.withSold) or 0) > 0) and 1 or 0
+    local change = (offered and (tonumber(perSource.withTrend) or 0) > 0) and 1 or 0
+    return seen, auctions, have, share, sold, change
 end
 
 -- The figure rows the model can draw: a last-seen buyout only beside a continuous
@@ -2171,37 +1979,75 @@ function F.figureRows()
     return (type(perSource) == "table" and F.holds(perSource.continuous)) and 3 or 2
 end
 
+-- The sales and change rows' value as wide as a typical figure of each, for the layout
+-- decided before a pick.
+F.TREND_SAMPLES = { "99.9 (99.9-99.9)", "+99.9%" }
+
+-- Which of the sales and change rows the open model can draw (0 none, 1 the change, 2 the
+-- sales, 3 both) and the player's span, the change row's label: asked on every layout, so
+-- it builds no string.
+function F.trendState()
+    local _, _, _, _, sold, change = F.gridFill(false)
+    local rows = sold * 2 + change
+    if rows == 0 or type(BBB.ProfileTable) ~= "function" then return rows, nil end
+    local ok, section = pcall(BBB.ProfileTable, BBB, "tooltip")
+    return rows, ok and type(section) == "table" and section.change or nil
+end
+
 -- The words the band's layout is decided from, never the item picked, so a pick moves
 -- nothing: each press at the widest words it carries, about eighteen letters of an item's
 -- name, and the two grids side by side at their widest labels, figures and sources for
--- the sources open now. Measured again once the sources or the face move.
+-- the sources open now. Measured again once the sources, the face or the sales and change
+-- rows the model can draw move.
 function F.measures(view)
     local m = view.measured
-    if m ~= nil then return m end
+    local trendRows, trendSpan = F.trendState()
+    if m ~= nil and m.trendRows == trendRows and m.trendSpan == trendSpan then return m end
+    local soldWord, changeWord
+    if trendRows > 0 then soldWord, changeWord = TEXT.trendLabels() end
     local md, sm, lg = F.space("md", 8), F.space("sm", 4), F.space("lg", 12)
     local floor = UI.BUTTON_FIT_FLOOR or 64
     local function press(text)
         return math.max(floor, math.ceil(F.measure(view, text, "body") + 2 * lg))
     end
-    local function labels(least, a, b, c)
-        local w = math.max(F.measure(view, a(), "body"), F.measure(view, b(), "body"),
-            F.measure(view, c(), "body"))
+    local function labels(least, ...)
+        local w = 0
+        for k = 1, select("#", ...) do
+            local text = select(k, ...)
+            if type(text) == "string" then w = math.max(w, F.measure(view, text, "body")) end
+        end
         return math.min(UI.FIELD_LABEL_MAX or 180, math.max(least, math.ceil(w)))
     end
-    m = {}
+    m = { trendRows = trendRows, trendSpan = trendSpan }
     m.primary = math.max(press(TEXT.add()), press(TEXT.showShopping()))
     m.auctioning = press(TEXT.showAuctioning())
     local inset = tonumber(F.call(view.band and view.band.item, "NameInset")) or F.ONE_ROW
     m.name = math.ceil(inset + F.measure(view, F.NAME_SAMPLE, "head") + 2)
     local chip = F.widestWidth(view, F.UPD.chips, "small")
     local rowChip = F.widestWidth(view, F.UPD.rowChips, "small")
-    local figLabel = labels(view.dock and 80 or 96, TEXT.colBuyout, TEXT.colMarket, TEXT.lastSeen)
-    local cntLabel = labels(80, TEXT.colAuctions, TEXT.have, TEXT.percent)
+    local figLabel = labels(96, TEXT.colBuyout(), TEXT.colMarket(), TEXT.lastSeen())
+    local cntLabel
+    if F.shareInFigures() then
+        -- The share's label runs on across the money column to its widest figure, so it
+        -- widens the label column only past that.
+        m.percentSpan = math.ceil(F.measure(view, TEXT.percentOf(F.PERCENT_CAP - 1), "body"))
+        figLabel = math.max(figLabel, labels(0, TEXT.percent())
+            - (md + F.moneyWidth(true) - m.percentSpan - sm))
+        cntLabel = labels(80, TEXT.colAuctions(), TEXT.have(), soldWord, changeWord)
+    else
+        cntLabel = labels(80, TEXT.colAuctions(), TEXT.have(), TEXT.percent(), soldWord,
+            changeWord)
+    end
     -- In the compact coins: spaced ones take their few units from the gap between the grids
     -- (F.placeGrids), never stack them.
     local figures = figLabel + md + F.moneyWidth(true) + (chip > 0 and (sm + chip) or 0) + md
-    local counts = cntLabel + md + F.AUCTION_COUNT_WIDTH + (rowChip > 0 and (sm + rowChip) or 0)
-        + md
+    local counted = F.AUCTION_COUNT_WIDTH + (rowChip > 0 and (sm + rowChip) or 0)
+    m.trendW = 0
+    if soldWord ~= nil then
+        m.trendW = F.widestWidth(view, F.TREND_SAMPLES, "body")
+        counted = math.max(counted, m.trendW)
+    end
+    local counts = cntLabel + md + counted + md
     m.sideBySide = figures + 2 * md + counts
     view.measured = m
     -- Each grid's label column at its widest label, shown or not: a pick moves no value.
@@ -2218,33 +2064,26 @@ function F.gridsStacked(view, width)
 end
 
 -- Where the presses go: on the item row while the item keeps its eighteen letters beside
--- both (the window, and the dock held short), else on rows of their own under it (the
--- dock's at its foot, `full`), one over the other where the two do not fit across.
--- Answers the rows they take off the item row, and whether they stand one over the other.
-function F.pressPlan(view, kind, width, full)
-    if kind == "well" then return 0, false end
+-- both, else on rows of their own under it, one over the other where the two do not fit
+-- across. Answers the rows they take off the item row, and whether they stand one over
+-- the other.
+function F.pressPlan(view, width)
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local inner = width - 2 * md
     local m = F.measures(view)
     local both = m.primary
-    if F.canGo(view, "auctioning") then both = both + sm + m.auctioning end
+    if F.canGo("auctioning") then both = both + sm + m.auctioning end
     local stacked = both > inner
     local rows = stacked and 2 or 1
-    if kind == "dock" and (full or not view.rowForm) then return rows, stacked end
     if m.name + md + both <= inner then return 0, false end
     return rows, stacked
 end
 
--- The one-row band: the well's, and the dock's while the screen holds it short.
-function F.rowForm(view)
-    return view.kind == "well" or (view.kind == "dock" and view.rowForm == true)
-end
-
--- The band's title row: the large icon beside the item's name, or the one-row band's
--- row height (also the window's where the large one would cost the table a row). The item
--- cell takes the icon for it, and what was measured beside the old one is measured again.
+-- The band's title row: the large icon beside the item's name, or a row's height where
+-- the large one would cost the table a row. The item cell takes the icon for it, and what
+-- was measured beside the old one is measured again.
 function F.titleRow(view)
-    local row = (F.rowForm(view) or view.headCut) and F.ONE_ROW or F.largeRow()
+    local row = view.headCut and F.ONE_ROW or F.largeRow()
     local item = view.band and view.band.item
     if item ~= nil and item._mkIcon ~= row then
         item._mkIcon = row
@@ -2289,10 +2128,18 @@ end
 F.AUCTION_COUNT_WIDTH = 44
 
 -- What stands before each grid row's source, by row (F.gridNeed): the figures' money
--- column, refilled at each read; the counts' own.
-F.FIG_TAKEN = { buyout = 0, market = 0, lastSeen = 0 }
-F.CNT_TAKEN = { auctions = F.AUCTION_COUNT_WIDTH, have = 0, percent = 0 }
+-- column, refilled at each read; the counts' own, the sales and change values at what they
+-- say.
+F.FIG_TAKEN = { buyout = 0, market = 0, lastSeen = 0, percent = 0 }
+F.CNT_TAKEN = { auctions = F.AUCTION_COUNT_WIDTH, sold = 0, change = 0, have = 0, percent = 0 }
 F.FIGURE_IDS = { "buyout", "market", "lastSeen" }
+-- Each grid's figures in the order they stand, each with what dates it (F.shareAges).
+F.AGE_RUNS = {
+    { grid = "figures", ids = { "buyout", "market", "lastSeen" },
+        basis = { buyout = false, market = "market", lastSeen = "row" } },
+    { grid = "counts", ids = { "auctions", "sold", "change" },
+        basis = { auctions = "row", sold = "row", change = "row" } },
+}
 
 -- The money column's width, spaced or (`tight`) compact.
 function F.moneyWidth(tight)
@@ -2349,6 +2196,12 @@ function F.foldsPossible(view, width)
     end
     local money = F.moneyWidth()
     local figs = F.widestWidth(view, U.chips, "small") > figW - (figLabel + md) - money - sm - 0.5
+    -- Where a row carries a sales or change figure and no auction count, that figure heads
+    -- the delivered row's run and its source follows its value.
+    local _, _, _, perSource = market.counts()
+    if type(perSource) == "table" and (tonumber(perSource.trendAlone) or 0) > 0 then
+        controlW = math.max(controlW, F.measures(view).trendW)
+    end
     local cnts = F.widestWidth(view, U.rowChips, "small")
         > cntW - (cntLabel + md) - controlW - sm - 0.5
     return figs, cnts
@@ -2375,6 +2228,8 @@ function F.placeGrids(view, width)
         local money = F.moneyWidth()
         local figTaken = F.FIG_TAKEN
         figTaken.buyout, figTaken.market, figTaken.lastSeen = money, money, money
+        F.CNT_TAKEN.sold = F.trendWidth(band.soldValue)
+        F.CNT_TAKEN.change = F.trendWidth(band.changeValue)
         local fNeed = F.gridNeed(band.figures, figTaken)
         local cNeed = F.gridNeed(band.counts, F.CNT_TAKEN)
         -- The spaced coins' few units come out of the gap, down to md.
@@ -2387,6 +2242,7 @@ function F.placeGrids(view, width)
         F.place(band.figures, band, md, -gridTop, figW, nil)
         F.place(band.counts, band, md + figW + gap, -gridTop, inner - figW - gap, nil)
         F.call(band.figures, "Layout")
+        F.alignPercent(view)
         F.call(band.counts, "Layout")
         geo.figW, geo.cntW, geo.controlW = figW, inner - figW - gap, F.AUCTION_COUNT_WIDTH
         geo.figLabel = tonumber(F.call(band.figures, "LabelWidth")) or 0
@@ -2397,16 +2253,11 @@ function F.placeGrids(view, width)
     F.countControls(view, true, controlW)
     F.call(band.figures, "SetLabelWidth", shared)
     F.call(band.counts, "SetLabelWidth", shared)
-    if view.dock then
-        -- The folds the held height gave up (F.declaredHeight) cut the source instead.
-        local fold = not view.foldsOff
-        F.call(band.figures, "SetFoldSource", fold)
-        F.call(band.counts, "SetFoldSource", fold)
-    end
     geo.figW, geo.cntW, geo.controlW = inner, inner, controlW
     geo.figLabel, geo.cntLabel = figLabel, cntLabel
     F.place(band.figures, band, md, -gridTop, inner, nil)
     F.call(band.figures, "Layout")
+    F.alignPercent(view)
     local figH = tonumber(F.call(band.figures, "ContentHeight")) or F.gridFloor(3)
     F.place(band.counts, band, md, -(gridTop + figH + sm), inner, nil)
     F.call(band.counts, "Layout")
@@ -2423,9 +2274,35 @@ function F.countControls(view, stacked, width)
     local money = width or F.moneyWidth()
     F.setControl(band.counts, "auctions", band.auctionCount,
         stacked and money or F.AUCTION_COUNT_WIDTH, stacked)
+    -- A source follows the sales and change values, so each is as wide as it says.
+    for id, region in pairs({ sold = band.soldValue, change = band.changeValue }) do
+        local w = F.trendWidth(region)
+        F.setControl(band.counts, id, region, stacked and math.max(money, w) or w, stacked)
+    end
     F.setControl(band.counts, "percent", band.percentValue, stacked and money or nil, stacked)
     F.setControl(band.counts, "have", band.haveValue,
         stacked and math.max(money, math.ceil(F.textWidth(band.haveValue))) or nil, stacked)
+end
+
+-- Whether the share of the market value stands in the figures grid: on a client that draws
+-- the sales and change rows, which fill the counts' side.
+function F.shareInFigures()
+    return F.answers("TooltipTrendOffered") == true
+end
+
+-- The share of the market value ends on the figures' money column, in the form the grid
+-- drew at its last layout, its label running on to its widest figure; laid out again only
+-- where that moved it.
+function F.alignPercent(view)
+    local band = view.band
+    local row = F.call(band.figures, "Row", "percent")
+    if type(row) ~= "table" then return end
+    local width = F.moneyWidth(F.call(band.figures, "IsTight") == true)
+    local span = F.measures(view).percentSpan
+    if row.controlWidth == width and row.labelSpan == span then return end
+    row.labelSpan = span
+    F.setControl(band.figures, "percent", band.percentValue, width, true)
+    F.call(band.figures, "Layout")
 end
 
 function F.setControl(grid, id, region, width, right)
@@ -2440,6 +2317,11 @@ function F.setControl(grid, id, region, width, right)
     end
 end
 
+-- What a sales or change value says, at least a unit so its control row keeps a width.
+function F.trendWidth(region)
+    return math.max(1, math.ceil(F.textWidth(region)))
+end
+
 -- A count row's value, or none.
 function F.setCount(region, text)
     if region == nil then return end
@@ -2450,51 +2332,6 @@ function F.setCount(region, text)
     end
 end
 
-function F.dockBandNeed(view, width)
-    local md, sm = F.space("md", 8), F.space("sm", 4)
-    local ctrl = F.control()
-    width = width or view.laidWidth or tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or 356
-    -- The whole band's need, which the one-row band is measured against: its title row.
-    F.titleRow(view)
-    local title = F.largeRow()
-    local rows = F.pressPlan(view, "dock", width, true)
-    -- As many rows as the model can draw, so the band does not grow under the pointer (an
-    -- unpainted grid still counts every row it was built with), and the compact lines its
-    -- sources can fold onto (F.foldsPossible). Before a model opens no one knows: the
-    -- most is asked for, and nothing is held.
-    local open = market.state() == "open"
-    local figFold, cntFold = false, false
-    if not view.foldsOff then figFold, cntFold = F.foldsPossible(view, width) end
-    local grids = F.gridsHeight(view, true, figFold, cntFold, not open,
-        view.bandState == "priced")
-    local need = md + title + sm + grids + md + rows * ctrl + (rows - 1) * sm + md
-    if not open then return math.max(view.bandNeed or 0, need) end
-    view.bandNeed = math.max(view.bandNeed or 0, need)
-    return view.bandNeed
-end
-
--- The band's room the dock declares: its need, never under the band at a one-row head over
--- every row both grids carry (the figure rows the model can draw, three before it opens; all
--- three counts) and the lines its sources can fold onto. What the open sources leave empty
--- is the table's rows (F.measureRoom), never off the dock.
-function F.dockSeedBand(view)
-    local need = F.dockBandNeed(view)
-    local md, sm = F.space("md", 8), F.space("sm", 4)
-    local ctrl = F.control()
-    local width = view.laidWidth or tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or 356
-    local rows = F.pressPlan(view, "dock", width, true)
-    local figRows = market.state() == "open" and F.figureRows() or 3
-    local figFold, cntFold = false, false
-    if not view.foldsOff then figFold, cntFold = F.foldsPossible(view, width) end
-    local sub = F.subRow()
-    local grids = F.gridFloor(figRows) + (figFold and sub or 0) + sm + F.gridFloor(3)
-        + (cntFold and sub or 0)
-    return math.max(need, md + F.ONE_ROW + sm + grids + md + rows * ctrl + (rows - 1) * sm + md)
-end
-
--- The presses at the item row's right, else on their rows (F.pressPlan: under the item
--- row, or at the dock's foot, the second press over the first); the item and its meta
--- before them; the grids at `view.geo`.
 -- The band's surface: a card under a picked item; with nothing picked, a sunk floor
 -- (the kit's track), so the room held for a pick reads as floor, not as an empty panel.
 -- Both are made with the band; one shows.
@@ -2511,7 +2348,7 @@ function F.bandTone(view)
     F.call(floor, tone == "track" and "Show" or "Hide")
 end
 
-function F.layoutBand(view, kind, width, height)
+function F.layoutBand(view, width, height)
     local band = view.band
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local ctrl = F.control()
@@ -2519,18 +2356,13 @@ function F.layoutBand(view, kind, width, height)
     local idle = view.bandState == "idle"
     local gone = view.bandState == "gone"
     F.bandTone(view)
-    local row = F.rowForm(view)
     local title = F.titleRow(view)
-    local pad = kind == "well" and md or (geo.pad or md)
+    local pad = geo.pad or md
     local inner = width - 2 * md
-    local rows = kind == "well" and 0 or (geo.pressRows or 0)
-    local foot = kind == "dock" and not row
-    local itemX = kind == "well" and sm or md
-    local itemMid = kind == "well" and -height / 2 or -(pad + title / 2)
-    local right = kind == "well" and (width - sm) or (width - md)
-    -- The dock's one-row band: a refused add's lines stand between the item and its presses.
-    local below = (kind == "dock" and row and (geo.refusalBlock or 0) > 0)
-        and (geo.refusalBlock + sm) or 0
+    local rows = geo.pressRows or 0
+    local itemX = md
+    local itemMid = -(pad + title / 2)
+    local right = width - md
     local x, line = right, 0
     for _, press in ipairs(band.presses) do
         if press ~= nil and press._mkShown then
@@ -2547,9 +2379,7 @@ function F.layoutBand(view, kind, width, height)
                     px = x
                     x = x - sm
                 end
-                local y = -(pad + title + sm + below + (line - 1) * (ctrl + sm))
-                if foot then y = -(height - md - ctrl - (line - 1) * (ctrl + sm)) end
-                F.place(press, band, px, y, w, ctrl)
+                F.place(press, band, px, -(pad + title + sm + (line - 1) * (ctrl + sm)), w, ctrl)
             end
         end
     end
@@ -2564,74 +2394,38 @@ function F.layoutBand(view, kind, width, height)
     F.line(band.meta, band, metaX, itemMid, math.max(1, itemRight - metaX))
     local gridTop = geo.gridTop or (md + title + sm)
     local refused = view.refused == true
-    F.shown(band.figures, not row and not idle and not gone and not refused)
-    F.shown(band.counts, not row and not idle and not gone and not refused)
-    -- The idle sentence where the figures would be (the one-row band: on its row, where
-    -- a gone item's sentence is the meta's), blank while a search matches nothing.
-    if row then
-        F.line(band.idle, band, md, itemMid, inner)
-    elseif idle then
+    F.shown(band.figures, not idle and not gone and not refused)
+    F.shown(band.counts, not idle and not gone and not refused)
+    -- The idle sentence where the figures would be, blank while a search matches nothing.
+    if idle then
         -- The ask for a pick stands in the middle of the bare card.
         F.line(band.idle, band, md, -height / 2, inner)
     else
         F.place(band.idle, band, md, -gridTop, inner, nil)
     end
-    local centred = idle and not row
-    if band.idle._mkCentred ~= centred then
-        band.idle._mkCentred = centred
-        F.call(band.idle, "SetJustifyH", centred and "CENTER" or "LEFT")
+    if band.idle._mkCentred ~= idle then
+        band.idle._mkCentred = idle
+        F.call(band.idle, "SetJustifyH", idle and "CENTER" or "LEFT")
     end
-    F.shown(band.idle, (idle and not view.bandBlank) or (gone and not row))
+    F.shown(band.idle, (idle and not view.bandBlank) or gone)
     F.shown(band.item, not idle)
-    F.shown(band.meta, not idle and not (refused and kind == "well"))
-    F.placeRefusal(view, kind, metaX, itemRight, itemMid, gridTop, inner)
+    F.shown(band.meta, not idle)
+    F.placeRefusal(view, gridTop, inner)
 end
 
 F.REFUSAL_MARK = 16
 
--- What the refused add's lines take under the item's row of the dock's one-row band (the
--- dock held short), the presses then under them; 0 where none stands. The well's goes on
--- its one row.
-function F.refusalBlock(view, width)
-    local region = view.band and view.band.refusal
-    if not view.refused or not region then return 0 end
-    local md, sm, xs = F.space("md", 8), F.space("sm", 4), F.space("xs", 2)
-    local textX = md + F.REFUSAL_MARK + xs
-    -- Laid where F.placeRefusal puts it before it is measured: the client wraps a placed
-    -- region at its width.
-    F.place(region, view.band, textX, -(md + F.titleRow(view) + sm) - xs,
-        math.max(1, md + (width - 2 * md) - textX), nil)
-    F.refusalLines(region, 3)
-    return math.ceil(math.max(F.REFUSAL_MARK, xs + F.textHeight(region, 0)))
-end
-
--- The refusal's line cap: two on the well's one row, three where it has a line of its own.
-function F.refusalLines(region, lines)
-    if region._mkLines == lines then return end
-    region._mkLines = lines
-    F.call(region, "SetMaxLines", lines)
-end
-
--- The refused add's line: under the item row where the figures stand (the well: the
--- meta's place on its one row, two lines at most), three lines at most, the mark on the
--- first.
-function F.placeRefusal(view, kind, metaX, itemRight, itemMid, gridTop, inner)
+-- The refused add's line: under the item row where the figures stand, three lines at most,
+-- the mark on the first.
+function F.placeRefusal(view, gridTop, inner)
     local band = view.band
     local shown = view.refused == true
     F.shown(band.refusalMark, shown)
     F.shown(band.refusal, shown)
     if not shown or not band.refusal then return end
     local md, xs = F.space("md", 8), F.space("xs", 2)
-    F.refusalLines(band.refusal, kind == "well" and 2 or 3)
-    local textX
-    if kind == "well" then
-        textX = metaX + F.REFUSAL_MARK + xs
-        F.line(band.refusalMark, band, metaX, itemMid, F.REFUSAL_MARK)
-        F.line(band.refusal, band, textX, itemMid, math.max(1, itemRight - textX))
-        return
-    end
     -- The mark centres its glyph in its box: the words' first line is set on its middle.
-    textX = md + F.REFUSAL_MARK + xs
+    local textX = md + F.REFUSAL_MARK + xs
     F.place(band.refusalMark, band, md, -gridTop, F.REFUSAL_MARK, nil)
     F.place(band.refusal, band, textX, -gridTop - xs, math.max(1, md + inner - textX), nil)
 end
@@ -2647,6 +2441,8 @@ function F.clearBand(view)
     end
     F.call(band.auctionCount, "BindCount", nil)
     F.call(counts, "SetQuote", "auctions", nil)
+    F.setTrendRow(band, "sold", band.soldValue, nil, nil)
+    F.setTrendRow(band, "change", band.changeValue, nil, nil)
     F.setCount(band.haveValue, nil)
     F.setCount(band.percentValue, nil)
 end
@@ -2693,6 +2489,7 @@ function F.ask(name, ...)
     return value
 end
 
+
 -- The band for the selected item, quoted again on every repaint into its own table: a
 -- figure that left with an update leaves the band with it.
 function F.paintBand(view)
@@ -2700,14 +2497,13 @@ function F.paintBand(view)
     if band == nil then return end
     local id = view.selectedId or view.goneId
     local figures, counts = band.figures, band.counts
-    local well = F.rowForm(view)
     if id == nil or view.noSource then
         view.refused = false
         F.call(band.refusal, "Clear")
         F.clearBand(view)
         F.call(band.item, "SetItem", nil)
         F.call(band.meta, "Clear")
-        F.call(band.idle, "SetResolver", well and TEXT.pickWell or TEXT.pick)
+        F.call(band.idle, "SetResolver", TEXT.pick)
         F.shown(band.primary, false)
         F.shown(band.auctioning, false)
         view.bandState = "idle"
@@ -2726,15 +2522,9 @@ function F.paintBand(view)
     if not priced then
         F.clearBand(view)
         view.bandState = "gone"
-        -- The one-row band says it after the item's name, on its row.
-        if well then
-            F.call(band.idle, "Clear")
-        else
-            F.call(band.idle, "SetResolver", TEXT.gone)
-        end
-    elseif well or view.refused then
-        -- The one-row band names the item, the player's count and the presses; a
-        -- refused add stands where the figures would. No figure is written where none
+        F.call(band.idle, "SetResolver", TEXT.gone)
+    elseif view.refused then
+        -- A refused add stands where the figures would. No figure is written where none
         -- is drawn.
         F.clearBand(view)
         view.bandState = "priced"
@@ -2750,6 +2540,7 @@ function F.paintBand(view)
         F.call(band.auctionCount, "BindCount", q.auctions)
         F.call(counts, "SetQuote", "auctions", q.auctions ~= nil and q or nil, "row")
         F.call(counts, "ShowRow", "auctions", q.auctions ~= nil)
+        F.paintTrend(view, q)
         local bags, all = F.itemCounts(id)
         local have = nil
         if all > bags then
@@ -2767,11 +2558,12 @@ function F.paintBand(view)
             if ratio < F.PERCENT_CAP then percent = TEXT.percentOf(ratio) end
         end
         F.setCount(band.percentValue, percent)
-        F.call(counts, "ShowRow", "percent", percent ~= nil)
+        F.call(F.shareInFigures() and figures or counts, "ShowRow", "percent", percent ~= nil)
+        F.shareAges(view, q)
     end
     -- In the quality colour its row draws, as the model read it.
     F.call(band.item, "SetItem", id, F.qualityOf(id))
-    F.paintMetaParts(view, id, priced and q or nil, well)
+    F.paintMetaParts(view, id, priced and q or nil)
     -- The presses: the item onto the player's list, then to it (and there after a
     -- refusal Shopping is where the remedy lies); and to Auctioning while the player
     -- carries some.
@@ -2779,8 +2571,81 @@ function F.paintBand(view)
     local onward = held ~= nil or (view.refused and F.SHOPPING_REMEDY[refusal.code] == true)
     F.call(band.primary, "SetWords", onward and TEXT.showShopping or TEXT.add)
     F.shown(band.primary, true)
-    local carried = F.itemCounts(id) > 0 and F.canGo(view, "auctioning")
+    local carried = F.itemCounts(id) > 0 and F.canGo("auctioning")
     F.shown(band.auctioning, carried)
+end
+
+-- The sales and change rows, display only: the tooltip's own words (BBB:SalesTrendRows)
+-- over the cells the quote carries, each row only where its figure draws.
+function F.paintTrend(view, q)
+    local band = view.band
+    local sold, change
+    if type(BBB.SalesTrendRows) == "function" then
+        local ok, _, soldText, _, changeText = pcall(BBB.SalesTrendRows, BBB, q.soldPerDay,
+            q.soldPerDayLow, q.soldPerDayHigh, q.trend1d, q.trend3d, q.trend7d)
+        if ok then sold, change = soldText, changeText end
+    end
+    F.setTrendRow(band, "sold", band.soldValue, sold, q)
+    F.setTrendRow(band, "change", band.changeValue, change, q)
+    -- Its label names the player's span, which the Settings page may have moved.
+    if change ~= nil then
+        local row = F.call(band.counts, "Row", "change")
+        if type(row) == "table" then F.call(row.label, "Refresh") end
+    end
+end
+
+-- One sales or change row: its value, its source and whether it shows. A row standing empty
+-- is left alone, so a band over items without these figures lays its grid out no more often.
+function F.setTrendRow(band, id, region, text, q)
+    if region == nil then return end
+    band.trendShown = band.trendShown or {}
+    if text == nil and not band.trendShown[id] then return end
+    band.trendShown[id] = text ~= nil
+    F.setCount(region, text)
+    F.call(band.counts, "SetQuote", id, text ~= nil and q or nil, "row")
+    F.call(band.counts, "ShowRow", id, text ~= nil)
+end
+
+-- What dates one of the quote's figures: its source and its stamp (BBB:QuoteFigureStamp).
+function F.figureDate(q, basis)
+    local source
+    if basis == "market" then
+        source = q.marketSource
+    elseif basis == "row" then
+        source = q.rowSource
+    else
+        source = q.fromPeer and ("peer:" .. tostring(q.peerFrom)) or q.source
+    end
+    local ok, at = pcall(BBB.QuoteFigureStamp, BBB, q, basis or nil)
+    return tostring(source) .. "@" .. tostring(ok and at or nil)
+end
+
+-- Each run of consecutive figures in a column that one source dates at one stamp says its
+-- age once, on the run's first figure: the rows after it in the run take no source of their
+-- own. Side by side each grid is a column; stacked, the two are one.
+function F.shareAges(view, q)
+    local band = view.band
+    local over = F.gridsStacked(view, view.layoutWidth or (F.size(view)))
+    view.agesOver = over
+    local last = nil
+    for _, run in ipairs(F.AGE_RUNS) do
+        local grid = band[run.grid]
+        if not over then last = nil end
+        for _, id in ipairs(run.ids) do
+            local row = F.call(grid, "Row", id)
+            if type(row) == "table" and row.shown and row.chip ~= nil then
+                local basis = run.basis[id]
+                local text = F.call(row.chip, "Text")
+                local key = type(text) == "string" and text ~= ""
+                    and (F.figureDate(q, basis) .. "\0" .. text) or nil
+                if key ~= nil and key == last then
+                    F.call(grid, "SetQuote", id, nil)
+                else
+                    last = key
+                end
+            end
+        end
+    end
 end
 
 -- The item's quality as the model holds it, or nil where it is unread.
@@ -2798,18 +2663,15 @@ F.PERCENT_CAP = 100000
 -- fewer); an unreadable store is mended by a /reload, which Shopping cannot do.
 F.SHOPPING_REMEDY = { list_full = true, lines_full = true, lists_full = true }
 
--- The meta beside the item: not in the newest scan, the player's lists (or, before an
--- add, the list it would fill), and in the well the count no grid says and the gone
--- sentence. A refused add has its own line.
+-- The meta beside the item: not in the newest scan, and the player's lists (or, before an
+-- add, the list it would fill). A refused add has its own line.
 F.PARTS = {}
 
-function F.paintMetaParts(view, id, q, well)
+function F.paintMetaParts(view, id, q)
     local band = view.band
     local parts = F.PARTS
     for k = #parts, 1, -1 do parts[k] = nil end
-    if q == nil then
-        if well then parts[1] = TEXT.gone() end
-    elseif q.notListed and q.buyout == nil then
+    if q ~= nil and q.notListed and q.buyout == nil then
         parts[1] = TEXT.notListed()
     end
     local held = F.listsHolding(id)
@@ -2818,10 +2680,6 @@ function F.paintMetaParts(view, id, q, well)
     elseif q ~= nil and not view.refused then
         local target = F.targetList()
         if target ~= nil then parts[#parts + 1] = TEXT.addsTo(target) end
-    end
-    if well then
-        local bags = F.itemCounts(id)
-        if bags > 0 then parts[#parts + 1] = TEXT.bags(bags) end
     end
     local meta = parts[1]
     for k = 2, #parts do meta = TEXT.join(meta, parts[k]) end
@@ -2858,7 +2716,7 @@ function F.showInShopping(view, held)
         F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
         F.ask("ShoppingSelect", held.key)
     end
-    F.goTo(view, "shopping")
+    F.goTo("shopping")
 end
 
 -- The item onto the list an add fills; a list that will not take it says why on the
@@ -2885,20 +2743,15 @@ function F.targetList()
     return name
 end
 
--- Whether this mount can bring section `id` up: a dock tab it carries, else the window's
--- registered section.
-function F.canGo(view, id)
-    if view.dock then
-        local content = F.call(view.host, "Content")
-        local bar = type(content) == "table" and content.tabBar or nil
-        return type(bar) == "table" and type(bar.tabs) == "table" and bar.tabs[id] ~= nil
-    end
+-- Whether the window can bring section `id` up: its registered section.
+function F.canGo(id)
     return type(UI.Section) == "function" and UI.Section(id) ~= nil
 end
 
-function F.goTo(view, id)
-    if view.dock then
-        F.call(view.host, "Select", id)
+-- Where the auction house's dock holds the section, straight to its tab (UI.ShowSection).
+function F.goTo(id)
+    if type(UI.ShowSection) == "function" then
+        UI.ShowSection(id)
         return
     end
     local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
@@ -2939,18 +2792,14 @@ function F.onQuery(view, query, link)
         view.linked, view.linkedRaw = link, raw
         if view.node ~= nil then
             F.applyNode(view, nil)
-            F.noteFilters(view)
             view.categoriesOwed = true
         end
     elseif view.linkedRaw ~= raw then
         view.linked, view.linkedRaw = nil, nil
     end
     if query ~= view.query then view.selectedAt = nil end
-    -- New words: a pick carried from the other mount, or owed to the slash's Enter, is
-    -- for the old ones.
-    if not F.adopting and (query ~= view.query or raw ~= view.raw) then
-        view.pickOwed, view.firstOwed, view.enterOwed = nil, nil, nil
-    end
+    -- New words: a pick owed to the slash's Enter is for the old ones.
+    if query ~= view.query or raw ~= view.raw then view.enterOwed = nil end
     view.query, view.raw = query, raw
     local id, name = F.linkParts(view.linked or raw)
     local wanted = id or false
@@ -2960,9 +2809,6 @@ function F.onQuery(view, query, link)
         market.setLinkFilter(view.p, id, name)
     end
     F.call(view.list, "SetFilter", query)
-    F.note(view, "query", query)
-    F.note(view, "raw", raw)
-    F.note(view, "linked", view.linked)
     F.paint(view)
 end
 
@@ -3052,14 +2898,6 @@ function F.onSelect(view, announced)
     if view.selectedAt ~= nil and (id == nil or market.idAt(view.p, view.selectedAt) ~= id) then
         view.selectedAt = nil
     end
-    -- The pick on screen is the session's; a pick let go anywhere is let go for both
-    -- (a mount off screen keeps no pick the session would carry back).
-    if id == nil or F.visible(view) then F.note(view, "selectedId", id) end
-    if F.adopting then
-        view.dirty = true
-        return
-    end
-    view.pickOwed = nil
     local folded = F.bandFolded(view)
     F.paintBand(view)
     F.relayout(view)
@@ -3067,50 +2905,20 @@ function F.onSelect(view, announced)
     F.armRetraction(view)
 end
 
-function F.onChip(view, id)
-    view.listed = id == "listed"
-    view.selectedAt = nil
-    if view.p ~= nil then market.setChip(view.p, "listed", view.listed) end
-    F.noteFilters(view)
-    F.paint(view)
-end
-
-function F.noteFilters(view)
-    F.note(view, "node", view.nodeKey)
-    F.note(view, "listed", view.listed)
-    if not F.sameFilters(F.session.filters or F.DEFAULT_FILTERS, view.f) then
-        F.note(view, "filters", F.copyFilters(view.f, {}))
-    end
-end
-
--- The chip off, the search and the category kept: "Show unlisted".
-function F.showUnlisted(view)
-    F.call(view.chips, "Select", "all", true)
-    F.onChip(view, "all")
-end
-
--- Every filter off: the search, the category, the chip and the client's filters.
+-- Every filter off: the search, the category and the client's filters.
 function F.showAll(view)
     F.call(view.search, "SetContents", "")
     view.query, view.raw, view.selectedAt = "", "", nil
-    if view.p ~= nil then
-        if view.linkId then market.setLinkFilter(view.p, nil) end
-        market.setChip(view.p, "listed", false)
-    end
+    if view.p ~= nil and view.linkId then market.setLinkFilter(view.p, nil) end
     if F.filtersOn(view) then
         F.defaultFilters(view.f)
         F.pushFilters(view)
         F.rebindFilterMenu(view)
     end
     F.applyNode(view, nil)
-    view.linkId, view.listed = false, false
+    view.linkId = false
     view.linked, view.linkedRaw, view.enterOwed = nil, nil, nil
-    F.call(view.chips, "Select", "all", true)
     F.call(view.list, "SetFilter", "")
-    F.note(view, "query", "")
-    F.note(view, "raw", "")
-    F.note(view, "linked", nil)
-    F.noteFilters(view)
     F.fillCategories(view)
     F.paint(view)
 end
@@ -3118,7 +2926,7 @@ end
 -- ── The categories ──────────────────────────────────────────────────────────
 --
 -- The running client's own auction-house tree (UI/MarketCategories.lua), one for the
--- session so a node's key means the same on every mount: each node a set of (class,
+-- session so a node's key keeps its meaning: each node a set of (class,
 -- subclass, slot) tuples, keyed by the client's index path. Where no spec resolves, the
 -- classes and subclasses the Market's rows hold, in the client's words, keyed
 -- "c<class>" and "c<class>.<subclass>". `gen` moves with every row set the model swaps;
@@ -3290,7 +3098,6 @@ function F.choose(view, key)
         F.call(view.search, "SetContents", "")
         F.onQuery(view, "")
     end
-    F.noteFilters(view)
     F.fillCategories(view)
     F.paint(view)
 end
@@ -3529,7 +3336,7 @@ end
 --
 -- The running client's own auction-house filters (UI/MarketFilters.lua answers which:
 -- UI.MarketFilterSet), over the Market's held rows through the model's P.setFilters. One
--- state for the session, held as the chip is: `minLevel` and `maxLevel` (0 no bound),
+-- state for the session, on the mount: `minLevel` and `maxLevel` (0 no bound),
 -- the four flags, the legacy house's `rarity` (-1 All, else the least quality) and the
 -- modern house's `qualities`, a mask over qualities 0 to 8. A quality the client's menu
 -- does not offer keeps its bit, so every row of it passes as at the client's house.
@@ -3611,11 +3418,10 @@ function F.pushFilters(view)
     F.paintFilterDot(view)
 end
 
--- A change the player made: the model's mask, the session's state, the paint, and the
--- open menu laid again (its Clear row comes and goes).
+-- A change the player made: the model's mask, the paint, and the open menu laid again (its
+-- Clear row comes and goes).
 function F.applyFilters(view)
     F.pushFilters(view)
-    F.noteFilters(view)
     F.paint(view)
     F.rebindFilterMenu(view)
 end
@@ -3946,13 +3752,13 @@ function F.blockHeight(view)
 end
 
 -- The Browse pane's BrowseResetButton_OnUpdate: Reset is pressable while the search, the
--- category, the chip, a held link or a filter is set.
+-- category, a held link or a filter is set.
 function F.paintReset(view)
     local block = view.block
     local reset = block and block.reset
     if not reset then return end
-    local owed = view.query ~= "" or view.node ~= nil or view.listed == true
-        or view.linkId ~= false or F.filtersOn(view)
+    local owed = view.query ~= "" or view.node ~= nil or view.linkId ~= false
+        or F.filtersOn(view)
     if reset._mkOwed ~= owed then
         reset._mkOwed = owed
         F.call(reset, "SetUIEnabled", owed)
@@ -3981,7 +3787,7 @@ function F.layoutBlock(view, width)
     F.paintReset(view)
 end
 
--- The controls show the state: a change from the other mount or a Clear lands here.
+-- The controls show the state: a Clear lands here.
 function F.syncBlock(view)
     local block = view.block
     if not block then return end
@@ -4088,7 +3894,7 @@ function F.menuEntries(view, id)
         entries[#entries + 1] = view.menuAdd
     end
     if held ~= nil then entries[#entries + 1] = view.menuShop end
-    if F.itemCounts(id) > 0 and F.canGo(view, "auctioning") then
+    if F.itemCounts(id) > 0 and F.canGo("auctioning") then
         entries[#entries + 1] = view.menuGo
     end
     return entries
@@ -4103,24 +3909,21 @@ function F.menuPress(view, what)
     elseif what == "shopping" then
         F.showInShopping(view, F.listsHolding(id))
     else
-        F.goTo(view, "auctioning")
+        F.goTo("auctioning")
     end
 end
 
 -- ── States ──────────────────────────────────────────────────────────────────
 
--- Nothing shown, worded by the filter in force: with the Listed now chip on it is the
--- chip that leaves nothing, and the narrowest way back lifts it alone ("Show unlisted",
--- the search and the category kept); the client's filters (`filters`) where they leave out
--- what the rest keeps, named where one alone does, and Clear filters lifts them alone; else
--- the search, and Show all clears every filter.
-function F.noMatchModel(view, listed, filters)
+-- Nothing shown, worded by the filter in force: the client's filters (`filters`) where they
+-- leave out what the rest keeps, named where one alone does, and Clear filters lifts them
+-- alone; else the search, and Show all clears every filter.
+function F.noMatchModel(view, filters)
     local model = {
         titleResolver = TEXT.noMatchTitle,
         becauseResolver = function()
             local pending = F.namesMatching(view)
             if pending > 0 then return TEXT.noMatchLoading(pending) end
-            if listed then return TEXT.noMatchListed(view.categoryWord) end
             if filters then return TEXT.noMatchFilters(view.categoryWord, F.blameWord(view)) end
             -- With no search, the picked category is what holds nothing.
             if view.node ~= nil and view.query == "" and view.linkId == false then
@@ -4133,10 +3936,7 @@ function F.noMatchModel(view, listed, filters)
             return nil
         end,
     }
-    if listed then
-        model.action = { captionResolver = TEXT.showUnlisted,
-            onClick = function() F.showUnlisted(view) end }
-    elseif filters then
+    if filters then
         model.action = { captionResolver = TEXT.filterClear,
             onClick = function() F.clearFilters(view) end }
     else
@@ -4145,11 +3945,9 @@ function F.noMatchModel(view, listed, filters)
     return model
 end
 
--- The no-match a filtered view stands: the chip's, the client's filters' where the model
--- says they leave out every row the search, the category and the chip keep, else the
--- search's.
+-- The no-match a filtered view stands: the client's filters' where the model says they
+-- leave out every row the search and the category keep, else the search's.
 function F.noMatchFor(view, blame)
-    if view.listed then return view.noMatchListed end
     if blame == nil then blame = F.blame(view) end
     if blame ~= nil and blame ~= "search" and blame ~= "reading" then return view.noMatchFilters end
     return view.noMatch
@@ -4165,7 +3963,7 @@ function F.namesWaiting(view)
 end
 
 -- The names still loading where they decide whether a row is shown at all: under a text
--- search alone, since the name order only orders the rows a pick or a chip keeps.
+-- search alone, since the name order only orders the rows a pick keeps.
 function F.namesMatching(view)
     if view.query == "" then return 0 end
     return F.namesWaiting(view)
@@ -4193,9 +3991,9 @@ F.APP = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
 F.APP_SCAN = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
     nextResolver = F.appScanNext }
 
--- Where FirstOpen.lua loaded, the same states carry their presses: Reload, which reads a
--- delivery the desktop app has written, and beside the house the Scan tab's, and the words
--- name the press instead of the command. The scan keeps its clause on every rung.
+-- Where FirstOpen.lua loaded, the same states carry their press: Reload, which reads a
+-- delivery the desktop app has written, and the words name the press instead of the
+-- command. The scan keeps its clause on every rung.
 function F.appPressNext()
     if F.answers("LiveSlotsCanLoad") then return TEXT.closedAppLive() end
     return TEXT.closedAppPress()
@@ -4278,7 +4076,7 @@ function F.watchFight()
     F.fight.watch = frame
 end
 
--- The app states' model with its presses, one per mount.
+-- The app states' model with its press.
 function F.appPressModel(view, sweep)
     local key = sweep and "appScanPress" or "appPress"
     local model = view[key]
@@ -4287,10 +4085,7 @@ function F.appPressModel(view, sweep)
         for k, v in pairs(sweep and F.APP_SCAN_PRESS or F.APP_PRESS) do model[k] = v end
         view[key] = model
     end
-    local goScan = sweep and F.canGo(view, "scan") and view.dock and view.goScan or nil
-    local reload = F.reloadAction(view)
-    model.action = goScan or reload
-    model.alsoAction = goScan and reload or nil
+    model.action = F.reloadAction(view)
     return model
 end
 
@@ -4299,9 +4094,6 @@ end
 function F.closedModel(view)
     local sweep = F.answers("HasSweepLane")
     local scanModel = view.scanModel
-    scanModel.action = F.canGo(view, "scan") and view.dock and view.goScan or nil
-    -- Beside the house the player is at an auctioneer already: the press is the way.
-    scanModel.nextResolver = scanModel.action and TEXT.closedScanNextDock or TEXT.closedScanNext
     if not F.answers("CanReceivePriceDelivery") then
         if sweep then return "empty", scanModel end
         return "unsupported", F.NO_POOL
@@ -4350,14 +4142,13 @@ function F.paintState(view)
 end
 
 function F.filtering(view)
-    return view.query ~= "" or view.linkId ~= false or view.nodeKey ~= false or view.listed
+    return view.query ~= "" or view.linkId ~= false or view.nodeKey ~= false
         or F.filtersOn(view)
 end
 
 -- Whether `model` is one of the mount's no-match states, whose words read the view.
 function F.saysFilters(view, model)
-    return model ~= nil and (model == view.noMatch or model == view.noMatchFilters
-        or model == view.noMatchListed)
+    return model ~= nil and (model == view.noMatch or model == view.noMatchFilters)
 end
 
 -- ── The toolbar's stamp ─────────────────────────────────────────────────────
@@ -4539,28 +4330,14 @@ end
 -- Everything but the rows, which the model binds: the state, the toolbar, the category
 -- list, the column set and the band.
 function F.paint(view)
-    -- A mount taking on the session paints once, after.
-    if F.adopting or not F.visible(view) then
+    if not F.visible(view) then
         view.dirty = true
         return false
     end
     view.dirty = false
     local state = market.state()
     -- A released model reads "idle" until its rebuild starts: the open chrome stays.
-    local noSource = state == "closed" or state == "off" or state == "error"
-    local _, _, _, perSource = market.counts(view.p)
-    local chipsWanted = state == "open" and type(perSource) == "table"
-        and (perSource.marketOnly or 0) > 0
-    -- Let go only where an open model holds no row the chip hides: a released, building or
-    -- closed one keeps the player's chip (hidden with the rest of the open chrome) for its
-    -- return.
-    if state == "open" and not chipsWanted and view.listed then
-        view.listed = false
-        F.call(view.chips, "Select", "all", true)
-        if view.p ~= nil then market.setChip(view.p, "listed", false) end
-    end
-    view.noSource, view.chipsWanted = noSource, chipsWanted
-    view.chipsSlot = F.chipsSlot(view, state, chipsWanted)
+    view.noSource = state == "closed" or state == "off" or state == "error"
     -- The classes are the model's: read again when a build swapped in or closed.
     if view.categoriesOwed then
         view.categoriesOwed = false
@@ -4573,36 +4350,7 @@ function F.paint(view)
     F.paintBand(view)
     pcall(F.layout, view)
     F.armRetraction(view)
-    -- The dock's height follows a price source opening or closing, and a model's open
-    -- where its sources need more than the floors latched while it built (a source
-    -- phrase that folds under its figure), never a selection.
-    if view.dock then
-        local refit = view.fitFor ~= noSource
-        view.fitFor = noSource
-        if not refit and not noSource and view.latch ~= nil and not view.rowForm then
-            refit = F.seedHeight(view) > view.latch
-        end
-        if refit and F.call(view.host, "Selected") == SECTION_ID then
-            F.call(view.host, "Refit")
-        end
-    end
     return true
-end
-
--- Whether the chips' row keeps its room: an open model's answer, kept through the next
--- read or build; before any model opened, whether a delivery leads the rows ahead, since
--- only a delivered row can carry a market value with no buyout.
-function F.chipsSlot(view, state, wanted)
-    if state == "open" then
-        view.chipsLast = wanted
-        return wanted
-    end
-    if state ~= "building" and state ~= "idle" then return false end
-    if view.chipsLast ~= nil then return view.chipsLast end
-    local ahead = market.sourcesAhead
-    if type(ahead) ~= "function" then return false end
-    local finite, continuous = ahead()
-    return (finite or continuous) and true or false
 end
 
 -- A mount refresh (the window's repaint edge, a show, the retraction): the model checks
@@ -4704,13 +4452,10 @@ F.onModel = function(reason, provider, id)
                         F.closeMenu(view)
                     end
                     F.settleGone(view)
-                    F.settleOwed(view, true)
                 elseif reason ~= "error" then
                     view.goneId, view.goneFresh = nil, false
                 end
-                if reason == "closed" or reason == "error" then
-                    view.pickOwed, view.firstOwed, view.enterOwed = nil, nil, nil
-                end
+                if reason == "closed" or reason == "error" then view.enterOwed = nil end
             end
             if F.visible(view) then F.paint(view) else view.dirty = true end
             -- The slash's Enter, owed to the first build: the sole match is picked. A
@@ -4779,103 +4524,7 @@ market.onChange(F.onModel)
 
 -- ── The registration ────────────────────────────────────────────────────────
 
-function F.viewFor(container)
-    for _, view in ipairs(views) do
-        if view.container == container then return view end
-    end
-    return nil
-end
-
--- The room the screen leaves the dock's surface, less its chrome, or nil where the client
--- will not say how tall the screen is. On the overlap rung (no column beside the house)
--- only what is under the corner's residents: the dock starts under them only when the
--- whole of it fits there, and never covers them.
-F.DOCK_CHROME = 86
-
-function F.dockRoom(view)
-    local parent = _G.UIParent
-    local screen = F.call(parent, "GetHeight")
-    if type(screen) ~= "number" or screen <= 0 then return nil end
-    local gap = tonumber(UI.DOCK_COMPANION_GAP) or 4
-    local dock = view and view.host
-    -- A tab bar folded into a second row is chrome too.
-    local chrome = F.DOCK_CHROME + (tonumber(F.call(dock, "NavExtra")) or 0)
-    local room = math.floor(screen - 2 * gap - chrome)
-    local host = F.call(dock, "Host")
-    if type(host) ~= "table" or type(UI.DockSide) ~= "function" then return room end
-    local width = tonumber(F.call(dock, "Width")) or tonumber(UI.DOCK_COMPANION_WIDTH) or 380
-    local ok, side = pcall(UI.DockSide, host, width)
-    if not ok or side ~= "clamp" then return room end
-    local corner = tonumber(F.call(dock, "CornerRoom", width))
-    if corner == nil then return room end
-    return math.min(room, math.floor(corner - chrome))
-end
-
--- The dock's toolbar, the table's header and its held rows, and the band, before the band
--- has measured anything.
-function F.seedHeight(view)
-    local md, sm = F.space("md", 8), F.space("sm", 4)
-    local ctrl = F.control()
-    local pitch = F.rowHeight() + (UI.LIST_SUBLINE_HEIGHT or 14)
-    local band = view and F.dockSeedBand(view) or 206
-    return 2 * ctrl + sm + md + 22 + UI.MARKET_COMPACT_LIST_ROWS * pitch + md + band
-end
-
--- What the dock's compact mount declares: the tallest measured this visit, held under the
--- room the screen leaves; a selection never resizes the dock or moves its tabs. Held
--- under the room, the band gives up its folds first (the sources cut beside their
--- figures, the grids staying), then its grids for the item's own row (the rows keep
--- every figure), before the table gives up its rows, for the visit.
-function F.declaredHeight(view)
-    -- No price open: the search row and the table's state, never the held rows.
-    if view.noSource then
-        local state = tonumber(F.call(view.list, "NeedHeight")) or 0
-        view.declared = F.control() + F.space("md", 8) + math.max(state, 160)
-        return view.declared
-    end
-    local room = F.dockRoom(view)
-    local need = F.seedHeight(view)
-    if room ~= nil and not view.foldsOff and math.max(view.latch or 0, need) > room then
-        view.foldsOff = true
-        view.bandNeed = nil
-        need = F.seedHeight(view)
-    end
-    local latched = math.max(view.latch or 0, need)
-    view.latch = latched
-    local short = room ~= nil and latched > room
-    if short then
-        latched = math.max(room, tonumber(UI.DOCK_COMPACT_MIN_HEIGHT) or 300)
-    end
-    if view.rowForm ~= short then
-        view.rowForm = short
-        if F.visible(view) then pcall(F.paintBand, view) end
-    end
-    view.declared = latched
-    return latched
-end
-
 local entry = {
-    contentWidth = function(container, mode)
-        if mode == "compact" then return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or 356 end
-        return nil
-    end,
-    contentHeight = function(container, mode)
-        if mode ~= "compact" then return nil end
-        local view = F.viewFor(container)
-        if view == nil then return F.seedHeight(nil) end
-        return F.declaredHeight(view)
-    end,
-    contentMinimum = true,
-    -- The dock's mode call ("compact" for the companion, "wide" for the legacy well); the
-    -- window's section chooses by its width.
-    layout = function(container, mode)
-        local view = F.viewFor(container)
-        if view == nil then return false end
-        if mode ~= "wide" and mode ~= "compact" then mode = nil end
-        view.forced = mode
-        F.relayout(view)
-        return true
-    end,
     build = function(container, host)
         local view = F.build(container, host)
         if view == nil then return false end
@@ -4884,15 +4533,11 @@ local entry = {
             if F.visible(view) then F.paintNames(view) end
         end
         F.fillCategories(view)
-        -- A mount built after the other was used opens on the session's view.
-        F.adopt(view)
         F.refresh(view)
         return true
     end,
     activate = function()
-        for _, view in ipairs(views) do
-            if not view.dock then F.onShown(view) end
-        end
+        for _, view in ipairs(views) do F.onShown(view) end
         return true
     end,
     refresh = function()
@@ -4904,57 +4549,29 @@ local entry = {
 }
 
 if type(UI.RegisterSection) == "function" then pcall(UI.RegisterSection, SECTION_ID, entry) end
-if type(UI.RegisterDockSurface) == "function" then
-    pcall(UI.RegisterDockSurface, SECTION_ID, entry)
-end
 
 -- ── The two published reads ─────────────────────────────────────────────────
 
--- The mount on screen, or the one named ("window" or "dock").
-function F.mount(which)
-    local fallback = nil
-    for _, view in ipairs(views) do
-        local named = which == nil or (which == "dock") == view.dock
-        if named then
-            if F.visible(view) then return view end
-            fallback = fallback or view
-        end
-    end
-    return fallback
+-- The window's mount, or nil before it is built.
+function F.mount()
+    return views[1]
 end
 
---- Open the Market where the player can use it now, with `query` typed into its search:
---- the auction dock's tab while the dock holds it and shows it, else the window's section
---- (which says where the dock holds it). Answers "dock", "window" or nil when nothing
---- opened. Prints nothing and draws no figure.
+--- Open the Market in the window, with `query` typed into its search. Answers "window", or
+--- nil when nothing opened. Prints nothing and draws no figure.
 function UI.MarketShow(query)
-    local where, held = nil, nil
-    local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
-    if type(dock) == "table" and F.call(dock, "IsOpen") == true
-        and type(dock.Surface) == "function" and dock:Surface(SECTION_ID) ~= nil
-        and F.call(dock, "Select", SECTION_ID) == true then
-        -- On the legacy house the dock's region shows only under the addon's own tab:
-        -- the words still go to the dock's Market, where the list will be seen.
-        held = F.mount("dock")
-        if held ~= nil and F.visible(held) then where = "dock" end
-    end
-    if where == nil then
-        if type(BBB.ShowUIWindow) ~= "function" then return nil end
-        local ok, shown = pcall(BBB.ShowUIWindow, BBB)
-        if not (ok and shown == true) then return nil end
-        local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
-        if type(win) ~= "table" or type(win.Select) ~= "function" then return nil end
-        pcall(win.Select, win, SECTION_ID, true)
-        where = "window"
-    end
-    local view = held or F.mount(where)
+    if type(BBB.ShowUIWindow) ~= "function" then return nil end
+    local ok, shown = pcall(BBB.ShowUIWindow, BBB)
+    if not (ok and shown == true) then return nil end
+    local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
+    if type(win) ~= "table" or type(win.Select) ~= "function" then return nil end
+    pcall(win.Select, win, SECTION_ID, true)
+    local view = F.mount()
     if view ~= nil and type(query) == "string" then
         query = query:match("^%s*(.-)%s*$") or ""
         if query ~= "" and view.search ~= nil then
-            -- The words land on the session's view (a mount held off screen takes it on
-            -- first), and search the whole market: a category or the chip left from
-            -- earlier browsing would answer "no match" for an item that has a price.
-            F.adopt(view)
+            -- The words search the whole market: a category left from earlier browsing
+            -- would answer "no match" for an item that has a price.
             F.dropFilters(view)
             -- An item link anywhere in the words shows its name in the box and finds its
             -- item by id.
@@ -4968,7 +4585,7 @@ function UI.MarketShow(query)
             F.settleEnter(view)
         end
     end
-    return where
+    return "window"
 end
 
 -- The slash's owed Enter: the sole match picked once the rows and their names are read;
@@ -4984,14 +4601,11 @@ function F.settleEnter(view)
     end
 end
 
--- The category, the chip and the client's filters let go, the search kept: a level range
--- or a rarity left from browsing would hide the item the words name.
+-- The category and the client's filters let go, the search kept: a level range or a
+-- rarity left from browsing would hide the item the words name.
 function F.dropFilters(view)
-    if view.node ~= nil or view.listed then
+    if view.node ~= nil then
         F.applyNode(view, nil)
-        view.listed = false
-        if view.p ~= nil then market.setChip(view.p, "listed", false) end
-        F.call(view.chips, "Select", "all", true)
         F.fillCategories(view)
     end
     if F.filtersOn(view) then
@@ -4999,7 +4613,6 @@ function F.dropFilters(view)
         F.pushFilters(view)
         F.closeFilterMenu(view)
     end
-    F.noteFilters(view)
 end
 
 -- The category rows the mount lists now: each key, name, level and count of items (nil
@@ -5015,14 +4628,13 @@ function F.stateRows(view)
     return out
 end
 
---- What a Market mount shows, in counts and words, never a figure: `mount` names the
---- window's or the dock's, else the one on screen. nil before any mount is built. Beside
---- them, what the model costs: the last build's milliseconds where the client has a
+--- What the Market shows, in counts and words, never a figure. nil before it is built.
+--- Beside them, what the model costs: the last build's milliseconds where the client has a
 --- profiling clock, and what it holds as counts (row slots, orders, names). `state` is
 --- "released" (and `released` true) for a model let go after it stood, "idle" only for one
 --- never built.
-function UI.MarketState(mount)
-    local view = F.mount(mount)
+function UI.MarketState()
+    local view = F.mount()
     if view == nil then return nil end
     local rows, shown = market.counts(view.p)
     local pending, known = market.namesPending()
@@ -5038,7 +4650,7 @@ function UI.MarketState(mount)
         category = view.categoryWord, categoryKey = view.nodeKey or nil,
         pane = view.paneW or false, categories = F.stateRows(view),
         sortKey = F.call(view.list, "SortKey"), sortDir = F.call(view.list, "SortDirection"),
-        selectedId = view.selectedId, mount = view.dock and "dock" or "window",
+        selectedId = view.selectedId, mount = "window",
         set = view.set, band = view.bandState,
         buildMs = buildMs, rowsHeld = held, ordersHeld = orders, namesHeld = names,
         filters = F.copyFilters(view.f, {}), filtersOn = F.filtersOn(view),

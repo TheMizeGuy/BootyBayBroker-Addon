@@ -1,5 +1,5 @@
 -- UI/AHDock.lua — the dock: our surfaces beside a Blizzard window. `UI.Dock(id, spec)`
--- is the generic factory (auction house, mail, merchant, bank), every host
+-- is the generic factory (auction house, merchant, bank), every host
 -- feature-detected at call time and never derived from the flavor; the auction
 -- generation comes only from `BBB:AuctionGeneration()`. One content tree, two mounts:
 -- embedded in the legacy panel's reserved region, or a companion frame. On the modern
@@ -69,9 +69,6 @@ UI.DOCK_COMPACT_CONTENT_WIDTH = UI.DOCK_COMPANION_WIDTH - (2 * UI.DOCK_BODY_PAD)
 -- ladder's third and fourth rungs, `UI.DockSide`). A shorter band holds the chrome,
 -- the tab row and a sentence; the overlap rung serves the player better than a strip.
 UI.DOCK_COMPACT_MIN_HEIGHT = 300
--- How many frames after MAIL_SHOW the mail dock looks for a MailFrame on screen before it
--- leaves the visit without a dock (`BBB:OnMailDockShow`).
-UI.DOCK_MAIL_LOOKS = 2
 
 -- ── The dock's own vocabulary ───────────────────────────────────────────────
 --
@@ -87,7 +84,6 @@ local TEXT = {
     shopping = function() return label("UI_DOCK_TAB_SHOPPING", "Shopping") end,
     auctioning = function() return label("UI_DOCK_TAB_AUCTIONING", "Auctioning") end,
     cancel = function() return label("UI_DOCK_TAB_CANCEL", "Cancel scan") end,
-    market = function() return label("UI_DOCK_TAB_MARKET", "Market") end,
     watch = function() return label("UI_DOCK_TAB_WATCH", "Watch") end,
     -- The companion mount's toggle. It carries the ADDON'S name rather than a verb
     -- because it is drawn beside Blizzard's own tab row, where every neighbour is a
@@ -108,7 +104,6 @@ local CAPTION = {
     shopping = { "UI_DOCK_TAB_SHOPPING", "Shopping" },
     auctioning = { "UI_DOCK_TAB_AUCTIONING", "Auctioning" },
     cancel = { "UI_DOCK_TAB_CANCEL", "Cancel scan" },
-    market = { "UI_DOCK_TAB_MARKET", "Market" },
     watch = { "UI_DOCK_TAB_WATCH", "Watch" },
     toggle = { "UI_DOCK_IN_AH", "BootyBayBroker" },
     toggleLegacy = { "UI_DOCK_IN_AH_LEGACY", "Buying and selling" },
@@ -196,8 +191,8 @@ end
 -- ── The declared hosts ──────────────────────────────────────────────────────
 --
 -- Each a call-time feature detection over a GLOBAL the client publishes when it loads
--- the window's addon; none asks the flavor, none is cached (a mailbox frame missing at
--- login exists at the first mailbox).
+-- the window's addon; none asks the flavor, none is cached (a merchant frame missing at
+-- login exists at the first merchant).
 local HOSTS = {
     -- Two frames, and the generation says which is live. `unknown` prefers the modern
     -- frame where one exists, else whatever is there: the dock issues no auction-house
@@ -208,7 +203,6 @@ local HOSTS = {
         if generation == "modern" then return frameOrNil(_G.AuctionHouseFrame) end
         return frameOrNil(_G.AuctionHouseFrame) or frameOrNil(_G.AuctionFrame)
     end,
-    mail = function() return frameOrNil(_G.MailFrame) end,
     merchant = function() return frameOrNil(_G.MerchantFrame) end,
     -- Retail restructured banking and Classic never had a warband bank, so BOTH
     -- names are probed and the character bank is preferred where a client publishes
@@ -312,10 +306,10 @@ end
 -- The section lists. Separate constants rather than a copy-and-insert, so
 -- "the replicate lane adds one tab in front" is readable as one line and every other
 -- client's list is provably the one it always had.
-local AH_SECTIONS = { "shopping", "auctioning", "cancel", "market" }
-local AH_SECTIONS_SCAN = { "scan", "shopping", "auctioning", "cancel", "market" }
+local AH_SECTIONS = { "shopping", "auctioning", "cancel" }
+local AH_SECTIONS_SCAN = { "scan", "shopping", "auctioning", "cancel" }
 -- With Watch's own tab, where Watch loaded and its surface registered.
-local AH_SECTIONS_WATCH = { "scan", "shopping", "watch", "auctioning", "cancel", "market" }
+local AH_SECTIONS_WATCH = { "scan", "shopping", "watch", "auctioning", "cancel" }
 
 -- The dock's tabs that are no window section, by id, each registered by the file that
 -- builds its surface.
@@ -1442,7 +1436,7 @@ Dock.__index = Dock
 local function surfaceEntry(dock, id)
     -- `UI.RegisterDockSurface` is the auction house's ONE door and it is gated on the
     -- auction-house section ids by design (Window.lua's `AH_SECTION`), so a
-    -- dock over a mailbox or a merchant keeps its own list rather than having its
+    -- dock over a merchant or a bank keeps its own list rather than having its
     -- surfaces spelled as auction-house sections to become dockable.
     if dock.spec.ownSurfaces then return dock.surfaces[id] end
     -- The dock's OWN surfaces first. See the scan section above for why the Forever
@@ -1850,16 +1844,18 @@ local function placeWell(dock)
     local embedded = dock.mode == "embedded"
     local inset = embedded and UI.DOCK_WELL_INSET or 0
     local top = embedded and themeSpace("md", 8) or 0
-    -- The tab row, or the heading a one-section dock stands in its place.
+    -- The tab row, or the heading a one-section dock stands in its place; none where the
+    -- one surface heads its own pane (`headsItself`).
     local bar = content.tabBar or content.heading
-    local row = tabHeight(bar)
+    local row = content.bare and 0 or tabHeight(bar)
     if bar ~= nil then
         call(bar, "ClearAllPoints")
         call(bar, "SetPoint", "TOPLEFT", content, "TOPLEFT", inset, -top)
         call(bar, "SetPoint", "TOPRIGHT", content, "TOPRIGHT", -inset, -top)
         call(bar, "SetHeight", row)
     end
-    local below = top + row + (embedded and UI.DOCK_WELL_INSET or UI.DOCK_NAV_GAP)
+    local below = top + row + (embedded and UI.DOCK_WELL_INSET
+        or (content.bare and 0 or UI.DOCK_NAV_GAP))
     for _, frame in pairs(dock.frames) do
         call(frame, "ClearAllPoints")
         call(frame, "SetPoint", "TOPLEFT", content, "TOPLEFT", inset, -below)
@@ -1971,8 +1967,18 @@ local function buildContent(dock)
     -- to go. The same words in the head face and the heading ink, on the row the bar
     -- would take, over the rule the bar stands on; `mount` selects the section itself.
     if #tabs == 1 then
-        content.heading = buildHeading(content, tabs[1])
-        content["tab_" .. tabs[1].id] = content.heading and content.heading.title or nil
+        -- A surface whose own first row is its tabs takes the heading's row as well.
+        local entry = surfaceEntry(dock, tabs[1].id)
+        local asked, own = false, false
+        if entry ~= nil and type(entry.headsItself) == "function" then
+            asked, own = pcall(entry.headsItself)
+        end
+        if asked and own == true then
+            content.bare = true
+        else
+            content.heading = buildHeading(content, tabs[1])
+            content["tab_" .. tabs[1].id] = content.heading and content.heading.title or nil
+        end
         placeWell(dock)
         return content
     end
@@ -2049,28 +2055,6 @@ local function hostEdges(host)
     return left * ratio, right * ratio, bottom and bottom * ratio, top and top * ratio
 end
 
--- The frame the right-hand column stands past and a dropped dock is measured from: the
--- window the host opens flush with its own right edge where the spec names one, while
--- it is SHOWN and the client can measure it (the mailbox's letter, `OpenMailFrame`,
--- which otherwise opens under the dock), else the host. A hidden letter still answers
--- its edges, and a column kept past it stands a letter's width off the mailbox. Read
--- only; an unreadable `IsShown` is a closed letter. The second answer is the spec's
--- frame, shown or not.
-local function besideFrame(dock, host)
-    local read = dock.spec.beside
-    if type(read) ~= "function" then return host, nil end
-    local ok, frame = pcall(read)
-    frame = ok and frameOrNil(frame) or nil
-    local isShown = field(frame, "IsShown")
-    local shown = false
-    if type(isShown) == "function" then
-        ok, shown = pcall(isShown, frame)
-        shown = ok and shown
-    end
-    if not shown or hostEdges(frame) == nil then return host, frame end
-    return frame, frame
-end
-
 local function screenSize()
     local width, height = call(_G.UIParent, "GetWidth"), call(_G.UIParent, "GetHeight")
     return type(width) == "number" and width or nil,
@@ -2093,18 +2077,16 @@ end
 -- "right" | "left" | "below" | "above" | "clamp", and nil where the host cannot be
 -- measured. `width` is the dock's own (the companion's 380 unless a surface declared
 -- more); `minHeight` is what a band has to hold, never less than
--- UI.DOCK_COMPACT_MIN_HEIGHT; `beside` is the frame the right column stands past
--- (`besideFrame`). A band takes the HOST's width, so a dock wider than its host is never
--- offered one.
-function UI.DockSide(host, width, minHeight, beside)
+-- UI.DOCK_COMPACT_MIN_HEIGHT. A band takes the HOST's width, so a dock wider than its
+-- host is never offered one.
+function UI.DockSide(host, width, minHeight)
     local left, right, bottom, top = hostEdges(host)
     if left == nil then return nil end
     local screenWidth, screenHeight = screenSize()
     if screenWidth == nil then return nil end
     local wanted = type(width) == "number" and width or UI.DOCK_COMPANION_WIDTH
     local span = wanted + UI.DOCK_COMPANION_GAP
-    local _, past = hostEdges(beside or host)
-    if math.max(right, past or right) + span <= screenWidth then return "right" end
+    if right + span <= screenWidth then return "right" end
     if left - span >= 0 then return "left" end
     if wanted <= right - left then
         local need = math.max(UI.DOCK_COMPACT_MIN_HEIGHT, tonumber(minHeight) or 0)
@@ -2268,10 +2250,9 @@ local function ensurePanel(dock)
     call(panel, "SetClampedToScreen", true)
     -- THE PLAYER CAN MOVE IT: at a narrow UI no rung fits beside the house and the dock
     -- overlaps its right column. A drag on the dock's ground moves it (moving a frame is
-    -- not protected), and the drop is kept as an offset from the top-right corner of the
-    -- frame the column stood past at the drop (`besideFrame`), with that frame, for the
-    -- session, in memory only, so a refit or the next auctioneer honours it and the
-    -- mailbox's letter opening or closing does not move it.
+    -- not protected), and the drop is kept as an offset from the host's top-right corner,
+    -- with that host, for the session, in memory only, so a refit or the next auctioneer
+    -- honours it.
     if call(panel, "SetMovable", true) and type(panel.RegisterForDrag) == "function" then
         -- Called with its one argument and no trailing nils: the client rejects a nil
         -- mouse button, which `call`'s fixed arity would hand it.
@@ -2286,12 +2267,11 @@ local function ensurePanel(dock)
             if type(self.SetUserPlaced) == "function" then
                 pcall(self.SetUserPlaced, self, false)
             end
-            local against = besideFrame(dock, dock.host)
-            local _, right, _, top = hostEdges(against)
+            local _, right, _, top = hostEdges(dock.host)
             local left, panelTop = call(self, "GetLeft"), call(self, "GetTop")
             if type(right) == "number" and type(top) == "number"
                 and type(left) == "number" and type(panelTop) == "number" then
-                dock.moved = { x = left - right, y = panelTop - top, against = against }
+                dock.moved = { x = left - right, y = panelTop - top }
             end
             pcall(dock.Refit, dock)
         end)
@@ -2370,8 +2350,9 @@ local function measureContent(dock)
     local height, declared = sectionHeight(dock, id)
     local top = dock.panel ~= nil and panelTopInset(dock.panel) or 0
     local bar = dock.content ~= nil and dock.content.tabBar or nil
-    return top + tabHeight(bar) + UI.DOCK_NAV_GAP + height + UI.DOCK_BODY_PAD,
-        declared
+    local nav = (dock.content ~= nil and dock.content.bare) and 0
+        or tabHeight(bar) + UI.DOCK_NAV_GAP
+    return top + nav + height + UI.DOCK_BODY_PAD, declared
 end
 
 -- The companion's width: the compact column, or what the selected surface declared,
@@ -2603,10 +2584,9 @@ end
 -- THE COLUMN'S TOP HOLDS FOR THE VISIT: the highest top any tab has needed (a tall one
 -- rises to keep its foot on screen, a short one may start under the minimap) stays while
 -- the house is open, so a tab switch grows or shrinks the column downward and its tab
--- row stays under the pointer. Kept per side and per frame the column stands against (a
--- column that steps past the mailbox's letter starts afresh there), in UIParent's units,
--- and let go when the house hides (`hostGone`). A column under a held top still ends on
--- screen: the held top was a taller tab's own.
+-- row stays under the pointer. Kept per side and per frame the column stands against,
+-- in UIParent's units, and let go when the house hides (`hostGone`). A column under a
+-- held top still ends on screen: the held top was a taller tab's own.
 local function heldTop(dock, side, against, top)
     local held = dock.heldTop
     if held ~= nil and held.side == side and held.against == against and held.top > top then
@@ -2681,21 +2661,14 @@ local function anchorCompanion(dock, host)
         end
     end
     -- WHERE THE PLAYER PUT IT, ahead of the ladder: a dock dragged this session keeps
-    -- its offset from the corner of the frame it was dropped against (see `ensurePanel`)
-    -- while that frame is still this host or its spec's frame, shown or not, and the
-    -- client's own clamp keeps it on screen. With nothing stored the ladder runs as it
-    -- always has.
+    -- its offset from the host's corner (see `ensurePanel`), and the client's own clamp
+    -- keeps it on screen. With nothing stored the ladder runs as it always has.
     local moved = dock.moved
-    local beside, named = besideFrame(dock, host)
-    local against = moved ~= nil and moved.against or nil
-    if (against ~= host and against ~= named) or hostEdges(against) == nil then
-        against = beside
-    end
-    if moved ~= nil and hostEdges(against) ~= nil then
-        local _, right, _, top = hostEdges(against)
+    if moved ~= nil and hostEdges(host) ~= nil then
+        local _, right, _, top = hostEdges(host)
         width, height = gridSize(frame, width), gridSize(frame, height)
         call(frame, "ClearAllPoints")
-        call(frame, "SetPoint", "TOPLEFT", against, "TOPRIGHT",
+        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT",
             gridOffset(frame, right, moved.x), gridOffset(frame, top, moved.y))
         call(frame, "SetWidth", width)
         call(frame, "SetHeight", height)
@@ -2703,7 +2676,7 @@ local function anchorCompanion(dock, host)
         return "moved"
     end
     -- A band has to hold what a hard minimum measured, never merely the floor.
-    local side = UI.DockSide(host, width, hardMinimum and need or nil, beside) or "right"
+    local side = UI.DockSide(host, width, hardMinimum and need or nil) or "right"
     local left, right, bottom, top = hostEdges(host)
     call(frame, "ClearAllPoints")
     if side == "below" or side == "above" then
@@ -2721,14 +2694,13 @@ local function anchorCompanion(dock, host)
                 gridOffset(frame, top, gap))
         end
     elseif side == "right" then
-        local _, past, _, pastTop = hostEdges(beside)
-        local offset = columnOffset(beside, past and (past + gap),
-            past and (past + gap + width), height)
-        if type(pastTop) == "number" then
-            offset = heldTop(dock, side, beside, pastTop + offset) - pastTop
+        local offset = columnOffset(host, right and (right + gap),
+            right and (right + gap + width), height)
+        if type(top) == "number" then
+            offset = heldTop(dock, side, host, top + offset) - top
         end
-        call(frame, "SetPoint", "TOPLEFT", beside, "TOPRIGHT", gridOffset(frame, past, gap),
-            gridOffset(frame, pastTop, offset))
+        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gridOffset(frame, right, gap),
+            gridOffset(frame, top, offset))
     elseif side == "left" then
         local offset = columnOffset(host, left and (left - gap - width),
             left and (left - gap), height)
@@ -2776,7 +2748,7 @@ end
 
 -- A NAMED row: a host whose tab template carries no `parentArray` publishes no `Tabs`
 -- array, only the globals `<name>Tab1..n` (the legacy `AuctionFrame`, ours among them;
--- the Classic mailbox and merchant), contiguous from 1, the first gap ending the row — the
+-- the Classic merchant), contiguous from 1, the first gap ending the row — the
 -- walk `tabRowReaches` already takes. READ ONLY, like every other reading of the host's
 -- row. Answers the row as a list.
 local function namedHostTabs(host)
@@ -2803,8 +2775,8 @@ local function hostTabRow(host)
 end
 
 -- The legacy auction house's named row, whose last tab is our own (AuctionTab.lua's). Asked
--- of the DOCK as well as the row: the Classic mailbox and merchant rows are named too, and
--- their last tab is Blizzard's.
+-- of the DOCK as well as the row: the Classic merchant's row is named too, and its
+-- last tab is Blizzard's.
 local function legacyAuctionRow(dock, host)
     return type(dock) == "table" and dock.id == "auction"
         and hostTabRow(host) ~= field(host, "Tabs")
@@ -3243,23 +3215,8 @@ local function mount(dock, host)
 end
 
 -- The host's own hide, the edge beside the hide event (`Dock:Init`): the hooked handler
--- reads and writes NOTHING on the Blizzard frame; it hides OUR frame and returns. The
--- spec's beside frame (`besideFrame`) is hooked as well, once per frame object: its
--- show and hide refit an open companion dock, which reads that frame and writes nothing
--- on it, so the column steps past the mailbox's letter while it is open and back beside
--- the mailbox when it closes. A letter that cannot be hooked leaves the column where the
--- last fit put it.
+-- reads and writes NOTHING on the Blizzard frame; it hides OUR frame and returns.
 local function hookHost(dock, host)
-    local _, beside = besideFrame(dock, host)
-    local wireBeside = field(beside, "HookScript")
-    if beside ~= nil and dock.besideHooked ~= beside and type(wireBeside) == "function" then
-        dock.besideHooked = beside
-        local function refit()
-            if dock.open == true and dock.mode == "companion" then pcall(dock.Refit, dock) end
-        end
-        pcall(wireBeside, beside, "OnShow", refit)
-        pcall(wireBeside, beside, "OnHide", refit)
-    end
     if dock.hooked == host then return true end
     local wire = host.HookScript
     if type(wire) ~= "function" then
@@ -3515,7 +3472,6 @@ function UI.Dock(id, spec)
             ownSurfaces = spec.ownSurfaces == true,
             privateEvents = spec.privateEvents == true,
             hostSkin = spec.hostSkin == true,
-            beside = type(spec.beside) == "function" and spec.beside or nil,
         },
         surfaces = {},
         -- The layout mode each built section was last handed (`applyLayout`).
@@ -3537,11 +3493,11 @@ BBB._seams.DockIds = function()
     return out
 end
 
--- ── The four instances ──────────────────────────────────────────────────────
+-- ── The three instances ─────────────────────────────────────────────────────
 --
--- Mail, merchant and bank share the auction house's contract. The taint rule is the
--- auction house's alone (no protected purchase path behind MailFrame, MerchantFrame or
--- BankFrame), so they take the ordinary companion mount and declare no embed.
+-- Merchant and bank share the auction house's contract. The taint rule is the auction
+-- house's alone (no protected purchase path behind MerchantFrame or BankFrame), so they
+-- take the ordinary companion mount and declare no embed.
 function UI.AHDock()
     return UI.Dock("auction", {
         host = HOSTS.auction,
@@ -3562,27 +3518,6 @@ function UI.AHDock()
         statusTab = true,
         -- The one host a skinning suite is known to flatten beside us (`skinDock`).
         hostSkin = true,
-    })
-end
-
-function UI.MailDock()
-    return UI.Dock("mail", {
-        host = HOSTS.mail,
-        showEvent = "MAIL_SHOW",
-        showMethod = "OnMailDockShow",
-        hideEvent = "MAIL_CLOSED",
-        hideMethod = "OnMailDockClosed",
-        priority = UI.DOCK_PRIORITY,
-        sections = { "mail" },
-        ownSurfaces = true,
-        -- The letter a click on the inbox opens is toplevel and anchored flush with the
-        -- inbox's right edge on every client; a dock in that slot covers the letter, or
-        -- is covered by it, with each click.
-        beside = function() return _G.OpenMailFrame end,
-        -- On a private frame, like the merchant's and the bank's: MAIL_SHOW is heard
-        -- by files that hold it already (the Dashboard's mailbox reading among them),
-        -- and a fan-out registration would take it from whichever holds it bare.
-        privateEvents = true,
     })
 end
 
@@ -3647,9 +3582,9 @@ function BBB:OnAuctionDockClosed()
 end
 
 -- The player's switch for each panel beside a Blizzard window: Core.lua's profile cells,
--- set from the Settings page (Preferences.lua) or `/bbb maildock`. The auction house's
--- dock has none: on WoW Forever it is the only scan surface.
-local PANEL_SWITCHES = { mail = "maildock", merchant = "merchantdock", bank = "bankdock" }
+-- set from the Settings page (Preferences.lua). The auction house's dock has none: on
+-- WoW Forever it is the only scan surface.
+local PANEL_SWITCHES = { merchant = "merchantdock", bank = "bankdock" }
 
 -- Off only on a stored `false`: an unreadable cell is not "off".
 function UI.DockSwitchedOff(id)
@@ -3665,46 +3600,6 @@ function UI.DockOffered(id)
     local dock = PANEL_SWITCHES[id] ~= nil and docks[id] or nil
     if dock == nil or dock.wired ~= true or not shellEnabled() then return false end
     return dock.surfaces[dock.spec.sections[1]] ~= nil
-end
-
--- The mailbox opens through the client's interaction manager, which closes the mail
--- session when MailFrame is not shown after its own show call, and MAIL_SHOW can be
--- heard before that call. So nothing of the mail dock runs inside MAIL_SHOW: a frame
--- later it mounts over a MailFrame the client has shown, looks once more if not, and then
--- leaves this visit alone. `visit` is the show the look belongs to; a later show or
--- MAIL_CLOSED replaces `dock.mailVisit` and the look does nothing.
-local function lookForMailbox(dock, visit, left)
-    local timer = _G.C_Timer
-    if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
-    return (pcall(timer.After, 0, function()
-        if dock.mailVisit ~= visit or UI.DockSwitchedOff("mail") then return end
-        local ok, host = pcall(dock.spec.host)
-        if ok and host ~= nil and hostOnScreen(host) then
-            dock.mailVisit = nil
-            pcall(dock.Open, dock, true)
-        elseif left > 1 then
-            lookForMailbox(dock, visit, left - 1)
-        end
-    end))
-end
-
--- `atHost` marks the window's visit, from its show event to its close, whatever the
--- switch: a switch turned on mid-visit mounts the panel then (`UI.DockSwitched`).
-function BBB:OnMailDockShow()
-    local dock = UI.DockById("mail")
-    if dock == nil then return false end
-    dock.atHost = true
-    if UI.DockSwitchedOff("mail") then return false end
-    local visit = {}
-    dock.mailVisit = visit
-    return lookForMailbox(dock, visit, UI.DOCK_MAIL_LOOKS)
-end
-
-function BBB:OnMailDockClosed()
-    local dock = UI.DockById("mail")
-    if dock == nil then return false end
-    dock.mailVisit, dock.atHost = nil, nil
-    return hostGone(dock)
 end
 
 -- Whether this merchant visit has nothing for the dock to list: VendorHistory.lua's own
@@ -3754,17 +3649,14 @@ function BBB:OnBankDockClosed()
     return hostGone(dock)
 end
 
--- A panel's switch moved (Preferences.lua's `apply`, `/bbb maildock`). Off takes a panel
--- standing beside its window down now, toggle and all, and the next visit's show edge
--- leaves it down. On mounts it now where its window is open, through that window's own
--- show edge (the mailbox's a frame later, as at MAIL_SHOW); otherwise at the next visit.
+-- A panel's switch moved (Preferences.lua's `apply`). Off takes a panel standing beside
+-- its window down now, toggle and all, and the next visit's show edge leaves it down. On
+-- mounts it now where its window is open, through that window's own show edge; otherwise
+-- at the next visit.
 function UI.DockSwitched(id, on)
     local dock = PANEL_SWITCHES[id] ~= nil and docks[id] or nil
     if dock == nil then return false end
-    if not on then
-        dock.mailVisit = nil
-        return (pcall(hostGone, dock))
-    end
+    if not on then return (pcall(hostGone, dock)) end
     if dock.atHost ~= true or dock.open == true then return true end
     local ok, host = pcall(dock.spec.host)
     if not ok or host == nil or not hostOnScreen(host) then return true end
@@ -3784,19 +3676,15 @@ function BBB:InitAHDock()
     return wired
 end
 
--- The merchant, bank and mail docks, each with the one surface its owning file
--- builds. Feature-detected: a build without VendorHistory.lua, Warehouse.lua or a
--- published mail builder mounts no dock over that window, which is exactly what those
--- windows had before. Answers how many were wired.
+-- The merchant and bank docks, each with the one surface its owning file builds.
+-- Feature-detected: a build without VendorHistory.lua or Warehouse.lua mounts no dock
+-- over that window, which is exactly what those windows had before. Answers how many
+-- were wired.
 function BBB:InitLogisticsDocks()
     local wired = 0
     for _, pair in ipairs({
         { dock = UI.MerchantDock, surface = "VendorDockSurface", id = "vendor" },
         { dock = UI.BankDock, surface = "WarehouseDockSurface", id = "warehouse" },
-        -- The mailbox, the one host window of the four with no dock beside it: it
-        -- mounts the moment the file that owns the mail pane publishes its builder,
-        -- and is exactly what the mailbox had before until then.
-        { dock = UI.MailDock, surface = "MailDockSurface", id = "mail" },
     }) do
         local build = self[pair.surface]
         if type(build) == "function" then

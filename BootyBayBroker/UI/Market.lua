@@ -114,6 +114,10 @@ end
 -- every search that finds a name the column still lacks; `nameGen` is the count of names
 -- learned when its name order was made. `withMarket` and `withAuctions` count the rows
 -- carrying a market value and an auction count: a column none carries orders nothing.
+-- `withSold` and `withTrend` count the rows whose quote carries a sales high end or a
+-- trend above zero, and `trendAlone` those of them with no auction count, so the detail
+-- band holds room for the rows it may draw; nothing else of those display-only cells is
+-- read here.
 -- `class` is each row's item key (M.keyOf), false where unread; `keyRows` counts the rows
 -- per key, and `classKeys[class + 1]` lists the keys of each class, made at the swap.
 -- `everyMinute` counts the rows a continuous source dates (their words move each
@@ -125,7 +129,7 @@ function M.newSet()
         ids = {}, buyout = {}, market = {}, auctions = {}, age = {}, folded = {}, class = {},
         perm = {}, cut = {}, order = {},
         unpriced = 0, marketOnly = 0, marketOnlyBy = { 0, 0, 0, 0 },
-        withMarket = 0, withAuctions = 0,
+        withMarket = 0, withAuctions = 0, withSold = 0, withTrend = 0, trendAlone = 0,
         keyRows = {}, classKeys = {}, classStale = false,
         everyMinute = 0, rowNewest = false, rowOldest = false,
         opened = false, openD = false, openS = false, openP = false,
@@ -206,7 +210,8 @@ M.perSource = {
     continuous = { rows = 0, stamp = false, oldest = false },
     scan = { rows = 0, stamp = false, oldest = false },
     peer = { rows = 0, stamp = false, oldest = false },
-    marketOnly = 0, withMarket = 0, withAuctions = 0,
+    marketOnly = 0, withMarket = 0, withAuctions = 0, withSold = 0, withTrend = 0,
+    trendAlone = 0,
 }
 M.newestStamp = false
 -- What the next swap's rows can lead from, before any row is read: the sources the last
@@ -292,8 +297,7 @@ end
 
 -- ── The warm-up ─────────────────────────────────────────────────────────────
 
--- A Market is one click away: the window shown, the shell on. The window is the one
--- host: an auction dock open on its own builds nothing unseen.
+-- A Market is one click away: the window shown, the shell on. The window is its one host.
 function M.hostOpen()
     local shell = UI.ShellEnabled
     if type(shell) ~= "function" or not shell() then return false end
@@ -562,6 +566,7 @@ end
 function M.clearSet(set)
     set.n = 0
     set.unpriced, set.marketOnly, set.withMarket, set.withAuctions = 0, 0, 0, 0
+    set.withSold, set.withTrend, set.trendAlone = 0, 0, 0
     set.opened, set.openD, set.openS, set.openP = false, false, false, false
     set.everyMinute, set.rowNewest, set.rowOldest = 0, false, false
     for code = 1, 4 do
@@ -768,6 +773,10 @@ function M.noteClass(id)
     M.meta[id] = (((class + 1) * 256 + sub) * 64 + slot) * 256 + (meta or 0) % 256
 end
 
+function M.positive(cell)
+    return type(cell) == "number" and cell > 0
+end
+
 -- One row of phase 1, read off the build's quote.
 function M.addRow(set, id, q)
     local n = set.n + 1
@@ -781,6 +790,11 @@ function M.addRow(set, id, q)
     set.auctions[n] = q.auctions or false
     if market then set.withMarket = set.withMarket + 1 end
     if q.auctions then set.withAuctions = set.withAuctions + 1 end
+    local sold = M.positive(q.soldPerDayHigh)
+    local trend = M.positive(q.trend1d) or M.positive(q.trend3d) or M.positive(q.trend7d)
+    if sold then set.withSold = set.withSold + 1 end
+    if trend then set.withTrend = set.withTrend + 1 end
+    if (sold or trend) and not q.auctions then set.trendAlone = set.trendAlone + 1 end
     local stamp = BBB:QuoteFigureStamp(q)
     set.age[n] = stamp and -stamp or false
     local code
@@ -1009,6 +1023,9 @@ function M.fillPerSource()
     per.marketOnly = open and live.marketOnly or 0
     per.withMarket = open and live.withMarket or 0
     per.withAuctions = open and live.withAuctions or 0
+    per.withSold = open and live.withSold or 0
+    per.withTrend = open and live.withTrend or 0
+    per.trendAlone = open and live.trendAlone or 0
     M.newestStamp = newest
 end
 
@@ -1894,7 +1911,7 @@ end
 -- ── Views ───────────────────────────────────────────────────────────────────
 
 function M.filtering(p)
-    return p.linkId or p.chipListed or p.node or p.text ~= "" or p.fOn
+    return p.linkId or p.node or p.text ~= "" or p.fOn
 end
 
 -- Row `i`'s item key (M.keyOf), or false: the set's column first, else the item's meta
@@ -1980,7 +1997,7 @@ function M.tally(node, accept)
     return total
 end
 
--- The rows the model holds under `node`, whatever the search or the chip.
+-- The rows the model holds under `node`, whatever the search.
 function M.countFor(node)
     if type(node) ~= "table" or M.state ~= "open" or M.switchedOff() then return 0 end
     local live = M.live
@@ -2026,7 +2043,7 @@ function M.permFor(p, previous)
 end
 
 -- Whether `p`'s view may be narrowed from itself: a search (no digits, link or quotes)
--- that contains the one the view was built with, under the same node, chip and filters
+-- that contains the one the view was built with, under the same node and filters
 -- (none of them asking for a fact), model, names, order and direction. Arriving names
 -- only add matches, and a name that matched the old search (or an item classed late
 -- under a node) marked the view stale.
@@ -2034,7 +2051,7 @@ function M.narrows(p)
     local text = p.text
     return text ~= "" and p.builtText ~= "" and not (p.digitsId or p.linkId or p.namesStale)
         and not (p.exact or p.builtExact or p.fOn) and p.builtF == p.fGen
-        and p.node == p.builtNode and p.chipListed == p.builtChip
+        and p.node == p.builtNode
         and p.viewGen == M.gen and p.builtPerm == M.permGen
         and p.builtOrder == p.orderField and p.builtDir == p.sortDir
         and find(text, p.builtText, 1, true) ~= nil
@@ -2042,7 +2059,7 @@ end
 
 -- The view: the order's rows (the permutation ascending, or its present block backwards
 -- then its absent block, or the set's own order) read through the filter: a linked item
--- alone, else the chip (an arbitrated buyout draws), the node's accept set (a row with no
+-- alone, else the node's accept set (a row with no
 -- key matches no node), the text in the folded name (the whole name under quotes) or the
 -- id, then the player's filters (the quality and the level range inline, M.admit where a
 -- filter reads a tooltip fact or the expansion). A row with no name yet matches no text. A
@@ -2058,8 +2075,8 @@ function M.rebuildView(p)
     local previous = p.orderField
     p.orderField = p.sortField
     local text, exact = p.text, p.exact
-    local linkId, chip, node, fOn = p.linkId, p.chipListed, p.node, p.fOn
-    local searchOnly = text ~= "" and not (linkId or chip or node or fOn)
+    local linkId, node, fOn = p.linkId, p.node, p.fOn
+    local searchOnly = text ~= "" and not (linkId or node or fOn)
     local pre, un, rn = 0, 0, 0
     if M.state == "open" and set.n > 0 and not p.detached then
         local perm, cut = M.permFor(p, previous)
@@ -2082,8 +2099,7 @@ function M.rebuildView(p)
             local desc = perm ~= nil and p.sortDir == "desc"
             local mode = 1
             if searchOnly then mode = 2 elseif M.filtering(p) then mode = 3 end
-            local digitsId, buyoutCol, classCol, classAt = p.digitsId, set.buyout, set.class,
-                S.classAt
+            local digitsId, classCol, classAt = p.digitsId, set.class, S.classAt
             local accept = node and M.compile(node) or false
             p.accept = accept
             local pf, unread, admit, facts, metas, failed = p.f, p.unread, M.admit, M.facts,
@@ -2116,8 +2132,6 @@ function M.rebuildView(p)
                 elseif mode == 3 then
                     if linkId then
                         kept = ids[i] == linkId
-                    elseif chip and buyoutCol[i] == false then
-                        kept = false
                     else
                         if accept then
                             kept = accept[classCol[i] or classAt(set, i)] and true or false
@@ -2192,7 +2206,7 @@ function M.rebuildView(p)
     p.preN = fOn and pre or n
     p.builtText = (text ~= "" and not linkId) and text or ""
     p.builtExact, p.builtF = exact, p.fGen
-    p.builtNode, p.builtChip = node, chip
+    p.builtNode = node
     p.builtPerm, p.builtOrder, p.builtDir = M.permGen, p.orderField, p.sortDir
     p.namesStale = false
     -- The new view's unnamed rows go first in line; with every name known there is no
@@ -2633,7 +2647,7 @@ function M.filtersActive(p)
 end
 
 -- The rows a mount's filters still wait on (a fact not read yet, the item named or its
--- name still loading), the rows decided, and the rows the search, category and chip keep:
+-- name still loading), the rows decided, and the rows the search and category keep:
 -- what the stamp's hover and the working state say.
 function M.filterReading(p)
     if type(p) ~= "table" or not p.fOn or M.state ~= "open" or p.detached then
@@ -2647,7 +2661,7 @@ end
 
 -- What leaves a mount's view empty under the player's filters, for the words that say
 -- so: nil (rows listed, a held link, or no filter standing), "reading" (rows still read
--- may list), "search" (the search, category or chip leave nothing before the filters),
+-- may list), "search" (the search or category leave nothing before the filters),
 -- the one filter that stands alone, or "filters".
 function M.filterBlame(p)
     if type(p) ~= "table" or not p.fOn or p.linkId or p.viewN > 0 or M.state ~= "open" then
@@ -2822,15 +2836,15 @@ function M.attach(list, columns, opts)
     if type(reading.progress) ~= "table" then reading.progress = {} end
     local p = {
         columns = columns, cache = UI.RowCache(columns), list = list,
-        mode = opts.mode == "compact" and "compact" or (opts.mode == "band" and "band" or "wide"),
+        mode = opts.mode == "compact" and "compact" or "wide",
         view = {}, viewN = 0, viewHigh = 0, viewGen = -1,
         sortKey = "auctions", sortDir = "desc", sortField = "auctions", orderField = false,
         rawText = "", text = "", digitsId = false, linkId = false,
-        node = false, accept = false, chipListed = false,
+        node = false, accept = false,
         working = working, workingShown = false, namesStale = false, detached = false,
         anchorId = false, held = false, subRoom = false, subFit = {},
         builtText = "", builtPerm = -1, builtOrder = false, builtDir = false,
-        builtNode = false, builtChip = false, exact = false, builtExact = false,
+        builtNode = false, exact = false, builtExact = false,
         f = { minLevel = 0, maxLevel = 0, usable = false, uncollected = false,
             upgrades = false, expansion = false, rarity = -1, qualities = QUALITY_ALL },
         fOn = false, fGen = 0, builtF = 0, fIds = {},
@@ -2927,7 +2941,7 @@ function M.qualityOf(id)
     return low - 1
 end
 
--- A node, chip or linked-item change re-masks the view and starts it at its top.
+-- A node or linked-item change re-masks the view and starts it at its top.
 function M.remask(p)
     M.rebuildView(p)
     local list = p.list
@@ -2946,12 +2960,6 @@ end
 function M.nodeOf(p)
     if type(p) ~= "table" then return nil end
     return p.node or nil
-end
-
-function M.setChip(p, name, on)
-    if type(p) ~= "table" or name ~= "listed" then return false end
-    p.chipListed = on == true
-    return M.remask(p)
 end
 
 -- A shift-clicked link: the view holds that item alone until the box's raw contents
@@ -4152,7 +4160,6 @@ BBB._marketShared = {
     setNode = M.setNode,
     nodeOf = M.nodeOf,
     countFor = M.countFor,
-    setChip = M.setChip,
     setLinkFilter = M.setLinkFilter,
     setFilters = function(p, f) return P.setFilters(p, f) end,
     filtering = function(p) return type(p) == "table" and p.fOn == true end,

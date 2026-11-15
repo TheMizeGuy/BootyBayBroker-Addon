@@ -2437,6 +2437,7 @@ local function rowModel(row)
         itemId = row.itemId or row.displayItemId,
         itemName = row.itemName,
         variant = row.variant,
+        link = row.link,
         title = row.title,
         state = row.state,
         reason = row.reason,
@@ -3191,16 +3192,24 @@ function steps.marketTerms(self)
     return terms
 end
 
---- When this character last posted any version of `itemId` on this market, in ServerNow's
---- seconds, or nil where no post is remembered.
-function BBB:AHPostLastPostedAt(itemId)
+--- When this character last posted `itemId` on this market, in ServerNow's seconds, or nil
+--- where no post is remembered. `suffix`, where given, names the house's suffix of the one
+--- version asked about (0 the plain item); nil asks about every version.
+function BBB:AHPostLastPostedAt(itemId, suffix)
     if not positiveInt(itemId) then return nil end
     local terms = steps.marketTerms(self)
     if terms == nil then return nil end
-    -- identityKey's shape, `<id>:<version>`.
+    -- identityKey's shape, `<id>:<version>`, a version being `<suffix>` or `<level>/<suffix>`.
     local prefix, newest = tostring(itemId) .. ":", nil
+    local want = suffix ~= nil and ("%.0f"):format(tonumber(suffix) or -1) or nil
     for identity, packed in pairs(terms) do
-        if type(identity) == "string" and identity:sub(1, #prefix) == prefix then
+        local version = type(identity) == "string" and identity:sub(1, #prefix) == prefix
+            and identity:sub(#prefix + 1) or nil
+        if version ~= nil and want ~= nil and version ~= want
+            and version:match("^%d+/(%d+)$") ~= want then
+            version = nil
+        end
+        if version ~= nil then
             local at = (parseTerms(packed) or {}).at
             if at ~= nil and (newest == nil or at > newest) then newest = at end
         end
@@ -3379,7 +3388,7 @@ local function bagGroups(self)
                     -- one, once per item per sync.
                     group = { identity = key, itemId = id, variant = variant, kind = kind,
                         houseKey = houseKey, total = 0, largest = 0, bag = bag, slot = slot,
-                        priceVariant = priceVariant }
+                        priceVariant = priceVariant, link = held.link }
                     groups[key] = group
                     order[#order + 1] = key
                 elseif group.priceVariant ~= priceVariant then
@@ -3883,6 +3892,8 @@ local function syncLocalRows(self)
             if fresh then row = { taskUid = uid, identity = key } end
             row.itemId, row.variant, row.kind = group.itemId, group.variant, group.kind
             row.houseKey, row.priceVariant = group.houseKey, group.priceVariant or nil
+            -- The first slot's own link: the version the row names and hovers.
+            row.link = type(group.link) == "string" and group.link or nil
             row.have, row.bagTotal, row.largest = free, group.total, group.largest
             row.planHold = holds[key] or 0
             -- A plan that came to hold more of the item since this row reserved keeps it:

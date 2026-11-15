@@ -2384,40 +2384,92 @@ end
 ctl.GLYPH_UNITS = 12
 ctl.glyphCells = {}
 
--- The atlas cell for `name`, read once per name: Theme.glyph builds a table per call,
--- and a list rebinding a status must not.
-function ctl.glyphCell(name)
+-- The atlas cell for `name` on the sheet for a cell `pixels` physical pixels across
+-- (Theme.glyph; the largest sheet when nil), read once per name and sheet: a list
+-- rebinding a status must not build a table.
+function ctl.glyphCell(name, pixels)
     if type(name) ~= "string" then return nil end
-    local cell = ctl.glyphCells[name]
-    if cell ~= nil then return cell or nil end
     local theme = themeTable()
+    local sheet = (theme and type(theme.glyphSheet) == "function")
+        and theme.glyphSheet(pixels) or 0
+    local cells = ctl.glyphCells[sheet]
+    if cells == nil then
+        cells = {}
+        ctl.glyphCells[sheet] = cells
+    end
+    local cell = cells[name]
+    if cell ~= nil then return cell or nil end
     local ok, found = false, nil
-    if theme and type(theme.glyph) == "function" then ok, found = pcall(theme.glyph, name) end
+    if theme and type(theme.glyph) == "function" then
+        ok, found = pcall(theme.glyph, name, pixels)
+    end
     cell = (ok and type(found) == "table" and type(found.path) == "string") and found or false
-    ctl.glyphCells[name] = cell
+    cells[name] = cell
     return cell or nil
 end
 
--- Point `texture` at `name`'s cell and show it, or hide it where there is none; latched
--- on the name, so a rebind to the same mark costs one comparison. Answers whether a
+-- A sheet's file on a glyph texture: the theme's loader (the smoothest filter the client
+-- takes), else a plain SetTexture.
+local function loadGlyphFile(texture, path)
+    local theme = themeTable()
+    if theme and type(theme.loadGlyph) == "function" then
+        local ok, loaded = pcall(theme.loadGlyph, texture, path)
+        return ok and loaded == true
+    end
+    local ok, result = call(texture, "SetTexture", path)
+    return ok and result ~= false
+end
+
+-- Point `texture` at `name`'s cell on the sheet for the pixels its cut spans
+-- (ctl.cutToPixels) and show it, or hide it where there is none; latched on the name
+-- and the sheet, so a rebind to the same mark costs two comparisons. Answers whether a
 -- glyph shows.
 function ctl.setGlyph(texture, name)
-    if texture._glyphName == name then return texture._glyphShown == true end
-    texture._glyphName = name
-    local cell = ctl.glyphCell(name)
+    local cut = ctl.pixelCut[texture]
+    local pixels = cut ~= nil and cut.pixels or nil
+    if texture._glyphName == name and texture._glyphPixels == pixels then
+        return texture._glyphShown == true
+    end
+    local shown = ctl.pointGlyph(texture, name, pixels)
+    call(texture, shown and "Show" or "Hide")
+    return shown
+end
+
+-- The sheet and texcoords alone, visibility untouched: what a re-cut needs, since a
+-- glyph its owner hid (an unchecked box, a mark whose column is off) stays hidden.
+function ctl.pointGlyph(texture, name, pixels)
+    texture._glyphName, texture._glyphPixels = name, pixels
+    local cell = ctl.glyphCell(name, pixels)
     local shown = false
     if cell ~= nil then
-        if texture._glyphPath ~= cell.path then
-            local ok, result = call(texture, "SetTexture", cell.path)
-            if ok and result ~= false then texture._glyphPath = cell.path end
+        if texture._glyphPath ~= cell.path and loadGlyphFile(texture, cell.path) then
+            texture._glyphPath = cell.path
         end
         shown = texture._glyphPath == cell.path
             and call(texture, "SetTexCoord", cell.left, cell.right, cell.top, cell.bottom)
             or false
     end
     texture._glyphShown = shown
-    call(texture, shown and "Show" or "Hide")
     return shown
+end
+
+-- Another file's arm of a texture that also shows glyphs (a section mark falling back
+-- to the client's icon): forget the glyph, so the next ctl.setGlyph loads its sheet
+-- again.
+function ctl.forgetGlyph(texture)
+    texture._glyphName, texture._glyphPixels, texture._glyphShown = nil, nil, false
+    texture._glyphPath = nil
+end
+
+-- The same two for a texture another file points (a section mark): UI.SetGlyph answers
+-- whether the glyph shows, kept on its sheet through every later cut.
+function UI.SetGlyph(texture, name)
+    if type(texture) ~= "table" then return false end
+    return ctl.setGlyph(texture, name)
+end
+
+function UI.ForgetGlyph(texture)
+    if type(texture) == "table" then ctl.forgetGlyph(texture) end
 end
 
 function ctl.tintGlyph(texture, token, alpha)
@@ -2464,10 +2516,21 @@ local function regionParent(region)
     return nil
 end
 
+-- A glyph's cut also names its sheet: a cut that moves to another number of pixels
+-- points the glyph it shows at the sheet for them.
 local function applyCut(region, entry)
-    local size = ctl.wholePixels(regionParent(region), entry.units)
+    local parent = regionParent(region)
+    local size = ctl.wholePixels(parent, entry.units)
     if entry.w then call(region, "SetWidth", size) end
     if entry.h then call(region, "SetHeight", size) end
+    local theme = themeTable()
+    if theme and type(theme.glyphPixels) == "function" then
+        local ok, pixels = pcall(theme.glyphPixels, parent, size)
+        entry.pixels = ok and pixels or nil
+    end
+    if region._glyphName ~= nil and region._glyphPixels ~= entry.pixels then
+        ctl.pointGlyph(region, region._glyphName, entry.pixels)
+    end
     return size
 end
 
@@ -2504,8 +2567,9 @@ function UI.Glyph(parent, name, opts)
     if ctl.glyphCell(name or "check") == nil then return nil end
     local texture = createTexture(parent, opts.layer or "ARTWORK")
     if not texture then return nil end
-    if name ~= nil and not ctl.setGlyph(texture, name) then return nil end
+    -- Cut before the cell is named: the cut's pixels choose the sheet.
     ctl.cutToPixels(texture, tonumber(opts.size) or ctl.GLYPH_UNITS, "wh")
+    if name ~= nil and not ctl.setGlyph(texture, name) then return nil end
     if opts.token ~= nil then ctl.tintGlyph(texture, opts.token, opts.alpha) end
     anchor(texture, opts.point)
     if name == nil then call(texture, "Hide") end
@@ -2545,18 +2609,35 @@ function ctl.markUnits(token)
 end
 
 -- The texture a state mark draws in, centred on `region`, the ASCII mark it stands in
--- for (which stays the fallback and keeps its text), never wider than `slot`. Hidden
--- until ctl.showStateMark names a glyph; nil where the atlas or the texture is not there.
+-- for (the fallback), never wider than `slot`. The region keeps one line's height, so
+-- it holds its box (and the glyph its anchor) while it carries no text. Hidden until
+-- ctl.showStateMark names a glyph; nil where the atlas or the texture is not there.
 function ctl.stateMark(parent, region, token, slot)
     if region == nil then return nil end
     local units = ctl.markUnits(token)
     if type(slot) == "number" and units > slot then units = slot end
+    local theme = themeTable()
+    if theme and type(theme.HoldLineHeight) == "function" then
+        theme.HoldLineHeight(region, token)
+    else
+        call(region, "SetHeight", lineHeightOf(region, token))
+    end
     return UI.Glyph(parent, nil, { size = units,
         point = { "CENTER", region, "CENTER", 0, 0 } })
 end
 
--- Draw glyph `name` over `region` while `shown`, and fade the ASCII mark under it out
--- (alpha, so it stays laid out and readable); where no glyph draws, the ASCII shows.
+-- The ASCII mark `region` stands in with: kept on the region and written only while no
+-- glyph draws over it. A region's text and its alpha are not two layers on every client
+-- (a SetTextColor can bring back what a SetAlpha put away), so the stand-in under a
+-- drawn glyph is empty rather than faded.
+function ctl.markText(region, text)
+    if region == nil then return end
+    region._markText = text
+    if region._markDrawn ~= true then applyText(region, text) end
+end
+
+-- Draw glyph `name` over `region` while `shown`, and empty the ASCII mark under it;
+-- where no glyph draws, the ASCII (ctl.markText) is written back.
 function ctl.showStateMark(texture, region, name, shown)
     local drawn = false
     if texture ~= nil then
@@ -2565,7 +2646,7 @@ function ctl.showStateMark(texture, region, name, shown)
     end
     if region ~= nil and region._markDrawn ~= drawn then
         region._markDrawn = drawn
-        call(region, "SetAlpha", drawn and 0 or 1)
+        applyText(region, (not drawn) and region._markText or nil)
     end
     return drawn
 end
@@ -2579,6 +2660,26 @@ function ctl.glyphMark(button, name, size)
     ctl.inkMark(glyph, button._uiEnabled == false and ctl.OFF_TEXT
         or (button._markToken or button._textToken or "text.hi"))
     return glyph
+end
+
+-- A PRESS THAT IS ONE GLYPH: a square UI.Button (`opts.size` units, the theme's md control
+-- height by default) with an atlas glyph centred in the caption's ink, greyed with the
+-- press. A press with no word says what it does on hover: `opts.tooltipFn` answers the
+-- body, else `tooltipKey`/`tooltipFallback`. opts: glyph, glyphSize, kind ("ghost"),
+-- point, onClick, enabled. Nil where the button is not made.
+function UI.IconButton(parent, opts)
+    opts = options(opts) or {}
+    local side = tonumber(opts.size) or ctl.control("md", DEFAULT_BUTTON_HEIGHT)
+    local frame = UI.Button(parent, {
+        kind = opts.kind or "ghost", width = side, height = side, point = opts.point,
+        onClick = opts.onClick, enabled = opts.enabled,
+        tooltipKey = opts.tooltipKey, tooltipFallback = opts.tooltipFallback,
+    })
+    if frame == nil then return nil end
+    if type(opts.tooltipFn) == "function" then frame._hintFn = opts.tooltipFn end
+    frame.glyph = ctl.glyphMark(frame, opts.glyph, tonumber(opts.glyphSize) or ctl.GLYPH_UNITS)
+    if frame.glyph ~= nil then call(frame.glyph, "SetPoint", "CENTER", frame, "CENTER", 0, 0) end
+    return frame
 end
 
 -- A mark's ink: a glyph is tinted, a palette bar filled.
@@ -6862,7 +6963,7 @@ function UI.Badge(parent, opts)
         local hadStatus = self._status ~= nil
         self._status, self._statusReason = nil, nil
         self._state, self._key, self._statusId = state, key, statusId
-        if self.glyph then applyText(self.glyph, statusId and UI.StatusGlyph(statusId) or stateGlyph(state)) end
+        ctl.markText(self.glyph, statusId and UI.StatusGlyph(statusId) or stateGlyph(state))
         ctl.showStateMark(self.glyphMark, self.glyph,
             statusId and UI.StatusGlyphName(statusId) or UI.StateGlyphName(state))
         if self.text then
@@ -6901,7 +7002,7 @@ function UI.Badge(parent, opts)
         end
         self._status, self._statusReason = id, reason
         self._state, self._key, self._statusId = entry.state, nil, id
-        if self.glyph then applyText(self.glyph, UI.StatusGlyph(id)) end
+        ctl.markText(self.glyph, UI.StatusGlyph(id))
         ctl.showStateMark(self.glyphMark, self.glyph, UI.StatusGlyphName(id))
         if self.text then
             call(self.text, "Show")
@@ -7474,7 +7575,8 @@ function ctl.placeTail(cell, head, tail, inset)
     end
     if cell._headDrawn ~= drawn then
         cell._headDrawn = drawn
-        call(head, "SetAlpha", drawn and 1 or 0)
+        -- Hidden, not faded: a repaint of the head's ink would bring a faded head back.
+        call(head, drawn and "Show" or "Hide")
     end
     if cell._tailX ~= tailX then
         cell._tailX = tailX
@@ -7709,7 +7811,7 @@ function UI.ItemCell(parent, opts)
                 if not tailed and self._cellWidth == nil then call(text, "SetWidth", 0) end
                 if not tailed and self._headDrawn == false then
                     self._headDrawn = nil
-                    call(text, "SetAlpha", 1)
+                    call(text, "Show")
                 end
             end
             self._nameInset, self._nameTailed = inset, tailed
@@ -7857,6 +7959,7 @@ function UI.ItemCell(parent, opts)
     -- `isTitle` marks the name as the caller's own words for the row (a plan's title):
     -- drawn as a name, never looked up, so it cannot take some item's link and tooltip.
     function frame:SetItem(itemKeyOrId, quality, name, isTitle)
+        self._exactLink = nil
         local id = tonumber(itemKeyOrId)
         if id == nil and type(itemKeyOrId) == "string" then
             id = tonumber(itemKeyOrId:match("item:(%d+)"))
@@ -7915,6 +8018,7 @@ function UI.ItemCell(parent, opts)
     -- by ItemLink at once, so the hover and a modified click carry it. `tail`, optional:
     -- the end of `name` that is never cut (ctl.placeTail).
     function frame:BindItem(id, name, quality, link, tail)
+        self._exactLink = nil
         if type(name) ~= "string" or name == "" then name = nil end
         if type(link) ~= "string" or link == "" then link = nil end
         if type(tail) ~= "string" or tail == "" or name == nil or #tail >= #name
@@ -7980,10 +8084,19 @@ function UI.ItemCell(parent, opts)
         return true
     end
 
+    -- The exact item a SetItem row is (a gear variant's own link), answered by ItemLink in
+    -- place of the item id's until the next SetItem or BindItem; nil for the id's.
+    function frame:SetExactLink(link)
+        local id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+        if id == nil or id ~= self._itemId then link = nil end
+        self._exactLink = link
+    end
+
     -- A bound cell reads its link on the first ask (a hover, a click), and only for a
     -- named item: an unnamed one has nothing to link yet, and asking would start the
     -- client's load outside the caller's own pacing.
     function frame:ItemLink()
+        if self._exactLink ~= nil then return self._exactLink end
         if self._link == nil and self._bindLatched and not self._linkAsked
             and self._boundName ~= nil and self._itemId ~= nil then
             self._linkAsked = true
@@ -8535,7 +8648,7 @@ function UI.StateView(parent, opts)
         local shape = STATE_VARIANTS[variant]
         local descriptor = themeState(shape.state)
         if self.glyph then
-            applyText(self.glyph, stateGlyph(shape.state))
+            ctl.markText(self.glyph, stateGlyph(shape.state))
             if descriptor then
                 call(self.glyph, "SetTextColor", descriptor.r, descriptor.g,
                     descriptor.b, 1)
@@ -11191,8 +11304,10 @@ end
 -- foldSource, still (every chip the grid builds is a still UI.SourceAgeChip), tight (the
 -- compact money form, for a mount under 480 units; grid:SetTight(tight) switches it).
 -- grid:AddRow(id, { labelKey + labelFallback | labelResolver, kind = "money" | "text"
---   | "control", control = <widget>, controlWidth, chip = true, figure, still }) -> row
---   (a row's own `still` wins over the grid's)
+--   | "control", control = <widget>, controlWidth, chip = true, figure, still, labelSpan })
+--   -> row (a row's own `still` wins over the grid's; `labelSpan`, the most a value at the
+--   column's right edge ever takes: the label is not measured into the column and runs on
+--   across the column's empty part, `row.labelSpan` read at each layout)
 -- grid:SetMoney(id, copper) · grid:SetValueText(id, text) · grid:SetUntrusted(id, text)
 -- grid:SetQuote(id, quote, figure) · grid:SetLegend(id, name, asOf)
 -- grid:ShowRow(id, shown) · grid:Layout() -> height · grid:ContentHeight()
@@ -11267,6 +11382,7 @@ function UI.FieldRows(parent, opts)
             row.control = spec.control
             row.controlWidth = tonumber(spec.controlWidth)
         end
+        row.labelSpan = tonumber(spec.labelSpan)
         if spec.chip then
             local still = self._still
             if spec.still ~= nil then still = spec.still == true end
@@ -11336,7 +11452,7 @@ function UI.FieldRows(parent, opts)
         local widest = 0
         for i = 1, #self._order do
             local row = self._order[i]
-            if row.shown and row.label then
+            if row.shown and row.label and row.labelSpan == nil then
                 local w = UI.TextWidth(row.label, 0)
                 if w > widest then widest = w end
             end
@@ -11447,7 +11563,13 @@ function UI.FieldRows(parent, opts)
                     call(row.label, "Show")
                     call(row.label, "ClearAllPoints")
                     call(row.label, "SetPoint", "LEFT", self, "TOPLEFT", 0, mid)
-                    call(row.label, "SetWidth", labelW)
+                    local w = labelW
+                    if row.labelSpan ~= nil then
+                        local column = row.kind == "money" and moneyW
+                            or (row.controlWidth or moneyW)
+                        w = math.max(labelW, labelW + md + column - row.labelSpan - sm)
+                    end
+                    call(row.label, "SetWidth", w)
                 end
                 local after, afterPoint = nil, nil
                 if row.kind == "money" and row.value then

@@ -1211,21 +1211,13 @@ function chart.fill(column, r, g, b)
 end
 
 -- One glyph cell of the shipped atlas as a texture on `parent`, `size` units square on
--- the pixel grid, hidden; nil where the theme has no atlas or the client refused it.
+-- the pixel grid (the kit's UI.Glyph, which keeps it on the sheet for its pixels), hidden;
+-- nil where the theme has no atlas or the client refused it.
 function chart.glyphTexture(parent, size)
-    local t = UI.Theme
-    if type(t) ~= "table" or type(t.glyph) ~= "function" then return nil end
-    local okCell, cell = pcall(t.glyph, "check")
-    if not okCell or type(cell) ~= "table" or type(cell.path) ~= "string" then return nil end
-    local texture = newTexture(parent, "ARTWORK")
-    if texture == nil then return nil end
-    local okSet, set = call(texture, "SetTexture", cell.path)
-    if not okSet or set == false then return nil end
-    if type(t.snap) == "function" then
-        local okSize, snapped = pcall(t.snap, parent, size)
-        if okSize and type(snapped) == "number" and snapped > 0 then size = snapped end
-    end
-    call(texture, "SetSize", size, size)
+    if type(UI.Glyph) ~= "function" then return nil end
+    local ok, texture = pcall(UI.Glyph, parent, "check", { size = size, layer = "ARTWORK" })
+    if not ok or type(texture) ~= "table" then return nil end
+    call(texture, "Hide")
     return texture
 end
 
@@ -2902,9 +2894,14 @@ function chart.stateMark(row, state)
         -- The kit's own map, which the sidebar's badges read: ready and done differ.
         local name = type(UI.StateGlyphName) == "function" and UI.StateGlyphName(state) or nil
         local okCell, cell = pcall(t.glyph, name or "minus")
-        if okCell and type(cell) == "table" then
-            row._markState, row._markHex = state, d.hex
+        local pointed = okCell and type(cell) == "table"
+        if pointed and type(UI.SetGlyph) == "function" then
+            pointed = UI.SetGlyph(row.mark, name or "minus")
+        elseif pointed then
             call(row.mark, "SetTexCoord", cell.left, cell.right, cell.top, cell.bottom)
+        end
+        if pointed then
+            row._markState, row._markHex = state, d.hex
             call(row.mark, "SetVertexColor", d.r, d.g, d.b, 1)
         else
             d = nil

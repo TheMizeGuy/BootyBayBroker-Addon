@@ -39,7 +39,7 @@ local NOT_BOOK_MAX = 512
 local ORANGE, YELLOW, GREEN, GREY = 0, 1, 2, 3
 local TRADESKILLS_TRAINER = 2
 
-local SUBTABLES = { "trainer", "visit", "tally", "held" }
+local SUBTABLES = { "trainer", "visit", "tally", "held", "target" }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -224,7 +224,7 @@ end
 
 --- This character's leveling store, or nil: absent and `create` false, or a shape this
 --- file did not write (left as it is, never replaced). `create` true makes it, and its
---- four sub-tables where they are absent, for a write that has something to write.
+--- five sub-tables where they are absent, for a write that has something to write.
 function BBB.LevelingStore(create)
     create = create == true
     local db = charDb(create)
@@ -728,6 +728,43 @@ function BBB:LevelingSetHeld(lineId, value)
     held[id] = value
     local limit = maxHeldBytes()
     evictLines(store, held, function(v) return type(v) == "string" and #v <= limit end, id)
+    return true
+end
+
+-- ── The target (the player's own word) ──────────────────────────────────────
+-- The skill the player chose to level a line to. Never evicted: one entry per book line,
+-- and a write past the line cap is refused.
+
+--- The skill the player set as the line's route end, or nil where none is set.
+function BBB:LevelingTarget(lineId)
+    local id = whole(tonumber(lineId), 1, LINE_MAX)
+    local map = id and part(BBB.LevelingStore(false), "target") or nil
+    return whole(map and map[id] or nil, 1, SKILL_MAX)
+end
+
+--- Set the line's route end to `value`, or clear it with nil. Answers whether it was
+--- written.
+function BBB:LevelingSetTarget(lineId, value)
+    local id = whole(tonumber(lineId), 1, LINE_MAX)
+    if id == nil or bookLine(id) == nil then return false end
+    if value == nil then
+        local map = part(BBB.LevelingStore(false), "target")
+        if map ~= nil and type(map[id]) ~= "table" then map[id] = nil end
+        return true
+    end
+    value = whole(value, 1, SKILL_MAX)
+    if value == nil then return false end
+    local store = BBB.LevelingStore(true)
+    local map = part(store, "target")
+    if map == nil or type(map[id]) == "table" then return false end
+    if map[id] == nil then
+        local count = 0
+        for key, held in pairs(map) do
+            if lineKey(key) ~= nil and whole(held, 1, SKILL_MAX) ~= nil then count = count + 1 end
+        end
+        if count >= maxLines() then return false end
+    end
+    map[id] = value
     return true
 end
 

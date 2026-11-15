@@ -327,6 +327,8 @@ local function ownedEntry(o)
         timeLeftBand = bandOf(o.band),
         saleStatus = (tonumber(o.saleStatus) == 1) and 1 or 0,
         link = o.link,
+        -- The modern item key's suffix (an ItemNameDescription id), 0 or nil for none.
+        itemSuffix = o.itemSuffix,
         -- The modern cancel addresses a value rather than a row position, so the id is
         -- carried through the shared entry: an id re-read from a list that moved could
         -- name another auction. Absent on legacy, which cancels by index.
@@ -422,6 +424,7 @@ local function readModernOwned()
                 -- The row's own link, which names its random suffix: the worklist
                 -- matches a suffixed task by it on this house as on the legacy one.
                 link = type(row.itemLink) == "string" and row.itemLink or nil,
+                itemSuffix = tonumber(row.itemKey.itemSuffix),
                 -- The collector's own derivation, seconds first, on the wire's 1..4
                 -- scale (`OwnedAuctions.lua` OwnedAuctionTimeLeftBand), so the two
                 -- readers agree and nothing downstream holds two scales. Looked up at

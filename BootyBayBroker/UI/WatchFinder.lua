@@ -7,6 +7,10 @@
 -- house nothing, draws no figure, and its rows open no item tooltip. Names are read in
 -- bounded turns on a frame of its own, only while the box is in use, held for the
 -- auction-house visit and never stored.
+--
+-- The Warehouse's rule box (Warehouse.lua) is a second finder over the same index, built
+-- through the options UI.WatchFinder documents: no badges, one row an item, and its names
+-- let go once no finder is on screen.
 
 local _, BBB = ...
 
@@ -266,8 +270,9 @@ function X.priced(ids)
 end
 
 -- Every source but the held prices and the gear table on every activation, those once a
--- visit. A source that is absent or raises adds nothing.
-function X.seed()
+-- visit. A source that is absent or raises adds nothing. The held prices are a source
+-- only for a finder whose `heldPrices` is not false (F.heldPrices).
+function X.seed(finder)
     X.seeds = X.seeds + 1
     if type(BBB.ShoppingLocalWatchList) == "function" then
         local ok, list = pcall(BBB.ShoppingLocalWatchList, BBB)
@@ -295,7 +300,7 @@ function X.seed()
             end
         end
     end
-    if not X.pricedSeeded then
+    if not X.pricedSeeded and F.heldPrices(finder) then
         X.pricedSeeded = true
         local ok, n = pcall(X.priced, X.ids)
         for i = 1, (ok and tonumber(n)) or 0 do X.enqueue(X.ids[i]) end
@@ -455,7 +460,7 @@ function X.turn()
 end
 
 function X.onEvent(_, event, first, loaded)
-    if event == "AUCTION_HOUSE_CLOSED" then return X.release() end
+    if event == "AUCTION_HOUSE_CLOSED" then return X.houseClosed() end
     local id = tonumber(first)
     if id == nil then return end
     if X.settleAsk(id) then
@@ -487,17 +492,60 @@ function X.settle(now)
 end
 
 -- The house closed: the visit's names and the rows it held go, and the next visit seeds
--- again.
-function X.release()
+-- again. `keepTyped`: a query typed into a finder of the house's own (one not built
+-- `releaseHidden`, Watch's on a dock tab out of sight) stays, and runs again when it shows.
+function X.release(keepTyped)
     X.listen(false)
     if X.driving then
         X.driving = false
         call(X.frame, "SetScript", "OnUpdate", nil)
     end
     X.reset()
-    for finder in pairs(X.finders) do finder:Clear() end
+    for finder in pairs(X.finders) do
+        if keepTyped and finder._opts.releaseHidden ~= true and finder:Typed() then
+            finder._idQuery, finder._gen = nil, nil
+            F.show(finder, "loading", 0)
+        else
+            finder:Clear()
+        end
+    end
     C.id, C.suf, C.tier, C.heap, C.group, C.order = {}, {}, {}, {}, {}, {}
     C.n, C.count, C.by, C.byQuery = 0, 0, nil, nil
+end
+
+-- A box built with `releaseHidden` and on screen: another surface's than the house's.
+function X.keptOpen(finder)
+    return finder._opts.releaseHidden == true and F.visible(finder)
+end
+
+-- The house closed: every finder but one on screen elsewhere is cleared, and the names go
+-- unless such a finder still reads them (its own going from sight lets them go then).
+function X.houseClosed()
+    local kept = false
+    for finder in pairs(X.finders) do
+        if X.keptOpen(finder) then kept = true end
+    end
+    if not kept then return X.release() end
+    for finder in pairs(X.finders) do
+        if not X.keptOpen(finder) then finder:Clear() end
+    end
+end
+
+-- A box built with `releaseHidden` gone from sight: with no finder left on screen, the
+-- names go now rather than at the next close of a house it may never have been at. A
+-- query typed at the house stays unless the house is known closed: its close clears it
+-- (X.houseClosed), and the scanner's read, where it is wired, says so sooner.
+function X.releaseUnseen()
+    if X.seeds == 0 and #X.order == 0 and not X.working() then return end
+    for finder in pairs(X.finders) do
+        if F.visible(finder) then return end
+    end
+    local open = nil
+    if type(BBB.IsAuctionHouseOpen) == "function" then
+        local ok, answer = pcall(BBB.IsAuctionHouseOpen, BBB)
+        if ok then open = answer end
+    end
+    X.release(open ~= false)
 end
 
 -- ── A variant row's name: the game's, read only for a row on screen ─────────
@@ -820,12 +868,14 @@ function F.runName(finder, q)
     local Q = F.prepare(q)
     local matched, groups = {}, {}
     local fold, list = X.fold, X.scratch
+    -- A finder of one row an item reads a green as any other item.
+    local variants = finder._opts.byItem ~= true
     -- First the greens their base name matches: one of them lists every variant, two or
     -- more one row an item (a variant only where the query reaches its own name).
     for i = 1, #source do
         local id = source[i]
         local f = fold[id]
-        if f ~= nil and X.kindOf(id) == "versions" then
+        if f ~= nil and variants and X.kindOf(id) == "versions" then
             local baseTier
             if find(f, Q.q, 1, true) then
                 baseTier = F.tier(f, Q.q)
@@ -846,7 +896,7 @@ function F.runName(finder, q)
         local id = source[i]
         local f = fold[id]
         if f ~= nil then
-            if X.kindOf(id) == "versions" then
+            if variants and X.kindOf(id) == "versions" then
                 local baseTier = C.group[id]
                 local hit = baseTier ~= nil
                 local fromBase = baseTier ~= nil and math.max(2, baseTier) or nil
@@ -870,7 +920,7 @@ function F.runName(finder, q)
         end
     end
     for _, id in ipairs(groups) do C.group[id] = nil end
-    if not X.tableAsk and F.reachesVariant(Q) then X.askTable() end
+    if variants and not X.tableAsk and F.reachesVariant(Q) then X.askTable() end
     finder._lastQuery, finder._lastGen, finder._matches = q, X.gen, matched
     F.ordered()
     C.by, C.byQuery = finder, q
@@ -929,17 +979,25 @@ function F.run(finder)
 end
 
 -- One item's whole set of rows: its variants for a green, else the item itself.
-function F.itemRows(id)
+function F.itemRows(id, finder)
     F.gather(bound(BBB.WATCH_FINDER_MATCHES, 200))
-    if X.kindOf(id) == "versions" then addVariants(id, 1) else add(id, 0, 1) end
+    if F.kind(finder, id) == "versions" then addVariants(id, 1) else add(id, 0, 1) end
     return F.ordered()
+end
+
+-- An item's kind for this finder: one of one row an item (`byItem`) reads every piece of
+-- gear as an item.
+function F.kind(finder, id)
+    local kind = X.kindOf(id)
+    if finder._opts.byItem == true and (kind == "versions" or kind == "plain") then return "item" end
+    return kind
 end
 
 -- A green the player picked as one row, or named by a link of no variant: its variants.
 function F.runPinned(finder)
     local id = finder._pinned
     if X.name[id] == nil then return F.show(finder, "none", 0) end
-    return F.show(finder, "results", F.itemRows(id))
+    return F.show(finder, "results", F.itemRows(id, finder))
 end
 
 function F.runId(finder, id)
@@ -947,7 +1005,7 @@ function F.runId(finder, id)
     local name = X.name[id] or X.cachedName(id)
     if name ~= nil then
         X.learn(id, name)
-        return F.show(finder, "results", F.itemRows(id))
+        return F.show(finder, "results", F.itemRows(id, finder))
     end
     local exists = itemApi("DoesItemExistByID")
     if exists ~= nil then
@@ -1049,7 +1107,7 @@ function F.show(finder, state, n)
         if ok and type(first) == "number" then top = rows.id[first] end
     end
     local listed, lines = {}, 0
-    if n > 0 then listed, lines = F.watchList() end
+    if n > 0 and finder._opts.badges ~= false then listed, lines = F.watchList() end
     local full = lines >= bound(BBB.AHW_MAX_LINES, 10)
     local list = X.scratch
     for i = 1, n do
@@ -1159,7 +1217,7 @@ function F.pick(finder, key, link)
         F.pin(finder, id)
         return false
     end
-    if s == nil and X.kindOf(id) == "plain" then s = 0 end
+    if s == nil and F.kind(finder, id) == "plain" then s = 0 end
     local ok, added, code = pcall(onPick, id, link, s)
     if ok and (added or code == "fixed") then
         finder:Clear()
@@ -1204,8 +1262,10 @@ end
 function F.onLink(finder, id, link, name)
     id = X.validId(id)
     if id == nil then return end
+    -- A finder of one row an item takes any link of the item as the item.
+    local variants = finder._opts.byItem ~= true
     local lid, s, why = suffixes("ItemVersionOfLink", link)
-    local key = (lid == id and s ~= nil and s > 0) and F.key(id, s) or id
+    local key = (variants and lid == id and s ~= nil and s > 0) and F.key(id, s) or id
     if not F.visible(finder) then
         if not F.pick(finder, key, link) then finder:Clear() end
         return
@@ -1214,7 +1274,7 @@ function F.onLink(finder, id, link, name)
     name = name or linkName(link)
     if type(name) ~= "string" or name == "" then name = nil end
     local green = X.kindOf(id) == "versions"
-    if lid == id and why == "needs_version" then
+    if variants and lid == id and why == "needs_version" then
         if name ~= nil then X.learn(id, name) end
         return F.pin(finder, id)
     end
@@ -1228,7 +1288,7 @@ function F.onLink(finder, id, link, name)
     if F.pick(finder, key, link) then return end
     -- Refused (words on the surface's line): a green shows its variants, anything else
     -- its own row under its name.
-    if green and X.name[id] ~= nil then return F.pin(finder, id) end
+    if green and variants and X.name[id] ~= nil then return F.pin(finder, id) end
     if name ~= nil and finder.box:GetContents() ~= name then finder.box:SetContents(name) end
     finder._highlight = nil
     F.run(finder)
@@ -1261,8 +1321,20 @@ end
 function F.activate(finder)
     finder._active = true
     if X.ensureFrame() == nil then return end
-    X.seed()
+    X.seed(finder)
     X.drive()
+end
+
+-- Whether the held prices' ids are a source of names for this finder: `heldPrices`
+-- false, or a function answering false, keeps them out (and the index to its other
+-- sources). Asked at each seed.
+function F.heldPrices(finder)
+    local held = finder ~= nil and finder._opts.heldPrices or nil
+    if type(held) == "function" then
+        local ok, answer = pcall(held)
+        return ok and answer ~= false
+    end
+    return held ~= false
 end
 
 function F.idle(finder)
@@ -1318,6 +1390,9 @@ local COLUMNS = {
       end },
 }
 
+-- A finder with no badges (`badges = false`): the item alone.
+local ITEM_ONLY = { COLUMNS[1] }
+
 local METHODS = {}
 
 function METHODS:Showing() return self._state ~= "idle" end
@@ -1345,7 +1420,8 @@ end
 
 function F.provider(finder)
     local rows = finder._rows
-    local provider = { columns = COLUMNS, cache = UI.RowCache(COLUMNS) }
+    local columns = finder._opts.badges == false and ITEM_ONLY or COLUMNS
+    local provider = { columns = columns, cache = UI.RowCache(columns) }
     function provider:count() return finder._n or 0 end
     function provider:idFor(index) return rows.id[index] end
     function provider:bind(row, index)
@@ -1378,7 +1454,12 @@ end
 --- (where the results list is built), listWidth, hostPlaces (the caller places, shows and
 --- hides the results list as Showing() says), onPick(itemId, link, suffix) -> added, code
 --- (`suffix`: a variant row's, 0 for a piece of gear with one, nil for anything else),
---- onChange() when Showing(), State(), Capped() or Loading() changed.
+--- onChange() when Showing(), State(), Capped() or Loading() changed. For another surface
+--- than Watch's: placeholder (the box's words, a resolver) and hint (its hover's), badges
+--- = false (no word on a row, and no watch list read for one), byItem = true (a piece of
+--- gear is one row, picked with no suffix), heldPrices (false, or a function answering
+--- false: the held prices' ids are not a source of names) and releaseHidden = true (the
+--- box gone from sight with no finder on screen lets every name go).
 function UI.WatchFinder(parent, opts)
     if type(opts) ~= "table" or type(UI.SearchBox) ~= "function" or type(UI.List) ~= "function"
         or type(UI.RowCache) ~= "function" then
@@ -1396,8 +1477,12 @@ function UI.WatchFinder(parent, opts)
         onLink = function(id, link, name) F.onLink(finder, id, link, name) end,
     })
     if finder.box == nil then return nil end
+    if type(opts.placeholder) == "function" and finder.box.placeholder ~= nil then
+        call(finder.box.placeholder, "SetResolver", opts.placeholder)
+    end
     if type(UI.AttachTooltip) == "function" then
-        UI.AttachTooltip(finder.box, { bodyFn = F.boxHint })
+        UI.AttachTooltip(finder.box, {
+            bodyFn = type(opts.hint) == "function" and opts.hint or F.boxHint })
     end
     local listParent = opts.listParent or parent
     local rowPitch = tonumber(UI.SHOPPING_LIST_ROW_HEIGHT) or 20
@@ -1419,7 +1504,10 @@ function UI.WatchFinder(parent, opts)
     call(box, "HookScript", "OnEditFocusLost", function()
         if not finder:Typed() then F.idle(finder) end
     end)
-    call(box, "HookScript", "OnHide", function() F.idle(finder) end)
+    call(box, "HookScript", "OnHide", function()
+        F.idle(finder)
+        if opts.releaseHidden == true then X.releaseUnseen() end
+    end)
     call(box, "HookScript", "OnShow", function()
         if finder:Typed() then F.activate(finder) end
     end)

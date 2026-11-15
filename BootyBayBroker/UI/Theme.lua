@@ -223,6 +223,7 @@ local PALETTE = {
     -- graphic on every ground, the selected one included.
     ["select.mark"] = { hex = "#E8B04B" },
     ["line.focus"]  = { hex = "#E8B04B" },
+    ["mark.bag"]    = { hex = "#FFFFFF" },            -- the bag highlight's ring
     -- THE PROGRESS BAR'S TRACK, the share still to read: a quiet groove a step off every
     -- ground a bar stands on, dark enough that the accent fill is a graphic against it
     -- and a bar with nothing read looks empty. The figure the bar draws is always
@@ -1080,6 +1081,25 @@ function Theme.applyFont(region, token, clientFace)
     return applyFont(region, token, clientFace == true)
 end
 
+-- A REGION THAT KEEPS ONE LINE'S HEIGHT (a state mark's ASCII stand-in, which holds its
+-- box while empty) is set to it again at every re-dress: the client draws no text in a
+-- font string shorter than its line, and a scale change can raise the type step.
+local lineHeld = setmetatable({}, { __mode = "k" })
+
+local function holdLine(region, token)
+    local ok, height = pcall(function() return region:GetLineHeight() end)
+    if not ok or type(height) ~= "number" or height <= 0 then
+        height = Theme.font(token).size * 1.2
+    end
+    pcall(function() region:SetHeight(height) end)
+end
+
+function Theme.HoldLineHeight(region, token)
+    if type(region) ~= "table" then return end
+    lineHeld[region] = token or DEFAULT_FONT_TOKEN
+    holdLine(region, lineHeld[region])
+end
+
 -- Re-dress a region Theme.applyFont has dressed, in the client's own face (`on`) or back
 -- in the theme's; nil for a region never dressed.
 function Theme.SetClientFace(region, on)
@@ -1119,6 +1139,7 @@ applyFont = function(region, token, clientFace)
     end
     if arm ~= nil then
         castShadow(region)
+        if lineHeld[region] ~= nil then holdLine(region, lineHeld[region]) end
         -- A refusal stands a whole face down, so every region dressed in it before this
         -- one is re-dressed now rather than at the next scale broadcast.
         if refusedNow and not reapplying then Theme.Reapply() end
@@ -1130,6 +1151,7 @@ applyFont = function(region, token, clientFace)
             note(FALLBACK_FONT)
             arm = "object"
             castShadow(region)
+            if lineHeld[region] ~= nil then holdLine(region, lineHeld[region]) end
         end
     end
     if refusedNow and not reapplying then Theme.Reapply() end
@@ -1500,6 +1522,7 @@ local ICONS = {
     cancel     = "Interface\\GossipFrame\\IncompleteQuestIcon",
     market     = "Interface\\Icons\\INV_Misc_Spyglass_02",
     crafting   = "Interface\\GossipFrame\\TrainerGossipIcon",
+    leveling   = "Interface\\Icons\\Trade_BlackSmithing",
     mail       = "Interface\\Minimap\\Tracking\\Mailbox",
     vendor     = "Interface\\Minimap\\Tracking\\Repair",
     warehouse  = "Interface\\GossipFrame\\BankerGossipIcon",
@@ -1516,15 +1539,18 @@ end
 
 -- ── Glyphs ──────────────────────────────────────────────────────────────────
 --
--- One shipped 512x256 atlas, Media\Glyphs8x4.tga, drawn by scripts/make-glyph-atlas.mjs:
--- white glyphs on transparent in a grid of 64-texel cells, eight columns by four rows,
--- each mark clear of its cell's edge by a gutter so a neighbour never bleeds into it (a
--- mark is scaled down to its size, never up), tinted by the caller with SetVertexColor.
--- The file is named for its grid, so texcoords for one grid never sample an image of
--- another a client still holds under an older name. The order is the generator's
--- (test_ui_theme reads it there). The path is built from the addon's own folder like the
--- shipped face's, and a caller keeps its text fallback wherever this answers nil or the
--- texture fails.
+-- Three shipped sheets of one atlas, drawn by scripts/make-glyph-atlas.mjs from the same
+-- shapes: white glyphs on transparent in a grid of eight columns by four rows, at 16, 32
+-- and 64 texels a cell (Media\Glyphs8x4_16, _32 and _64), each mark clear of its
+-- cell's edge by a gutter so a neighbour never bleeds into it, tinted by the caller with
+-- SetVertexColor. The client samples an addon file without mipmaps, so a mark drawn from
+-- a cell more than twice its size breaks up: a caller names the physical pixels its cell
+-- spans and gets the smallest sheet at least that large, on the same texcoords. The files
+-- are named for their grid and cell, so new art never meets an image a client still holds
+-- under an older name (an update installs while the game runs). The order is the generator's (test_ui_theme
+-- reads it there). The paths are built from the addon's own folder like the shipped
+-- face's, and a caller keeps its text fallback wherever this answers nil or the texture
+-- fails.
 local GLYPH_ORDER = {
     "close", "menu", "chevronDown", "chevronUp",
     "chevronLeft", "chevronRight", "plus", "minus",
@@ -1532,37 +1558,89 @@ local GLYPH_ORDER = {
     "external", "sortDown", "sortUp", "grip",
     "spinner", "ok", "navDashboard", "navMarket", "navTasks", "navShopping", "navAuctioning",
     "navCancel", "navCrafting", "navMail", "navVendor", "navWarehouse", "navDestroy",
-    "navLedger", "navSettings",
+    "navLedger", "navSettings", "navLeveling",
 }
 local GLYPH_COLUMNS, GLYPH_ROWS = 8, 4
 local GLYPH_INDEX = {}
 for i = 1, #GLYPH_ORDER do GLYPH_INDEX[GLYPH_ORDER[i]] = i - 1 end
-local GLYPH_PATH = (type(ADDON_NAME) == "string" and ADDON_NAME ~= "")
+local GLYPH_STEM = (type(ADDON_NAME) == "string" and ADDON_NAME ~= "")
     and ("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Glyphs8x4") or nil
+-- Texels per cell, smallest first, each sheet's file named for its cell too.
+local GLYPH_SHEETS = { 16, 32, 64 }
+local GLYPH_PATHS = GLYPH_STEM and {
+    [16] = GLYPH_STEM .. "_16", [32] = GLYPH_STEM .. "_32", [64] = GLYPH_STEM .. "_64",
+} or nil
 
--- The names, as a copy: a caller that edits it cannot move a cell.
+-- The names and the sheets, as copies: a caller that edits one cannot move a cell.
 Theme.GLYPH_NAMES = {}
 for i = 1, #GLYPH_ORDER do Theme.GLYPH_NAMES[i] = GLYPH_ORDER[i] end
+Theme.GLYPH_SHEETS = { GLYPH_SHEETS[1], GLYPH_SHEETS[2], GLYPH_SHEETS[3] }
 
--- { path, left, right, top, bottom } for one glyph (SetTexture(path) then
--- SetTexCoord(left, right, top, bottom)), or nil for a name the atlas does not carry.
--- Built once per name and shared: a mark changing glyph on a bind path allocates nothing.
+-- The cell size of the sheet a cell spanning `pixels` physical pixels draws from: the
+-- smallest at least that large, so the client never shrinks a cell by 2x or more (a
+-- cell under 8 pixels excepted); the largest past it, and where `pixels` is not a
+-- positive number.
+function Theme.glyphSheet(pixels)
+    local wanted = tonumber(pixels)
+    local last = GLYPH_SHEETS[#GLYPH_SHEETS]
+    if wanted == nil or wanted ~= wanted or wanted <= 0 then return last end
+    for i = 1, #GLYPH_SHEETS do
+        if GLYPH_SHEETS[i] >= wanted - 1e-6 then return GLYPH_SHEETS[i] end
+    end
+    return last
+end
+
+-- The physical pixels `units` span on `region`'s scale, whole: what Theme.glyph is asked.
+function Theme.glyphPixels(region, units)
+    local n = tonumber(units)
+    if n == nil or n ~= n or n <= 0 then return nil end
+    local scaled = type(region) == "table" and scaleHost(region) or nil
+    return math.max(1, math.floor(n * Theme.pixelRatio(scaled) + 1e-6))
+end
+
+-- { path, left, right, top, bottom, cell } for one glyph (SetTexture(path) then
+-- SetTexCoord(left, right, top, bottom)) on the sheet for a cell `pixels` physical pixels
+-- across (Theme.glyphSheet; the largest when nil), or nil for a name the atlas does not
+-- carry. The texcoords are the same on every sheet. Built once per name and sheet and
+-- shared: a mark changing glyph on a bind path allocates nothing.
 local glyphCache = {}
 
-function Theme.glyph(name)
+function Theme.glyph(name, pixels)
     local index = type(name) == "string" and GLYPH_INDEX[name] or nil
-    if index == nil or GLYPH_PATH == nil then return nil end
-    local cached = glyphCache[name]
+    if index == nil or GLYPH_PATHS == nil then return nil end
+    local sheet = Theme.glyphSheet(pixels)
+    local cells = glyphCache[sheet]
+    if cells == nil then
+        cells = {}
+        glyphCache[sheet] = cells
+    end
+    local cached = cells[name]
     if cached ~= nil then return cached end
     local column = index % GLYPH_COLUMNS
     local row = (index - column) / GLYPH_COLUMNS
     cached = {
-        path = GLYPH_PATH,
+        path = GLYPH_PATHS[sheet], cell = sheet,
         left = column / GLYPH_COLUMNS, right = (column + 1) / GLYPH_COLUMNS,
         top = row / GLYPH_ROWS, bottom = (row + 1) / GLYPH_ROWS,
     }
-    glyphCache[name] = cached
+    cells[name] = cached
     return cached
+end
+
+-- Put a glyph sheet on `texture` with the filter named, dropping the argument where a
+-- client does not take it. Bilinear, not TRILINEAR: a sheet is never shrunk by 2x, and a
+-- mipmap blended in at 1.2x to 1.9x only blurs the strokes. True when the file loaded:
+-- only an explicit false, or a raise without the filter too, is a refusal.
+Theme.GLYPH_FILTER = "LINEAR"
+
+function Theme.loadGlyph(texture, path)
+    if type(texture) ~= "table" or type(texture.SetTexture) ~= "function"
+        or type(path) ~= "string" then
+        return false
+    end
+    local ok, loaded = pcall(texture.SetTexture, texture, path, nil, nil, Theme.GLYPH_FILTER)
+    if not ok then ok, loaded = pcall(texture.SetTexture, texture, path) end
+    return ok and loaded ~= false
 end
 
 -- ── The theme broadcast ─────────────────────────────────────────────────────

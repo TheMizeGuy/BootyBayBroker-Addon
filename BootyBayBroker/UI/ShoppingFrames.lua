@@ -1007,8 +1007,9 @@ function own.watchDismissPress(detail)
     BBB:WatchDismiss()
 end
 
--- The Watch tab's own Stop, in its header while Watch runs: it stops Watch and nothing
--- else, and never starts anything.
+-- The Watch tab's one press while Watch runs, in its header: it stops Watch and nothing
+-- else. A click inside the settle of the press's last change of words does nothing, so a
+-- double click on Start watching never stops what it started.
 function own.watchTogglePress()
     if own.watchSettling(own.watchToggleMovedAt) then return end
     local state = ask("WatchState")
@@ -1320,6 +1321,8 @@ local function buildDetail(view, root)
     -- it shows, and a row it takes or gives after the paint (combat, a stale reading)
     -- re-lays the pane and refits the dock, never from inside this file's own paint.
     detail.bar = UI.ActionBar(detail, { family = "buy", contextYields = true,
+        -- Watch's states swap Enable Buy next and Buy next: one place for both.
+        tryAtPrimary = view.kind == "watch",
         -- The combat line names the press that comes back, as Auctioning's does; not over
         -- a guided row, where no Buy next comes back, so the kit's own line stands.
         combatSentence = function()
@@ -1464,7 +1467,8 @@ local function buildRunStrip(view, root)
     view.runStrip = strip
     view.container.runStrip = strip
 
-    -- On the Watch tab the press is Watch's own Stop and nothing else.
+    -- On the Watch tab the press is Watch's own Start or Stop and nothing else, one width
+    -- for both words so it never moves.
     local watching = view.kind == "watch"
     local presses = {}
     for index, parent in ipairs({ strip, view.header }) do
@@ -1472,10 +1476,13 @@ local function buildRunStrip(view, root)
         if parent ~= nil and watching then
             press = UI.Button(parent, {
                 kind = "secondary", width = 60, height = view.press,
-                key = "SHOP_RUN_STOP", fallback = "Stop",
-                onClick = function() own.watchTogglePress() end,
+                key = "SHOP_WATCH_START", fallback = "Start watching",
+                onClick = function()
+                    if own.watchRunning() then own.watchTogglePress() else own.watchStartPress() end
+                end,
             })
-            fitPressToWords(press, 60, 180, { { "SHOP_RUN_STOP", "Stop" } })
+            fitPressToWords(press, 60, 180, { { "SHOP_WATCH_STOP", "Stop watching" },
+                { "SHOP_WATCH_START", "Start watching" } })
         elseif parent ~= nil then
             press = UI.Button(parent, {
                 kind = "secondary", width = 120, height = view.press,
@@ -2333,9 +2340,18 @@ function own.layoutHeader(view, width, squeeze, toggle)
     header._shopHeight = height
     return height
 end
+-- Whether the finder box's hint, whole at `width`, would be cut with `less` taken from the
+-- box: the box's own margins are what it leaves the hint at full width.
+function own.watchHintCut(box, width, less)
+    local hint = box.placeholder
+    local room = frameWidth(hint, nil)
+    if room == nil then return false end
+    return textWidth(hint) > room - less
+end
+
 -- The Watch tab's header at `width`; answers its height. The finder's box, or while Watch
--- runs the sentence that its list is fixed with `toggle` (the tab's Stop) at its right.
--- Then the message line, while it says something.
+-- runs the sentence that its list is fixed, with `toggle` (the tab's Start or Stop) at its
+-- right. Then the message line, while it says something.
 function own.layoutWatchHeader(view, width, toggle)
     local header = view.header
     if type(header) ~= "table" then return 0 end
@@ -2343,26 +2359,37 @@ function own.layoutWatchHeader(view, width, toggle)
     local y = 0
     local fixed = header.fixedLine
     local box = header.finder ~= nil and header.finder.box or nil
+    local toggleWidth = toggle ~= nil and (frameWidth(toggle, 60) + gap) or 0
+    -- The press shares the first row only where the box's hint stays whole beside it; else
+    -- it stands at the right of a row of its own under the first, in every state, so it
+    -- never moves. Decided while the box is on screen and kept while it is not.
     if shownFlag(box) then
         pin(box, "TOPLEFT", header, "TOPLEFT", 0, 0)
         call(box, "SetWidth", width)
-        y = y + view.press + small
+        header._pressBelow = toggle ~= nil and own.watchHintCut(box, width, toggleWidth)
+    end
+    local below = toggle ~= nil and header._pressBelow == true
+    local beside = (toggle ~= nil and not below) and toggleWidth or 0
+    local used = 0
+    if shownFlag(box) then
+        if beside > 0 then call(box, "SetWidth", math.max(40, width - beside)) end
+        used = view.press
     elseif shownFlag(fixed) or toggle ~= nil then
-        local toggleWidth = toggle ~= nil and (frameWidth(toggle, 60) + gap) or 0
         local height = 0
         if shownFlag(fixed) then
-            local room = math.max(40, width - toggleWidth)
+            local room = math.max(40, width - beside)
             fixed:SetTextWidth(room)
             call(fixed, "SetWidth", room)
             height = fixed:ContentHeight() or 0
             call(fixed, "SetHeight", height)
         end
-        local used = math.max(toggle ~= nil and view.press or 0, height)
+        used = math.max(toggle ~= nil and view.press or 0, height)
         pin(fixed, "TOPLEFT", header, "TOPLEFT", 0,
             -math.max(0, math.floor((used - height) / 2)))
-        if toggle ~= nil then pin(toggle, "TOPRIGHT", header, "TOPRIGHT", 0, 0) end
-        y = y + used + small
     end
+    if used > 0 or toggle ~= nil then y = y + used + small end
+    if toggle ~= nil then pin(toggle, "TOPRIGHT", header, "TOPRIGHT", 0, below and -y or 0) end
+    if below then y = y + view.press + small end
     local finder = header.finder
     local room = 0
     local state = finder ~= nil and shownFlag(box) and finder:State() or nil
@@ -3098,9 +3125,11 @@ layoutView = function(view)
     local toggle = nil
     if strip ~= nil then
         local offered = view.runOffered == true
-        setShown(strip.toggle, offered and not compact)
-        setShown(view.header and view.header.run, offered and compact)
-        if offered and compact then toggle = view.header.run end
+        -- The Watch tab's press lives in its header on every mount.
+        local headed = compact or watching
+        setShown(strip.toggle, offered and not headed)
+        setShown(view.header and view.header.run, offered and headed)
+        if offered and headed then toggle = view.header.run end
     end
     local stripHeight = layoutRunStrip(view, listWidth, compact, detailWidth)
     -- The compact pane is as tall as the dock holds for it, never short of its bar.
@@ -3885,22 +3914,31 @@ local function paintRunStrip(view)
 end
 
 -- The Watch tab's strip: Watch's one line (own.watchStrip) while a session runs or its
--- last stop has something to say. Its press is the tab's Stop, shown only while Watch runs.
+-- last stop has something to say. The tab's press stands in its header in every state:
+-- Stop watching while Watch runs, else Start watching, greyed with Start's reason.
 function own.paintWatchStrip(view)
     local strip = view.runStrip
     if type(strip) ~= "table" then return false end
     local watch = own.watchStrip(view)
     local watching = watch ~= nil and watch.running == true
-    -- The paint that shows or takes the Stop moves a press under the pointer.
+    -- The paint that changes the press's words moves another press under the pointer.
     if own.watchToggleWas ~= nil and own.watchToggleWas ~= watching then
         own.watchToggleMovedAt = own.watchNow()
     end
     own.watchToggleWas = watching
-    view.runOffered = watching
+    view.runOffered = true
     view.runTrack = false
-    local compact = view.mode == "compact"
-    setShown(strip.toggle, watching and not compact)
-    setShown(view.header and view.header.run, watching and compact)
+    local press = view.header and view.header.run
+    setShown(strip.toggle, false)
+    setShown(press, true)
+    if press ~= nil and type(press.SetKey) == "function" then
+        if watching then
+            press:SetKey("SHOP_WATCH_STOP", "Stop watching")
+        else
+            press:SetKey("SHOP_WATCH_START", "Start watching")
+        end
+    end
+    own.watchReason(press, not watching and own.watchStartRefusal() or nil)
     setShown(strip, watch ~= nil)
     clearLabel(strip.pace)
     call(strip.pace, "Hide")

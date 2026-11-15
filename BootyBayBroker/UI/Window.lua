@@ -91,9 +91,11 @@ local DOCK_MOUNTS = { auto = true, companion = true }
 
 -- ── The sidebar nav ─────────────────────────────────────────────────────────
 --
--- Thirteen sections in five groups (headers not selectable). The ORDER is the contract, in
--- one array the builder, the walker and the tests read. Every label is a resolver holding
--- its literal key and fallback (the shape test_locales reads).
+-- Fourteen sections, Leveling's optional, in five groups (headers not selectable). The
+-- ORDER is the contract, in one array the builder, the walker and the tests read. Every
+-- label is a resolver holding its literal key and fallback (the shape test_locales reads).
+-- An `optional` row is a section only once a file registers it (UI.RegisterSection): on a
+-- client where none does it has no row, no id and no stored place.
 local NAV = {
     { id = "dashboard", icon = "dashboard",
       text = function() return label("UI_NAV_DASHBOARD", "Dashboard") end },
@@ -113,6 +115,8 @@ local NAV = {
       text = function() return label("UI_GROUP_PRODUCTION", "Production") end },
     { id = "crafting", icon = "crafting",
       text = function() return label("UI_NAV_CRAFTING", "Crafting") end },
+    { id = "leveling", icon = "leveling", optional = true,
+      text = function() return label("UI_NAV_LEVELING", "Leveling") end },
     { group = "logistics",
       text = function() return label("UI_GROUP_LOGISTICS", "Logistics") end },
     { id = "mail", icon = "mail",
@@ -170,10 +174,14 @@ local NAV_HINT = {
         return label("UI_NAV_HINT_CRAFTING",
             "Your craft queue and the materials it needs, crafted at the profession window.")
     end,
+    leveling = function()
+        return label("UI_NAV_HINT_LEVELING",
+            "The cheapest route to the skill you choose, at your prices.")
+    end,
     mail = function()
         return label("UI_NAV_HINT_MAIL",
-            "Your mailbox, the mail you opened and sent, and items to send to your other "
-                .. "characters at a mailbox.")
+            "The mail you opened and sent, and items to send to your other characters at a"
+                .. " mailbox.")
     end,
     vendor = function()
         return label("UI_NAV_HINT_VENDOR",
@@ -499,13 +507,14 @@ HELP_COMMANDS.gate.screen = function()
         and HELP_COMMANDS.answers("ScreenExportOffered")
 end
 
--- The thirteen ids in nav order, and the closed set a stored `section` is checked
--- against. Derived from NAV rather than typed twice: a section added to one and not
--- the other is a nav row that cannot be selected, or a selection with no row.
+-- The ids in nav order, and the closed set a stored `section` is checked against.
+-- Derived from NAV rather than typed twice: a section added to one and not the other is
+-- a nav row that cannot be selected, or a selection with no row. An optional row joins
+-- them when its section registers (UI.RegisterSection).
 local SECTIONS, SECTION_SET, NAV_BY_ID = {}, {}, {}
 for i = 1, #NAV do
     local entry = NAV[i]
-    if entry.id then
+    if entry.id and not entry.optional then
         SECTIONS[#SECTIONS + 1] = entry.id
         SECTION_SET[entry.id] = true
         NAV_BY_ID[entry.id] = entry
@@ -704,21 +713,22 @@ local function storedDockOffset()
 end
 
 -- WHETHER EACH DOCK IS OPEN, one stored field per dock (UI/AHDock.lua's `Dock:Toggle` writes
--- its own, `mount` reads its own): closing the mailbox's panel is not an answer about the
+-- its own, `mount` reads its own): closing the vendor's panel is not an answer about the
 -- auction house's, whose dock is WoW Forever's only scan surface. `dockOpen` is the
--- auction house's, and the one field every earlier build wrote for all four
+-- auction house's, and the one field every earlier build wrote for all its docks
 -- (`sharedDockOpen` reads such a table).
 UI.DOCK_OPEN_FIELD = {
-    auction = "dockOpen", mail = "mailDockOpen", merchant = "merchantDockOpen",
-    bank = "bankDockOpen",
+    auction = "dockOpen", merchant = "merchantDockOpen", bank = "bankDockOpen",
 }
 
+-- `mailDockOpen` names no dock; a table holding it was written with one field per dock,
+-- so its `dockOpen` is the auction house's alone.
 local LOGISTICS_DOCK_FIELDS = { "mailDockOpen", "merchantDockOpen", "bankDockOpen" }
 
 -- A table written by a build with ONE open answer for every dock: `dockOpen` stored open
 -- and none of the three later fields. On a legacy house the auction dock has no toggle,
--- so that open was given beside the mailbox, vendor or bank, and it seeds all three; a
--- stored close stays the auction dock's alone (the three start from the shipped default).
+-- so that open was given beside a vendor or the bank, and it seeds both; a stored close
+-- stays the auction dock's alone (both start from the shipped default).
 local function logisticsStored(section)
     for i = 1, #LOGISTICS_DOCK_FIELDS do
         if section[LOGISTICS_DOCK_FIELDS[i]] ~= nil then return true end
@@ -782,7 +792,6 @@ function UI.WindowState()
         -- No `future and ... or ...` prefix: inert for a `false` default and wrong for a
         -- `true` one, so the fields are read plainly (see `dockOpenDefault`).
         dockOpen = boolField(storedField("dockOpen"), dockOpenDefault(true)),
-        mailDockOpen = boolField(storedField("mailDockOpen"), logisticsDefault),
         merchantDockOpen = boolField(storedField("merchantDockOpen"), logisticsDefault),
         bankDockOpen = boolField(storedField("bankDockOpen"), logisticsDefault),
         dockX = dockX,
@@ -812,8 +821,8 @@ function UI.SaveWindowState(fields, player)
         section = uiTable()
         if section == nil then return false end
     end
-    -- A write answering for any dock first stores what the three logistics docks read now
-    -- (a shared open, else the shipped default), so the table never again reads as an
+    -- A write answering for any dock first stores what the logistics docks read now (a
+    -- shared open, else the shipped default), so the table never again reads as an
     -- earlier build's and this build's own auction open seeds nothing.
     local answersDock = false
     for _, name in pairs(UI.DOCK_OPEN_FIELD) do
@@ -821,7 +830,7 @@ function UI.SaveWindowState(fields, player)
     end
     if answersDock and not logisticsStored(section) then
         local open = sharedDockOpen(section) or dockOpenDefault()
-        for i = 1, #LOGISTICS_DOCK_FIELDS do section[LOGISTICS_DOCK_FIELDS[i]] = open end
+        section.merchantDockOpen, section.bankDockOpen = open, open
     end
     local wrote = false
     for key, value in pairs(fields) do
@@ -1056,18 +1065,40 @@ function grid.glyph(press, name, units, point)
     end
     local made, texture = pcall(press.CreateTexture, press, nil, "ARTWORK")
     if not made or type(texture) ~= "table" then return nil end
-    if call(texture, "SetTexture", spec.path) == false then return nil end
-    call(texture, "SetTexCoord", spec.left, spec.right, spec.top, spec.bottom)
+    texture._units, texture._glyphCell = units or grid.GLYPH_UNITS, name
+    if not grid.cutGlyph(press, texture) then return nil end
     if point ~= nil then
         call(texture, "SetPoint", point[1], press, point[2], point[3], point[4])
     else
         call(texture, "SetPoint", "CENTER", press, "CENTER", 0, 0)
     end
-    texture._units = units or grid.GLYPH_UNITS
-    local size = grid.snap(press, texture._units)
-    call(texture, "SetSize", size, size)
     grid.ink(texture, "text.mid", true)
     return texture
+end
+
+-- A grid glyph's square in whole pixels, drawn from the sheet for those pixels
+-- (Theme.glyph); the file is loaded again only when the sheet changes. False where the
+-- client refused it.
+function grid.cutGlyph(press, texture)
+    local size = grid.snap(press, texture._units or grid.GLYPH_UNITS)
+    call(texture, "SetSize", size, size)
+    local t = theme()
+    if not (t and type(t.glyph) == "function") then return false end
+    local pixels = type(t.glyphPixels) == "function" and t.glyphPixels(press, size) or nil
+    local ok, spec = pcall(t.glyph, texture._glyphCell, pixels)
+    if not ok or type(spec) ~= "table" then return false end
+    if texture._glyphFile ~= spec.path then
+        local loaded
+        if type(t.loadGlyph) == "function" then
+            loaded = t.loadGlyph(texture, spec.path)
+        else
+            loaded = call(texture, "SetTexture", spec.path) ~= false
+        end
+        if not loaded then return false end
+        texture._glyphFile = spec.path
+    end
+    call(texture, "SetTexCoord", spec.left, spec.right, spec.top, spec.bottom)
+    return true
 end
 
 -- ── The section marks ───────────────────────────────────────────────────────
@@ -1104,12 +1135,19 @@ function UI.SetSectionMark(texture, id)
         if ok and type(found) == "table" and type(found.path) == "string" then spec = found end
     end
     local shown, glyph = false, false
-    if spec ~= nil and call(texture, "SetTexture", spec.path) ~= false then
-        call(texture, "SetTexCoord", spec.left, spec.right, spec.top, spec.bottom)
+    -- The kit points the glyph, on the sheet for the pixels the mark's cut spans.
+    local drawn = false
+    if spec ~= nil and type(UI.SetGlyph) == "function" then
+        drawn = UI.SetGlyph(texture, name)
+    elseif spec ~= nil and call(texture, "SetTexture", spec.path) ~= false then
+        drawn = call(texture, "SetTexCoord", spec.left, spec.right, spec.top, spec.bottom) and true
+    end
+    if drawn then
         shown, glyph = true, true
     else
         -- The client refused the atlas the theme named: the icon arm, recorded once.
         if spec ~= nil and type(t.note) == "function" then pcall(t.note, "shell.sectionMark") end
+        if type(UI.ForgetGlyph) == "function" then UI.ForgetGlyph(texture) end
         local path = id ~= nil and themeIcon(grid.MARK_ICONS[id]) or nil
         if path ~= nil and call(texture, "SetTexture", path) ~= false then
             call(texture, "SetTexCoord", 0, 1, 0, 1)
@@ -1441,6 +1479,10 @@ grid.BAR_LENGTH, grid.BAR_PITCH = 10, 4
 function grid.sizeGlyph(press)
     local glyph = press and press.glyph
     if glyph == nil then return end
+    if glyph._glyphCell ~= nil then
+        grid.cutGlyph(press, glyph)
+        return
+    end
     local size = grid.snap(press, glyph._units or grid.GLYPH_UNITS)
     call(glyph, "SetSize", size, size)
 end
@@ -1980,10 +2022,8 @@ local dockHeld = {}
 -- The sections the auction house dock takes over while it is open. They exist ONCE, not
 -- twice: two instances of a task surface would mean two UI.ConfirmButtons able to hold
 -- the same taskUid, which is a double-execution path through the one component the
--- player-confirmation invariant rests on. The Market holds no confirm press; it is held
--- so that one live provider drives one visible mount, and its model's work stops with
--- the mount the player is not looking at.
-local AH_SECTION = { shopping = true, auctioning = true, cancel = true, market = true }
+-- player-confirmation invariant rests on.
+local AH_SECTION = { shopping = true, auctioning = true, cancel = true }
 
 -- The shared model for one variant on one section, with the section-specific
 -- sentences folded in. Published so a sibling surface builds its own StateView from
@@ -2445,8 +2485,22 @@ end
 
 function UI.RegisterSection(id, entry)
     if not UI.ShellEnabled() then return nil end
-    if type(id) ~= "string" or not SECTION_SET[id] then return false end
+    if type(id) ~= "string" then return false end
     if type(entry) ~= "table" or type(entry.build) ~= "function" then return false end
+    if not SECTION_SET[id] then
+        -- An optional row becomes a section here, in its NAV place among those held.
+        local at = 1
+        for i = 1, #NAV do
+            local nav = NAV[i]
+            if nav.id == id and nav.optional then
+                table.insert(SECTIONS, at, id)
+                SECTION_SET[id], NAV_BY_ID[id] = true, nav
+                break
+            end
+            if nav.id ~= nil and SECTION_SET[nav.id] then at = at + 1 end
+        end
+        if not SECTION_SET[id] then return false end
+    end
     if sectionEntries[id] == entry then
         -- The identical entry, registered twice by a file the client loaded twice.
         -- Held, and NOT rebuilt: a rebuild here would cost the player a second
@@ -2486,6 +2540,20 @@ function UI.SetSectionHeldByDock(id, held)
         end
     end
     return flag
+end
+
+-- Section `id` where it is shown: where the auction house's dock holds it, the hand-off's
+-- own press (the dock on its tab, the window put away), so a press elsewhere never lands on
+-- the hand-off page; else selected in the window. Answers whether it went.
+function UI.ShowSection(id)
+    local press = type(id) == "string" and dockHeld[id] and HELD_PRESS[heldMount()] or nil
+    if press ~= nil then
+        local ok, went = pcall(press.go, id)
+        return ok and went == true
+    end
+    if window == nil or type(window.Select) ~= "function" then return false end
+    local ok, selected = pcall(window.Select, window, id, true)
+    return ok and selected == id
 end
 
 -- What a section's nav badge says, READ-ONLY: `state, count` as the sidebar draws them, or
@@ -2942,7 +3010,7 @@ local function applySidebar(win, expanded)
     -- read without the words.
     if type(win.navGroups) == "table" then
         for _, header in pairs(win.navGroups) do
-            call(header, expanded and "Show" or "Hide")
+            call(header, (expanded and not win._navHeadersAway) and "Show" or "Hide")
         end
     end
     -- The well takes back what the sidebar gave up (124 units), in the same call.
@@ -2954,8 +3022,8 @@ end
 -- UI.WINDOW_SECTIONS, does not move) where there is room, and in the flow where there is
 -- not (at the minimum height a bottom anchor would land on the Ledger row). Decided from
 -- the sidebar's height when it changes, latched. Where even the flow is taller than the
--- sidebar, the group headers' slots give way first, never under the small face's line, so
--- the last row stays inside it.
+-- sidebar, the group headers' slots give way first, down to the small face's line, and
+-- past it their words, so the last row stays inside it.
 local NAV_FOOT = { settings = true }
 
 local function placeNavFoot(win, sidebarHeight)
@@ -2973,10 +3041,19 @@ local function placeNavFoot(win, sidebarHeight)
         for i = 1, #flow do
             if flow[i].group then groups = groups + 1 else rows = rows + 1 end
         end
-        local slot = rowHeight
+        local slot, away = rowHeight, false
         local room = height - pad - rows * rowHeight
         if groups > 0 and room < groups * rowHeight then
-            slot = math.max(math.ceil(rowHeight * 0.6), math.floor(room / groups))
+            slot = math.floor(room / groups)
+            -- Under the small face's line the words give way and their slots stay as bare
+            -- gaps, the grouping read without them as the collapsed sidebar reads it.
+            if slot < math.ceil(rowHeight * 0.6) then slot, away = math.max(0, slot), true end
+        end
+        if win._navHeadersAway ~= away then
+            win._navHeadersAway = away
+            for _, header in pairs(win.navGroups or {}) do
+                call(header, (sidebarExpanded(win) and not away) and "Show" or "Hide")
+            end
         end
         if win._navHeaderSlot ~= slot then
             win._navHeaderSlot, win._navFootPlaced = slot, nil
@@ -3051,7 +3128,8 @@ local function buildSidebar(win)
                     x = pad + iconInset }
             end
             offset = offset + rowHeight
-        else
+        elseif SECTION_SET[entry.id] then
+            -- An optional row no file registered has no row at all.
             -- Not a kit press, whose own hover ground would draw a second shape.
             local row = UI.Frame(win.sidebar, {
                 kind = "Button", height = rowHeight, width = UI.WINDOW_NAV_ROW_WIDTH,
@@ -6157,6 +6235,21 @@ function BBB:ShowUIWindow()
     -- Above whatever the player last used in the window's strata.
     if shown then call(window, "Raise") end
     return shown
+end
+
+-- The window opened on Settings at `tab` (an id of grid.SETTINGS_TABS); a tab it does not
+-- know opens Settings on the tab it would open on anyway. Truthy once Settings is shown.
+function UI.ShowSettings(tab)
+    local ok, shown = pcall(BBB.ShowUIWindow, BBB)
+    if not ok or not shown or window == nil then return false end
+    local known = type(tab) == "string" and grid.prefs.tabOf(tab) ~= nil
+    if known then window._settingsTab = tab end
+    if not pcall(window.Select, window, "settings", true) then return false end
+    local section = window._sections and window._sections.settings
+    if known and type(section) == "table" and section.tabs ~= nil then
+        pcall(section.tabs.Select, section.tabs, tab)
+    end
+    return true
 end
 
 function BBB:HideUIWindow()

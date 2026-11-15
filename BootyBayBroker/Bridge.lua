@@ -2272,18 +2272,26 @@ end
 
 -- The delivered columns a quote reads, by column NAME, the LAST occurrence winning (the
 -- bucket's own rule, so two surfaces cannot read two cells), in one pass: the market
--- value, the auction count, the confidence, the value flags and the last-seen buyout.
-local function quoteColumns(fields)
+-- value, the auction count, the confidence, the value flags and the last-seen buyout; and,
+-- into `trend` where one is handed, the six sales and trend columns, by name.
+local TREND_COLUMNS = { soldPerDay = true, soldPerDayLow = true, soldPerDayHigh = true,
+    trend1d = true, trend3d = true, trend7d = true }
+
+local function quoteColumns(fields, trend)
     local market, auctions, confidence, flags, seen
     for index, name in ipairs(fields) do
         if name == "marketValue" then market = index
         elseif name == "numAuctions" then auctions = index
         elseif name == "confidence" then confidence = index
         elseif name == "valueFlags" then flags = index
-        elseif name == "lastSeenBuyout" then seen = index end
+        elseif name == "lastSeenBuyout" then seen = index
+        elseif trend and TREND_COLUMNS[name] then trend[name] = index end
     end
     return market, auctions, confidence, flags, seen
 end
+
+-- The columns one quote found, refilled per quote (a quote reads none while another is read).
+local trendAt = {}
 
 -- A copper cell validated by drawableCopper and above ZERO, or nil: a zero is no more a
 -- price than an absent cell.
@@ -2417,6 +2425,10 @@ end
 ---   stay on the quote as what the house showed, which a tooltip draws and a post
 ---   undercuts; ItemUnitValue is what reads these, and a copy that leads with
 ---   `ownBuyout` values by `ownBuyoutUnsupported`;
+--- * `soldPerDay`, `soldPerDayLow`, `soldPerDayHigh`, `trend1d`, `trend3d`, `trend7d` — the
+---   delivered row's sales and trend cells where they are numbers, dated as `auctions` is;
+---   display only, worded by SalesTrendRows (which holds what draws), and no total, mark,
+---   sort or decision reads them;
 --- * `lastSeen` — that row's last-seen buyout in copper, only where the tooltip draws its
 ---   last-seen line: the verdict, a figure of at least one copper, a confidence above
 ---   zero, no buyout leading, a market value, and the row's own stamp at or before now;
@@ -2448,6 +2460,8 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.fetchedAt, quote.source, quote.asOf, quote.peerFrom = nil, nil, nil, nil
         quote.auctions, quote.rowSource, quote.rowAsOf, quote.lastSeen = nil, nil, nil, nil
         quote.notListed = false
+        quote.soldPerDay, quote.soldPerDayLow, quote.soldPerDayHigh = nil, nil, nil
+        quote.trend1d, quote.trend3d, quote.trend7d = nil, nil, nil
         quote.variantExact = variantExact == true
         quote.ownBuyout, quote.ownFromScan, quote.ownSource, quote.ownAsOf = nil, false, nil, nil
         quote.buyoutUnsupported, quote.ownBuyoutUnsupported = false, false
@@ -2472,7 +2486,12 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     local boundFloor, disagrees = nil, false
     if type(row) == "table" and type(fields) == "table" then
         local marketCol, auctionsCol, flagsCol
-        marketCol, auctionsCol, confidenceCol, flagsCol, seenCol = quoteColumns(fields)
+        for name in pairs(TREND_COLUMNS) do trendAt[name] = nil end
+        marketCol, auctionsCol, confidenceCol, flagsCol, seenCol = quoteColumns(fields, trendAt)
+        for name, column in pairs(trendAt) do
+            local cell = row[column]
+            if type(cell) == "number" then quote[name] = cell end
+        end
         quote.market = marketCol and marketCopper(row[marketCol]) or nil
         quote.rowSource = deliveredContinuous and "continuous" or "delivered"
         quote.rowAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
@@ -2575,6 +2594,18 @@ end
 --- do not describe. The figure includes the player's own listings. Whether the quote
 --- describes the caller's exact version of the item is the caller's to settle.
 function BBB:PriceQuoteShowsCheaper(quote, unitCopper, marginCopper)
+    local verdict, figure, at = self:PriceQuoteHeldVerdict(quote, unitCopper, marginCopper)
+    if verdict ~= "undercut" then return nil end
+    return figure, at
+end
+
+--- The same reading as one word for a listing at `unitCopper`: `verdict, figure, stamp`.
+--- `undercut` (cheaper by more than the margin), `near` (cheaper by no more than it),
+--- `lowest` (no cheaper figure), `stale` (a figure read more than
+--- HELD_VERDICT_MAX_AGE_SECONDS ago), `none` (no figure held at all), or nil where this
+--- client or house is not judged, no supported min buyout is held beside another figure,
+--- the figure is undated or the arguments do not read.
+function BBB:PriceQuoteHeldVerdict(quote, unitCopper, marginCopper)
     if type(quote) ~= "table" or type(unitCopper) ~= "number" then return nil end
     local unit = drawableCopper(unitCopper)
     if not unit or unit <= 0 then return nil end
@@ -2599,14 +2630,23 @@ function BBB:PriceQuoteShowsCheaper(quote, unitCopper, marginCopper)
         at = self:QuoteFigureStamp(quote)
     end
     figure = drawableCopper(figure)
-    if not figure or figure <= 0 or unsupported or at == nil then return nil end
+    if not figure or figure <= 0 or unsupported then
+        -- A figure held with nothing to judge an undercut by is unjudged, never unpriced.
+        local buyout, own = drawableCopper(quote.buyout), drawableCopper(quote.ownBuyout)
+        local market = drawableCopper(quote.market)
+        if (buyout or 0) > 0 or (own or 0) > 0 or (market or 0) > 0 then return nil end
+        return "none"
+    end
+    if at == nil then return nil end
     local now, maxAge = self:ServerNow(), tonumber(self.HELD_VERDICT_MAX_AGE_SECONDS)
     if type(now) ~= "number" or now ~= now or not maxAge or maxAge ~= maxAge
-        or at > now + MAX_DELIVERY_LEAD_SECONDS or now - at > maxAge then
+        or at > now + MAX_DELIVERY_LEAD_SECONDS then
         return nil
     end
-    if figure + margin >= unit then return nil end
-    return figure, at
+    if now - at > maxAge then return "stale", figure, at end
+    if figure + margin < unit then return "undercut", figure, at end
+    if figure < unit then return "near", figure, at end
+    return "lowest", figure, at
 end
 
 --- What one of this item is WORTH in copper, and which figure said so: the arbitrated

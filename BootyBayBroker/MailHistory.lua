@@ -280,37 +280,19 @@ end
 
 -- ── The mailbox visit ───────────────────────────────────────────────────────
 
--- The last inbox walk's letters, the takes no walk or settle has answered yet, and what
--- the visit's answered takes handed over. The sums run as takes are answered: `stages`
--- keeps only the newest MAX_STAGES, fewer than one full inbox's Open All makes.
+-- The last inbox walk's letters and the takes no walk or settle has answered yet:
+-- `stages` keeps only the newest MAX_STAGES, fewer than one full inbox's Open All makes.
 -- `total` is the character's mail count at the last walk, and `owed` how many letters
 -- that count says left the character that no walk has seen leave the list (below zero
 -- while the walks are ahead of the count).
 local function freshVisit()
-    return { snapshot = nil, stages = {}, letters = 0, money = 0, cod = 0, items = 0,
-        total = nil, owed = 0 }
+    return { snapshot = nil, stages = {}, total = nil, owed = 0 }
 end
 
 local visit = freshVisit()
 
 local function resetVisit()
     visit = freshVisit()
-end
-
--- One take's part in the visit's sums, added (`sign` 1) or taken back (-1). Its items are
--- the stacks the client named, else the attachments it could not name, as `paint` counts.
-local function tallyPart(content, sign)
-    visit.money = visit.money + sign * content.money
-    visit.cod = visit.cod + sign * content.cod
-    local items = content.items == nil and content.count or countOf(content.items)
-    visit.items = visit.items + sign * items
-end
-
--- The mailbox pane repaints on mail events, and a sweep's deferred pass confirms takes
--- with none behind it: so it is told here. Contained: it runs inside a walk or a report.
-local function visitChanged()
-    local poke = BBB.OnMailVisitChanged
-    if callable(poke) then pcall(poke, BBB) end
 end
 
 local function familyOf(sender, subject) return sender .. SEP .. subject end
@@ -478,31 +460,21 @@ end
 -- A take answered: its letter's row takes what it handed over. `held` is the row of the
 -- letter the take was on (nil where nothing was taken from it before): a second take on
 -- one letter joins its row, a take on a letter just like it never does, and a second
--- observer's reading of one take replaces the first's. The visit's sums are kept apart
--- from the row: a letter the full list refused a row is still a letter of the visit.
--- Answers whether the letter is on the list.
+-- observer's reading of one take replaces the first's. Answers whether the letter is on
+-- the list.
 local function confirm(self, stage, content, held)
     stage.confirmed = true
-    local letters, money, cod, items = visit.letters, visit.money, visit.cod, visit.items
     local state = stage.state or held
     if state == nil then
         if emptyContent(content) then return false end
         state = { parts = {}, row = append({ k = "o", at = serverNow(self) or 1,
             who = stage.sender, sub = stage.subject, t = stage.kind, c = 0, cod = 0 }) }
-        visit.letters = visit.letters + 1
     end
     stage.state = state
-    local replaced = state.parts[stage]
-    if replaced ~= nil then tallyPart(replaced, -1) end
     state.parts[stage] = content
-    tallyPart(content, 1)
     if state.row ~= nil then
         paint(state)
         announce()
-    end
-    if visit.letters ~= letters or visit.money ~= money or visit.cod ~= cod
-        or visit.items ~= items then
-        visitChanged()
     end
     return state.row ~= nil
 end
@@ -1089,21 +1061,6 @@ function BBB:MailHistorySummary()
     return summary
 end
 
---- What this mailbox visit's answered takes handed over, whoever made them (the game's
---- Open All, a click, another addon), as a fresh table: `letters` opened, `money` taken,
---- `cod` paid on delivery, and `items` (the stacks' counts where the client named them,
---- else the attachments). A take counts when it is answered (by an inbox walk, or
---- reported through `RecordMailOpened`), whether or not the Opened list had room for its
---- row; the sums start over when a mailbox opens.
-function BBB:MailHistoryVisit()
-    return {
-        letters = visit.letters,
-        money = math.min(visit.money, MAX_COPPER - 1),
-        cod = math.min(visit.cod, MAX_COPPER - 1),
-        items = visit.items,
-    }
-end
-
 -- ── The pane ────────────────────────────────────────────────────────────────
 
 local function call(object, method, ...)
@@ -1120,7 +1077,6 @@ local function widgetsReady()
 end
 
 local TEXT = {
-    chipMailbox = function() return label("MAIL_HISTORY_CHIP_MAILBOX", "Mailbox") end,
     chipOpened = function() return label("MAIL_HISTORY_CHIP_OPENED", "Opened") end,
     chipSent = function() return label("MAIL_HISTORY_CHIP_SENT", "Sent") end,
     headingOpened = function() return label("MAIL_HISTORY_HEADING_OPENED", "Opened mail") end,
@@ -1128,15 +1084,7 @@ local TEXT = {
     emptyOpenedTitle = function()
         return label("MAIL_HISTORY_EMPTY_OPENED_TITLE", "No opened mail yet")
     end,
-    emptyOpened = function()
-        return label("MAIL_HISTORY_EMPTY_OPENED",
-            "Mail you collect at a mailbox shows here: who sent it, what it held and when.")
-    end,
     emptySentTitle = function() return label("MAIL_HISTORY_EMPTY_SENT_TITLE", "No sent mail yet") end,
-    emptySent = function()
-        return label("MAIL_HISTORY_EMPTY_SENT",
-            "Mail you send from a mailbox shows here: who it went to, what it carried and when.")
-    end,
     colItems = function() return label("MAIL_HISTORY_COL_ITEMS", "Items") end,
     colGold = function() return label("LOGISTICS_COLLECT_COL_GOLD", "Gold") end,
     kindSale = function() return label("MAIL_HISTORY_KIND_SALE", "Auction sale") end,
@@ -1377,33 +1325,31 @@ local function makeProvider(owner, columns)
     return provider
 end
 
-local CHIP_IDS = { "mailbox", "opened", "sent" }
+local CHIP_IDS = { "opened", "sent" }
 
---- The Mailbox · Opened · Sent chips, one segmented control: the inbox pane's heading
---- carries one and the history pane's another. `opts.onSelect(id)` hears the player's
---- pick, `opts.point` places it.
+--- The Opened · Sent chips, one segmented control at the pane's heading.
+--- `opts.onSelect(id)` hears the player's pick, `opts.point` places it.
 function BBB.MailHistoryChips(parent, opts)
     opts = type(opts) == "table" and opts or {}
     if not callable(UI.ChipGroup) then return nil end
-    local words = { mailbox = TEXT.chipMailbox, opened = TEXT.chipOpened, sent = TEXT.chipSent }
+    local words = { opened = TEXT.chipOpened, sent = TEXT.chipSent }
     local chips = {}
     for _, id in ipairs(CHIP_IDS) do chips[#chips + 1] = { id = id, text = words[id] } end
     local group = UI.ChipGroup(parent, {
-        chips = chips, selected = opts.selected or "mailbox", height = opts.height,
+        chips = chips, selected = opts.selected or "opened", height = opts.height,
         point = opts.point,
         onSelect = function(id)
             if callable(opts.onSelect) then pcall(opts.onSelect, id) end
         end,
     })
     if group ~= nil then
-        group:Select(opts.selected or "mailbox", true)
+        group:Select(opts.selected or "opened", true)
         call(group, "Layout")
     end
     return group
 end
 
--- The pane's head row: the inbox pane's own, so the two lists change places without the
--- chips moving.
+-- The pane's head row.
 local HEAD_HEIGHT = 22
 local LIST_GAP = "md"
 
@@ -1417,8 +1363,8 @@ local function spaceOf(token, fallback)
     return fallback
 end
 
---- Build the Opened and Sent lists into `parent` (the Mail section, Logistics.lua), in the
---- inbox pane's shape: no ground of its own, its list's well the one surface.
+--- Build the Opened and Sent lists into `parent` (the Mail section, Logistics.lua): no
+--- ground of its own, its list's well the one surface.
 --- `SetKind("opened"|"sent")` picks the list and `Refresh()` repaints it from the store; it
 --- repaints itself as rows land while it shows. `opts.onSelect(id)` hears a chip.
 function BBB.MailHistoryBuildPane(owner, parent, opts)
@@ -1447,12 +1393,10 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
 
     pane.list = UI.List(host, {
         height = 22 + 20, stateFill = true,
+        -- The title alone: the heading and the columns already say what the list holds.
         emptyState = {
             titleResolver = function()
                 return pane.kind == "sent" and TEXT.emptySentTitle() or TEXT.emptyOpenedTitle()
-            end,
-            becauseResolver = function()
-                return pane.kind == "sent" and TEXT.emptySent() or TEXT.emptyOpened()
             end,
         },
         sort = { key = "when", dir = "desc", markOnly = true },
@@ -1462,8 +1406,9 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
         sent = makeProvider(owner, SENT_COLUMNS),
     }
     -- The list's well stands a group's gap off the heading above it and off the note
-    -- under it, as the inbox pane's list does.
-    if pane.list then pane.stack:Add(pane.list, { fill = true, min = 22 + 20, gap = LIST_GAP }) end
+    -- under it.
+    pane.listSpec = { fill = true, min = 22 + 20, gap = LIST_GAP }
+    if pane.list then pane.stack:Add(pane.list, pane.listSpec) end
 
     -- The cap, said once, and what a full session could not keep.
     pane.note = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
@@ -1492,11 +1437,36 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
         return true
     end
 
-    -- What the pane needs besides its list, for the Mail section's split.
-    function pane.FixedHeight(frame)
+    -- Whether the list shows its empty state rather than rows.
+    function pane:IsEmpty()
+        local provider = pane.providers[pane.kind]
+        return provider ~= nil and provider:count() == 0
+    end
+
+    -- Where the Mail section is short of room under a mail's card (Logistics.lua
+    -- `mailSplit`): "note" puts the note under the list away, "list" leaves the heading
+    -- alone, the list and the chips stepping aside too; nil shows the whole pane.
+    function pane:Fold(level)
+        if level ~= "note" and level ~= "list" then level = nil end
+        if pane.folded == level then return false end
+        pane.folded = level
+        call(pane.note, level and "Hide" or "Show")
+        for _, part in ipairs({ pane.list, pane.chips }) do
+            call(part, level == "list" and "Hide" or "Show")
+        end
+        call(pane.stack, "Reflow")
+        return true
+    end
+
+    -- What the pane needs besides its list, for the Mail section's split, at a fold level
+    -- (`level` "whole" for the whole pane, nil for the level it stands at).
+    function pane.FixedHeight(frame, level)
+        if level == nil then level = frame.folded end
+        if level == "list" then return HEAD_HEIGHT end
+        local gap = spaceOf(LIST_GAP, 8)
+        if level == "note" then return HEAD_HEIGHT + gap end
         local note = frame.note and callable(frame.note.ContentHeight)
             and frame.note:ContentHeight() or 0
-        local gap = spaceOf(LIST_GAP, 8)
         return HEAD_HEIGHT + gap + (note > 0 and note + gap or 0)
     end
 

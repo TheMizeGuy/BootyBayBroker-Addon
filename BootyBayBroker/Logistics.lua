@@ -5,7 +5,7 @@
 -- absent lists its tasks, says why, and offers no press.
 -- Invariants: no price read anywhere (only the selected task's own attributed money
 -- leaves and the player's own money; a task list carries no money column or list-wide
--- aggregate, and the inbox's money is each mail's own, never a market figure);
+-- aggregate);
 -- `planSnapshot` is the one `WorkflowPlanState` call site; an unreadable row costs only its
 -- own row; every client and sibling call is feature-detected and contained.
 
@@ -1210,18 +1210,6 @@ function BBB:LogisticsReleaseOffText(sectionId)
     return S.releaseOffText(self, sectionId)
 end
 
--- The Mail section's banner over its four replacing states: there is no task list, so
--- the line says so, or, where none can ever arrive, says where mail is sent from. It
--- stands over whichever list the chips show (the mailbox, a closed mailbox, Opened,
--- Sent) and is set only with the section, so it names none of them.
-function S.mailPlanNone(self, state)
-    if state == "no-sync-lane" or (state == "no-plan" and S.standalone(self)) then
-        return label("LOGISTICS_MAIL_LOCAL_ONLY",
-            "To send mail, use the mailbox's own Send Mail tab.")
-    end
-    return label("LOGISTICS_MAIL_PLAN_NONE", "Nothing to send from a task list.")
-end
-
 -- The Destroy section's own title over a replacing state: what the section is for.
 function S.destroyNone()
     return label("LOGISTICS_DESTROY_NONE_TITLE", "Nothing to destroy")
@@ -1274,179 +1262,16 @@ local TAB_TEXT = {
 }
 
 -- ════════════════════════════════════════════════════════════════════════════
--- THE VIEW HALF — the four sections, their action bars, and the Mail inbox pane
+-- THE VIEW HALF — the four sections and their action bars
 -- ════════════════════════════════════════════════════════════════════════════
 -- Each section is a `UI.Stack`: title row, banner, the list (the one fill child), the
--- selected row's detail and the action bar; Mail adds its inbox pane, which never hides.
+-- selected row's detail and the action bar; Mail adds its Opened and Sent lists, which
+-- never hide.
 -- Every press reaches the client only through an adapter's own binder (`MoveBindCommit`,
 -- `MailSendBindCommit`, `VendorBuyBindCommit`, `DestroyBindCommit`, `VendorSellBindMark`):
 -- a `UI.ConfirmButton` whose click re-runs the prepare, stops on a difference, then
 -- presses a hidden commit seam in the same click. Outcomes arrive by observation and
 -- never become a next action. Money stays with the selected row.
-
--- ── The Mail section's inbox pane ───────────────────────────────────────────
--- What the mailbox holds, read from the client's own list (`BBB:MailInboxRows`), and what
--- this visit's takes handed over (`BBB:MailHistoryVisit`). It takes no mail and holds no
--- press: the mailbox's own window opens mail. Each mail's Gold is the mail's own money, a
--- charge on delivery shown as one (minus), and the head line totals what the mails hold:
--- the player's own money, never a market figure.
-
-local COLLECT_COLUMNS = {
-    -- `WHAT` carries the subject: the shared catalog has no SUBJECT id and minting
-    -- one belongs to the widget file, not to a section. Where the window is narrow the
-    -- sender goes first, then the days left, before an auction house subject is cut:
-    -- the column's floor is one, measured in the language and text size on screen.
-    { key = "from", titleId = "FROM", width = 120, cell = "text", sortable = true,
-        priority = 3 },
-    { key = "what", titleId = "WHAT", cell = "text", flex = true, sortable = true,
-        sample = function() return S.subjectSample() end },
-    { key = "gold", titleKey = "LOGISTICS_COLLECT_COL_GOLD", titleFallback = "Gold",
-        cell = "money", sortable = true },
-    { key = "days", titleKey = "LOGISTICS_COLLECT_COL_DAYS", titleFallback = "Days left",
-        cell = "num", sortable = true, priority = 2,
-        sample = function(measure) return S.collectDaysSample(measure) end },
-    -- Measured from the widest of its words in the language and text size on screen.
-    { key = "state", titleId = "STATE", width = 96, cell = "badge", maxWidth = 220,
-        sample = function(measure) return S.collectStateSample(measure) end },
-}
-
--- The same list beside the mailbox itself (`BBB:MailDockSurface`), in the dock's 356
--- units: what the mail is and its gold always; who sent it, then its state word, only
--- where a language leaves them the room after an auction house subject whole. The
--- mailbox the dock stands beside names every sender, and a charge reads as one in the
--- Gold column.
-S.COLLECT_DOCK_COLUMNS = {
-    { key = "from", titleId = "FROM", width = 96, cell = "text", sortable = true,
-        priority = 3, dropOrder = 1 },
-    COLLECT_COLUMNS[2],
-    COLLECT_COLUMNS[3],
-    { key = "state", titleId = "STATE", width = 96, cell = "badge", maxWidth = 200,
-        sample = COLLECT_COLUMNS[5].sample, dropOrder = 2 },
-}
-
-local COLLECT_TEXT = {
-    heading = function() return label("LOGISTICS_COLLECT_HEADING", "Your mailbox") end,
-    -- The inbox list's own state titles: the shut and the empty mailbox read
-    -- differently to a player, and a list with nothing in it says which.
-    shutTitle = function() return S.closedTitle.mail() end,
-    emptyTitle = function() return label("LOGISTICS_COLLECT_EMPTY_TITLE", "Mailbox empty") end,
-    -- Opened and not yet answered (`S.mailVisit`): never "empty" before the list came.
-    readingTitle = function()
-        return label("LOGISTICS_COLLECT_READING_TITLE", "Reading your mailbox")
-    end,
-    shut = function()
-        return label("LOGISTICS_COLLECT_SHUT",
-            "Open a mailbox to see what is waiting in it.")
-    end,
-    -- Under the empty list's title: what the list is for, not the title again.
-    emptyNext = function()
-        return label("LOGISTICS_COLLECT_EMPTY_NEXT",
-            "Mail that arrives while the mailbox is open shows here.")
-    end,
-    codRow = function() return label("LOGISTICS_COLLECT_ROW_COD", "On delivery") end,
-    inMailboxRow = function()
-        return label("LOGISTICS_COLLECT_ROW_IN_MAILBOX", "In mailbox")
-    end,
-    -- The pane's head line: how many mails the client lists, and the gold they hold.
-    head = function(count, money)
-        if money == nil then
-            if count == 1 then return label("LOGISTICS_COLLECT_HEAD_ONE_NO_GOLD", "1 mail") end
-            return BBB.FormatLabel("LOGISTICS_COLLECT_HEAD_NO_GOLD", "%d mails", count)
-        end
-        if count == 1 then
-            return BBB.FormatLabel("LOGISTICS_COLLECT_HEAD_ONE", "1 mail · %s waiting", money)
-        end
-        return BBB.FormatLabel("LOGISTICS_COLLECT_HEAD", "%d mails · %s waiting", count, money)
-    end,
-    -- More mail than the client lists: the rest load as mail is taken, or on a reopen.
-    overCap = function(more)
-        if more == 1 then
-            return label("LOGISTICS_COLLECT_OVER_CAP_ONE",
-                "1 more waits; it loads as you make room, or reopen the mailbox.")
-        end
-        return BBB.FormatLabel("LOGISTICS_COLLECT_OVER_CAP",
-            "%d more wait; they load as you make room, or reopen the mailbox.", more)
-    end,
-    -- How many mails this visit's takes took something from, whoever made them.
-    visit = function(count)
-        if count == 1 then
-            return BBB.FormatLabel("LOGISTICS_COLLECT_VISIT_ONE",
-                "Collected this visit: %d mail", count)
-        end
-        return BBB.FormatLabel("LOGISTICS_COLLECT_VISIT_MANY",
-            "Collected this visit: %d mails", count)
-    end,
-    -- Where mail is collected, naming the mailbox's button by the client's own caption.
-    openAllHint = function()
-        local caption = _G.OPEN_ALL_MAIL_BUTTON
-        if type(caption) ~= "string" or not caption:find("%S") then caption = "Open All" end
-        return BBB.FormatLabel("LOGISTICS_COLLECT_OPEN_ALL_HINT",
-            "The mailbox's own %s button collects your mail.", caption)
-    end,
-}
-
--- An inbox row's state as a glyph and one word, in the inbox's own words rather than the
--- shared status vocabulary's (whose tones mean something else): "In mailbox" (muted), and
--- a cash-on-delivery mail says so in warn.
-local COLLECT_ROW_STATE = {
-    cod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_COD", fallback = "On delivery",
-        word = COLLECT_TEXT.codRow },
-    inMailbox = { tone = "muted", key = "LOGISTICS_COLLECT_ROW_IN_MAILBOX",
-        fallback = "In mailbox", word = COLLECT_TEXT.inMailboxRow },
-}
-
--- An auction house subject of a common length, in the client's own words where it
--- publishes them: what the What column keeps room for before a column beside it drops.
--- Measured only, never shown.
-function S.subjectSample()
-    local form = _G.AUCTION_SOLD_MAIL_SUBJECT
-    if type(form) ~= "string" or not form:find("%s", 1, true) then
-        form = "Auction successful: %s"
-    end
-    return (form:gsub("%%s", "Netherweave Cloth", 1))
-end
-
--- The Days left column is as wide as its title, which outruns any count of days.
-function S.collectDaysSample()
-    return label("LOGISTICS_COLLECT_COL_DAYS", "Days left")
-end
-
--- A mail's days left as its cell shows them: whole days, and under one day "<1".
-function S.collectDaysText(days)
-    days = tonumber(days)
-    if days == nil then return nil end
-    if days < 1 then return "<1" end
-    return ("%d"):format(math.floor(days))
-end
-
--- A mail's Gold cell: its charge on delivery as a charge (minus), else the money it
--- carries; a mail of items alone shows the muted mark.
-function S.bindMailGold(cell, mail)
-    local cod = type(mail) == "table" and tonumber(mail.codCopper) or 0
-    local money = type(mail) == "table" and tonumber(mail.moneyCopper) or 0
-    if cod ~= nil and cod > 0 then return cell:SetSignedCopper(-cod) end
-    if money ~= nil and money > 0 then return cell:SetCopper(money) end
-    return cell:SetCopper(nil)
-end
-
--- What the Gold and Days left columns sort by: the money a mail hands over less its
--- charge, and the days left.
-function S.mailSortValue(mail, key)
-    if type(mail) ~= "table" then return nil end
-    if key == "days" then return tonumber(mail.daysLeft) end
-    return (tonumber(mail.moneyCopper) or 0) - (tonumber(mail.codCopper) or 0)
-end
-
--- The widest state word, for the column's measure.
-function S.collectStateSample(measure)
-    local widest, best = nil, -1
-    for _, id in ipairs({ "inMailbox", "cod" }) do
-        local word = COLLECT_ROW_STATE[id].word()
-        local width = type(measure) == "function" and tonumber(measure(word)) or #word
-        if width ~= nil and width > best then widest, best = word, width end
-    end
-    return widest
-end
 
 -- ── The words a section's rows and bar render ───────────────────────────────
 
@@ -1565,7 +1390,8 @@ local BAR_TEXT = {
     pickRow = function()
         return label("LOGISTICS_PICK_A_ROW", "pick a row in the list to work it.")
     end,
-    -- The Mail bar sits under the inbox pane, so its line names the list it is about.
+    -- The Mail bar sits under the Opened and Sent lists, so its line names the list it is
+    -- about.
     pickMailRow = function()
         return label("LOGISTICS_PICK_A_MAIL_ROW",
             "pick a row in the task list above to send it.")
@@ -1804,7 +1630,7 @@ end
 
 -- A text block that keeps its first line whether or not it says anything, so what
 -- stands under it never moves as its sentence comes and goes. `_holdYields` lets an
--- empty one give the line back where its section has no room for it (`mailSplit`).
+-- empty one give the line back (Mail's, `mailSplit`).
 function S.holdLine(block, token)
     if block == nil or type(block.ContentHeight) ~= "function" then return end
     block._holdsLine = true
@@ -1883,25 +1709,21 @@ end
 -- list is its stack's one fill child and follows the window from there.
 local TITLE_HEIGHT = 24
 -- The section stacks' `md` gap between the separate surfaces they hold (the list's well,
--- the row's card, the inbox pane, the bar); the banner and the list keep `sm` to what
--- they follow (`S.TEXT_GAP`), as a sentence keeps to the title or list it belongs with.
+-- the row's card, the Opened and Sent lists, the bar); the banner and the list keep `sm`
+-- to what they follow (`S.TEXT_GAP`), as a sentence keeps to the title or list it belongs
+-- with.
 local SECTION_GAP = 8
 S.TEXT_GAP = 4
 local LIST_MIN = 22 + 3 * 20
--- A plan list is never under its header and one row; the Mail section's inbox is never
--- under one row either, which is what fits the 720x440 minimum.
+-- A plan list is never under its header and one row; the Mail section's Opened and Sent
+-- list is never under one row either, which is what fits the 720x440 minimum.
 local FIT_LIST_MIN = 22 + 1 * 20
-local INBOX_LIST_MIN = 22 + 1 * 20
--- The inbox list's header alone: what it keeps while a grown bar takes its rows.
-S.INBOX_HEAD = 22
+local MAIL_LIST_MIN = 22 + 1 * 20
+-- That list's header alone: what it keeps while a grown bar takes its rows.
+local MAIL_LIST_HEAD = 22
 local SEARCH_WIDTH = 208
 -- The search box on a tabbed section's tab row: the width the local tabs build theirs.
 S.TABBED_SEARCH_WIDTH = 160
--- The mailbox dock's content height: the merchant dock's own.
-S.MAIL_DOCK_HEIGHT = 320
--- The window inbox pane's heading row where it carries the Mailbox · Opened · Sent chips:
--- the history pane's own head row (MailHistory.lua).
-S.MAIL_HEAD_HEIGHT = 22
 -- The selected row's figure block, in Crafting's pane geometry (Crafting.lua `PANE`): an
 -- inset, the title, figure lines at one pitch, a name column that grows to its widest
 -- name, the money column, and each figure's source and age one gap after it. The foot is
@@ -2547,71 +2369,6 @@ local function makeProvider(sectionId)
     return provider
 end
 
---- The inbox pane's own provider. The same shape the plan lists use — every display
---- string memoized once per data change, `bind` reading and writing only — over the
---- rows `BBB:MailInboxRows()` hands back. Each row's Gold is that mail's own money, and a
---- charge on delivery shows as a charge (see the pane's header).
-local function makeCollectProvider(columns)
-    columns = columns or COLLECT_COLUMNS
-    local provider = {
-        columns = columns,
-        cache = UI.RowCache(cacheKeys(columns)),
-        rows = {},
-        index = {},
-    }
-
-    function provider:count() return #self.index end
-    function provider:idFor(i) return self.index[i] end
-    function provider:idIsStable() return true end
-
-    function provider:bind(row, i)
-        local id = self.index[i]
-        local cells = row.cells
-        if cells == nil or id == nil then return end
-        local cache = self.cache
-        if cells.from then cells.from:SetUntrusted(cache:Get(id, "from")) end
-        if cells.what then cells.what:SetUntrusted(cache:Get(id, "what")) end
-        if cells.gold then S.bindMailGold(cells.gold, self.rows[id]) end
-        if cells.days then
-            local days = cache:Get(id, "days")
-            if days == nil then cells.days:SetNumber(nil) else cells.days:SetRaw(days) end
-        end
-        if cells.state then bindBadge(cells.state, COLLECT_ROW_STATE[cache:Get(id, "state")]) end
-    end
-
-    function provider:sort(key, dir)
-        local valueOf = nil
-        if key == "gold" or key == "days" then
-            local rows = self.rows
-            valueOf = function(i, k) return S.mailSortValue(rows[i], k) end
-        end
-        return self.cache:SortIndex(self.index, key, dir ~= "desc", valueOf)
-    end
-
-    function provider:Fill(rows)
-        self.rows = rows or {}
-        local cache = self.cache
-        cache:InvalidateAll()
-        for i = 1, #self.rows do
-            local row = self.rows[i]
-            memo(cache, i, "from", row.sender)
-            memo(cache, i, "what", row.subject)
-            memo(cache, i, "days", S.collectDaysText(row.daysLeft))
-            -- The state cell is a word, never a figure: a COD row says `on delivery`.
-            memo(cache, i, "state", row.cod and "cod" or "inMailbox")
-        end
-        self.index = {}
-        for i = 1, #self.rows do self.index[i] = i end
-        return #self.rows
-    end
-
-    function provider:RowAtOrdinal(ordinal)
-        return self.rows[tonumber(ordinal) or 0]
-    end
-
-    return provider
-end
-
 -- ── The detail pane ─────────────────────────────────────────────────────────
 
 -- The money form a list draws (`list:MoneyTight()`), which every figure beside it
@@ -3039,189 +2796,6 @@ local function paintDetail(self, view, row)
     return true
 end
 
--- ── The inbox pane: building it, and repainting it ──────────────────────────
--- Mail section only. Every call out is feature-detected and contained: Mail.lua or
--- MailHistory.lua may be absent, and a raise would take the whole Mail section with it.
-
--- The pane's leaving edge: the highlight goes with the showing.
-function S.leaveCollect(pane)
-    pane.focus = nil
-end
-
--- The pane's visit line: a state glyph and what this visit's takes handed over; with
--- nothing to say it is hidden, so the stack skips it.
-local function setCollectResult(pane, tone, sentence)
-    local line = pane.result
-    if line == nil then return end
-    if sentence == nil then
-        if line.text then line.text:Clear() end
-        if line.glyph then line.glyph:SetState("muted") end
-        call(line, "Hide")
-        return
-    end
-    if line.glyph then line.glyph:SetState(tone) end
-    if line.text then line.text:SetResolver(function() return sentence end) end
-    call(line, "Show")
-end
-
--- `opts.dock`: the pane as the mailbox's companion dock hosts it (no heading, the dock's
--- width and columns, its pointer at the task list). The words are the window pane's own.
-local function buildCollect(self, parent, opts)
-    local docked = type(opts) == "table" and opts.dock == true
-    -- No ground of its own in either mount: its heading stands on the section's ground and
-    -- its list's well is the group's one surface, as every other section's list is.
-    local pane
-    if docked then
-        pane = UI.Frame(parent, {
-            point = { { "TOPLEFT", parent, "TOPLEFT", 0, 0 },
-                { "BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0 } },
-        })
-    else
-        pane = UI.Frame(parent, {})
-    end
-    if pane == nil then return nil end
-    pane.docked = docked
-    pane.stack = UI.Stack(pane, {
-        gap = docked and "sm" or "xs", padding = 0,
-        point = { { "TOPLEFT", pane, "TOPLEFT", 0, 0 },
-            { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 } },
-    })
-    local host = pane.stack or pane
-
-    if not docked then
-        pane.heading = UI.Label(host, { font = "head", color = "text.head" })
-        if pane.heading then pane.heading:SetResolver(COLLECT_TEXT.heading) end
-        -- The window's Mailbox · Opened · Sent chips (MailHistory.lua's lists), at the
-        -- heading's end where the history pane carries its own.
-        if pane.heading and type(BBB.MailHistoryChips) == "function" then
-            pane.kinds = BBB.MailHistoryChips(host, {
-                selected = "mailbox", height = S.MAIL_HEAD_HEIGHT,
-                point = { "RIGHT", pane.heading, "RIGHT", 0, 0 },
-                onSelect = function(id) self:SelectMailList(id) end,
-            })
-        end
-    end
-
-    -- The head line ("100 mails · 2,345g waiting") and, over the client's cap, how many
-    -- more wait and how they arrive.
-    pane.headLine = UI.TextBlock(host, { maxLines = 1, font = "body", color = "text.hi" })
-    pane.overCap = UI.TextBlock(host, { maxLines = docked and 3 or 2, font = "small",
-        color = "text.mid" })
-
-    -- Where mail is collected, while the mailbox holds mail that button takes.
-    pane.hint = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
-
-    -- What this visit's takes handed over, glyph first: never hue alone. Measured by the
-    -- stack, so a long line wraps; one line sits centred in the glyph's row.
-    pane.result = UI.Frame(host, { height = 16 })
-    if pane.result then
-        pane.result.glyph = UI.Badge(pane.result, { width = 16, state = "muted",
-            point = { "TOPLEFT", pane.result, "TOPLEFT", 0, 0 } })
-        pane.result.text = UI.TextBlock(pane.result, {
-            maxLines = 3, font = "small", color = "text.hi",
-            point = { { "LEFT", pane.result, "LEFT", 18, 0 },
-                { "RIGHT", pane.result, "RIGHT", 0, 0 } },
-        })
-        function pane.result.SetTextWidth(frame, width)
-            local text = frame.text
-            if text == nil or tonumber(width) == nil then return false end
-            return text:SetTextWidth(width - 18)
-        end
-        function pane.result.ContentHeight(frame)
-            local text = frame.text
-            local h = text ~= nil and text:ContentHeight() or 0
-            return h > 16 and h or 16
-        end
-        call(pane.result, "Hide")
-    end
-
-    -- The dock lists the inbox only: its pointer at the task list's mails to send, which
-    -- the window's Mail section lists and works.
-    if docked then
-        pane.taskLine = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
-    end
-
-    -- The pane's stack fills with this list and hands it its size.
-    pane.list = UI.List(host, {
-        height = INBOX_LIST_MIN, stateFill = true,
-        -- An empty mailbox says why inside the list's body (shut, empty, still being
-        -- read), from `pane.inboxState` set by `RefreshMailCollect`.
-        emptyState = {
-            titleResolver = function()
-                local word = pane.inboxState
-                if word == "shut" then return COLLECT_TEXT.shutTitle() end
-                if word == "empty" then return COLLECT_TEXT.emptyTitle() end
-                if word == "reading" then return COLLECT_TEXT.readingTitle() end
-                return nil
-            end,
-            becauseResolver = function()
-                -- In a room too short for it the title says the state alone.
-                if pane.inboxTight ~= nil then return nil end
-                local word = pane.inboxState
-                if word == "shut" then return COLLECT_TEXT.shut() end
-                if word == "empty" then return COLLECT_TEXT.emptyNext() end
-                return nil
-            end,
-        },
-        -- A highlight and nothing else: it is remembered as its mail, so a repaint
-        -- keeps it on that mail wherever the list now puts it.
-        onSelectionChanged = function(list)
-            if pane.mirroring then return end
-            local ordinal
-            if type(list) == "table" and type(list.Selection) == "function" then
-                local ok, ids = pcall(list.Selection, list)
-                if ok and type(ids) == "table" then ordinal = ids[1] end
-            end
-            pane.focus = ordinal ~= nil and pane.provider
-                and pane.provider:RowAtOrdinal(ordinal) or nil
-        end,
-    })
-    pane.provider = makeCollectProvider(docked and S.COLLECT_DOCK_COLUMNS or nil)
-
-    if pane.stack then
-        if pane.heading then
-            pane.stack:Add(pane.heading, { height = pane.kinds and S.MAIL_HEAD_HEIGHT or 18 })
-        end
-        pane.stack:Add(pane.headLine, { measure = true })
-        pane.stack:Add(pane.overCap, { measure = true })
-        pane.stack:Add(pane.hint, { measure = true })
-        pane.stack:Add(pane.result, { measure = true })
-        if pane.taskLine then pane.stack:Add(pane.taskLine, { measure = true }) end
-        -- In the window the list's well stands a group's gap off the lines above it, as
-        -- the Opened and Sent pane's does.
-        pane.listSpec = { fill = true, min = docked and (22 + 2 * 20) or INBOX_LIST_MIN,
-            gap = (not docked) and "md" or nil }
-        pane.stack:Add(pane.list, pane.listSpec)
-    end
-
-    -- What the pane needs besides its list, for the section's split: each part shown, the
-    -- stack's gap between two of them, and the gap the list stands off the last.
-    function pane.FixedHeight(frame)
-        local theme = UI.Theme
-        local function space(token, fallback)
-            local spaced = token ~= nil and theme and theme.space(token) or nil
-            return tonumber(spaced) or fallback
-        end
-        local spec = frame.listSpec
-        local h, first = space(spec and spec.gap, 2), true
-        for _, part in ipairs({ frame.heading, frame.headLine, frame.overCap, frame.hint,
-            frame.result }) do
-            if part ~= nil and call(part, "IsShown") ~= false then
-                local height = 0
-                if part == frame.heading then height = frame.kinds and S.MAIL_HEAD_HEIGHT or 18
-                elseif type(part.ContentHeight) == "function" then height = part:ContentHeight()
-                end
-                if height > 0 then
-                    h = h + height + (first and 0 or space("xs", 2))
-                    first = false
-                end
-            end
-        end
-        return h
-    end
-    return pane
-end
-
 -- ── The SEND lane's try-again press ─────────────────────────────────────────
 -- MailAdapter.lua persists `guided_manual` per flavor after a client refuses `SendMail`;
 -- this is the only way back up. Not `UI.TryMechanismRow`, whose registry mechanism stays
@@ -3263,298 +2837,6 @@ local function onScreen(frame)
     end
     local ok, shown = pcall(frame.IsShown, frame)
     return ok and shown and true or false
-end
-
--- ONE reading of the inbox, shared by every pane a repaint paints: the window's pane and
--- the mailbox dock's are two views of one mailbox, and each walk of the inbox is up to a
--- hundred header reads.
-function S.collectReading(self)
-    local rows = ask(self, "MailInboxRows")
-    local capable = type(rows) == "table"
-    return { rows = capable and rows or {}, capable = capable }
-end
-
--- Where `mail`, a row an earlier reading listed, stands in `rows` now: the same sender,
--- subject and charge, at its old place where one of several alike still stands there.
-function S.inboxOrdinal(rows, mail)
-    if type(mail) ~= "table" then return nil end
-    local found = nil
-    for ordinal, row in ipairs(rows) do
-        if row.sender == mail.sender and row.subject == mail.subject
-            and row.codCopper == mail.codCopper then
-            if row.index == mail.index then return ordinal end
-            found = found or ordinal
-        end
-    end
-    return found
-end
-
--- Whether the bags read as having no free slot, through the same call the mailbox's Open
--- All asks before each take. A client that cannot say answers false.
-function S.bagsFull()
-    local container = _G.C_Container
-    local count = type(container) == "table" and container.CalculateTotalNumberOfFreeBagSlots
-    if type(count) ~= "function" then return false end
-    local ok, free = pcall(count)
-    return ok and tonumber(free) == 0
-end
-
--- Whether the mailbox's own Open All has anything to take here: it leaves a mail with a
--- charge, a Game Master's mail and a mail holding nothing, and it stops at once, gold
--- included, while the bags have no free slot.
-function S.openAllTakes(rows)
-    if S.bagsFull() then return false end
-    for _, row in ipairs(rows) do
-        if not row.cod and not row.isGM and ((tonumber(row.moneyCopper) or 0) > 0
-            or (tonumber(row.attachments) or 0) > 0) then
-            return true
-        end
-    end
-    return false
-end
-
--- What this visit's takes handed over, whoever made them: the mails, then the gold and
--- the items where there were any. nil while nothing was taken.
-function S.visitText(self)
-    local visit = ask(self, "MailHistoryVisit")
-    local letters = type(visit) == "table" and tonumber(visit.letters) or nil
-    if letters == nil or letters <= 0 then return nil end
-    local said = COLLECT_TEXT.visit(letters)
-    local money = tonumber(visit.money) or 0
-    local coins = money > 0 and ask(self, "FormatMoneyIcons", money) or nil
-    if coins ~= nil then
-        said = BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", said, coins)
-    end
-    local items = tonumber(visit.items) or 0
-    if items == 1 then
-        said = BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", said,
-            label("MAIL_HISTORY_ITEMS_ONE", "1 item"))
-    elseif items > 1 then
-        said = BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", said,
-            BBB.FormatLabel("MAIL_HISTORY_ITEMS", "%d items", items))
-    end
-    return said
-end
-
--- The pane's head line over a listed inbox, its figure the money the mails carry (a
--- charge on delivery is a payment, not money waiting), and the line under it while the
--- character has more mail than the client lists. Through a resolver: the coins are
--- texture markup the untrusted sink would refuse.
-function S.paintCollectHead(self, pane, rows)
-    local line = pane.headLine
-    if line ~= nil then
-        if #rows > 0 then
-            local count, copper = #rows, 0
-            for _, row in ipairs(rows) do copper = copper + (tonumber(row.moneyCopper) or 0) end
-            line:SetResolver(function()
-                local money = copper > 0 and ask(self, "FormatMoneyIcons", copper) or nil
-                return COLLECT_TEXT.head(count, money)
-            end)
-        else
-            line:Clear()
-        end
-        showIfSaid(line)
-    end
-    local total = #rows > 0 and ask(self, "MailInboxTotal") or nil
-    local more = type(total) == "number" and total - #rows or 0
-    say(pane.overCap, more > 0 and COLLECT_TEXT.overCap(more) or nil)
-end
-
--- Whether the client's own mail window is on screen: the one reading of "at a mailbox"
--- this file makes, for the inbox list's state and for which list the Mail tab opens on.
-local function mailboxOpen()
-    local frame = _G.MailFrame
-    if type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return false end
-    local ok, shown = pcall(frame.IsShown, frame)
-    return ok and shown and true or false
-end
-
--- Paint ONE inbox pane from `reading`. The pane's highlight is its own; the mailbox is
--- one, so two panes on screen show one inbox.
-function S.paintCollect(self, pane, reading)
-    local rows = reading.rows
-    -- The dock's pointer at the task list's mails, on every path that paints the dock.
-    if pane.taskLine ~= nil then say(pane.taskLine, S.dockTasksText(self, "mail")) end
-
-    -- The highlight stays only while its mail is listed.
-    local ordinal = S.inboxOrdinal(rows, pane.focus)
-    pane.focus = ordinal ~= nil and rows[ordinal] or nil
-
-    -- What the inbox list says when it lists nothing. Set before the list is handed its
-    -- rows, since that paints its state.
-    local open = mailboxOpen()
-    local inboxState = nil
-    if #rows == 0 then
-        if open and (S.mailVisit == false or not reading.capable) then
-            -- The mailbox has not answered yet: between MAIL_SHOW and the first
-            -- MAIL_INBOX_UPDATE a full mailbox reads empty, so the list says it is reading.
-            inboxState = "reading"
-        else
-            inboxState = open and "empty" or "shut"
-        end
-    end
-    pane.inboxState = inboxState
-
-    if pane.provider and pane.list then
-        pane.provider:Fill(rows)
-        pane.list:SetProvider(pane.provider)
-        -- An empty mailbox is a designed state (UI.List centres it and hides the heads);
-        -- the pane itself stays. The highlight follows its mail.
-        local current = type(pane.list.Selection) == "function" and pane.list:Selection() or {}
-        if current[1] ~= ordinal then
-            pane.mirroring = true
-            pane.list:SetSelection(ordinal and { ordinal } or {})
-            pane.mirroring = nil
-        end
-    end
-
-    S.paintCollectHead(self, pane, rows)
-    -- The visit ends with the mailbox: its line stands only at one.
-    setCollectResult(pane, "ok", open and S.visitText(self) or nil)
-    say(pane.hint, S.openAllTakes(rows) and COLLECT_TEXT.openAllHint() or nil)
-    return true
-end
-
---- Repaint the Mail section's inbox pane from the mailbox as it reads RIGHT NOW, and
---- the mailbox dock's with it while that is on screen. Safe on any build: a section
---- never opened has no pane, and with no dock on screen either this answers false.
-function BBB:RefreshMailCollect()
-    local view = views.mail
-    -- The SEND lane's press repaints with the section, ahead of the inbox pane's
-    -- own early return: the two share the Mail section but not a frame, and a
-    -- build whose inbox pane failed to construct still has a send mode to restore.
-    paintSendRetry(self)
-    local pane = view and view.collect or nil
-    local dock = S.mailDock
-    -- A dock nobody can see reads no mailbox: it is marked, and repaints as it shows.
-    if dock ~= nil and not onScreen(dock) then
-        dock.dirty = true
-        dock = nil
-    end
-    if pane == nil and dock == nil then return false end
-
-    local reading = S.collectReading(self)
-    if pane ~= nil then
-        S.paintCollect(self, pane, reading)
-        local rows = reading.rows
-        -- The section's meta line counts the inbox too, from this one walk — alone
-        -- where the plan half has nothing to count.
-        if view.meta ~= nil then
-            local meta = view.metaBase
-            if #rows > 0 then
-                -- The character's own count where the client holds fewer than it has.
-                local total = ask(self, "MailInboxTotal")
-                local inbox
-                if type(total) == "number" and total > #rows then
-                    inbox = BBB.FormatLabel("LOGISTICS_META_INBOX_OF",
-                        "%d of %d in your mailbox", #rows, total)
-                else
-                    inbox = BBB.FormatLabel("LOGISTICS_META_INBOX", "%d in your mailbox",
-                        #rows)
-                end
-                meta = meta ~= nil
-                    and BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", meta, inbox) or inbox
-            end
-            S.setMeta(view, meta)
-        end
-        if view.stack ~= nil then view.stack:Reflow() end
-        if pane.stack then pane.stack:Reflow() end
-    end
-    if dock ~= nil then
-        S.paintCollect(self, dock, reading)
-        dock.dirty, dock.fresh = nil, true
-        if dock.stack then dock.stack:Reflow() end
-    end
-    return true
-end
-
--- ── The mailbox's companion dock ────────────────────────────────────────────
--- UI/AHDock.lua mounts the inbox pane beside the mailbox (`UI.MailDock`, a frame after
--- MAIL_SHOW, over a MailFrame the client has shown: `BBB:OnMailDockShow`):
--- the window pane's own build and paint over the same mailbox. It reads no price.
-
--- Repaint on a mailbox event while the dock shows: the dock's pane, and the window's
--- only while it is visible (off screen it is marked dirty).
-function S.refreshMailDock(self)
-    local dock = S.mailDock
-    if dock == nil then return false end
-    local view = views.mail
-    if view ~= nil and view.collect ~= nil then
-        if onScreen(view.container) then return self:RefreshMailCollect() end
-        view.dirty = true
-    end
-    if not onScreen(dock) then
-        dock.dirty = true
-        return false
-    end
-    S.paintCollect(self, dock, S.collectReading(self))
-    dock.dirty, dock.fresh = nil, true
-    if dock.stack then dock.stack:Reflow() end
-    return true
-end
-
-function S.buildMailDock(self, container)
-    if type(container) ~= "table" or not widgetsReady() then return false end
-    local pane = buildCollect(self, container, { dock = true })
-    if pane == nil then return false end
-    -- On the container under a plain key, where the frame walks every fence runs
-    -- reach it (`views`' own rule).
-    container.collect = pane
-    S.mailDock = pane
-    -- The host windows' events reach the dock through the sections' own listener:
-    -- one look a frame (`observeFn`).
-    S.ensureObserveListener()
-    call(container, "SetScript", "OnShow", function()
-        if S.mailDock == pane then S.refreshMailDock(BBB) end
-    end)
-    -- The mailbox shut: the highlight goes, and the visit's line with it. A figure left
-    -- standing in a dock nobody can see is a figure this surface still holds.
-    call(container, "SetScript", "OnHide", function()
-        S.leaveCollect(pane)
-        setCollectResult(pane, nil, nil)
-    end)
-    S.refreshMailDock(self)
-    return true
-end
-
--- The visit's vouch: nil where no visit was seen, false between MAIL_SHOW and the first
--- MAIL_INBOX_UPDATE, true after. Armed when the dock surface is published, before the
--- dock wires its own MAIL_SHOW; it sets one flag and paints nothing.
-function S.watchMailVisit()
-    if S.mailVisitFrame ~= nil or type(_G.CreateFrame) ~= "function" then return end
-    local ok, frame = pcall(_G.CreateFrame, "Frame")
-    if not ok or type(frame) ~= "table" or type(frame.RegisterEvent) ~= "function"
-        or type(frame.SetScript) ~= "function" then
-        return
-    end
-    frame:SetScript("OnEvent", function(_, event)
-        if event == "MAIL_SHOW" then
-            S.mailVisit = false
-        elseif event == "MAIL_CLOSED" then
-            S.mailVisit = nil
-        elseif S.mailVisit == false then
-            -- Only inside a visit: the update also fires for mail arriving far from
-            -- any mailbox, where the inbox answers nothing.
-            S.mailVisit = true
-        end
-    end)
-    for _, event in ipairs({ "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED" }) do
-        pcall(frame.RegisterEvent, frame, event)
-    end
-    S.mailVisitFrame = frame
-end
-
---- The mailbox dock's surface entry (UI/AHDock.lua's `Dock:AddSurface` contract), shaped
---- as `BBB:VendorDockSurface` answers. nil under this file's kill switch.
-function BBB:MailDockSurface()
-    if BBB.LOGISTICS_ENABLED == false then return nil end
-    S.watchMailVisit()
-    return {
-        tabKey = "LOGISTICS_TAB_MAIL", tabFallback = TAB_TEXT.mail(),
-        build = function(container) return S.buildMailDock(BBB, container) end,
-        contentWidth = function() return UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end,
-        contentHeight = function() return S.MAIL_DOCK_HEIGHT end,
-    }
 end
 
 -- ── Receipts ────────────────────────────────────────────────────────────────
@@ -3818,26 +3100,6 @@ function BBB:LogisticsTaskListWaiting(sectionId)
         end
     end
     return count
-end
-
--- The dock's pointer at the task-list rows its section lists and it does not, or nil.
-S.DOCK_TASKS_TEXT = {
-    mail = function(count)
-        if count == 1 then
-            return label("LOGISTICS_DOCK_TASKS_MAIL_ONE",
-                "Your task list has 1 mail to send, in the Mail section.")
-        end
-        return BBB.FormatLabel("LOGISTICS_DOCK_TASKS_MAIL",
-            "Your task list has %d mails to send, in the Mail section.", count)
-    end,
-}
-
-function S.dockTasksText(self, sectionId)
-    local entry = S.DOCK_TASKS_TEXT[sectionId]
-    if entry == nil then return nil end
-    local count = self:LogisticsTaskListWaiting(sectionId)
-    if count <= 0 then return nil end
-    return entry(count)
 end
 
 -- The adapter's own sentence for its own refusal word, never the word itself. The
@@ -5177,13 +4439,11 @@ end
 
 -- ── Painting a section ──────────────────────────────────────────────────────
 
--- The Mail section's split: the plan rows take what they need (never under one row,
--- never past 45% while the inbox lists mail), the selected row's card under the last of
--- them; the inbox pane takes the rest, its list never under one row (three while it
--- shows its empty state), down to the bar, which keeps the foot.
-S.INBOX_STATE_MIN = 22 + 3 * 20
 -- The inset a list keeps around its state view (UI/List.lua `placeStateView`).
 S.STATE_PAD = 8
+-- The room an empty Opened or Sent list's state, its title alone, is laid out in: two
+-- rows under the head.
+S.MAIL_STATE_TITLE_MIN = 22 + 2 * 20
 
 -- What a plan list's rows need: the header, each row (never under `floor` rows) and the
 -- card's edge. A list showing a state of its own (a search that matched nothing, with its
@@ -5235,18 +4495,17 @@ function S.stackedAround(view)
     return used, carded
 end
 
+-- The Mail section's split: the plan rows take what they need (never under one row,
+-- never past 45%), the selected row's card under the last of them; the Opened or Sent
+-- list takes the rest, never under one row, down to the bar, which keeps the foot.
 local function mailSplit(view, height)
     local spec = view.planSpec
     if spec == nil or type(height) ~= "number" or height <= 0 then return end
     -- The selected mail's card is measured whole before anything is laid around it.
     S.capMail(view, nil)
-    -- The Opened or Sent list stands where the inbox pane does, and splits as a listing one.
-    local listing = S.mailListing(view)
-    local pane = listing or view.collect
-    local paneFixed = pane ~= nil and type(pane.FixedHeight) == "function"
-        and pane:FixedHeight() or 0
-    local inboxEmpty = listing == nil and pane ~= nil and pane.inboxState ~= nil
-    local inboxMin = inboxEmpty and S.INBOX_STATE_MIN or INBOX_LIST_MIN
+    local pane = view.mailHistory
+    if type(pane) ~= "table" or type(pane.FixedHeight) ~= "function" then pane = nil end
+    local paneFixed = pane ~= nil and pane:FixedHeight("whole") or 0
     -- The plan list and the pane, and the gap before each, with the bar as tall as it
     -- stands at rest (`grown` is what a state it says adds): the split is the same in every
     -- state of the bar, so neither list's rows move when it says or clears one.
@@ -5258,86 +4517,49 @@ local function mailSplit(view, height)
     local function listRoom()
         return height - S.stackedAround(view) - S.TEXT_GAP - SECTION_GAP - paneFixed + grown
     end
-    -- An empty banner keeps its line wherever both lists still keep their one-row
-    -- floors; at the window's least height it gives the line back to them.
+    -- An empty banner gives its line back: the lists start under the title, with a task
+    -- list or without one.
     local banner = view.banner
-    if banner ~= nil then banner._holdYields = nil end
-    local lists = listRoom()
-    if banner ~= nil and lists < FIT_LIST_MIN + INBOX_LIST_MIN then
+    if banner ~= nil then
         local said = banner:GetText()
-        if said == nil or said == "" then
-            banner._holdYields = true
+        banner._holdYields = (said == nil or said == "") or nil
+    end
+    local lists = listRoom()
+    -- Last to give, where the bar as it stands leaves the two lists less than their
+    -- floors under a mail's card: the lower list puts its note away, then folds to its
+    -- heading, and then the card's rows scroll in what is left, so the bar keeps the
+    -- section's foot. A list that says its empty state needs the room its title takes.
+    local empty = pane ~= nil and call(pane, "IsEmpty") == true
+    local floor = empty and S.MAIL_STATE_TITLE_MIN or MAIL_LIST_HEAD
+    local short = FIT_LIST_MIN + floor - (lists - grown)
+    local card = view.detail
+    local folded = nil
+    if short > 0 and pane ~= nil and card ~= nil and card._mailShown == true then
+        folded, paneFixed = "note", pane:FixedHeight("note")
+        lists = listRoom()
+        short = FIT_LIST_MIN + floor - (lists - grown)
+        if short > 0 then
+            folded, paneFixed, floor = "list", pane:FixedHeight("list"), 0
             lists = listRoom()
+            short = FIT_LIST_MIN - (lists - grown)
         end
     end
-    -- Last to give, where the bar as it stands leaves the two lists less than their
-    -- floors under a mail's card: the inbox list goes whole, its header with it, and then
-    -- the card's rows scroll in what is left, so the bar keeps the section's foot.
-    local head = S.INBOX_HEAD
-    local short = FIT_LIST_MIN + (listing ~= nil and INBOX_LIST_MIN or head) - (lists - grown)
-    local card = view.detail
-    local level = nil
-    if short > 0 and listing == nil and card ~= nil and card._mailShown then
-        level, head, short = "none", 0, short - head
-    end
+    if pane ~= nil then call(pane, "Fold", folded) end
     if short > 0 and S.capMail(view, short) then lists = listRoom() end
-    local cap = inboxEmpty and (lists - inboxMin) or math.floor(lists * 0.45)
+    local cap = (empty and folded ~= "list") and (lists - grown - S.MAIL_STATE_TITLE_MIN)
+        or math.floor(lists * 0.45)
     local plan = math.min(S.listNeed(view, 1), cap)
     if plan < FIT_LIST_MIN then plan = FIT_LIST_MIN end
-    if lists - plan < INBOX_LIST_MIN then plan = math.max(FIT_LIST_MIN, lists - INBOX_LIST_MIN) end
-    -- What the grown bar leaves the inbox's list: it gives up its rows from the foot (down
-    -- to its header) before anything over it moves; past that the plan list gives.
-    local left = lists - grown - plan
-    if left < head then plan = math.max(FIT_LIST_MIN, lists - grown - head) end
-    local rows = math.max(head, math.min(INBOX_LIST_MIN, lists - grown - plan))
+    if lists - plan < MAIL_LIST_MIN then plan = math.max(FIT_LIST_MIN, lists - MAIL_LIST_MIN) end
+    -- What the grown bar leaves the lower list: it gives up its rows from the foot (down
+    -- to its header, or an empty one's title) before anything over it moves; past that the
+    -- plan list gives.
+    if lists - grown - plan < floor then plan = math.max(FIT_LIST_MIN, lists - grown - floor) end
+    local rows = folded == "list" and 0
+        or math.max(floor, math.min(MAIL_LIST_MIN, lists - grown - plan))
     spec.height = plan
-    -- An inbox list that says a state, in a room too short for it: under the three rows
-    -- the state is laid out for its title stands alone, and under one row it goes too.
-    if listing == nil and pane ~= nil then
-        local room = lists - grown - plan
-        if level == nil and inboxEmpty and room < S.INBOX_STATE_MIN then
-            level = room < INBOX_LIST_MIN and "none" or "title"
-        end
-        S.tightenInbox(pane, level)
-        if level == "none" then rows = 0 end
-    end
-    -- One fill child at a time: the inbox pane, or the Opened or Sent list in its place.
-    local inbox = view.inboxSpec
-    if inbox ~= nil and listing == nil then
-        inbox.min = paneFixed + rows
-        inbox.fill = true
-        if type(pane.listSpec) == "table" then pane.listSpec.min = rows end
-    end
-    if view.historySpec ~= nil then
-        view.historySpec.min = paneFixed + INBOX_LIST_MIN
-        view.historySpec.fill = listing ~= nil or nil
-    end
-end
-
--- How much of itself the inbox list keeps (`mailSplit`): all (nil), its state's title
--- without the sentence ("title"), or nothing ("none"), the pane's own lines staying.
-function S.tightenInbox(pane, level)
-    if pane.inboxTight == level then
-        -- The folded heading says the state as it reads at this split.
-        if level == "none" then call(pane.heading, "Refresh") end
-        return false
-    end
-    pane.inboxTight = level
-    call(pane.list, level == "none" and "Hide" or "Show")
-    call(pane.list, "Refresh")
-    -- With no room for its list the pane is its heading alone: the heading says the state
-    -- the list would ("Mailbox empty"), and the chips that switch the list step aside.
-    call(pane.kinds, level == "none" and "Hide" or "Show")
-    if pane.heading ~= nil then
-        pane.heading:SetResolver(level == "none" and function()
-            local word = pane.inboxState
-            local state = (word == "shut" and COLLECT_TEXT.shutTitle)
-                or (word == "empty" and COLLECT_TEXT.emptyTitle)
-                or (word == "reading" and COLLECT_TEXT.readingTitle) or COLLECT_TEXT.heading
-            return state()
-        end or COLLECT_TEXT.heading)
-    end
-    return true
+    if view.historySpec ~= nil then view.historySpec.min = paneFixed + rows end
+    if pane ~= nil and type(pane.listSpec) == "table" then pane.listSpec.min = rows end
 end
 
 -- The addon's own send stands only over a card that shows the whole mail: one the
@@ -5371,51 +4593,13 @@ function S.regateMail(view, height)
     end) or nil
 end
 
--- The Opened or Sent list where it stands in the inbox pane's place, else nil.
-function S.mailListing(view)
-    local kind = view.mailList
-    if (kind == "opened" or kind == "sent") and view.mailHistory ~= nil then
-        return view.mailHistory
-    end
-    return nil
-end
-
--- Which list the Mail tab shows, read from the mailbox: away from one the inbox pane
--- has nothing to say, so the tab opens on the Opened list; at one, on the mailbox pane.
--- Re-read only when the mailbox opens or closes, so a chip picked by hand holds while its
--- state stands: the opening brings the mailbox pane whatever showed, the closing hands
--- only the mailbox pane back to Opened. Answers whether the list changed.
-function S.deriveMailList(view)
-    if view.mailHistory == nil then return false end
-    local open = mailboxOpen()
-    if view.mailboxWas == open then return false end
-    local first = view.mailboxWas == nil
-    view.mailboxWas = open
-    local kind = view.mailList
-    if open then
-        kind = "mailbox"
-    elseif first or view.mailList == "mailbox" or view.mailList == nil then
-        kind = "opened"
-    end
-    if kind == view.mailList then return false end
-    view.mailList = kind
-    return true
-end
-
--- Show the list `view.mailList` names in the inbox pane's place, the chips on both panes
--- saying which.
+-- Show the list `view.mailList` names, its chips saying which.
 function S.showMailList(view)
-    local listing = S.mailListing(view)
-    call(view.collect, listing and "Hide" or "Show")
-    if view.mailHistory ~= nil then
-        call(view.mailHistory, listing and "Show" or "Hide")
-        if listing then
-            listing:SetKind(view.mailList)
-            listing:Refresh()
-        end
-    end
-    local kinds = view.collect and view.collect.kinds or nil
-    if kinds ~= nil then kinds:Select(listing and view.mailList or "mailbox", true) end
+    local pane = view.mailHistory
+    if pane == nil then return end
+    call(pane, "Show")
+    pane:SetKind(view.mailList or "opened")
+    pane:Refresh()
 end
 
 local function reflow(view)
@@ -5424,7 +4608,6 @@ local function reflow(view)
     stack:Reflow()
     if view.planStack ~= nil then view.planStack:Reflow() end
     if view.localPane ~= nil then call(view.localPane, "Reflow") end
-    if view.collect ~= nil and view.collect.stack ~= nil then view.collect.stack:Reflow() end
 end
 
 -- The row a section should move on to once `fromKey` is done: the next one in
@@ -5450,9 +4633,9 @@ local function nextRow(self, view, fromKey, sequence)
 end
 
 -- The Mail section's search box goes with its task list: shown only while that list is on
--- screen and filterable (the inbox list has no search); the band holds it in its search
--- slot while it stands, so the count line runs to the box then and to the row's end
--- otherwise.
+-- screen and filterable (the Opened and Sent lists have no search); the band holds it in
+-- its search slot while it stands, so the count line runs to the box then and to the
+-- row's end otherwise.
 function S.placeMailSearch(view, shown)
     local list = view.list
     local search = list and list.search or nil
@@ -5523,8 +4706,9 @@ function BBB:RefreshLogisticsSection(sectionId)
     local text = self:LogisticsStateText(sectionId, state, detail, total)
     local own = nil
     if sectionId == "warehouse" then own = warehouseBanner(self, state, rows, runSteps) end
+    -- With no task list Mail's banner says nothing: the lists under it show what there is.
     if sectionId == "mail" and STATE_VARIANT[state] ~= nil and state ~= "loading" then
-        own = S.mailPlanNone(self, state)
+        own = false
     end
     -- A tabbed section says a state that replaces its list in the plan pane's own
     -- state view, where the list stood (`S.paintPlanState`), and nowhere else.
@@ -5570,10 +4754,9 @@ function BBB:RefreshLogisticsSection(sectionId)
         view.list:SetProvider(view.provider)
     end
     if view.meta then
-        -- Counts, never copper (tier (iii)), of the rows still to do. The Mail
-        -- section's inbox count joins it in `RefreshMailCollect`, from the one inbox
-        -- walk that repaint makes. A state that replaces the list has no rows to count,
-        -- and "0 to send" beside "no task list has arrived" would be a count of nothing.
+        -- Counts, never copper (tier (iii)), of the rows still to do. A state that
+        -- replaces the list has no rows to count, and "0 to send" beside "no task list
+        -- has arrived" would be a count of nothing.
         if tabbed and view.tab == tabbed.localTab and view.localPane ~= nil then
             view.metaBase = call(view.localPane, "MetaText")
         else
@@ -5593,8 +4776,8 @@ function BBB:RefreshLogisticsSection(sectionId)
     end
 
     -- The four states that replace the list. Three sections pin them through the
-    -- shell's own state view; the Mail section says them in its banner instead and
-    -- hides only its plan half, because its inbox pane works with no plan at all.
+    -- shell's own state view; the Mail section hides only its plan half, because its
+    -- Opened and Sent lists work with no plan at all.
     local replaced = STATE_VARIANT[state] ~= nil
     local win = view.window
     -- The state pinned with a Reload press, re-pinned on the fight's edges (below).
@@ -5721,11 +4904,7 @@ function BBB:RefreshLogisticsSection(sectionId)
     -- tab's panes are applied once more last: only the tab on screen keeps a box.
     if tabbed then applyTab(view) end
 
-    -- The inbox pane repaints with its section, and only ever with its own section:
-    -- it reads the client's mailbox rather than the plan, so a warehouse repaint has
-    -- nothing to say about it. The mailbox opening or closing picks the tab's list first.
-    if sectionId == "mail" and S.deriveMailList(view) then S.showMailList(view) end
-    if view.collect ~= nil then self:RefreshMailCollect() end
+    if sectionId == "mail" then paintSendRetry(self) end
     reflow(view)
     if sectionId == "mail" then S.gateMail(view) end
     return true
@@ -5798,21 +4977,18 @@ function BBB:SelectLogisticsTab(sectionId, tab, opts)
     return true
 end
 
---- Show the Mail section's inbox ("mailbox") or one of the character's own lists of mail
---- ("opened", "sent") in its place. Answers false for any other word, or for a list a
---- build without MailHistory.lua cannot show.
+--- Show one of the character's own lists of mail ("opened", "sent") in the Mail section.
+--- Answers false for any other word, or for a list a build without MailHistory.lua cannot
+--- show.
 function BBB:SelectMailList(kind)
-    if kind ~= "mailbox" and kind ~= "opened" and kind ~= "sent" then return false end
+    if kind ~= "opened" and kind ~= "sent" then return false end
     local view = views.mail
     if view == nil then return false end
-    if kind ~= "mailbox" and view.container ~= nil and view.mailHistory == nil then
-        return false
-    end
+    if view.container ~= nil and view.mailHistory == nil then return false end
     view.mailList = kind
     if view.container ~= nil then
         S.showMailList(view)
         reflow(view)
-        if kind == "mailbox" then self:RefreshMailCollect() end
     end
     return true
 end
@@ -6161,12 +5337,6 @@ S.announceBadge = announceBadge
 
 observeFn = function()
     observePending = false
-    -- The mailbox dock's look, taken with the sections': it is painted by the Mail
-    -- section's own repaint where that runs in this pass (`fresh`), and on its own
-    -- where the window is shut or showing another section.
-    local dock = S.mailDock
-    local dockLooks = dock ~= nil and dock.looks == true
-    if dock ~= nil then dock.looks, dock.fresh = nil, nil end
     for _, sectionId in ipairs(SECTIONS) do
         local view = views[sectionId]
         -- Read before the section's own look clears it: the badge follows the event
@@ -6209,7 +5379,6 @@ observeFn = function()
             announceBadge(sectionId)
         end
     end
-    if dockLooks and not dock.fresh then S.refreshMailDock(BBB) end
 end
 
 scheduleObserve = function()
@@ -6222,16 +5391,6 @@ scheduleObserve = function()
     end
     observePending = true
     return true
-end
-
---- MailHistory.lua's notice that this visit's sums moved. A take is confirmed by an inbox
---- walk, and the walk a timer runs has no mail event behind it: the inbox panes look
---- again one frame later, as on the mailbox's own events.
-function BBB.OnMailVisitChanged()
-    local view = views.mail
-    if view ~= nil then view.looks = true end
-    if S.mailDock ~= nil then S.mailDock.looks = true end
-    return scheduleObserve()
 end
 
 local observeListener = nil
@@ -6291,10 +5450,6 @@ local function ensureObserveListener()
             local view = views[sectionId]
             if view ~= nil and (only == nil or only == sectionId) then view.looks = true end
         end
-        -- The mailbox dock looks only on the mailbox's own events: the bags move with
-        -- every mail collected, and the inbox update that follows is the one that
-        -- changes what the dock lists.
-        if only == "mail" and S.mailDock ~= nil then S.mailDock.looks = true end
         -- A client event is a reason to LOOK, one frame later, when every adapter's
         -- own listener has set its flags; never a reason to act.
         scheduleObserve()
@@ -6305,8 +5460,6 @@ local function ensureObserveListener()
     observeListener = frame
     return frame
 end
--- Published on S for the mailbox dock's build, which is defined above this point.
-S.ensureObserveListener = ensureObserveListener
 
 -- ── The registration seam ───────────────────────────────────────────────────
 
@@ -6482,14 +5635,6 @@ local function buildSection(self, sectionId, container, win)
         view.note = container.note
     end
 
-    -- The inbox pane, on the MAIL section alone: it is the only section with a
-    -- mailbox, and building it on the other three would put three dead panes in the
-    -- tree the price fence walks.
-    if sectionId == "mail" then
-        container.collect = buildCollect(self, stack)
-        view.collect = container.collect
-    end
-
     -- The action bar, at the foot.
     container.bar = UI.ActionBar(planParent, { family = familyOf(sectionId, nil) })
     view.bar = container.bar
@@ -6590,39 +5735,33 @@ local function buildSection(self, sectionId, container, win)
     -- The stack, top to bottom. A list's well fills what the title, the banner, the
     -- selected row's card, the note and the bar leave, rows from its top, so no void
     -- stands under a short list; the bar, whose presses move money, is pinned at the
-    -- foot. On Mail the inbox pane fills and the plan rows take a share.
+    -- foot. On Mail the Opened and Sent lists fill and the plan rows take a share.
     stack:Add(titleRow, { measure = true })
     stack:Add(container.banner, { measure = true, gap = "sm" })
     if sectionId == "mail" then
         view.planSpec = { height = FIT_LIST_MIN, gap = "sm" }
         stack:Add(container.list, view.planSpec)
         stack:Add(container.detail, { measure = true })
-        view.inboxSpec = { fill = true, min = INBOX_LIST_MIN }
-        stack:Add(container.collect, view.inboxSpec)
-        -- The Opened and Sent lists (MailHistory.lua), in the inbox pane's place while a
-        -- chip picks one. Added with no fill: the stack takes one fill child, and the split
-        -- hands it over (`mailSplit`).
+        -- The Opened and Sent lists (MailHistory.lua), the stack's fill child.
         container.mailHistory = ask(self, "MailHistoryBuildPane", stack, {
             onSelect = function(id) self:SelectMailList(id) end,
         })
         view.mailHistory = container.mailHistory
         if view.mailHistory ~= nil then
-            view.historySpec = { min = INBOX_LIST_MIN }
+            view.historySpec = { fill = true, min = MAIL_LIST_MIN }
             stack:Add(container.mailHistory, view.historySpec)
-            S.deriveMailList(view)
             S.showMailList(view)
         end
         local baseReflow = stack.Reflow
         -- The 45/55 split is recomputed on every reflow, whatever asked for it — a
-        -- resize, a diff growing the bar, a paint — so the plan rows and the inbox
-        -- pane always share the height the stack has now.
+        -- resize, a diff growing the bar, a paint — so the plan rows and the lists under
+        -- them always share the height the stack has now.
         stack.Reflow = function(frame)
             mailSplit(view, frame:Height())
             local answer = baseReflow(frame)
-            -- Each pane lays its own stack to the size it was just handed in this call:
+            -- The pane lays its own stack to the size it was just handed in this call:
             -- left to the client's size notice, its list stands a frame over a bar that
             -- grew.
-            S.layPane(frame, view.collect)
             S.layPane(frame, view.mailHistory)
             S.regateMail(view, frame:Height())
             return answer
@@ -6709,8 +5848,6 @@ for i = 1, #SECTIONS do
             -- has selected is counted on the task list's own reading.
             view.refused = nil
         end
-        -- The inbox pane's own leaving edge.
-        if view ~= nil and view.collect ~= nil then S.leaveCollect(view.collect) end
         return true
     end
     entry.badge = function()

@@ -28,9 +28,6 @@ local DB_DEFAULTS = {
         -- Toggled by `/bbb bags` (Bags.lua). Its own sub-table: a corrupt scalar in one
         -- surface's settings must not close the other.
         bags = { enabled = true },
-        -- Toggled by `/bbb maildock` (UI/AHDock.lua's mail dock), its own sub-table for
-        -- the same reason.
-        maildock = { enabled = true },
         -- The Settings page's switches with no command of their own (Preferences.lua):
         -- the vendor's and the bank's panels, the profession window's two parts, the
         -- interface sounds and three chat notices. One sub-table per surface.
@@ -263,6 +260,7 @@ function BBB:OnInitialize()
     -- fan-out behind every flush, on every flavor and consent state. After the policy,
     -- because it also drops the market residue a revocation withdrew.
     step(self, "saved data budget", self.InitSavedVarsBudget)
+    step(self, "vendor panel tab", self.SettleVendorDockOpening)  -- VendorHistory.lua
     self:RegisterChatCommand("bbb", "OnSlashCommand")
     self:RegisterChatCommand("bootybay", "OnSlashCommand")
     step(self, "tooltip", self.InitTooltip)      -- Tooltip.lua
@@ -1830,12 +1828,6 @@ local SECTION_WORDS = {
 -- real command, so none may answer that it is not one. Nil for anything else.
 local function closedSectionText(self, ctx)
     local input, arm = ctx.token, ctx.arm
-    if (input == "maildock" or input == "maildockon" or input == "maildockoff")
-        and not ctx.maildockPref then
-        return BBB.LocaleLabel("CMD_CLOSED_MAILDOCK_UNREADABLE",
-            "This install's mailbox panel preference is unreadable, so the maildock"
-            .. " command is unavailable.")
-    end
     if input == "locations" and self.LocationsState and not ctx.locationsReadable then
         return BBB.LocaleLabel("CMD_CLOSED_LOCATIONS_UNREADABLE",
             "This install's saved item locations are unreadable, so the locations"
@@ -3994,11 +3986,11 @@ function slash.arms.watch(self, arg)
     return true
 end
 
--- The Market browser (UI/MarketFrames.lua): the dock's tab while the auction house holds
--- it, else the window's section, with the words after the command typed into its search
--- as the player typed them (an item link keeps its case). Only a Market that opened
--- counts as handled; chat carries no price either way. The word `categories` alone holds
--- the Market's category list to the auction house's own (UI/MarketCategories.lua).
+-- The Market browser (UI/MarketFrames.lua): the window's section, with the words after the
+-- command typed into its search as the player typed them (an item link keeps its case).
+-- Only a Market that opened counts as handled; chat carries no price either way. The word
+-- `categories` alone holds the Market's category list to the auction house's own
+-- (UI/MarketCategories.lua).
 function slash.arms.market(self, arg, ctx)
     if ctx.rest:lower() == "categories" and type(self.MarketCategoriesDiff) == "function" then
         self:Print(slash.marketCategories(self))
@@ -4374,6 +4366,17 @@ function slash.arms.settings(self, arg)
 end
 slash.arms.options = slash.arms.settings
 slash.arms.config = slash.arms.settings
+-- WoW Forever's Leveling section, only where its file registered it.
+function slash.arms.leveling(self, arg)
+    local sections = BBB.UI and BBB.UI.WINDOW_SECTIONS
+    local held = false
+    for _, id in ipairs(type(sections) == "table" and sections or {}) do
+        if id == "leveling" then held = true end
+    end
+    if arg ~= "" or not held or not openedShell(self) then return false end
+    slash.showSection("leveling")
+    return true
+end
 
 -- THE COVERAGE READ-OUT: `/bbb locations` prints what this character's stock was read
 -- from and when (the blocks, verdicts, row counts and Retail bonus-id ambiguity).
@@ -4513,31 +4516,6 @@ function slash.arms.bags(self, arg, ctx)
         or BBB.LocaleLabel("CMD_BAGS_OFF", "Bag value line off."))
     -- Redraw: unlike a tooltip, the bag line is a standing frame.
     if self.RefreshBagValue then self:RefreshBagValue() end
-    return true
-end
-
--- The panel beside the mailbox (UI/AHDock.lua's mail dock), off the help list like
--- `record`. `on` and `off` SET and the bare form only reports, so a press typed to find
--- out cannot change it. Either takes effect at once, as the Settings page's switch does:
--- off takes down a panel standing beside an open mailbox, on mounts it there.
-function slash.arms.maildock(self, arg, ctx)
-    if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
-    local pref = ctx.maildockPref
-    if not pref then return false end
-    if arg ~= "" then
-        slash.setDisplay(pref, arg)
-        local UI = self.UI
-        if type(UI) == "table" and type(UI.DockSwitched) == "function" then
-            pcall(UI.DockSwitched, "mail", pref.enabled ~= false)
-        end
-        slash.changed(self, "panel.mail")
-    end
-    self:Print(pref.enabled ~= false
-        and BBB.LocaleLabel("CMD_MAILDOCK_ON",
-            "The BootyBayBroker panel beside the mailbox is on.")
-        or BBB.LocaleLabel("CMD_MAILDOCK_OFF",
-            "The BootyBayBroker panel beside the mailbox is off. Type /bbb maildock on"
-            .. " to bring it back."))
     return true
 end
 
@@ -5075,7 +5053,6 @@ function slash.context(self, input)
         scannerPref = self.ProfileTable and self:ProfileTable("scanner"),
         tooltipPref = self.ProfileTable and self:ProfileTable("tooltip"),
         bagsPref = self.ProfileTable and self:ProfileTable("bags"),
-        maildockPref = self.ProfileTable and self:ProfileTable("maildock"),
         -- `shopping` is created on first write and outside DB_DEFAULTS, so absence is a
         -- fresh install's normal state; only a truthy non-table closes the command.
         shoppingReadable = profileSectionReadable(self, "shopping"),

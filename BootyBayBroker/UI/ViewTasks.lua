@@ -105,18 +105,17 @@ local TEXT = {
     titleHidden = function()
         return label("UI_TASKS_TITLE_HIDDEN", "Nothing on your task list can be shown")
     end,
-    none = function()
-        return label("UI_TASKS_NONE",
-            "A task list is one checklist of what to buy, post, craft, mail and move.")
+    -- The how-to an empty section shows, one step a line: the one menu state that sends
+    -- the player to the site, because a task list is made there and nowhere else.
+    stepInstall = function()
+        return label("UI_TASKS_STEP_INSTALL", "Install the desktop app from bootybaybroker.com.")
     end,
-    noneNext = function()
-        return label("UI_TASKS_NONE_NEXT",
-            "One can show here once the desktop app delivers it; Reload now checks at once.")
+    stepMake = function()
+        return label("UI_TASKS_STEP_MAKE", "Make a list under Tasks on bootybaybroker.com.")
     end,
-    -- Standalone mode (Bridge.lua `BBB:IsStandalone`) waits on no delivery.
-    noneStandalone = function()
-        return label("UI_TASKS_STANDALONE_WHY",
-            "Running without the desktop app: task lists come only with it.")
+    stepPublish = function() return label("UI_TASKS_STEP_PUBLISH", "Press Publish there.") end,
+    stepReload = function()
+        return label("UI_TASKS_STEP_RELOAD", "With the desktop app running, press Reload now.")
     end,
     -- A client with no character lane (plain Classic Era) has no task list to wait
     -- for: the words Mail and Destroy use for the same fact.
@@ -125,11 +124,6 @@ local TEXT = {
             "Task lists are not available on this version of WoW.")
     end,
     expired = function() return label("UI_TASKS_EXPIRED", "It has expired.") end,
-    expiredNext = function()
-        return label("UI_TASKS_EXPIRED_NEXT",
-            "A new one can show here once the desktop app fetches it; Reload now loads it"
-            .. " at once.")
-    end,
     noClock = function()
         return label("UI_TASKS_NO_CLOCK",
             "The game has not given a time yet, so the task list cannot be shown.")
@@ -138,9 +132,8 @@ local TEXT = {
         return label("UI_TASKS_EMPTY", "Nothing on it is for this account right now.")
     end,
     reload = function() return label("UI_TASKS_RELOAD", "Reload now") end,
-    ownLists = function()
-        return label("UI_TASKS_OWN_LISTS",
-            "Your shopping lists, posting rules and crafting queue work without one.")
+    withoutList = function()
+        return label("UI_TASKS_WITHOUT_LIST", "Works without a task list:")
     end,
     detailAnywhere = function() return label("UI_TASKS_DETAIL_ANYWHERE", "Anywhere") end,
     detailNote = function()
@@ -1381,6 +1374,11 @@ end
 
 local ROUTES = { "shopping", "auctioning", "crafting" }
 
+-- The how-to's steps, in order; the layout numbers them, so no translation carries a
+-- number. A standalone install has the app to get first.
+local STEPS = { TEXT.stepMake, TEXT.stepPublish, TEXT.stepReload }
+local STANDALONE_STEPS = { TEXT.stepInstall, TEXT.stepMake, TEXT.stepPublish, TEXT.stepReload }
+
 -- Whether the desktop app writes this install, and whether this client has a lane
 -- for a task list at all. Either answer missing reads as "it can": a sentence that
 -- waits on a reload is the safe default on a build whose readers predate this one.
@@ -1415,34 +1413,20 @@ local function fighting()
     return BBB.ActionKit.inCombat("open")
 end
 
--- The model each plan state draws, built at call time. The Reload press is offered
--- GREYED in a fight with the shared reason (UI.StateView reads `reason`):
--- `BBB:RequestSync` refuses there, into chat behind this window, so a live press would
--- do nothing the player could see. The section repaints on PLAYER_REGEN_ENABLED, which
--- lifts it after the fight, and the click asks again in case it came first.
-local function reloadAction()
-    return {
-        captionResolver = TEXT.reload,
-        reason = fighting() and "IN_COMBAT" or nil,
-        onClick = function()
-            if fighting() then return end
-            ask("RequestSync")
-        end,
-    }
-end
-
+-- The model each plan state draws, built at call time: the state view's rows, the
+-- how-to's `steps`, and `reload` where the Reload press stands under them.
 local function stateModel(status, hidden)
     if status == "none" then
         -- The lane first: a client with no task lane has no list to come, whether or
-        -- not a desktop app writes this install, so neither sentence below may be said.
+        -- not a desktop app writes this install, so no step below may be said.
         if not laneAvailable() then
             return { titleResolver = TEXT.titleNoLane, becauseResolver = TEXT.noneNoLane }
         end
         if standalone() then
-            return { titleResolver = TEXT.titleStandalone, becauseResolver = TEXT.noneStandalone }
+            return { titleResolver = TEXT.titleStandalone, steps = STANDALONE_STEPS,
+                reload = true }
         end
-        return { titleResolver = TEXT.titleNone, becauseResolver = TEXT.none,
-            nextResolver = TEXT.noneNext, action = reloadAction() }
+        return { titleResolver = TEXT.titleNone, steps = STEPS, reload = true }
     elseif status == "expired" then
         local state = ask("WorkflowPlanState") or {}
         local at = tonumber(state.expiresAt)
@@ -1453,7 +1437,9 @@ local function stateModel(status, hidden)
                 if stamp ~= nil then return expiredAtText(stamp) end
                 return TEXT.expired()
             end,
-            nextResolver = TEXT.expiredNext, action = reloadAction(),
+            -- The desktop app's next fetch has the site compile the list afresh, so
+            -- nothing is to be made or published again.
+            nextResolver = TEXT.stepReload, reload = true,
         }
     elseif status == "clockless" then
         return { titleResolver = TEXT.titleNoClock, becauseResolver = TEXT.noClock }
@@ -1466,9 +1452,38 @@ local function stateModel(status, hidden)
     return { titleResolver = TEXT.titleEmpty, becauseResolver = TEXT.empty }
 end
 
+-- The how-to's measure at the block's width: a number column as wide as its widest
+-- number, then each step at the widest step's own width, so a step that folds keeps
+-- its second line under its own text, never under its number. Answers the steps'
+-- width and height; a model with none answers zero.
+local function measureSteps(panel, blockW, rowGap, colGap)
+    local steps = panel.steps
+    local count = steps and steps.count or 0
+    if count == 0 then return 0, 0 end
+    local numW, textW = 0, 0
+    for i = 1, count do
+        numW = math.max(numW, math.ceil(UI.TextWidth(steps.numbers[i], 0)) + 1)
+        textW = math.max(textW, math.ceil(UI.TextWidth(steps.lines[i], 0)) + 1)
+    end
+    local indent = numW + colGap
+    if indent + textW > blockW then textW = math.max(blockW - indent, 1) end
+    local h = 0
+    for i = 1, count do
+        call(steps.numbers[i], "SetWidth", numW)
+        call(steps.lines[i], "SetWidth", textW)
+        local lineH = UI.TextHeight(steps.lines[i], 0)
+        steps.heights[i] = lineH
+        h = h + lineH
+        if i > 1 then h = h + rowGap end
+    end
+    steps.indent = indent
+    return indent + textW, h
+end
+
 -- Lay the state out in the list's place, centred the way a list's own empty view is
--- (UI.StateView's "center" placement): the state's block, then the line over the
--- presses, then the presses, as one group about two fifths of the way down. The
+-- (UI.StateView's "center" placement): the state's block, the how-to's steps as one
+-- left-aligned block centred under it, the Reload press, then the line over the
+-- presses and the presses, as one group about two fifths of the way down. The
 -- presses wrap to a second row where one row would leave the panel. Re-run when the
 -- panel's size moves (a sentence folds, a press re-fits).
 local function layoutEmpty()
@@ -1477,6 +1492,7 @@ local function layoutEmpty()
     local stateView = panel.state
     local pad = themeSpace("md", 8)
     local sm = themeSpace("sm", 4)
+    local lg = themeSpace("lg", 12)
     local width = call(panel, "GetWidth")
     local height = call(panel, "GetHeight")
     if type(width) ~= "number" or width <= 2 * pad then width = nil end
@@ -1488,6 +1504,22 @@ local function layoutEmpty()
     local okBlock, blockH = pcall(stateView.Layout, stateView)
     blockH = okBlock and tonumber(blockH) or 0
     local inset = stateView._inset or pad
+    local stepsW, stepsH = measureSteps(panel, blockW, sm, pad)
+    local stepsGap = stepsH > 0 and sm or 0
+    -- The Reload press under the steps (or the state's sentences), and the fight's
+    -- line under it while it is greyed.
+    local reload = panel.reload
+    local reloadShown = reload ~= nil and panel.reloadShown == true
+    local reloadH, noteH = 0, 0
+    local reloadGap = stepsH > 0 and pad or sm
+    if reloadShown then
+        local h = call(reload, "GetHeight")
+        reloadH = (type(h) == "number" and h > 0) and h or 24
+        if panel.reloadNote ~= nil and panel.reloadNoteShown then
+            call(panel.reloadNote, "SetWidth", blockW)
+            noteH = sm + UI.TextHeight(panel.reloadNote, 0)
+        end
+    end
     local routes = panel.routes
     local captionH, pressH, rows = 0, 0, {}
     if routes ~= nil then
@@ -1518,10 +1550,11 @@ local function layoutEmpty()
         if #row > 0 then rows[#rows + 1] = { presses = row, width = rowW } end
         if pressH <= 0 then pressH = 22 end
     end
-    local lg = themeSpace("lg", 12)
     local routesH = 0
     if #rows > 0 then routesH = lg + captionH + pad + #rows * pressH + (#rows - 1) * sm end
-    local total = blockH + routesH
+    local midH = stepsGap + stepsH
+    if reloadShown then midH = midH + reloadGap + reloadH + noteH end
+    local total = blockH + midH + routesH
     local top = pad
     if height ~= nil and height > total + 2 * pad then
         top = math.max(pad, math.floor((height - total) * 0.4))
@@ -1533,8 +1566,33 @@ local function layoutEmpty()
     call(stateView, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, -(top - inset))
     call(stateView, "SetHeight", math.max(blockH + 2 * inset, 1))
     call(stateView, "Layout")
+    local y = top + blockH
+    local steps = panel.steps
+    if stepsH > 0 then
+        y = y + stepsGap
+        local left = -math.floor(stepsW / 2)
+        for i = 1, steps.count do
+            if i > 1 then y = y + sm end
+            call(steps.numbers[i], "ClearAllPoints")
+            call(steps.numbers[i], "SetPoint", "TOPLEFT", panel, "TOP", left, -y)
+            call(steps.lines[i], "ClearAllPoints")
+            call(steps.lines[i], "SetPoint", "TOPLEFT", panel, "TOP", left + steps.indent, -y)
+            y = y + (steps.heights[i] or 0)
+        end
+    end
+    if reloadShown then
+        y = y + reloadGap
+        call(reload, "ClearAllPoints")
+        call(reload, "SetPoint", "TOP", panel, "TOP", 0, -y)
+        y = y + reloadH
+        if noteH > 0 then
+            call(panel.reloadNote, "ClearAllPoints")
+            call(panel.reloadNote, "SetPoint", "TOP", panel, "TOP", 0, -(y + sm))
+            y = y + noteH
+        end
+    end
     if routes == nil then return end
-    local y = top + blockH + lg
+    y = y + lg
     call(routes.caption, "ClearAllPoints")
     call(routes.caption, "SetPoint", "TOP", panel, "TOP", 0, -y)
     call(routes.caption, "SetJustifyH", "CENTER")
@@ -1552,7 +1610,45 @@ local function layoutEmpty()
     end
 end
 
--- Show the list, or the state in its place.
+-- The fight's line under a greyed Reload press, in the action bar's own combat words.
+local function combatNote()
+    local title = type(UI.ActionTitle) == "function" and UI.ActionTitle("combat") or nil
+    local because = type(UI.CombatText) == "function" and UI.CombatText() or nil
+    if type(title) == "string" and type(because) == "string" then
+        return title .. ": " .. because
+    end
+    return UI.OpenOnCapital(UI.ReasonText("IN_COMBAT"))
+end
+
+-- The model's steps into the step rows, numbered by place; a row past them is emptied,
+-- so no step a previous state drew stays behind it.
+local function paintSteps(panel, list)
+    local steps = panel.steps
+    if steps == nil then return end
+    local count = type(list) == "table" and math.min(#list, #steps.lines) or 0
+    steps.count = count
+    for i = 1, #steps.lines do
+        local shown = i <= count
+        if shown then
+            local n = i
+            steps.numbers[i]:SetResolver(function() return ("%d."):format(n) end)
+            steps.lines[i]:SetResolver(list[i])
+        else
+            steps.numbers[i]:Clear()
+            steps.lines[i]:Clear()
+        end
+        call(steps.numbers[i], shown and "Show" or "Hide")
+        call(steps.lines[i], shown and "Show" or "Hide")
+    end
+end
+
+-- Show the list, or the state in its place. The Reload press is offered GREYED in a
+-- fight with the shared reason: `BBB:RequestSync` refuses there, into chat behind this
+-- window, so a live press would do nothing the player could see. The fight's line
+-- stands under it as under the shell's own states (UI/Window.lua), so the reason is on
+-- screen and not only on the press's hover. The section repaints on
+-- PLAYER_REGEN_ENABLED, which lifts it after the fight, and the click asks again in
+-- case it came first.
 local function showEmpty(model)
     local panel = view.empty
     if view.list then call(view.list, model and "Hide" or "Show") end
@@ -1566,20 +1662,23 @@ local function showEmpty(model)
         call(panel, "Hide")
         return true
     end
-    -- The Reload press's combat grey rides in the model (reloadAction's `reason`), and
-    -- the fight's line stands under it as under the shell's own states (UI/Window.lua),
-    -- so the reason is on screen and not only on the press's hover.
     panel.state:Set("empty", model)
-    local greyed = type(model.action) == "table" and model.action.reason == "IN_COMBAT"
-    if type(panel.state.SetActionNote) == "function" then
-        panel.state:SetActionNote(greyed and function()
-            local title = type(UI.ActionTitle) == "function" and UI.ActionTitle("combat") or nil
-            local because = type(UI.CombatText) == "function" and UI.CombatText() or nil
-            if type(title) == "string" and type(because) == "string" then
-                return title .. ": " .. because
-            end
-            return UI.OpenOnCapital(UI.ReasonText("IN_COMBAT"))
-        end or nil)
+    paintSteps(panel, model.steps)
+    local reload = panel.reload
+    panel.reloadShown = reload ~= nil and model.reload == true
+    local greyed = panel.reloadShown and fighting()
+    if reload ~= nil then
+        if panel.reloadShown then
+            reload:SetReason(greyed and "IN_COMBAT" or nil)
+            reload:FitWidth()
+        end
+        call(reload, panel.reloadShown and "Show" or "Hide")
+    end
+    local note = panel.reloadNote
+    panel.reloadNoteShown = greyed and note ~= nil
+    if note ~= nil then
+        if greyed then note:SetResolver(combatNote) else note:Clear() end
+        call(note, greyed and "Show" or "Hide")
     end
     call(panel, "Show")
     layoutEmpty()
@@ -1846,10 +1945,36 @@ local function buildEmpty(parent)
             height = 96,
         })
     end
+    -- The how-to's rows, as many as the longest list of steps; a long step folds to a
+    -- third line at most (German and Russian in the smallest window).
+    local steps = { numbers = {}, lines = {}, heights = {}, count = 0 }
+    for i = 1, #STANDALONE_STEPS do
+        steps.numbers[i] = UI.Label(panel, { font = "body", color = "text.low",
+            justify = "RIGHT" })
+        steps.lines[i] = UI.Label(panel, { font = "body", color = "text.mid", wrap = true,
+            maxLines = 3 })
+        call(steps.numbers[i], "Hide")
+        call(steps.lines[i], "Hide")
+    end
+    panel.steps = steps
+    -- At the window's one press height, as the presses under it.
+    panel.reload = UI.Button(panel, {
+        kind = "secondary", fit = true, minWidth = 140, size = "lg",
+        onClick = function()
+            if fighting() then return end
+            ask("RequestSync")
+        end,
+    })
+    if panel.reload then
+        panel.reload:SetWords(TEXT.reload)
+        call(panel.reload, "Hide")
+    end
+    panel.reloadNote = UI.Label(panel, { font = "small", color = "text.mid", wrap = true,
+        maxLines = 2, justify = "CENTER" })
     local routes = { presses = {} }
     routes.caption = UI.TextBlock(panel, { maxLines = 3, font = "small", color = "text.mid",
         justify = "CENTER" })
-    if routes.caption then routes.caption:SetResolver(TEXT.ownLists) end
+    if routes.caption then routes.caption:SetResolver(TEXT.withoutList) end
     for i = 1, #ROUTES do
         local sectionId = ROUTES[i]
         -- At the window's one press height, the shell's own state press's.

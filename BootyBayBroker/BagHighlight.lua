@@ -433,10 +433,17 @@ end
 -- ── The marks ───────────────────────────────────────────────────────────────
 --
 -- On Blizzard's own bag windows (the merged ContainerFrameCombinedBags and the pooled
--- ContainerFrameN), each item button whose stack the rule marks is ringed in the
--- palette's accent: four bars along the button's own edges, inside them, so the icon,
--- its count and every glyph Blizzard draws on it stay in view, and nothing stands in a
--- corner or over the icon's centre.
+-- ContainerFrameN), each item button whose stack the rule marks is ringed OUTSIDE its
+-- edges, in the gap Blizzard leaves between buttons: a light band against the edge (the
+-- palette's `mark.bag`) and a dark keyline round it, each a whole number of physical
+-- pixels, so the client draws every side alike. No border of Blizzard's stands there:
+-- the icon, its quality or quest border, its count and every glyph on it stay in view,
+-- and where two marked buttons stand side by side a pixel of the gap stays between
+-- their rings.
+--
+-- A bag search dims what it filters out, and an item context what it rules out, with an
+-- overlay over the button alone, which the ring stands clear of: while either shows, a
+-- repaint dims the ring as the overlay dims the button, and a search asks for one.
 --
 -- NOTHING IS WRITTEN ONTO A BLIZZARD FRAME: a key set from addon code taints the button
 -- the player's clicks use items through. Each texture is made by the button's own
@@ -449,23 +456,35 @@ end
 -- earliest instant a source closes by the clock. A mark that could not be withdrawn
 -- then is not drawn.
 local marks = {
-    -- Each bar's thickness: the stack count is inked two units above the bottom edge, so
-    -- a bar this thick ends where the count begins.
-    EDGE = 2,
+    -- The gap Blizzard lays between two item buttons, in units, where the window's own
+    -- buttons do not say: a ring takes at most half of it less a pixel a side.
+    GAP = 5,
+    -- The band's thickness where the gap has room for it, and the keyline's, in
+    -- physical pixels.
+    BAND = 2, KEYLINE = 1,
+    -- What a search's or an item context's overlay leaves of what it covers.
+    DIMMED = 0.2,
+    OVERLAYS = { "searchOverlay", "ItemContextOverlay" },
     -- Ceilings on what the client may claim, as Bags.lua bounds its own walk.
     FRAMES_DEFAULT = 13, MAX_FRAMES = 32, MAX_BUTTONS = 400,
-    textures = setmetatable({}, { __mode = "k" }),  -- button -> its four bars, or false
+    -- button -> its eight bars (the band's four, then the keyline's), or false
+    textures = setmetatable({}, { __mode = "k" }),
+    laid = setmetatable({}, { __mode = "k" }),      -- button -> the pixel ratio laid at
+    laidGap = setmetatable({}, { __mode = "k" }),   -- button -> the gap laid beside
+    gap = nil,         -- the window being walked: the gap between its buttons, in units
     lit = setmetatable({}, { __mode = "k" }),       -- button -> true while its mark shows
     stamp = setmetatable({}, { __mode = "k" }),     -- button -> the walk that last lit it
     walk = 0,
+    listener = nil,    -- the search's listener once made, false where it could not be
     pending = false,   -- a repaint is queued for the next frame
     retraction = nil,  -- the one withdrawal pending, `{ deadline }`
     -- Per walk, emptied at its start: the windows; what the carried bags hold in stacks
     -- that can be listed (carriedCounts: the count by link else id, each such slot's key,
     -- a link's item id); the rule's answer by that key; and BBB:SlotNeverListable's own
-    -- memo. `ink` is the ring's colour; `profile` the rule in force, read once.
+    -- memo. `band` and `keyline` are the ring's inks; `profile` the rule in force, read
+    -- once.
     windows = {}, counts = {}, slotKeys = {}, keyItems = {}, verdicts = {}, listable = {},
-    ink = {}, profile = nil,
+    band = {}, keyline = {}, profile = nil,
 }
 
 local function emptied(list)
@@ -522,49 +541,164 @@ function marks.clear()
     for button in pairs(marks.lit) do hideMark(button) end
 end
 
--- One bar of the ring on `button`, hidden, at sublevel 2 of the overlay: over the icon
--- and its border, under the search's dimming (sublevel 4) and the item-context overlay
--- (5), so a stack a bag search filters out dims its mark with it. Nil where the client
--- cannot make it whole.
+-- One bar of the ring on `button`, hidden, at sublevel 2 of the overlay. Declared
+-- decoration, the kit's word for a region that lies past its owner's edge by design.
+-- Nil where the client cannot make it whole.
 local function markBar(button)
     local ok, made = pcall(button.CreateTexture, button, nil, "OVERLAY", nil, 2)
     if not ok or type(made) ~= "table" then return nil end
-    for _, method in ipairs({ "SetColorTexture", "SetPoint", "SetWidth", "SetHeight", "Show",
-        "Hide" }) do
+    for _, method in ipairs({ "SetColorTexture", "SetPoint", "ClearAllPoints", "SetWidth",
+        "SetHeight", "Show", "Hide" }) do
         if not callable(made[method]) then return nil end
     end
     pcall(made.Hide, made)
+    made._decoration = true
     return made
 end
 
--- Where each bar stands: the top and bottom run the button's width, the sides the
--- height between them.
-marks.BARS = {
-    { "SetHeight", "TOPLEFT", 0, 0, "TOPRIGHT", 0, 0 },
-    { "SetHeight", "BOTTOMLEFT", 0, 0, "BOTTOMRIGHT", 0, 0 },
-    { "SetWidth", "TOPLEFT", 0, -1, "BOTTOMLEFT", 0, 1 },
-    { "SetWidth", "TOPRIGHT", 0, -1, "BOTTOMRIGHT", 0, 1 },
-}
-
--- The button's ring, its four bars, made on first need; nil where the client cannot make
--- one.
+-- The button's ring, its eight bars, made on first need; nil where the client cannot
+-- make one.
 function marks.texture(button)
     local mark = marks.textures[button]
     if mark ~= nil then return mark or nil end
     marks.textures[button] = false
     if not callable(button.CreateTexture) then return nil end
     mark = {}
-    for i, at in ipairs(marks.BARS) do
+    for i = 1, 8 do
         local bar = markBar(button)
         if not bar then return nil end
-        local edge = marks.EDGE
-        pcall(bar[at[1]], bar, edge)
-        pcall(bar.SetPoint, bar, at[2], button, at[2], at[3] * edge, at[4] * edge)
-        pcall(bar.SetPoint, bar, at[5], button, at[5], at[6] * edge, at[7] * edge)
         mark[i] = bar
     end
     marks.textures[button] = mark
     return mark
+end
+
+-- Physical pixels per unit of `button` (the kit's own reading), else 1.
+function marks.ratio(button)
+    local theme = BBB.UI and BBB.UI.Theme
+    if type(theme) == "table" and callable(theme.pixelRatio) then
+        local ok, ratio = pcall(theme.pixelRatio, button)
+        if ok and type(ratio) == "number" and ratio > 0 and ratio < math.huge then
+            return ratio
+        end
+    end
+    return 1
+end
+
+-- The band's and the keyline's physical pixels at `ratio` beside a `gap`-unit gap: a ring
+-- takes at most half the gap a side, so two marked neighbours' rings never share a pixel.
+-- The band keeps two pixels wherever the gap has them and gives the keyline up first.
+function marks.ringPixels(ratio, gap)
+    local room = math.max(1, math.floor((gap or marks.GAP) * ratio / 2 + 1e-6))
+    if room <= 2 then return room, 0 end
+    return math.min(3, room - marks.KEYLINE), marks.KEYLINE
+end
+
+local function rectOf(button)
+    if type(button) ~= "table" or not callable(button.GetRect) then return nil end
+    local ok, left, bottom, width, height = pcall(button.GetRect, button)
+    if not ok or type(left) ~= "number" or type(bottom) ~= "number"
+        or type(width) ~= "number" or type(height) ~= "number" then
+        return nil
+    end
+    return left, bottom, width, height
+end
+
+-- The gap between two item buttons side by side or one over the other, in units, or nil
+-- where their rectangles do not say.
+function marks.gapBetween(a, b)
+    local al, ab, aw, ah = rectOf(a)
+    local bl, bb, bw, bh = rectOf(b)
+    if al == nil or bl == nil then return nil end
+    local gap = nil
+    if math.abs(ab - bb) < 0.5 then
+        gap = math.max(bl - (al + aw), al - (bl + bw))
+    elseif math.abs(al - bl) < 0.5 then
+        gap = math.max(bb - (ab + ah), ab - (bb + bh))
+    end
+    if gap ~= nil and gap > 0 and gap < math.min(aw, ah) then return gap end
+    return nil
+end
+
+-- The gap a window lays between its buttons, read off its first two once a walk.
+function marks.windowGap(frame)
+    local ok, iterator, state, index = pcall(frame.EnumerateValidItems, frame)
+    if not ok or not callable(iterator) then return nil end
+    local first = nil
+    for _ = 1, 2 do
+        local read, nextIndex, button = pcall(iterator, state, index)
+        if not read or nextIndex == nil then return nil end
+        index = nextIndex
+        if first == nil then first = button else return marks.gapBetween(first, button) end
+    end
+    return nil
+end
+
+-- One side of a ring whose inner edge stands `inner` units out from the button's edge and
+-- whose outer edge `outer`: the top and bottom run the ring's whole width, the sides the
+-- height between them. 1 top, 2 bottom, 3 left, 4 right.
+local function laySide(bar, button, side, inner, outer)
+    pcall(bar.ClearAllPoints, bar)
+    if side <= 2 then
+        local y = side == 1 and outer or -outer
+        local from, to = side == 1 and "TOPLEFT" or "BOTTOMLEFT",
+            side == 1 and "TOPRIGHT" or "BOTTOMRIGHT"
+        pcall(bar.SetPoint, bar, from, button, from, -outer, y)
+        pcall(bar.SetPoint, bar, to, button, to, outer, y)
+        pcall(bar.SetHeight, bar, outer - inner)
+    else
+        local x = side == 3 and -outer or outer
+        local from, to = side == 3 and "TOPLEFT" or "TOPRIGHT",
+            side == 3 and "BOTTOMLEFT" or "BOTTOMRIGHT"
+        pcall(bar.SetPoint, bar, from, button, from, x, inner)
+        pcall(bar.SetPoint, bar, to, button, to, x, -inner)
+        pcall(bar.SetWidth, bar, outer - inner)
+    end
+end
+
+-- Lay the ring at the button's pixel ratio beside the walked window's gap, again only
+-- when either moved. `mark.keyline` says whether the keyline has room to show.
+function marks.lay(button, mark)
+    local ratio, gap = marks.ratio(button), marks.gap or marks.GAP
+    if marks.laid[button] == ratio and marks.laidGap[button] == gap then return end
+    local band, keyline = marks.ringPixels(ratio, gap)
+    local edges = { 0, band / ratio, (band + keyline) / ratio }
+    for i = 1, 8 do
+        local ring = i <= 4 and 1 or 2
+        laySide(mark[i], button, (i - 1) % 4 + 1, edges[ring], edges[ring + 1])
+    end
+    mark.keyline = keyline > 0
+    marks.laid[button], marks.laidGap[button] = ratio, gap
+end
+
+-- A bag search moves Blizzard's overlays with no paint pass of its own, so the first mark
+-- lit sets one listener for it, a frame of this file's own.
+function marks.listen()
+    if marks.listener ~= nil then return end
+    marks.listener = false
+    local create = rawget(_G, "CreateFrame")
+    if not callable(create) then return end
+    local ok, frame = pcall(create, "Frame")
+    if not ok or type(frame) ~= "table" or not callable(frame.RegisterEvent)
+        or not callable(frame.SetScript) then
+        return
+    end
+    if pcall(frame.RegisterEvent, frame, "INVENTORY_SEARCH_UPDATE") then
+        pcall(frame.SetScript, frame, "OnEvent", function() BBB:RequestBagMarks() end)
+        marks.listener = frame
+    end
+end
+
+-- Is the button under one of Blizzard's dimming overlays?
+local function dimmed(button)
+    for _, key in ipairs(marks.OVERLAYS) do
+        local overlay = button[key]
+        if type(overlay) == "table" and callable(overlay.IsShown) then
+            local ok, on = pcall(overlay.IsShown, overlay)
+            if ok and on then return true end
+        end
+    end
+    return false
 end
 
 -- Does the rule in force mark the stacks `key` names (carriedCounts)? Judged once per
@@ -581,7 +715,7 @@ function marks.verdict(key)
     return known
 end
 
-function marks.paintButton(button, ink)
+function marks.paintButton(button)
     if type(button) ~= "table" or not callable(button.GetBagID)
         or not callable(button.GetID) then
         return
@@ -596,10 +730,14 @@ function marks.paintButton(button, ink)
     if key == nil or not marks.verdict(key) then return end
     local mark = marks.texture(button)
     if not mark then return end
-    -- Painted at every lighting: the palette can change under a mark.
-    for _, bar in ipairs(mark) do
-        pcall(bar.SetColorTexture, bar, ink[1], ink[2], ink[3], 1)
-        pcall(bar.Show, bar)
+    marks.lay(button, mark)
+    marks.listen()
+    -- Painted at every lighting: the palette, or a search, can change under a mark.
+    local alpha = dimmed(button) and marks.DIMMED or 1
+    for i, bar in ipairs(mark) do
+        local ink = i <= 4 and marks.band or marks.keyline
+        pcall(bar.SetColorTexture, bar, ink[1], ink[2], ink[3], alpha)
+        if i <= 4 or mark.keyline then pcall(bar.Show, bar) else pcall(bar.Hide, bar) end
     end
     marks.lit[button] = true
     marks.stamp[button] = marks.walk
@@ -649,20 +787,24 @@ function marks.paint()
         emptied(marks.verdicts)
         carriedCounts(emptied(marks.counts), emptied(marks.listable), emptied(marks.slotKeys),
             emptied(marks.keyItems))
-        local ink = marks.ink
-        ink[1], ink[2], ink[3] = BBB.PaletteRGB("token", "accent", 0.91, 0.69, 0.29)
+        local band, keyline = marks.band, marks.keyline
+        band[1], band[2], band[3] = BBB.PaletteRGB("token", "mark.bag", 1, 1, 1)
+        keyline[1], keyline[2], keyline[3] = BBB.PaletteRGB("token", "edge.window", 0.02,
+            0.02, 0.02)
         for _, frame in ipairs(marks.windows) do
+            marks.gap = marks.windowGap(frame)
             local ok, iterator, state, index = pcall(frame.EnumerateValidItems, frame)
             if ok and callable(iterator) then
                 for _ = 1, marks.MAX_BUTTONS do
                     local read, nextIndex, button = pcall(iterator, state, index)
                     if not read or nextIndex == nil then break end
                     index = nextIndex
-                    marks.paintButton(button, ink)
+                    marks.paintButton(button)
                 end
             end
         end
         emptied(marks.windows)
+        marks.gap = nil
     end
     -- What this walk did not light goes dark: a window that shut, a stack that moved, a
     -- rule or a source that no longer marks it.

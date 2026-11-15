@@ -263,12 +263,15 @@ local function copySpans(spans)
     return out
 end
 
-local function trimmed(spans, skill)
+-- The spans from the skill on, and (`target` given) cut at the route's end: what a walk
+-- reads, while the route held stays whole.
+local function trimmed(spans, skill, target)
     local out = {}
     for _, span in ipairs(spans or {}) do
-        if span.to > skill then
+        if span.to > skill and (target == nil or span.from < target) then
+            local to = (target ~= nil and span.to > target) and target or span.to
             out[#out + 1] = { recipe = span.recipe, from = span.from < skill and skill or span.from,
-                to = span.to }
+                to = to }
         end
     end
     return out
@@ -498,7 +501,7 @@ local function buildInstance(ctx)
         end
     end
     sort(ctx.itemIds)
-    return { skill = ctx.skill, target = line.cap, boost = 0, recipes = recipes, items = items,
+    return { skill = ctx.skill, target = ctx.target, boost = 0, recipes = recipes, items = items,
         oneOffs = oneOffs, states = states,
         tidy = { step = TIDY.step, tentative = TIDY.tentative, total = TIDY.total } }
 end
@@ -507,7 +510,7 @@ end
 -- not in the first: a point gained or a material bought only trims and re-prices the held
 -- route, so a known recipe's first skill (the skill itself) is left out with them.
 local function signatures(ctx, instance)
-    local parts = { ctx.maxRank }
+    local parts = { ctx.maxRank .. ":" .. ctx.target }
     for _, rec in ipairs(instance.recipes) do
         local from = rec.from == ctx.skill and "" or rec.from
         local learn = ctx.info[rec.id] and ctx.info[rec.id].learn
@@ -559,7 +562,7 @@ end
 
 local function newJob(lib, instance, lineId, key, sig, bagSig, skill)
     local job = { line = lineId, key = key, sig = sig, bagSig = bagSig, skill = skill, work = 0,
-        total = WORK_CAP, recipes = #instance.recipes, turns = 0 }
+        total = WORK_CAP, recipes = #instance.recipes, turns = 0, target = instance.target }
     local inst = {}
     for k, v in pairs(instance) do inst[k] = v end
     inst.workCap = WORK_CAP
@@ -596,7 +599,7 @@ local function slice(job)
     local c = cacheOf(job.line)
     if ok and type(job.route) == "table" then
         c.fresh, c.freshSig, c.freshBags, c.freshSkill = job.route, job.sig, job.bagSig, job.skill
-        c.freshNew, c.failed = true, nil
+        c.freshNew, c.failed, c.freshTarget = true, nil, job.target
     else
         c.failed = job.key
     end
@@ -717,21 +720,24 @@ local function ceilingsOf(skill, cap, maxRank)
     return out
 end
 
--- The spans the view shows: the held spans split wherever they cross a rank ceiling
--- below the cap, with the gaps between them.
+-- The spans the view shows, up to the route's end (`cap`, the target): the held spans
+-- split wherever they cross a rank ceiling below it, with the gaps between them. A held
+-- route longer than a lowered target is cut at it and kept whole in the store.
 local function displaySpans(spans, skill, cap, ceilings)
     local out, at = {}, skill
     for _, span in ipairs(spans) do
+        if span.from >= cap then break end
+        local to = span.to < cap and span.to or cap
         if span.from > at then out[#out + 1] = { gap = true, from = at, to = span.from } end
         local from = span.from
         for _, ceiling in ipairs(ceilings) do
-            if from < ceiling and span.to > ceiling then
+            if from < ceiling and to > ceiling then
                 out[#out + 1] = { recipe = span.recipe, from = from, to = ceiling }
                 from = ceiling
             end
         end
-        out[#out + 1] = { recipe = span.recipe, from = from, to = span.to }
-        at = span.to
+        out[#out + 1] = { recipe = span.recipe, from = from, to = to }
+        at = to
     end
     if at < cap then out[#out + 1] = { gap = true, from = at, to = cap } end
     return out
@@ -920,8 +926,8 @@ end
 local function baseModel(ctx, state)
     return {
         line = ctx.lineId, name = ctx.lineName, skill = ctx.skill, maxRank = ctx.maxRank,
-        cap = ctx.line.cap, state = state, figures = false, tally = tallyOf(ctx.lineId),
-        queued = 0,
+        cap = ctx.line.cap, target = ctx.target, state = state, figures = false,
+        tally = tallyOf(ctx.lineId), queued = 0,
     }
 end
 
@@ -1160,7 +1166,9 @@ local function leftOutOf(ctx, fresh)
     local count, byItem, order = 0, {}, {}
     local trainer, bands = 0, {}
     for _, r in ipairs(ctx.line.recipes) do
-        local state = ctx.instance.states[r.spell]
+        -- A recipe first usable at or past the route's end could not serve it.
+        local start = (type(r.scroll) == "table" and r.scroll.skill) or r.minSkill or r.yellow
+        local state = start < ctx.target and ctx.instance.states[r.spell] or nil
         if (state == "no_source" or state == "not_at_trainer") and r.grey > ctx.skill then
             trainer = trainer + 1
         elseif (state == "scroll_unpriced" or state == "station_unpriced") and r.grey > ctx.skill then
@@ -1171,8 +1179,8 @@ local function leftOutOf(ctx, fresh)
     end
     for _, d in ipairs(fresh and fresh.dropped or {}) do
         local r = d.why == "no_price" and ctx.line.bySpell and ctx.line.bySpell[d.recipe] or nil
-        if r and r.grey > ctx.skill then
-            local info = ctx.info[d.recipe]
+        local info = r and ctx.info[d.recipe] or nil
+        if r and r.grey > ctx.skill and ((info and info.from) or r.yellow) < ctx.target then
             bands[#bands + 1] = { from = info and info.from or r.yellow, grey = r.grey }
             count = count + 1
             if d.item ~= nil then
@@ -1273,7 +1281,7 @@ local function solveOrReprice(ctx, c, lib)
     if c.walkKey == walkKey and c.eval ~= nil then
         eval = c.eval
     elseif #held > 0 or c.freshSig == sig then
-        eval, kind, detail = lib.evaluate(instance, held, true)
+        eval, kind, detail = lib.evaluate(instance, trimmed(held, ctx.skill, ctx.target), true)
         if type(eval) ~= "table" then eval = nil end
     end
     local metNow = false
@@ -1297,11 +1305,20 @@ local function solveOrReprice(ctx, c, lib)
         dropJob(ctx.lineId)
     end
     if eval == nil then return nil end
+    -- A raised target: the held route stops short of it until the solve for it ends, and
+    -- the points past its end are no gap a recipe left, so it waits for that solve. The
+    -- target a route was solved to is kept in memory only; after a reload its end stands in.
+    local last = held[#held]
+    local solvedTo = c.freshTarget or (last ~= nil and last.to) or ctx.target
+    if key ~= nil and solvedTo < ctx.target
+        and (tonumber(eval.reached) or 0) < ctx.target and progressOf(ctx.lineId) ~= nil then
+        return nil
+    end
     hold(c, ctx.lineId, held)
     -- A standing offer, re-priced here too: it goes once it no longer saves past the margins.
     if c.offer and not metNow then
         local spans = trimmed(c.offer.steps, ctx.skill)
-        local freshEval = lib.evaluate(instance, spans, true)
+        local freshEval = lib.evaluate(instance, trimmed(spans, ctx.skill, ctx.target), true)
         if type(freshEval) == "table" and pastMargin(eval.totals.net, freshEval.totals.net) then
             c.offer.saving, c.offer.steps, c.offer.fresh, c.offer.held =
                 eval.totals.net - freshEval.totals.net, spans, freshEval, held
@@ -1357,9 +1374,9 @@ local function unpricedModel(ctx, c, lib)
     if #held == 0 then return baseModel(ctx, "no_prices") end
     ctx.priced = false
     ctx.instance = buildInstance(ctx)
-    local eval = lib.evaluate(ctx.instance, held, true)
+    local eval = lib.evaluate(ctx.instance, trimmed(held, ctx.skill, ctx.target), true)
     if type(eval) ~= "table" then return baseModel(ctx, "no_prices") end
-    c.display = displaySpans(held, ctx.skill, ctx.line.cap, ctx.ceilings)
+    c.display = displaySpans(held, ctx.skill, ctx.target, ctx.ceilings)
     c.eval, c.basis, c.walkKey = eval, ctx.basis, nil
     local vm = routeModel(ctx, c, eval)
     vm.leftOut = { count = 0, items = {}, trainer = 0 }
@@ -1416,7 +1433,7 @@ end
 
 local function buildModel(ctx, c, lib)
     ctx.priced = true
-    ctx.ceilings = ceilingsOf(ctx.skill, ctx.line.cap, ctx.maxRank)
+    ctx.ceilings = ceilingsOf(ctx.skill, ctx.target, ctx.maxRank)
     ctx.instance = buildInstance(ctx)
     if not figuresUsable(ctx.memo) then
         dropJob(ctx.lineId)
@@ -1436,7 +1453,7 @@ local function buildModel(ctx, c, lib)
     ctx.unpriced = c.leftOut and c.leftOut.bands or nil
     c.basis = ctx.basis
     c.heldSkill = ctx.skill
-    c.display = displaySpans(c.held, ctx.skill, ctx.line.cap, ctx.ceilings)
+    c.display = displaySpans(c.held, ctx.skill, ctx.target, ctx.ceilings)
     c.eval = eval
     local vm = routeModel(ctx, c, eval)
     vm.solving = progressOf(ctx.lineId)
@@ -1503,8 +1520,11 @@ function BBB:LevelingViewModel(lineId, memo, carried)
     skill, maxRank = whole(skill, 0, SKILL_MAX), whole(maxRank, 0, SKILL_MAX)
     if skill == nil or maxRank == nil then return nil end
     local lib = solver()
+    -- The route's end: the player's own target while it lies above the skill, else the cap.
+    local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, line.cap)
+    if target == nil or target <= skill then target = line.cap end
     local ctx = { lineId = lineId, line = line, skill = skill, maxRank = maxRank,
-        lineName = lineNameOf(lineId) }
+        lineName = lineNameOf(lineId), target = target }
     if skill >= line.cap then return baseModel(ctx, "at_cap") end
     if ctx.lineName == nil or not linesRead(ctx.lineName) then return baseModel(ctx, "unread") end
     if lib == nil then return nil end
@@ -1512,7 +1532,7 @@ function BBB:LevelingViewModel(lineId, memo, carried)
     if type(carried) ~= "table" then carried = ask(BBB.CraftCarried, BBB) or { byId = {} } end
     local c = cacheOf(lineId)
     S.line = lineId
-    if c.vm ~= nil and c.gen == generation and c.skill == skill
+    if c.vm ~= nil and c.gen == generation and c.skill == skill and c.target == target
         and c.maxRank == maxRank and c.lineName == ctx.lineName
         and c.knownCount == knownCount(ctx.lineName) then
         local same = sameFigures(c, memo)
@@ -1536,9 +1556,9 @@ function BBB:LevelingViewModel(lineId, memo, carried)
     arm()
     progressInto(vm, lineId)
     c.vm, c.gen, c.skill, c.maxRank, c.lineName = vm, generation, skill, maxRank, ctx.lineName
-    c.knownCount = count
+    c.knownCount, c.target = count, target
     c.ctx = { lineId = lineId, lineName = ctx.lineName, skill = skill, maxRank = maxRank,
-        cap = line.cap }
+        cap = line.cap, target = target }
     return vm
 end
 
@@ -1688,7 +1708,7 @@ function BBB:LevelingQueueNext(lineId)
     if vm.figures ~= true then return queueRefusal("no_figures") end
     local step = vm.steps[1]
     if step.gap then return queueRefusal("gap") end
-    if vm.maxRank < vm.cap and vm.skill >= vm.maxRank then
+    if vm.maxRank < vm.target and vm.skill >= vm.maxRank then
         return queueRefusal("rank", step, vm.skill)
     end
     local known = knownSpells(c.ctx.lineName)

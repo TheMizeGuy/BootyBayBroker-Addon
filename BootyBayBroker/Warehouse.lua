@@ -150,7 +150,7 @@ local REFUSAL_TEXT = {
             math.floor(BBB.StoredBound(BBB.WAREHOUSE_MAX_RULES, 100)))
     end,
     item = function()
-        return label("WAREHOUSE_REFUSE_ITEM", "Drag or shift-click an item into the box first.")
+        return label("WAREHOUSE_REFUSE_ITEM", "Choose an item first.")
     end,
     policy = function()
         return label("WAREHOUSE_REFUSE_POLICY", "Choose what the rule does with the item.")
@@ -702,7 +702,7 @@ local TEXT = {
     scopeCharacter = function() return label("WAREHOUSE_SCOPE_CHARACTER", "this character") end,
     scopeOther = function() return label("WAREHOUSE_SCOPE_OTHER", "another character") end,
     emptyTitle = function() return label("WAREHOUSE_EMPTY_TITLE", "No rules yet") end,
-    -- What a rule gets the player; the editor's own line above says how to make one.
+    -- What a rule gets the player; the editor's box above says how to make one.
     emptyBecause = function()
         return label("WAREHOUSE_EMPTY_BECAUSE",
             "A rule keeps a set number of an item in your bags: at the bank, Move all puts the rest away and fetches what is short.")
@@ -713,9 +713,13 @@ local TEXT = {
             "Moves the selected rule in this list. Move all makes your rules' moves in this order.")
     end,
     removeAgain = function() return label("WAREHOUSE_REMOVE_AGAIN", "Press again to remove") end,
-    pickItem = function()
-        return label("WAREHOUSE_PICK_ITEM",
-            "Drag or shift-click an item into the box, then choose what the rule does.")
+    -- The item box where it finds an item by name (UI/WatchFinder.lua), and its hover.
+    findPlaceholder = function()
+        return label("WAREHOUSE_FIND_PLACEHOLDER", "Type a name or shift-click an item")
+    end,
+    findHint = function()
+        return label("WAREHOUSE_FIND_HINT",
+            "Type part of a name or an item number, or shift-click or drag an item here.")
     end,
     valuesClosed = function()
         local reason = ask(BBB, "NoFiguresReasonText")
@@ -1059,12 +1063,35 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         point = { "TOPRIGHT", editor, "TOPRIGHT", 0, 0 },
         onSelect = function() if pane.PaintEditor then pane:PaintEditor() end end,
     }) or nil
-    editor.drop = callable(UI.ItemDropTarget) and UI.ItemDropTarget(editor, {
+    -- The item field: where the client loaded the item finder, a box that also finds an
+    -- item by name or number, its results standing in the list's place while they show
+    -- (`pane:PlaceResults`); elsewhere the drop target alone. Either takes a drag, a
+    -- shift-click and a pasted link. A rule names an item id, so gear is one row an item.
+    if callable(UI.WatchFinder) then
+        local ok, finder = pcall(UI.WatchFinder, editor, {
+            height = rowHeight, listParent = host, hostPlaces = true,
+            badges = false, byItem = true, releaseHidden = true,
+            heldPrices = function() return ask(owner, "GetGameVersion") == "forever" end,
+            placeholder = TEXT.findPlaceholder, hint = TEXT.findHint,
+            onPick = function(itemId)
+                pane:TakeItem(itemId)
+                return true
+            end,
+            onChange = function() if pane.PlaceResults then pane:PlaceResults() end end,
+        })
+        if ok and type(finder) == "table" and type(finder.box) == "table" then
+            editor.finder = finder
+            call(finder.box, "SetPoint", "TOPLEFT", editor, "TOPLEFT", 0, 0)
+            call(finder.box, "SetPoint", "TOPRIGHT", editor, "TOPRIGHT", -206, 0)
+        end
+    end
+    editor.drop = editor.finder == nil and callable(UI.ItemDropTarget) and UI.ItemDropTarget(editor, {
         height = rowHeight,
         point = { { "TOPLEFT", editor, "TOPLEFT", 0, 0 },
             { "TOPRIGHT", editor, "TOPRIGHT", -206, 0 } },
         onItem = function(itemId) pane:TakeItem(itemId) end,
     }) or nil
+    editor.itemBox = editor.finder and editor.finder.box or editor.drop
     local second = -(rowHeight + 4)
     -- Labels and the check row stand on their row's middle, level with the field's text.
     local middle, boxDrop = rowHeight / 2, (rowHeight - 20) / 2
@@ -1164,10 +1191,10 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             for _, row in ipairs(policy.popup and policy.popup.rows or {}) do
                 call(row, "SetWidth", width)
             end
-            if editor.drop ~= nil then
-                call(editor.drop, "ClearAllPoints")
-                call(editor.drop, "SetPoint", "TOPLEFT", editor, "TOPLEFT", 0, 0)
-                call(editor.drop, "SetPoint", "TOPRIGHT", editor, "TOPRIGHT", -(width + 6), 0)
+            if editor.itemBox ~= nil then
+                call(editor.itemBox, "ClearAllPoints")
+                call(editor.itemBox, "SetPoint", "TOPLEFT", editor, "TOPLEFT", 0, 0)
+                call(editor.itemBox, "SetPoint", "TOPRIGHT", editor, "TOPRIGHT", -(width + 6), 0)
             end
         end
         local newShown = editor.new ~= nil and call(editor.new, "IsShown") ~= false
@@ -1242,10 +1269,12 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     -- The value line above the list, beside the figures it qualifies: three lines, since
     -- the first folds to two in a translation and must not cut the bank's sentence.
     pane.values = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
-    pane:Add(pane.values, { measure = true })
+    local valuesSpec = { measure = true }
+    pane:Add(pane.values, valuesSpec)
     -- The list's well fills the pane, rows from its top, and the presses that act on its
     -- rows stand right under it at the pane's foot.
-    if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
+    local listSpec = { fill = true, min = 22 + 3 * 20 }
+    if pane.list then pane:Add(pane.list, listSpec) end
 
     -- ── The presses under the list ──────────────────────────────────────────
     local buttons = UI.Frame(host, { height = rowHeight })
@@ -1328,7 +1357,39 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         pane:Refresh()
         changed()
     end)
-    pane:Add(buttons, { height = rowHeight, gap = "md" })
+    local buttonsSpec = { height = rowHeight, gap = "md" }
+    pane:Add(buttons, buttonsSpec)
+
+    --- The finder's results in the list's slot while they show, with the value line, the
+    --- presses and the tab row's search box, which speak of the list's rows, out of sight;
+    --- the list, the line, the presses and the box, its text kept, back once they go.
+    function pane:PlaceResults()
+        local results = editor.finder and editor.finder.list or nil
+        if results == nil then return end
+        local showing = editor.finder:Showing() == true
+        if showing == (pane.resultsShown == true) then return end
+        pane.resultsShown = showing
+        for _, child in pairs({ pane.values, pane.list or false, buttons, results }) do
+            pane:Remove(child)
+        end
+        if showing then
+            pane:Add(results, listSpec)
+            call(pane.values, "Hide")
+            call(pane.list, "Hide")
+            call(pane.list and pane.list.search, "Hide")
+            call(buttons, "Hide")
+            call(results, "Show")
+        else
+            call(results, "Hide")
+            pane:Add(pane.values, valuesSpec)
+            if pane.list then pane:Add(pane.list, listSpec) end
+            pane:Add(buttons, buttonsSpec)
+            call(pane.list, "Show")
+            pane.valuesSaid = nil
+            if pane.built then pane:Refresh() end
+        end
+        call(pane, "Reflow")
+    end
 
     -- The editor's fields as the player set them. Whose rule it is travels only when
     -- the player changed the box: an untouched box keeps the rule's stored character,
@@ -1422,6 +1483,16 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         end
     end
 
+    -- The editor's name for an item. Beside the finder, whose box empties once it hands
+    -- an item over, the heading names it, so a name the client has not loaded yet is
+    -- waited for and the editor painted again when it comes.
+    local function onName() if pane.PaintEditor then pane:PaintEditor() end end
+    local function named(itemId)
+        local name = editor.finder ~= nil and callable(UI.ItemName) and UI.ItemName(itemId, onName)
+            or nil
+        return name or itemTitle(itemId)
+    end
+
     --- Paint the editor: the save press's caption, whether the count means anything
     --- for the chosen policy, and the sentence under it.
     function pane:PaintEditor()
@@ -1438,7 +1509,10 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             local heading = TEXT.newRule()
             if state.editing and state.item then
                 heading = BBB.FormatLabel("WAREHOUSE_EDIT_RULE_HEADING", "Edit rule: %s",
-                    BBB.SafeEcho(itemTitle(state.item), 64))
+                    BBB.SafeEcho(named(state.item), 64))
+            elseif state.item and editor.finder ~= nil then
+                heading = BBB.FormatLabel("WAREHOUSE_NEW_RULE_HEADING", "New rule: %s",
+                    BBB.SafeEcho(named(state.item), 64))
             end
             editorPanel.heading:SetResolver(function() return heading end)
         end
@@ -1446,7 +1520,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         -- No item, no rule to add: the press greys and its hover says the one step.
         if editor.save and callable(editor.save.SetReason) then
             if f.item == nil then
-                editor.save:SetReason("WAREHOUSE_ADD_NEEDS_ITEM", "Put an item in the box first.")
+                editor.save:SetReason("WAREHOUSE_ADD_NEEDS_ITEM", "Choose an item first.")
             else
                 editor.save:SetReason(nil)
             end
@@ -1459,11 +1533,12 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         if state.refusal ~= nil then
             say(pane.status, state.refusal)
         elseif f.item == nil then
-            say(pane.status, TEXT.pickItem())
+            -- The box's own words say how an item goes in.
+            say(pane.status, nil)
         else
             local preview = { pol = f.pol, n = f.n, bankKeep = f.bankKeep }
             local inBags, inBank = owner:WarehouseHeld(f.item)
-            local name = BBB.SafeEcho(itemTitle(f.item), 64)
+            local name = BBB.SafeEcho(named(f.item), 64)
             local sentence
             local whose = other and ruleCharacterName(selected()) or nil
             if whose ~= nil then
@@ -1507,7 +1582,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         end
     end)
 
-    --- An item handed to the editor (dropped or shift-clicked): the rule this character
+    --- An item handed to the editor (dropped, shift-clicked or found): the rule this character
     --- already follows for it is selected, or a new rule starts with it.
     function pane:TakeItem(itemId)
         state.refusal = nil
@@ -1544,6 +1619,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         elseif clear then
             state.item = nil
             if editor.drop then editor.drop:Clear() end
+            if editor.finder and editor.finder:Typed() then editor.finder:Clear() end
             if editor.bankKeep then editor.bankKeep:SetValue(0, true) end
             if editor.mine then editor.mine:SetChecked(false) end
         end
@@ -1621,7 +1697,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         local moved = text ~= pane.valuesText or not pane.valuesSaid
         if moved then
             pane.valuesText, pane.valuesSaid = text, true
-            say(pane.values, text)
+            -- Its figures are out of sight while the finder's results stand in their place.
+            say(pane.values, not pane.resultsShown and text or nil)
         end
         return ticking, moved
     end
@@ -1660,6 +1737,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         pane.provider.columns = noPricePool(owner) and RULE_COLUMNS_UNPRICED or RULE_COLUMNS
         pane.provider:Fill(rows)
         if pane.list then pane.list:SetProvider(pane.provider) end
+        -- SetProvider shows a filterable list's box; the finder's results still hold its place.
+        if pane.resultsShown then call(pane.list and pane.list.search, "Hide") end
         if state.editing and pane.provider:OrdinalOf(state.editing) == nil then
             state.editing = nil
         end
@@ -1672,7 +1751,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         local ticking = paintValues()
         -- Remove, Move up, Move down and Turn off act on a rule: with none they stand
         -- aside rather than wait greyed under "No rules yet".
-        call(pane.buttons, #rows > 0 and "Show" or "Hide")
+        call(pane.buttons, (#rows > 0 and not pane.resultsShown) and "Show" or "Hide")
         if #quotes > 0 and callable(UI.ArmPriceRetraction) then
             UI.ArmPriceRetraction(pane, function() pane:Refresh() end, ticking)
         elseif callable(UI.StandDownPriceRetraction) then
@@ -1695,8 +1774,12 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         return BBB.FormatLabel("WAREHOUSE_RULES_MANY", "%d rules", count)
     end
 
-    --- The pane's own search box, which the host shows only while this tab is up.
-    function pane:SearchBox() return pane.list and pane.list.search or nil end
+    --- The pane's own search box, which the host shows only while this tab is up; none
+    --- while the finder's results stand in the list's place.
+    function pane:SearchBox()
+        if pane.resultsShown then return nil end
+        return pane.list and pane.list.search or nil
+    end
 
     -- Every show re-reads: the retraction stands down while the tab is hidden, so a window
     -- that ended (or a kill switch thrown) meanwhile would otherwise show stale values.

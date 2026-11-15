@@ -532,29 +532,20 @@ declare({
     end,
 }, cell("craftOverlay", "detail", true))
 
--- The panels beside the mailbox, a vendor and the bank (UI/AHDock.lua). Off takes the
--- panel and its tab away; on brings them back at once where that window is open.
+-- The panels beside a vendor and the bank (UI/AHDock.lua). Off takes the panel and its
+-- tab away; on brings them back at once where that window is open.
 local PANELS = {
-    { id = "mail", section = "maildock", command = "/bbb maildock",
-      label = function() return label("PREF_PANEL_MAIL_LABEL", "Mailbox") end,
-      text = function() return label("PREF_PANEL_MAIL", "Show the panel beside the mailbox") end },
     { id = "merchant", section = "merchantdock",
       label = function() return label("PREF_PANEL_VENDOR_LABEL", "Vendor") end,
       text = function() return label("PREF_PANEL_VENDOR", "Show the panel beside a vendor") end,
-      -- Which list that panel shows (VendorHistory.lua), where it has the list to sell.
+      -- Which of that panel's two tabs it opens on (VendorHistory.lua), where it has them.
       child = { id = "worthMore", field = "worthMore",
         offered = function(self)
             return sellListClient() and callable(self.VendorDockListsWorthMore)
         end,
         label = function() return label("PREF_PANEL_VENDOR_LIST_LABEL", "Vendor list") end,
         text = function()
-            return label("PREF_PANEL_VENDOR_WORTH_MORE",
-                "List items worth more at auction, not items to sell")
-        end,
-        hint = function()
-            return label("PREF_PANEL_VENDOR_WORTH_MORE_HINT",
-                "Unticked, the panel lists what to sell: junk, and items the auction house"
-                .. " prices lower than a vendor pays.")
+            return label("PREF_PANEL_VENDOR_OPEN_WORTH", "Open on Worth more")
         end } },
     { id = "bank", section = "bankdock",
       label = function() return label("PREF_PANEL_BANK_LABEL", "Bank") end,

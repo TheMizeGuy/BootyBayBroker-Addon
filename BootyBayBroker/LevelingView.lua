@@ -1,12 +1,14 @@
--- LevelingView.lua — WoW Forever's Leveling tab in the window's Crafting section: the
--- cheapest route found from this character's skill to the cap, one row per step in skill
--- order, the selected step's materials beneath, and two plain presses (Shop missing,
--- Queue next step) that hand off to the shopping list and the craft queue. It draws
--- what Leveling.lua's view model holds and nothing else: no price read, no store, no
--- client write. Every figure is a figure of that model, priced through the paint's own
--- memo; one stamp (the oldest price) names the derived figures, and the detail names
--- each unit figure's own source and age. Loaded on WoW Forever alone, after Crafting.lua,
--- whose seam (`BBB:RegisterCraftingPane`) hands it a pane and Crafting's own kit.
+-- LevelingView.lua — WoW Forever's Leveling section, the window's sidebar row under
+-- Crafting: the cheapest route found from this character's skill to the skill the player
+-- chose (the cap until they choose one), one row per step in skill order, the selected
+-- step's materials beneath, and two plain presses (Shop missing, Queue next step) that
+-- hand off to the shopping list and the craft queue. It draws what Leveling.lua's view
+-- model holds and nothing else: no price read and no client write; its one store write is
+-- the player's target, through LevelingObserve.lua. Every figure is a figure of that
+-- model, priced through the paint's own memo; one stamp (the oldest price) names the
+-- derived figures, and the detail names each unit figure's own source and age. Loaded on
+-- WoW Forever alone, after Crafting.lua, whose kit (`BBB:CraftPaneKit`) draws its pane
+-- like the Recipes detail.
 
 local _, BBB = ...
 
@@ -29,7 +31,8 @@ local M = {
     BAR_WIDTH = 120, BAR_HEIGHT = 8, CHOOSER_MIN = 120, CHOOSER_MAX = 200,
     CHOOSER_POPUP = 200, NOTICE = 22, MARK = 14, HEADER = 22, ROW = 20,
     ROOMY_ROWS = 5, SHORT_ROWS = 3, DETAIL_LINES = 14, MATERIALS = 8, NAME_GAP = 8,
-    BAR_ROOMY = 40, BAR_NARROW = 30, NAME_BYTES = 40,
+    BAR_ROOMY = 40, BAR_NARROW = 30, NAME_BYTES = 40, STEPPER = 84, STEP_GAP = 4, STEP = 5,
+    BODY_MIN = 120,
 }
 
 local function callable(value) return type(value) == "function" end
@@ -230,43 +233,39 @@ function W.recipe(step)
     return name or ""
 end
 
--- The line under the heading, drawn only to warn: with no figures, that the route is
--- kept and why; otherwise the first two of the rank ceiling, the first gap, what is left
--- out and what is a guess. Nothing to warn about draws nothing.
+-- The line under the heading, drawn only to warn of what the page does not show: with no
+-- figures, that the route is kept and why; otherwise the first two of the rank ceiling,
+-- the first gap and what is left out for a missing price. A guessed step says so on its
+-- own mark and hover and on the card's fee line, and recipes waiting for a trainer on the
+-- card's hover. Nothing to warn about draws nothing.
 function W.banner(vm)
     if not vm.figures then
         return label("CRAFT_LEVEL_BANNER_NO_FIGURES", "Route kept from your last prices.") .. " "
             .. W.noPrices()
     end
     local parts = {}
-    if (tonumber(vm.maxRank) or 0) < (tonumber(vm.cap) or 0)
+    if (tonumber(vm.maxRank) or 0) < (tonumber(vm.target) or 0)
         and (tonumber(vm.skill) or 0) >= (tonumber(vm.maxRank) or 0) then
         parts[#parts + 1] = BBB.FormatLabel("CRAFT_LEVEL_RANK_CEILING", "Train the next rank to pass %d.",
             whole(vm.skill))
     end
     if vm.firstGap ~= nil then parts[#parts + 1] = W.gap(vm.firstGap) end
-    local out = vm.leftOut
-    if #parts < 2 then parts[#parts + 1] = W.leftOut(out) end
-    local guesses = tonumber(vm.tentative) or 0
-    if #parts < 2 and guesses > 0 then
-        if guesses == 1 then
-            parts[#parts + 1] = label("CRAFT_LEVEL_TENTATIVE_ONE",
-                "1 step not seen at a trainer: skill guessed, fee not counted.")
-        else
-            parts[#parts + 1] = BBB.FormatLabel("CRAFT_LEVEL_TENTATIVE",
-                "%s steps not seen at a trainer: skill guessed, fee not counted.", count(guesses))
-        end
-    end
-    local trainer = type(out) == "table" and whole(out.trainer) or 0
-    if #parts < 2 and trainer == 1 then
-        parts[#parts + 1] = label("CRAFT_LEVEL_LEFT_OUT_TRAINER_ONE",
-            "1 recipe is left out until a trainer lists it.")
-    elseif #parts < 2 and trainer > 1 then
-        parts[#parts + 1] = BBB.FormatLabel("CRAFT_LEVEL_LEFT_OUT_TRAINER",
-            "%s recipes are left out until a trainer lists them.", count(trainer))
-    end
+    if #parts < 2 then parts[#parts + 1] = W.leftOut(vm.leftOut) end
     if #parts == 0 then return nil end
     return table.concat(parts, " ", 1, math.min(2, #parts))
+end
+
+-- The recipes no trainer has listed yet, for the card's hover; nil for none.
+function W.trainerWait(vm)
+    local out = vm.leftOut
+    local trainer = type(out) == "table" and whole(out.trainer) or 0
+    if trainer == 1 then
+        return label("CRAFT_LEVEL_LEFT_OUT_TRAINER_ONE", "1 recipe is left out until a trainer lists it.")
+    elseif trainer > 1 then
+        return BBB.FormatLabel("CRAFT_LEVEL_LEFT_OUT_TRAINER",
+            "%s recipes are left out until a trainer lists them.", count(trainer))
+    end
+    return nil
 end
 
 -- The recipes left out because a material has no price, naming what has none.
@@ -357,9 +356,9 @@ local MARK = {
 }
 
 local function atRankCeiling(vm)
-    local skill, rank, cap = tonumber(vm.skill) or 0, tonumber(vm.maxRank) or 0,
-        tonumber(vm.cap) or 0
-    return rank < cap and skill >= rank
+    local skill, rank, target = tonumber(vm.skill) or 0, tonumber(vm.maxRank) or 0,
+        tonumber(vm.target) or 0
+    return rank < target and skill >= rank
 end
 
 local function markOf(vm, step)
@@ -852,6 +851,18 @@ local function buildSummary(kit, pane, host)
         or nil
     summary.skill = UI.Label(head, { font = "num", color = "text.hi", justify = "RIGHT",
         point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + M.MD), 0 } })
+    -- The skill the route ends at, where "/ cap" stood: typed, or stepped by five.
+    summary.target = callable(UI.Stepper) and UI.Stepper(head, {
+        min = 1, max = 300, step = M.STEP, value = 300, width = M.STEPPER, height = M.HEAD,
+        point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + M.MD), 0 },
+        onChange = function(value) V.setTarget(value) end,
+    }) or nil
+    if summary.target ~= nil then
+        setShown(summary.target, false)
+        hoverOn(summary.target.box, nil, function()
+            return { "text", label("CRAFT_LEVEL_TARGET_HINT", "The skill the route ends at."), false }
+        end)
+    end
     summary.trained = UI.Label(head, { font = "small", color = "text.low", justify = "RIGHT",
         point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + 2 * M.MD + 60), 0 } })
 
@@ -907,7 +918,7 @@ local function buildSummary(kit, pane, host)
     end, function()
         local lines = {}
         local costs = V.figuresOn and (V.mode == "compact" and V.cardHover or V.cardNote) or nil
-        for _, part in ipairs({ costs or {}, V.cardTally or {} }) do
+        for _, part in ipairs({ costs or {}, V.cardTally or {}, V.cardWait or {} }) do
             for index = 1, #part do lines[#lines + 1] = part[index] end
         end
         return lines
@@ -1068,7 +1079,7 @@ local function pick(list)
     if row ~= nil and row.key ~= V.selected then
         V.selected = row.key
         V.said = nil
-        BBB:RefreshCraftingSection()
+        BBB:RefreshLevelingSection()
     end
 end
 
@@ -1097,15 +1108,9 @@ local function build(pane, kit)
             summary and summary.rows or {}, detail and detail.lineRows or {},
         }) == true
     end)
-    -- The chosen tab opens into the card while the card shows, into the list's well
-    -- while the list's state stands directly under the tab.
-    function pane:opensInto()
-        if V.summaryShown then return nil end
-        return "bg.well"
-    end
     V.noteFn = function() return V.note end
     V.barContext = {}
-    -- A solve runs its turns only while this tab shows its profession on screen.
+    -- A solve runs its turns only while this section shows its profession on screen.
     ask("LevelingOnScreen", function()
         if V.shown and V.pane ~= nil and call(V.pane.list, "IsVisible") == true then return V.line end
         return nil
@@ -1294,9 +1299,9 @@ function V.layoutSummary(pane)
     V.layoutHead(summary)
 end
 
--- The head's parts from the right edge: the bar, the skill, the rank's ceiling. As the
--- width shrinks the ceiling goes first, then the bar; the skill stays, and the chooser
--- keeps 120 and cuts its word with a hover.
+-- The head's parts from the right edge: the bar, the target, the skill, the rank's
+-- ceiling. As the width shrinks the ceiling goes first, then the bar; the skill and its
+-- target stay, and the chooser keeps 120 and cuts its word with a hover.
 function V.layoutHead(summary)
     local head = summary.head
     local width = tonumber(call(head, "GetWidth")) or 0
@@ -1305,10 +1310,11 @@ function V.layoutHead(summary)
     local left = useChooser and (V.chooserWidth or M.CHOOSER_MIN)
         or (math.ceil(widthOf(summary.name)) + 4)
     local skillW = math.ceil(widthOf(summary.skill)) + 2
+    local stepW = V.targetShown and (M.STEPPER + M.STEP_GAP) or 0
     local trainedW = V.trainedText ~= nil and (math.ceil(widthOf(summary.trained)) + 2) or 0
     local barShown, trainedShown = summary.bar ~= nil and V.barShown == true, trainedW > 0
     local function need()
-        return left + M.MD + skillW + (barShown and (M.MD + M.BAR_WIDTH) or 0)
+        return left + M.MD + skillW + stepW + (barShown and (M.MD + M.BAR_WIDTH) or 0)
             + (trainedShown and (M.MD + trainedW) or 0)
     end
     if width > 0 and need() > width then trainedShown = false end
@@ -1321,6 +1327,11 @@ function V.layoutHead(summary)
     setShown(summary.bar, barShown)
     setShown(summary.trained, trainedShown)
     local right = barShown and (M.BAR_WIDTH + M.MD) or 0
+    if summary.target ~= nil then
+        call(summary.target, "ClearAllPoints")
+        call(summary.target, "SetPoint", "RIGHT", head, "RIGHT", -right, 0)
+    end
+    right = right + stepW
     call(summary.skill, "ClearAllPoints")
     call(summary.skill, "SetPoint", "RIGHT", head, "RIGHT", -right, 0)
     call(summary.skill, "SetWidth", skillW)
@@ -1461,6 +1472,13 @@ function V.barDone(skill, cap)
     return done
 end
 
+function V.typing(stepper)
+    local box = type(stepper) == "table" and stepper.box or nil
+    if type(box) ~= "table" then return false end
+    local ok, focused = pcall(function() return box:HasFocus() end)
+    return ok and focused and true or false
+end
+
 local function paintHead(vm, profs)
     local summary = V.pane.summary
     local many = type(profs) == "table" and #profs >= 2
@@ -1494,14 +1512,44 @@ local function paintHead(vm, profs)
         if summary.chooser ~= nil then call(summary.chooser, "Close") end
     end
     setShown(summary.chooser, V.chooserShown)
-    summary.skill:SetUntrusted(BBB.FormatLabel("CRAFT_LEVEL_SKILL", "%s / %s", count(vm.skill),
-        count(vm.cap)))
-    local trained = (tonumber(vm.maxRank) or 0) < (tonumber(vm.cap) or 0)
+    -- The target's stepper runs from the next point to the cap; at the cap there is none.
+    local skill, cap = whole(vm.skill), whole(vm.cap)
+    local target = whole(tonumber(vm.target) or cap)
+    local stepper = summary.target
+    V.targetShown = stepper ~= nil and skill < cap
+    if V.targetShown then
+        summary.skill:SetUntrusted(BBB.FormatLabel("CRAFT_LEVEL_SKILL_TO", "%s /", count(skill)))
+        -- Never under the player's own cursor: a box being typed in keeps its text and
+        -- commits it when it lets go (UI.Stepper).
+        if not V.typing(stepper) then
+            V.painting = true
+            pcall(stepper.SetRange, stepper, skill + 1, cap)
+            pcall(stepper.SetValue, stepper, target, true)
+            V.painting = nil
+        end
+    else
+        summary.skill:SetUntrusted(BBB.FormatLabel("CRAFT_LEVEL_SKILL", "%s / %s", count(skill),
+            count(cap)))
+    end
+    setShown(stepper, V.targetShown)
+    local trained = (tonumber(vm.maxRank) or 0) < target
         and BBB.FormatLabel("CRAFT_LEVEL_TRAINED_TO", "trained to %d", whole(vm.maxRank)) or nil
     V.trainedText = trained
     summary.trained:SetUntrusted(trained)
     V.barShown = true
-    if summary.bar ~= nil then summary.bar:SetProgress(V.barDone(vm.skill, vm.cap), whole(vm.cap)) end
+    if summary.bar ~= nil then summary.bar:SetProgress(V.barDone(skill, target), target) end
+end
+
+--- The player's own end for the profession on screen, stored per character; the cap
+--- stores nothing, so a route runs to it until a target is set.
+function V.setTarget(value)
+    local vm = V.vm
+    if V.painting or vm == nil or vm.line == nil then return false end
+    local n, cap = whole(value), whole(vm.cap)
+    ask("LevelingSetTarget", vm.line, n < cap and n or nil)
+    V.said, V.saidQueued = nil, nil
+    V.schedule()
+    return true
 end
 
 -- The card's figure lines and the tally, for this paint.
@@ -1613,6 +1661,8 @@ local function paintCard(vm)
                 crafts, points, expected), false }
         end
     end
+    local wait = vm.state == "route" and W.trainerWait(vm) or nil
+    V.cardWait = wait and { "text", wait, false } or nil
     if V.pane.summary.foot ~= nil and V.pane.summary.foot.mark ~= nil and V.footSlow then
         V.pane.summary.foot.mark:SetState("warn")
     end
@@ -2131,7 +2181,7 @@ local function paintList(vm, state, title, because)
     return chosen
 end
 
--- One paint of the tab: the banner, the counts and whether a figure was drawn.
+-- One paint of the section: the banner, the counts and whether a figure was drawn.
 local function paintShown(ctx)
     local pane = V.pane
     local profs = ask("LevelingProfessions")
@@ -2162,7 +2212,7 @@ local function paintShown(ctx)
         paintCard(vm)
         paintNotice(vm)
     else
-        V.figuresOn, V.footText, V.footSlow, V.cardTally = false, nil, false, nil
+        V.figuresOn, V.footText, V.footSlow, V.cardTally, V.cardWait = false, nil, false, nil, nil
         if pane.notice ~= nil then setShown(pane.notice, false) end
     end
     if state == "route" then
@@ -2198,7 +2248,6 @@ local function paintShown(ctx)
     -- is queued, as the model's own press refuses.
     local current = state == "route" and vm.steps[1] or nil
     paintBar(vm or {}, current, state == "route")
-    if V.kit ~= nil and callable(V.kit.followGround) then V.kit.followGround() end
     call(pane, "Reflow")
     local drew = state == "route" and vm.figures == true
     V.drawn = vm ~= nil
@@ -2233,7 +2282,7 @@ function V.shopMissing()
             or label("CRAFT_SHOP_FAILED",
                 "Your shopping list could not be changed. Type /reload, then try again.")
         V.said = said
-        BBB:RefreshCraftingSection()
+        BBB:RefreshLevelingSection()
         return false
     end
     if (tonumber(added) or 0) == 0 then
@@ -2258,7 +2307,7 @@ function V.shopMissing()
         V.said, V.saidQueued = said, nil
     else
         V.said, V.saidQueued = said, nil
-        BBB:RefreshCraftingSection()
+        BBB:RefreshLevelingSection()
     end
     return true, said
 end
@@ -2340,7 +2389,7 @@ function V.queueNext()
                 "%s are not on your queue: you do not know them yet.", W.join(names))
         end
     end
-    BBB:RefreshCraftingSection()
+    BBB:RefreshLevelingSection()
     return qty, V.said
 end
 
@@ -2351,7 +2400,7 @@ function V.takeOffer()
     if took then
         V.reveal, V.selected, V.said, V.saidQueued = true, nil, nil, nil
     end
-    BBB:RefreshCraftingSection()
+    BBB:RefreshLevelingSection()
     return took
 end
 
@@ -2378,7 +2427,7 @@ function BBB:SelectLevelingProfession(line)
             end
             local chooser = V.pane and V.pane.summary and V.pane.summary.chooser
             if chooser ~= nil then call(chooser, "Close") end
-            self:RefreshCraftingSection()
+            self:RefreshLevelingSection()
             return true
         end
     end
@@ -2388,20 +2437,139 @@ end
 --- Select one step of the route on screen by its key and repaint, scrolling it into view.
 function BBB:SelectLevelingStep(key)
     V.selected, V.said, V.reveal = key, nil, true
-    self:RefreshCraftingSection()
+    self:RefreshLevelingSection()
     return true
 end
 
--- ── Registration ────────────────────────────────────────────────────────────
--- Published so a suite can reach the tab's own build and paint; Crafting.lua reads its
--- fields at call time.
-local SPEC = {
-    id = "leveling", key = "CRAFT_TAB_LEVELING", fallback = "Leveling",
-    title = function() return label("CRAFT_TAB_LEVELING", "Leveling") end,
-    build = build,
-    paint = paint,
-    leave = leave,
-}
+-- ── The section ─────────────────────────────────────────────────────────────
+-- Its own page in the window (the sidebar's row under Crafting): the kit's section band
+-- (the title, the counts at its right, the warning under it) over the pane. Published
+-- so a suite can reach the pane's own build and paint; the section reads its fields at
+-- call time.
+local SECTION_ID = "leveling"
+
+local SPEC = { id = SECTION_ID, build = build, paint = paint, leave = leave }
 BBB.LEVELING_VIEW = SPEC
 
-if callable(BBB.RegisterCraftingPane) then pcall(BBB.RegisterCraftingPane, BBB, SPEC) end
+-- One repaint a frame for everything but the player's own press; without a timer the
+-- work runs in the call.
+function V.runScheduled()
+    V.armed = false
+    BBB:RefreshLevelingSection()
+end
+
+function V.schedule()
+    if V.armed then return true end
+    V.armed = true
+    local timer = rawget(_G, "C_Timer")
+    local after = type(timer) == "table" and timer.After or nil
+    if not callable(after) or not pcall(after, 0, V.runScheduled) then V.runScheduled() end
+    return true
+end
+
+-- A paint that drew a figure keeps it honest while shown (UI.ArmPriceRetraction: one
+-- repaint when the open window ends); one that drew none stands it down.
+function V.armRetraction(drew)
+    if drew and callable(BBB.CraftNoteFiguresShown) then pcall(BBB.CraftNoteFiguresShown, BBB) end
+    local owner = V.container
+    if owner == nil then return end
+    if drew and callable(UI.ArmPriceRetraction) then
+        pcall(UI.ArmPriceRetraction, owner, function() BBB:RefreshLevelingSection() end)
+    elseif callable(UI.StandDownPriceRetraction) then
+        pcall(UI.StandDownPriceRetraction, owner)
+    end
+end
+
+--- Repaint the section where it is on screen: one bag walk and one price memo for the
+--- paint. Off screen it marks itself dirty and repaints on show. A paint that raises
+--- clears every figure it held.
+function BBB:RefreshLevelingSection()
+    local container = V.container
+    if container == nil or V.pane == nil then return false end
+    if call(container, "IsVisible") ~= true then
+        V.dirty = true
+        return false
+    end
+    V.dirty = false
+    local ctx = V.ctx or {}
+    V.ctx = ctx
+    ctx.shown = true
+    ctx.memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo() or nil
+    ctx.carried = callable(self.CraftCarried) and self:CraftCarried() or nil
+    local ok, banner, meta, drew = pcall(SPEC.paint, self, ctx)
+    ctx.memo, ctx.carried = nil, nil
+    if not ok then
+        pcall(SPEC.leave, self)
+        banner, meta, drew = nil, nil, false
+    end
+    local header = V.header
+    if header ~= nil then
+        header.hint:SetUntrusted(banner)
+        header.meta:SetUntrusted(meta)
+        header:Layout()
+    end
+    V.armRetraction(drew == true)
+    local win = V.window
+    if win ~= nil and callable(win.ClearSectionState) then
+        pcall(win.ClearSectionState, win, SECTION_ID)
+    end
+    -- The band may have changed height: the stack first, then the pane at its new size.
+    call(V.stack, "Reflow")
+    call(V.pane, "Reflow")
+    return true
+end
+
+local function buildSection(container, win)
+    V.container, V.window = container, win
+    if not (callable(UI.Stack) and callable(UI.SectionHeader) and callable(BBB.CraftPaneKit)) then
+        return true
+    end
+    local stack = UI.Stack(container, { gap = "sm",
+        point = { { "TOPLEFT", container, "TOPLEFT", 0, 0 },
+            { "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0 } } })
+    if stack == nil then return true end
+    container.stack, V.stack = stack, stack
+    local host = stack:Host()
+    local header = UI.SectionHeader(host, {
+        titleResolver = function() return UI.SectionLabel(SECTION_ID) end,
+    })
+    if header == nil then return true end
+    container.header, V.header = header, header
+    container.heading, container.meta, container.banner = header.title, header.meta, header.hint
+    stack:Add(header, { measure = true })
+    local body = UI.Frame(host)
+    container.body = body
+    stack:Add(body, { fill = true, min = M.BODY_MIN })
+    local pane = UI.Stack(body, { gap = "md",
+        point = { { "TOPLEFT", body, "TOPLEFT", 0, 0 },
+            { "BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0 } } })
+    container.pane = pane
+    if pane == nil then return true end
+    local kit = BBB:CraftPaneKit(container, SECTION_ID, V.schedule)
+    -- A build that raises is the shell's: it shows the section's error state.
+    SPEC.build(pane, kit)
+    call(container, "HookScript", "OnShow", function()
+        if V.dirty then BBB:RefreshLevelingSection() end
+    end)
+    return true
+end
+
+local entry = {}
+
+entry.build = function(container, win) return buildSection(container, win) end
+
+entry.activate = function() return BBB:RefreshLevelingSection() end
+
+-- New data under the open section: a repaint in place, keeping the selection.
+entry.refresh = function() return BBB:RefreshLevelingSection() end
+
+-- The selection and every figure go on the way out; the held route stays the model's.
+entry.deactivate = function()
+    pcall(SPEC.leave, BBB)
+    if V.container ~= nil and callable(UI.StandDownPriceRetraction) then
+        pcall(UI.StandDownPriceRetraction, V.container)
+    end
+    return true
+end
+
+if callable(UI.RegisterSection) then pcall(UI.RegisterSection, SECTION_ID, entry) end

@@ -186,10 +186,12 @@ local function displayedItemId(tooltip)
 end
 
 -- A WoW Forever link naming one price variant (Containers.PriceVariantOf) is priced at
--- that variant wherever the delivery holds its row, under the plain labels. Every other
--- variant draws its base item's figure, the cheapest of ANY variant, and the labels say
--- so. A link names a variant when its own id is `itemId` and it carries a nonzero suffix
--- (field 7) or any bonus id (field 13's count), in the link format every client shares:
+-- that variant wherever the delivery holds its row, under the plain labels, and else says
+-- no price is held for it above the item's figures, labelled any variant's
+-- (addUnpricedLead). Any other variant link draws its base item's figure, the cheapest of
+-- ANY variant, and the labels say so. A link names a variant when its own id is `itemId`
+-- and it carries a nonzero suffix (field 7) or any bonus id (field 13's count), in the
+-- link format every client shares:
 -- item:id:enchant:gem1:gem2:gem3:gem4:suffix:unique:level:spec:modifiers:context:numBonusIDs
 -- Field `n` (1-based) of a colon-separated body, as a number or nil, by position: no
 -- table and no substring per field.
@@ -894,22 +896,26 @@ end
 -- THE SALES AND TREND ROWS (Retail and WoW Forever). Six optional delivered columns, read
 -- by name off the row the draw already holds: `soldPerDay` and its `soldPerDayLow` and
 -- `soldPerDayHigh` in hundredths of a unit, and `trend1d`, `trend3d`, `trend7d`, the price
--- now as permille of the price that long ago. Display only: no accessor, quote or total
--- reads them. A cell that is not a whole number in range is absent and costs only its row.
+-- now as permille of the price that long ago. Display only: the quote carries them for the
+-- Market's band, and no accessor, total, mark or decision reads them. A cell that is not a
+-- whole number in range is absent and costs only its row.
 function BBB:TooltipTrendOffered()
     return retailOrForever(self)
 end
 
 local MAX_TREND_PERMILLE = 100000
 
-local function wholeCell(fields, row, name)
-    local column = columnOf(fields, name)
-    local value = column and row[column]
+local function wholeNumber(value)
     if type(value) ~= "number" or value ~= value or value < 0 or value >= 2 ^ 53
         or value ~= math.floor(value) then
         return nil
     end
     return value
+end
+
+local function cellOf(fields, row, name)
+    local column = columnOf(fields, name)
+    return column and row[column]
 end
 
 -- The client's decimal mark, else "."; a value carrying a digit is not a mark.
@@ -950,11 +956,10 @@ end
 
 -- The sales row's figure, or nil: drawn only with a positive high end and the point inside
 -- its range, since three zeros mean "not known".
-local function soldPerDayText(fields, row)
-    local high = wholeCell(fields, row, "soldPerDayHigh")
+local function soldPerDayText(point, low, high)
+    high = wholeNumber(high)
     if not high or high <= 0 then return nil end
-    local point = wholeCell(fields, row, "soldPerDay")
-    local low = wholeCell(fields, row, "soldPerDayLow")
+    point, low = wholeNumber(point), wholeNumber(low)
     if not (point and low) or low > point or point > high then return nil end
     local pointText = perDayText(point)
     local lowText, highText = perDayText(low), perDayText(high)
@@ -963,33 +968,53 @@ local function soldPerDayText(fields, row)
         highText)
 end
 
--- The change row's label and figure over the player's span, or nil.
-local function changeRow(fields, row, span)
-    local column, rowLabel
-    if span == "1d" then
-        column = "trend1d"
-        rowLabel = label("TOOLTIP_CHANGE_1D", "price change, 24 hours")
-    elseif span == "7d" then
-        column = "trend7d"
-        rowLabel = label("TOOLTIP_CHANGE_7D", "price change, 7 days")
-    else
-        column = "trend3d"
-        rowLabel = label("TOOLTIP_CHANGE_3D", "price change, 3 days")
-    end
-    local permille = wholeCell(fields, row, column)
-    if not permille or permille <= 0 or permille > MAX_TREND_PERMILLE then return nil end
-    return rowLabel, changeText(permille)
+-- The player's span for the change row (the tooltip's own setting), 3 days where unread.
+local function playerSpan(addon)
+    local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
+    return type(preference) == "table" and preference.change or nil
 end
 
--- Both rows' figures off the delivered row, each independent; nothing on a client without
--- the feature.
-local function trendRows(fields, row, span)
-    if type(fields) ~= "table" or type(row) ~= "table" or not BBB:TooltipTrendOffered() then
-        return nil
+--- THE SALES AND TREND ROWS' WORDS, the one place they are made: the tooltip's rows and the
+--- Market's band both draw these. From the six delivered cells as the row carries them
+--- (any value; one that is not a whole number in range is absent) and the change row's
+--- span ("1d", "7d", else 3 days; nil reads the player's own setting): the sales row's
+--- label and figure, then the change row's label and figure, each figure nil where its
+--- cells draw nothing and each label given whatever the figures. All nil on a client
+--- without the rows (TooltipTrendOffered).
+function BBB:SalesTrendRows(point, low, high, trend1d, trend3d, trend7d, span)
+    if not self:TooltipTrendOffered() then return nil end
+    if span == nil then
+        local ok, read = pcall(playerSpan, self)
+        span = ok and read or nil
     end
-    local sold = soldPerDayText(fields, row)
-    local changeLabel, change = changeRow(fields, row, span)
-    return sold, changeLabel, change
+    local permille, changeLabel
+    if span == "1d" then
+        permille = trend1d
+        changeLabel = label("TOOLTIP_CHANGE_1D", "price change, 24 hours")
+    elseif span == "7d" then
+        permille = trend7d
+        changeLabel = label("TOOLTIP_CHANGE_7D", "price change, 7 days")
+    else
+        permille = trend3d
+        changeLabel = label("TOOLTIP_CHANGE_3D", "price change, 3 days")
+    end
+    permille = wholeNumber(permille)
+    local change = nil
+    if permille and permille > 0 and permille <= MAX_TREND_PERMILLE then
+        change = changeText(permille)
+    end
+    return label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"), soldPerDayText(point, low, high),
+        changeLabel, change
+end
+
+-- Both rows off the delivered row, each independent; nothing on a client without the
+-- feature.
+local function trendRows(fields, row, span)
+    if type(fields) ~= "table" or type(row) ~= "table" then return nil end
+    return BBB:SalesTrendRows(cellOf(fields, row, "soldPerDay"),
+        cellOf(fields, row, "soldPerDayLow"), cellOf(fields, row, "soldPerDayHigh"),
+        cellOf(fields, row, "trend1d"), cellOf(fields, row, "trend3d"),
+        cellOf(fields, row, "trend7d"), span or "3d")
 end
 
 -- `lead`: no figure row drew above them, so the first carries the brand and the leading
@@ -1002,9 +1027,9 @@ local function addTrendRow(tooltip, lead, text, figure)
     end
 end
 
-local function addTrendRows(tooltip, sold, changeLabel, change, lead)
+local function addTrendRows(tooltip, soldLabel, sold, changeLabel, change, lead)
     if sold then
-        addTrendRow(tooltip, lead, label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"), sold)
+        addTrendRow(tooltip, lead, soldLabel, sold)
         lead = false
     end
     if change then addTrendRow(tooltip, lead, changeLabel, change) end
@@ -1167,6 +1192,16 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
     end
 end
 
+-- A WoW Forever link naming a variant the read holds no figure of its own for: the leading
+-- row says only that, since a delivered row can count a variant it gives no figure, and a
+-- newer scan or a guildmate's price can lead the item's figure. The item's figures follow
+-- as secondary rows labelled any variant's.
+local function addUnpricedLead(tooltip)
+    local r, g, b = layout.ageColor()
+    tooltip:AddDoubleLine(label("TOOLTIP_VARIANT_UNPRICED_LABEL", "BootyBayBroker · this variant"),
+        label("TOOLTIP_VARIANT_UNPRICED", "no price"), 1, 0.82, 0, r, g, b)
+end
+
 local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be refilled with another item with no clear dispatch: stop any
@@ -1221,21 +1256,32 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- wherever it would draw; elsewhere a market value with no buyout above it is the only
     -- figure and stays.
     if marketValue and not showMarket and (plain or minBuyout) then marketValue = nil end
+    -- A WoW Forever variant (PriceVariantOf answers on that client alone) the read holds no
+    -- figure of its own for: the figures are the item's, any variant's, and its stack total,
+    -- sales, trend and last sighting would read as this variant's, so they are not drawn.
+    local unpriced = priceVariant ~= nil and not variantExact
     -- The delivered row's sales and trend figures, drawn after the market row.
-    local sold, changeLabel, change
-    if showTrend and row then sold, changeLabel, change = trendRows(fields, row, span) end
+    local soldLabel, sold, changeLabel, change
+    if showTrend and row and not unpriced then
+        soldLabel, sold, changeLabel, change = trendRows(fields, row, span)
+    end
     if not (minBuyout or marketValue or sold or change) then return end
-    -- A variant priced at its base item says so; an exact variant figure is that
-    -- variant's, under the plain labels.
-    local variant = not variantExact and namesVariantOf(link, itemId)
+    -- Any other variant link priced at its base item (Retail's bonus ids, a Classic random
+    -- suffix, a WoW Forever link the variant reader cannot read) says so in its leading
+    -- row; an exact variant figure is that variant's, under the plain labels.
+    local variant = unpriced or (not variantExact and namesVariantOf(link, itemId))
     -- The stack on show, or nil (see shownStack) — asked only now that a row draws, and
     -- only where the player shows the stack row.
-    local stack = showStack and shownStack(tooltip, itemId, slotOf) or nil
+    local stack = showStack and not unpriced and shownStack(tooltip, itemId, slotOf) or nil
     -- Two provenances (the sweep leads, delivered rows under it): each age sits under the
     -- figures it dates. With one provenance the age row comes last for the block.
     local twoSources = (fromScan or fromPeer) and minBuyout and (marketValue or sold or change)
     local itemAge
-    if minBuyout then
+    if unpriced then addUnpricedLead(tooltip) end
+    if minBuyout and unpriced then
+        addFigureRow(tooltip, layout.block,
+            label("TOOLTIP_ANY_VARIANT_MIN_BUYOUT", "min buyout each, any variant"), minBuyout)
+    elseif minBuyout then
         -- The branded row: the metric this figure is, per unit.
         local primary = variant
             and label("TOOLTIP_LABEL_ANY_VARIANT",
@@ -1244,6 +1290,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
         tooltip:AddDoubleLine(primary, minBuyout, 1, 0.82, 0, 1, 1, 1)
         -- The same figure for the whole stack, directly under it.
         addStackLine(tooltip, buyout, stack)
+    end
+    if minBuyout then
         if twoSources then
             windowSeen = true
             itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
@@ -1257,6 +1305,9 @@ local function addPriceLine(tooltip, itemId, slotOf)
                 or label("TOOLTIP_MARKET_LABEL", "market value each")
             addFigureRow(tooltip, layout.block, secondary, marketValue)
         end
+    elseif marketValue and unpriced then
+        addFigureRow(tooltip, layout.block,
+            label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value each, any variant"), marketValue)
     elseif marketValue then
         -- PROMOTED, not orphaned: without a min buyout row the market row is drawn as the
         -- leading row, with its label and palette.
@@ -1274,7 +1325,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
         -- itself the listing the line would deny. It is a buyout, so it hides with that row.
         if showBuyout then addLastSeenLine(tooltip, fields, row, itemObservedAt) end
     end
-    addTrendRows(tooltip, sold, changeLabel, change, not (minBuyout or marketValue))
+    addTrendRows(tooltip, soldLabel, sold, changeLabel, change, not (minBuyout or marketValue))
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true
     if not twoSources then

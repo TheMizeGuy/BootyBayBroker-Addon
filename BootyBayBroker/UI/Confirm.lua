@@ -1022,7 +1022,10 @@ function UI.TryMechanismRow(parent, opts)
     frame.press = UI.Button(frame, {
         kind = "ghost", width = pressFloor,
         point = { "LEFT", frame, "LEFT", 0, 0 },
-        onClick = function() frame:Try() end,
+        onClick = function()
+            if type(opts.onPress) == "function" then pcall(opts.onPress) end
+            frame:Try()
+        end,
     })
     if frame.press ~= nil then frame.press:SetWords(words) end
     frame.warning = UI.Label(frame, {
@@ -2021,6 +2024,11 @@ function UI.ActionBar(parent, opts)
     -- `opts.labelFigures`: a whole-silver total may drop its zero copper coin where that
     -- alone keeps its "total" beside the name's floor.
     frame._labelFigures = opts.labelFigures == true
+    -- `opts.tryAtPrimary`: a guided primary's try press stands in the primary's own slot at
+    -- the right edge, as wide as the plain press it enables, so a bar whose states swap the
+    -- two stands each press at one place. Its surface names the try's words in the slot's
+    -- family (SetPrimaryFamily), which a guided row cannot answer for.
+    frame._tryAtPrimary = opts.tryAtPrimary == true
     -- `opts.combatSentence`: the surface's own words for the combat line, naming its press.
     frame._combatSentence = type(opts.combatSentence) == "function" and opts.combatSentence
         or nil
@@ -2894,11 +2902,12 @@ function UI.ActionBar(parent, opts)
     -- floor leaves it that (a yielding context keeps only the item's floor). It reads the
     -- bar's width, its mount, its faces and its family, never its state, its context or
     -- the press beside it; a caption past it is cut and said whole on the press's hover.
-    -- Zero for a guided row. A bar that declared no family reads its press: every caption
+    -- Zero for a guided row, unless `asPlain` asks what its family's plain press would
+    -- take (opts.tryAtPrimary). A bar that declared no family reads its press: every caption
     -- the confirm machinery can write on it, and the word it wears.
-    local function measurePrimary(self, width)
+    local function measurePrimary(self, width, asPlain)
         local button = self._primary
-        if button == nil or guidedPrimary(self) then return 0 end
+        if button == nil or (guidedPrimary(self) and not asPlain) then return 0 end
         local floor = UI.ACTION_BAR_PRIMARY_WIDTH
         if self._primaryNatural ~= nil and self._primaryNatural > floor then
             floor = self._primaryNatural
@@ -3030,18 +3039,25 @@ function UI.ActionBar(parent, opts)
                     UI.ACTION_BAR_SECONDARY_MAX)
             end
             local primaryWidth = measurePrimary(self, width)
-            if secondaryWidth > 0 and width ~= nil then
-                local room = width - primaryWidth - (primaryWidth > 0 and gap or 0)
-                if secondaryWidth > room then secondaryWidth = math.max(0, room) end
-            end
             local guided = guidedPrimary(self)
-            if self.diffPanel ~= nil then
-                self.diffPanel:AlignReview((not guided and primaryWidth > 0) and primaryWidth or nil)
-            end
             local try = mechanismRow(self)
             local tryNeed = 0
             if try ~= nil then tryNeed = measureMechanism(try) end
             tryWidth = math.min(tryNeed, UI.ACTION_BAR_TERTIARY_MAX)
+            -- The try press in the primary's slot (opts.tryAtPrimary), at the slot's own
+            -- width: the surface names the try's words in the slot's family.
+            local tryEdge = guided and self._tryAtPrimary and tryWidth > 0
+            if tryEdge then
+                tryWidth = measurePrimary(self, width, true)
+                primaryWidth = tryWidth
+            end
+            if secondaryWidth > 0 and width ~= nil then
+                local room = width - primaryWidth - (primaryWidth > 0 and gap or 0)
+                if secondaryWidth > room then secondaryWidth = math.max(0, room) end
+            end
+            if self.diffPanel ~= nil then
+                self.diffPanel:AlignReview((not guided and primaryWidth > 0) and primaryWidth or nil)
+            end
             -- Each word held inside its press, whatever width it was given (the try press's
             -- once its row is decided, below).
             if primaryWidth > 0 then boundCaption(barPressOf(self._primary), primaryWidth) end
@@ -3051,7 +3067,7 @@ function UI.ActionBar(parent, opts)
             -- Primary at the right edge. A GUIDED primary presses nothing, so its slot goes
             -- left of the secondary at its try press's width, and stays SHOWN at one pixel
             -- while the row offers no press (a hidden slot would hide the row).
-            local at = guided and "beside" or "edge"
+            local at = (guided and not tryEdge) and "beside" or "edge"
             presses, leftmost = 0, nil
             if at == "edge" then
                 if self._primaryAt ~= "edge" then
@@ -3110,6 +3126,7 @@ function UI.ActionBar(parent, opts)
             end
             if try ~= nil then boundCaption(try.press, tryWidth) end
             self._tryRow = (at == "beside" and tryWidth > 0) and (tryDown and 2 or 1) or nil
+            if tryEdge then self._tryRow = 1 end
             if at == "beside" then
                 self._primaryAt = "beside"
                 call(slots.primary, "ClearAllPoints")
@@ -4913,6 +4930,12 @@ local function buildGuidedRow(parent, opts)
         onUpgrade = function(mechanism)
             if type(opts.onMechanismChanged) ~= "function" then return end
             pcall(opts.onMechanismChanged, opts.family, mechanism)
+        end,
+        -- Over a listing Watch found, the press is the player's answer to it, as a click on
+        -- the action is (onConfirmClick's step 2a), and it buys nothing.
+        onPress = function()
+            local dwell = type(st.ctx) == "table" and st.ctx.watchDwell or nil
+            if type(dwell) == "table" then dwell.pressedAt = frameNow() end
         end,
     })
 

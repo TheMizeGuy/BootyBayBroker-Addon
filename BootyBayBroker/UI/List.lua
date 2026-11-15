@@ -453,10 +453,10 @@ local function themePx(frame, pixels, fallback)
     return units
 end
 
-local function themeGlyph(name)
+local function themeGlyph(name, pixels)
     local theme = themeTable()
     if not theme or type(theme.glyph) ~= "function" then return nil end
-    local ok, glyph = pcall(theme.glyph, name)
+    local ok, glyph = pcall(theme.glyph, name, pixels)
     if not ok or type(glyph) ~= "table" or type(glyph.path) ~= "string" then return nil end
     return glyph
 end
@@ -1838,15 +1838,33 @@ local function glyphCrop(glyph)
     return { l + w, r - w, t + h, b - h }
 end
 
--- The glyph's size on the header's pixel grid: at its build and on a scale broadcast.
+-- The glyph's size on the header's pixel grid, and the sheet for the pixels its whole
+-- cell spans (twice the mark's): at its build and on a scale broadcast. Answers whether
+-- the glyph's file is on the mark.
 local function sizeSortMark(header)
     local mark = header.sortMark
-    if mark == nil or header._sortGlyphs == nil then return end
+    if mark == nil or header._sortGlyphs == nil then return false end
     local size = themeSnap(header, SORT_GLYPH_SIZE)
-    if header._sortGlyphSize == size then return end
-    header._sortGlyphSize = size
-    call(mark, "SetWidth", size)
-    call(mark, "SetHeight", size)
+    if header._sortGlyphSize ~= size then
+        header._sortGlyphSize = size
+        call(mark, "SetWidth", size)
+        call(mark, "SetHeight", size)
+    end
+    local theme = themeTable()
+    local pixels = theme ~= nil and type(theme.glyphPixels) == "function"
+        and theme.glyphPixels(header, size / (1 - 2 * SORT_GLYPH_MARGIN)) or nil
+    local up = themeGlyph("sortUp", pixels)
+    if up == nil then return header._sortGlyphFile ~= nil end
+    if header._sortGlyphFile ~= up.path then
+        local ok, accepted
+        if theme ~= nil and type(theme.loadGlyph) == "function" then
+            ok, accepted = pcall(theme.loadGlyph, mark, up.path)
+        else
+            ok, accepted = pcall(mark.SetTexture, mark, up.path)
+        end
+        if ok and accepted ~= false then header._sortGlyphFile = up.path end
+    end
+    return header._sortGlyphFile ~= nil
 end
 
 -- Once per header, when its mark is made: the glyph pair where the atlas answers and
@@ -1858,11 +1876,10 @@ local function dressSortMark(header)
     local desc = down ~= nil and glyphCrop(down) or nil
     if asc ~= nil and desc ~= nil and up.path == down.path
         and type(mark.SetTexture) == "function" then
-        local ok, accepted = pcall(mark.SetTexture, mark, up.path)
-        if ok and accepted ~= false then
-            header._sortGlyphs = { asc = asc, desc = desc }
+        header._sortGlyphs = { asc = asc, desc = desc }
+        header._sortGlyphSize, header._sortGlyphFile = nil, nil
+        if sizeSortMark(header) then
             tintTexture(mark, "accent")
-            sizeSortMark(header)
             return
         end
     end

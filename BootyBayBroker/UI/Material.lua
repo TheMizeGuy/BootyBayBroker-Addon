@@ -1205,6 +1205,21 @@ local function spinnerHidden(holder)
     if handle ~= nil and handle.group ~= nil then call(handle.group, "Stop") end
 end
 
+-- The spinner's cut also names its sheet (Theme.glyph): a cut to another number of
+-- pixels puts the sheet for them on its mark.
+local function cutSpinner(handle)
+    cutSquare(handle)
+    local mark = handle.regions[1]
+    if mark == nil or handle.flat then return end
+    local units = wholeUnits(handle.owner, handle.size)
+    local glyph = Theme.glyph("spinner", Theme.glyphPixels(handle.owner, units))
+    if glyph == nil or handle.sheet == glyph.path then return end
+    if Theme.loadGlyph(mark, glyph.path) then
+        handle.sheet = glyph.path
+        call(mark, "SetTexCoord", glyph.left, glyph.right, glyph.top, glyph.bottom)
+    end
+end
+
 function Material.spinner(frame, opts)
     opts = options(opts)
     local handle = newHandle(frame, opts.token or "text.mid", opts.alpha)
@@ -1218,17 +1233,20 @@ function Material.spinner(frame, opts)
     holder._spinner = handle
     anchor(holder, frame, opts.point)
     cutSquare(handle)
-    local glyph = Theme.glyph("spinner")
+    local glyph = Theme.glyph("spinner",
+        Theme.glyphPixels(frame, wholeUnits(frame, handle.size)))
     local mark = newTexture(holder, "ARTWORK")
     if mark == nil then return handle end
     handle.regions[1] = mark
     call(mark, "SetAllPoints", holder)
-    if glyph == nil or not load(mark, glyph.path) then
+    -- The glyph sheets' one filter (Theme.loadGlyph), so every mark asks for the same.
+    if glyph == nil or not Theme.loadGlyph(mark, glyph.path) then
         Theme.note(NOTE.art)
         handle.flat = true
         call(mark, "Hide")
         return handle
     end
+    handle.sheet, handle.cut = glyph.path, cutSpinner
     call(mark, "SetTexCoord", glyph.left, glyph.right, glyph.top, glyph.bottom)
     handle:Repaint()
     local _, group = call(mark, "CreateAnimationGroup")
