@@ -1195,11 +1195,33 @@ end
 -- A WoW Forever link naming a variant the read holds no figure of its own for: the leading
 -- row says only that, since a delivered row can count a variant it gives no figure, and a
 -- newer scan or a guildmate's price can lead the item's figure. The item's figures follow
--- as secondary rows labelled any variant's.
-local function addUnpricedLead(tooltip)
+-- as secondary rows labelled any variant's. Where the delivery names the min buyout the
+-- variant was last seen at (BBB:PriceVariantLastSeen, display only), the row's right side
+-- says that, and the row beneath says when, under it: muted as "no price" is, since it is
+-- not a live figure, and never a word on whether the variant is listed now. The age on a
+-- row of its own and in one unit keeps the row inside the width the translations allow.
+local LEAD_SEEN_AGE = { units = 1 }
+
+local function addUnpricedLead(tooltip, seenCopper, seenAt)
     local r, g, b = layout.ageColor()
-    tooltip:AddDoubleLine(label("TOOLTIP_VARIANT_UNPRICED_LABEL", "BootyBayBroker · this variant"),
-        label("TOOLTIP_VARIANT_UNPRICED", "no price"), 1, 0.82, 0, r, g, b)
+    local now = BBB:ServerNow()
+    local money, age
+    if type(seenCopper) == "number" and type(seenAt) == "number" and type(now) == "number"
+        and seenAt <= now then
+        money = BBB:FormatMoneyIcons(seenCopper)
+        age = BBB.AgeAgoText(now - seenAt, LEAD_SEEN_AGE)
+    end
+    local brand = label("TOOLTIP_VARIANT_UNPRICED_LABEL", "BootyBayBroker · this variant")
+    if not money or type(age) ~= "string" then
+        tooltip:AddDoubleLine(brand, label("TOOLTIP_VARIANT_UNPRICED", "no price"),
+            1, 0.82, 0, r, g, b)
+        return
+    end
+    noteStillAgeChange(seenAt)
+    tooltip:AddDoubleLine(brand, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money),
+        1, 0.82, 0, r, g, b)
+    -- The age, right under the figure it dates.
+    tooltip:AddDoubleLine(" ", age, r, g, b, r, g, b)
 end
 
 local function addPriceLine(tooltip, itemId, slotOf)
@@ -1277,7 +1299,12 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- figures it dates. With one provenance the age row comes last for the block.
     local twoSources = (fromScan or fromPeer) and minBuyout and (marketValue or sold or change)
     local itemAge
-    if unpriced then addUnpricedLead(tooltip) end
+    if unpriced then
+        -- A last-seen figure is a buyout, so it hides with that row.
+        local seenCopper, seenAt
+        if showBuyout then seenCopper, seenAt = BBB:PriceVariantLastSeen(itemId, priceVariant) end
+        addUnpricedLead(tooltip, seenCopper, seenAt)
+    end
     if minBuyout and unpriced then
         addFigureRow(tooltip, layout.block,
             label("TOOLTIP_ANY_VARIANT_MIN_BUYOUT", "min buyout each, any variant"), minBuyout)

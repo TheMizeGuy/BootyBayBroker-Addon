@@ -92,7 +92,10 @@ L["TOOLTIP_MARKET_AGED"] = "market value · %s"
 -- house's newest complete sweep did not list: TOOLTIP_LAST_SEEN (%s the buyout the last
 -- scan that listed it saw, coin icons), then that row's age (UI_AGE_AGO, "2 d 3 h ago"),
 -- then TOOLTIP_NOT_IN_NEWEST_SCAN, joined by " · ": "last seen 4g 50s · 2 d ago · not in
--- the newest scan". Lowercase fragments like the other age rows.
+-- the newest scan". Lowercase fragments like the other age rows. TOOLTIP_LAST_SEEN is also
+-- the right side of a WoW Forever variant's leading row (TOOLTIP_VARIANT_UNPRICED_LABEL) for
+-- the min buyout that variant was last seen at, with its age (UI_AGE_AGO, "3 d ago") on the
+-- row beneath: keep it a phrase that reads whole before a money figure.
 L["TOOLTIP_LAST_SEEN"] = "last seen %s"
 L["TOOLTIP_NOT_IN_NEWEST_SCAN"] = "not in the newest scan"
 -- Two muted rows under the market value (Retail and WoW Forever, from the prices the

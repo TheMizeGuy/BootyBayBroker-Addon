@@ -15,8 +15,8 @@ local _, BBB = ...
 -- FILE-LOCAL, not a BBB field: BBB is registered with AceAddon where any addon can read
 -- it, and a public index would let a read skip currentBucket's read-time expiry check.
 -- No other shipped file may even name it (test_locales' INDEX_INTERNALS). Every read is
--- public and answers only through that check: the per-item reads, and PricedItemIds and
--- PriceVariantIds, which answer ids alone.
+-- public and answers only through that check: the per-item reads, PriceVariantLastSeen,
+-- and PricedItemIds and PriceVariantIds, which answer ids alone.
 local priceIndex = {}
 
 -- Price chunks the desktop wrote, still undecoded, under the literal key it used
@@ -250,14 +250,19 @@ local function applyPrices(key, payload)
         -- A disk-borne 0/0 id would raise "table index is NaN".
         if itemId and itemId == itemId then index[itemId] = row end
     end
-    local variants, variantMemo = nil, nil
+    local variants, variantMemo, lastSeen, lastSeenMemo = nil, nil, nil, nil
     if payload.deliveryMode == "continuous" and payload.gameVersion == "forever" then
         if type(payload.variants) == "table" then
             variants, variantMemo = payload.variants, {}
+            if type(payload.variantsLastSeen) == "table" then
+                lastSeen, lastSeenMemo = payload.variantsLastSeen, {}
+            end
         elseif payload.variants == nil and priceIndex[key] then
             -- A payload with no variants key (the paste record carries none) keeps the
-            -- realm's resident table; each variant figure is dated by its own observedAt.
-            variants, variantMemo = priceIndex[key].variants, priceIndex[key].variantMemo
+            -- realm's resident tables; each variant figure is dated by its own instant.
+            local resident = priceIndex[key]
+            variants, variantMemo = resident.variants, resident.variantMemo
+            lastSeen, lastSeenMemo = resident.variantsLastSeen, resident.lastSeenMemo
         end
     end
     priceIndex[key] = {
@@ -280,6 +285,9 @@ local function applyPrices(key, payload)
         -- kept undecoded: GetPriceRow decodes an item's string the first time a link asks.
         variants = variants,
         variantMemo = variantMemo,
+        -- Its last-seen strings beside them, for the item tooltip alone (PriceVariantLastSeen).
+        variantsLastSeen = lastSeen,
+        lastSeenMemo = lastSeenMemo,
         -- The delivery window, unvalidated here: checked at read time (currentBucket),
         -- because a bucket decoded once is read for hours.
         expiresAt = payload.expiresAt,
@@ -1646,8 +1654,9 @@ end
 -- use if SettlePrices never ran. THE ONE READ-ELIGIBILITY AND EXPIRY CHOKE POINT:
 -- every delivered-price route reaches the index through here (HasPrices, GetPriceRow,
 -- GetField and the money accessors, PriceWindowExpiresAt/Text, PriceSurfaceExpiresAt,
--- ItemPriceQuote and ItemUnitValue through GetPriceRow, PricedItemIds and PriceVariantIds;
--- test_entitlement's every_price_surface_inherits_the_one_expiry_check enumerates them),
+-- ItemPriceQuote and ItemUnitValue through GetPriceRow, PricedItemIds, PriceVariantIds and
+-- PriceVariantLastSeen; test_entitlement's every_price_surface_inherits_the_one_expiry_check
+-- enumerates them),
 -- so pool and window checks live here, never at a surface. Only the current realm's
 -- chunk is decoded. An expired bucket stays resident but unreadable.
 local function currentBucket(self)
@@ -2119,6 +2128,58 @@ function BBB:GetPriceRow(itemId, variant)
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
         ownBuyout, ownFromScan, false
+end
+
+-- A continuous WoW Forever chunk may also carry `variantsLastSeen = { [itemId] =
+-- "<variantId>:<lastSeenBuyout>:<lastSeenAt>;..." }`, variants ascending, every cell
+-- present: the min buyout the newest sighting of a variant no current row holds saw.
+-- Display only: GetPriceRow and the quote never read it.
+local function decodeVariantsLastSeen(text)
+    if type(text) ~= "string" or text == "" or #text > MAX_VARIANT_TEXT then return false end
+    local rows, last, pos = {}, 0, 1
+    while true do
+        local stop = string.find(text, ";", pos, true)
+        local id, buyout, at = text:sub(pos, (stop or #text + 1) - 1)
+            :match("^(%d+):(%d+):(%d+)$")
+        id = tonumber(id)
+        if not id or id <= last or id > MAX_PRICE_VARIANT then return false end
+        last = id
+        rows[id] = { tonumber(buyout), tonumber(at) }
+        if not stop then return rows end
+        pos = stop + 1
+    end
+end
+
+--- BBB:PriceVariantLastSeen(itemId, variant) -> copper, at
+--- The min buyout the newest sighting of one WoW Forever price variant saw and when, for
+--- the item tooltip alone: no quote, total, mark or decision reads it. nil behind every
+--- read-time choke (currentBucket), on a finite chunk, off WoW Forever, for an item with
+--- no base row or in UNPRICEABLE_ITEM_IDS, for an item whose string does not decode, for a
+--- figure under one copper or an instant past the clock's lead, and whenever the variant
+--- has a delivered row of its own: a last-seen figure never stands beside an exact one.
+function BBB:PriceVariantLastSeen(itemId, variant)
+    if not priceVariantId(variant) or not listableItemId(itemId) then return nil end
+    local ok, bucket = pcall(currentBucket, self)
+    if not ok or type(bucket) ~= "table" then return nil end
+    local memo = bucket.lastSeenMemo
+    if not memo or bucket.rows[itemId] == nil or not continuousDelivery(self, bucket) then
+        return nil
+    end
+    if variantReading(self, bucket, itemId, variant) then return nil end
+    local rows = memo[itemId]
+    if rows == nil then
+        local decoded
+        ok, decoded = pcall(decodeVariantsLastSeen, bucket.variantsLastSeen[itemId])
+        rows = ok and decoded or false
+        memo[itemId] = rows
+    end
+    local entry = rows and rows[variant]
+    if not entry then return nil end
+    local copper = drawableCopper(entry[1])
+    if not copper or copper < 1 then return nil end
+    local at = observedStamp(self, entry[2])
+    if not at then return nil end
+    return copper, at
 end
 
 --- BBB:PriceVariantIds(itemId, into) -> n
