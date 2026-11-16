@@ -78,8 +78,8 @@ local STATE_VARIANT = {
 local BLOCKED_TEXT = {
     plan_stale = function()
         return label("LOGISTICS_BLOCKED_PLAN_STALE",
-            "your task list is out of date; once the desktop app fetches a new one, it can"
-            .. " show by itself, and a reload loads it at once.")
+            "your task list is out of date; the next one from the desktop app can load on its own,"
+            .. " or right away after a reload.")
     end,
     schema_unsupported = function()
         return label("LOGISTICS_BLOCKED_SCHEMA_UNSUPPORTED",
@@ -87,7 +87,7 @@ local BLOCKED_TEXT = {
     end,
     validation_failed = function()
         return label("LOGISTICS_BLOCKED_VALIDATION_FAILED",
-            "that task did not survive checking and will not be offered.")
+            "that task failed the addon's checks, so it is not offered.")
     end,
     adapter_disabled = function()
         return label("LOGISTICS_BLOCKED_ADAPTER_DISABLED",
@@ -126,11 +126,11 @@ local BLOCKED_TEXT = {
     end,
     action_forbidden = function()
         return label("LOGISTICS_BLOCKED_ACTION_FORBIDDEN",
-            "the game blocked that call from an addon; do it yourself and this list follows.")
+            "the game does not let addons do this; do it yourself and this list updates.")
     end,
     action_blocked = function()
         return label("LOGISTICS_BLOCKED_ACTION_BLOCKED",
-            "the game blocked that call here; do it yourself and this list follows.")
+            "the game blocked this; do it yourself and this list updates.")
     end,
 }
 
@@ -1090,8 +1090,8 @@ function S.noPlanText(self, sectionId, status)
     end
     if status == "expired" then
         return label("LOGISTICS_STATE_PLAN_EXPIRED",
-            "Your task list has expired. Once the desktop app fetches a new one, it can show"
-            .. " here by itself, and a reload loads it at once.")
+            "Your task list has expired. The next one from the desktop app can load on its own, or"
+            .. " right away after a reload.")
     end
     if destroy and status == "none" then
         return BBB.FormatLabel("LOGISTICS_DESTROY_NO_PLAN_RELOAD",
@@ -1885,7 +1885,7 @@ local function warehouseBanner(self, state, rows, runSteps)
             local run = ask(self, "MoveRunState")
             if type(run) == "table" and (run.status == "running" or run.status == "stopping") then
                 return label("LOGISTICS_WAREHOUSE_RUNNING",
-                    "Move all is working through this list. Stop ends it after the stack in flight.")
+                    "Moving stacks. Stop ends it after the current stack.")
             end
             -- A fight greys Move all and the bar says when it returns; quiet here.
             if S.inCombat() then return false end
@@ -2460,7 +2460,8 @@ S.MAIL_ROW_GAP = 2
 -- A difference row whose two sides the stop cannot show whole: the card above it is
 -- repainted from the fresh reading, and no send is offered over a card cut short.
 function S.mailRowChanged()
-    return label("LOGISTICS_MAIL_ROW_CHANGED", "Changed; the mail above shows it as it now reads")
+    return label("LOGISTICS_MAIL_ROW_CHANGED",
+        "Changed; the mail above now shows its current contents")
 end
 
 -- The stop over a mail whose attachments came or went, on the state line and on the
@@ -3472,7 +3473,7 @@ local function standDown(view, primary, kind, sentenceFn, titleFn)
         call(primary.tryMechanism, "Hide")
     end
     if view.bar ~= nil then
-        -- A fight says its own sentence ("this comes back when the fight ends"): the
+        -- A fight says its own sentence ("this works again when the fight ends"): the
         -- refusal's "not while you are in combat" under "In combat" said it twice.
         if kind == "combat" then sentenceFn = nil end
         view.bar:SetState(kind or "disarmed",
@@ -4289,16 +4290,16 @@ local function coveredNote()
     local name = one and #ids == count and safe(S.itemNameOf(one), 64) or nil
     if name ~= nil and count == 1 then
         return BBB.FormatLabel("LOGISTICS_NOTE_COVERED_ITEM_ONE",
-            "The task list's move of %s is left to your own rule for it.", name)
+            "The task list's move of %s is skipped: your own rule for it wins.", name)
     elseif name ~= nil then
         return BBB.FormatLabel("LOGISTICS_NOTE_COVERED_ITEM",
-            "%d task-list moves of %s are left to your own rule for it.", count, name)
+            "%d task-list moves of %s are skipped: your own rule for it wins.", count, name)
     elseif count == 1 then
         return BBB.FormatLabel("LOGISTICS_NOTE_COVERED_ONE",
-            "%d task-list move is left to your own rule for that item.", count)
+            "%d task-list move is skipped: your own rule for that item wins.", count)
     end
     return BBB.FormatLabel("LOGISTICS_NOTE_COVERED_MANY",
-        "%d task-list moves are left to your own rules for those items.", count)
+        "%d task-list moves are skipped: your own rules for those items win.", count)
 end
 
 -- What the last sync saw of the selected move's two ends (or, with nothing selected,

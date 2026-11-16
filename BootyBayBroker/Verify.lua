@@ -802,8 +802,8 @@ function BBB:PrintWorkflowSearchBudget()
     remaining = tonumber(remaining) or math.max(0, ceiling - spent)
     if remaining <= 0 then
         self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_BUDGET_SPENT",
-            "This visit's auction house searches are spent (%d of %d)."
-            .. " Close and reopen the auction house to continue.", spent, ceiling))
+            "You have used all the auction house searches for this visit (%d of %d). Close and"
+            .. " reopen the auction house to search again.", spent, ceiling))
     else
         self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_REMAINING",
             "auction house searches this visit: %d of %d used", spent, ceiling))

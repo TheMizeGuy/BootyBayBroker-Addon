@@ -1487,8 +1487,8 @@ local REFUSAL_TEXT = {
     end,
     plan_stale = function()
         return label("DESTROY_REFUSAL_PLAN_OUT_OF_DATE",
-            "your task list is out of date; once the desktop app fetches a new one, it can"
-            .. " show by itself, and a reload loads it at once.")
+            "your task list is out of date; the next one from the desktop app can load on its own,"
+            .. " or right away after a reload.")
     end,
     schema_unsupported = function()
         return label("DESTROY_REFUSAL_SCHEMA_UNSUPPORTED",
@@ -1496,7 +1496,7 @@ local REFUSAL_TEXT = {
     end,
     validation_failed = function()
         return label("DESTROY_REFUSAL_VALIDATION_FAILED",
-            "that destroy did not survive checking and will not be offered.")
+            "that destroy failed the addon's checks, so it is not offered.")
     end,
     wrong_realm = function()
         return label("DESTROY_REFUSAL_WRONG_REALM", "that destroy belongs to another realm.")
@@ -1556,16 +1556,15 @@ local REFUSAL_TEXT = {
     end,
     action_forbidden = function()
         return label("DESTROY_REFUSAL_ACTION_FORBIDDEN",
-            "the game blocked that call from an addon; do it yourself and this list follows.")
+            "the game does not let addons do this; do it yourself and this list updates.")
     end,
     action_blocked = function()
         return label("DESTROY_REFUSAL_ACTION_BLOCKED",
-            "the game blocked that call here; do it yourself and this list follows.")
+            "the game blocked this; do it yourself and this list updates.")
     end,
     call_refused_unattributed = function()
         return label("DESTROY_REFUSAL_CALL_REFUSED_UNATTRIBUTED",
-            "the game did nothing and did not say why; do it yourself and this list"
-                .. " follows.")
+            "the game did nothing and gave no reason; do it yourself and this list updates.")
     end,
 }
 
@@ -1620,10 +1619,10 @@ function BBB:DestroyGuidedText(prepared)
         and itemNameOf(prepared.source and prepared.source.itemId) or nil
     if name == nil then
         return label("DESTROY_GUIDED_PLAIN",
-            "do it yourself from your bags; this list checks it happened.")
+            "do it yourself from your bags; this list updates once it is done.")
     end
     return BBB.FormatLabel("DESTROY_GUIDED_SLOT",
-        "cast %s yourself, then pick the %s in your bags; this list checks it happened.",
+        "cast %s yourself, then pick the %s in your bags; this list updates once it is done.",
         spellText(prepared.spellName), name)
 end
 

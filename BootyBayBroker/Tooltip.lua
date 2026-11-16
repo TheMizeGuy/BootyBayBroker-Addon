@@ -640,21 +640,29 @@ function BBB:TooltipBuyoutOffered()
 end
 
 -- The player's tooltip switches: the price line, then the stack row, the market row and
--- the sales and trend rows, which only hide within it, the trend's span, whether both
--- figure rows are plain switches (TooltipBuyoutOffered), the list of variants and the min
--- buyout row, which only hide within it too. All false for every way the preference
+-- the price change row, which only hide within it, the change's span, whether both
+-- figure rows are plain switches (TooltipBuyoutOffered), the list of variants, the min
+-- buyout row and the sold per day row, which only hide within it too, that row's three
+-- confidence switches (low, medium, high) and whether it draws the estimate's range, which
+-- is off until asked for. All false for every way the preference
 -- cannot be read: Bridge:ProfileTable contains AceDB's raising section read and the
 -- index, and the containment at the call covers the cell dereferences. An unset stack,
--- market, trend or buyout cell is on and an unset variants cell is off, as the Settings
+-- market, trend, buyout or confidence cell is on, an unset sold cell follows the trend
+-- cell, which once switched both rows, and an unset variants cell is off, as the Settings
 -- page reads them. A file-local function, so the containment allocates nothing on
 -- Retail's re-dispatch path.
 local function tooltipSwitches(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
     if not preference or not preference.enabled then return false, false, false, false end
     local plain = retailOrForever(addon)
+    local trend = preference.trend ~= false
+    local sold = preference.sold
+    if sold == nil then sold = trend end
     return true, preference.stack ~= false, preference.market ~= false,
-        preference.trend ~= false, preference.change, plain,
-        preference.variants == true, not plain or preference.buyout ~= false
+        trend, preference.change, plain,
+        preference.variants == true, not plain or preference.buyout ~= false,
+        sold == true, preference.soldLow ~= false, preference.soldMedium ~= false,
+        preference.soldHigh ~= false, preference.soldRange == true
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -903,12 +911,13 @@ local function addLastSeenLine(tooltip, fields, row, itemObservedAt)
         .. age .. " · " .. label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
 end
 
--- THE SALES AND TREND ROWS (Retail and WoW Forever). Six optional delivered columns, read
+-- THE SALES AND TREND ROWS (Retail and WoW Forever). Seven optional delivered columns, read
 -- by name off the row the draw already holds: `soldPerDay` and its `soldPerDayLow` and
--- `soldPerDayHigh` in hundredths of a unit, and `trend1d`, `trend3d`, `trend7d`, the price
--- now as permille of the price that long ago. Display only: the quote carries them for the
--- Market's band, and no accessor, total, mark or decision reads them. A cell that is not a
--- whole number in range is absent and costs only its row.
+-- `soldPerDayHigh` in hundredths of a unit, `soldPerDayTier`, how sure that estimate is
+-- (1 low, 2 medium, 3 high), and `trend1d`, `trend3d`, `trend7d`, the price now as permille
+-- of the price that long ago. Display only: the quote carries the sales and trend cells
+-- for the Market's band, and no accessor, total, mark or decision reads them. A cell that
+-- is not a whole number in range is absent and costs only its row.
 function BBB:TooltipTrendOffered()
     return retailOrForever(self)
 end
@@ -943,15 +952,12 @@ local function groupedWhole(n)
     return text
 end
 
--- Units a day from hundredths: whole and grouped from 10 up, else one decimal with a
--- trailing zero dropped; a positive figure under that decimal is "<0.1", never a 0.
+-- Units a day from hundredths, as a whole number, grouped: nobody sells part of an item.
+-- A positive figure that rounds to none is "<1", never a 0.
 local function perDayText(hundredths)
-    if hundredths >= 1000 then return groupedWhole(math.floor((hundredths + 50) / 100)) end
-    local tenths = math.floor((hundredths + 5) / 10)
-    if tenths == 0 and hundredths > 0 then return ("<0%s1"):format(decimalMark()) end
-    local whole, tenth = math.floor(tenths / 10), tenths % 10
-    if tenth == 0 then return ("%d"):format(whole) end
-    return ("%d%s%d"):format(whole, decimalMark(), tenth)
+    local whole = math.floor((hundredths + 50) / 100)
+    if whole == 0 and hundredths > 0 then return "<1" end
+    return groupedWhole(whole)
 end
 
 -- A signed percentage from permille: one decimal under 100, whole from 100 up.
@@ -965,13 +971,15 @@ local function changeText(permille)
 end
 
 -- The sales row's figure, or nil: drawn only with a positive high end and the point inside
--- its range, since three zeros mean "not known".
-local function soldPerDayText(point, low, high)
+-- its range, since three zeros mean "not known". `plain` draws the estimate without its
+-- range.
+local function soldPerDayText(point, low, high, plain)
     high = wholeNumber(high)
     if not high or high <= 0 then return nil end
     point, low = wholeNumber(point), wholeNumber(low)
     if not (point and low) or low > point or point > high then return nil end
     local pointText = perDayText(point)
+    if plain then return pointText end
     local lowText, highText = perDayText(low), perDayText(high)
     if lowText == pointText and highText == pointText then return pointText end
     return BBB.FormatLabel("TOOLTIP_SOLD_PER_DAY_RANGE", "%s (%s-%s)", pointText, lowText,
@@ -987,11 +995,12 @@ end
 --- THE SALES AND TREND ROWS' WORDS, the one place they are made: the tooltip's rows and the
 --- Market's band both draw these. From the six delivered cells as the row carries them
 --- (any value; one that is not a whole number in range is absent) and the change row's
---- span ("1d", "7d", else 3 days; nil reads the player's own setting): the sales row's
+--- span ("1d", "7d", else 3 days; nil reads the player's own setting) and `plain`, which
+--- draws the estimate without its range (the tooltip's own switch): the sales row's
 --- label and figure, then the change row's label and figure, each figure nil where its
 --- cells draw nothing and each label given whatever the figures. All nil on a client
 --- without the rows (TooltipTrendOffered).
-function BBB:SalesTrendRows(point, low, high, trend1d, trend3d, trend7d, span)
+function BBB:SalesTrendRows(point, low, high, trend1d, trend3d, trend7d, span, plain)
     if not self:TooltipTrendOffered() then return nil end
     if span == nil then
         local ok, read = pcall(playerSpan, self)
@@ -1013,18 +1022,36 @@ function BBB:SalesTrendRows(point, low, high, trend1d, trend3d, trend7d, span)
     if permille and permille > 0 and permille <= MAX_TREND_PERMILLE then
         change = changeText(permille)
     end
-    return label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"), soldPerDayText(point, low, high),
-        changeLabel, change
+    return label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"),
+        soldPerDayText(point, low, high, plain), changeLabel, change
 end
 
--- Both rows off the delivered row, each independent; nothing on a client without the
--- feature.
-local function trendRows(fields, row, span)
+-- Whether the player's confidence switches (`low`, `medium`, `high`) show an estimate of
+-- the delivered `tier`. A figure that names no tier is drawn while Medium or High is on:
+-- a delivery that names none carries no low estimate.
+local function soldTierShown(tier, low, medium, high)
+    if tier == 1 then return low end
+    if tier == 2 then return medium end
+    if tier == 3 then return high end
+    return medium or high
+end
+
+-- Both rows off the delivered row, each independent and each under its own switch
+-- (`showSold`, with the three confidence switches and `range`, the estimate's range beside
+-- it, and `showChange`); nothing on a client without the feature.
+local function trendRows(fields, row, span, showSold, showChange, low, medium, high, range)
     if type(fields) ~= "table" or type(row) ~= "table" then return nil end
-    return BBB:SalesTrendRows(cellOf(fields, row, "soldPerDay"),
-        cellOf(fields, row, "soldPerDayLow"), cellOf(fields, row, "soldPerDayHigh"),
-        cellOf(fields, row, "trend1d"), cellOf(fields, row, "trend3d"),
-        cellOf(fields, row, "trend7d"), span or "3d")
+    local point, lowEnd, highEnd, trend1d, trend3d, trend7d
+    if showSold and soldTierShown(cellOf(fields, row, "soldPerDayTier"), low, medium, high) then
+        point, lowEnd, highEnd = cellOf(fields, row, "soldPerDay"),
+            cellOf(fields, row, "soldPerDayLow"), cellOf(fields, row, "soldPerDayHigh")
+    end
+    if showChange then
+        trend1d, trend3d, trend7d = cellOf(fields, row, "trend1d"),
+            cellOf(fields, row, "trend3d"), cellOf(fields, row, "trend7d")
+    end
+    return BBB:SalesTrendRows(point, lowEnd, highEnd, trend1d, trend3d, trend7d, span or "3d",
+        not range)
 end
 
 -- `lead`: no figure row drew above them, so the first carries the brand and the leading
@@ -1247,7 +1274,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     -- The player's switches, resolved whole inside one containment; unreadable fails closed.
     local readable, enabled, showStack, showMarket, showTrend, span, plain, showVariants,
-        showBuyout = pcall(tooltipSwitches, BBB)
+        showBuyout, showSold, soldLow, soldMedium, soldHigh, soldRange =
+        pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
     -- The hovered link, and the WoW Forever price variant it names for this item.
     local link = shownLink(tooltip)
@@ -1294,8 +1322,9 @@ local function addPriceLine(tooltip, itemId, slotOf)
     local unpriced = priceVariant ~= nil and not variantExact
     -- The delivered row's sales and trend figures, drawn after the market row.
     local soldLabel, sold, changeLabel, change
-    if showTrend and row and not unpriced then
-        soldLabel, sold, changeLabel, change = trendRows(fields, row, span)
+    if (showTrend or showSold) and row and not unpriced then
+        soldLabel, sold, changeLabel, change = trendRows(fields, row, span, showSold,
+            showTrend, soldLow, soldMedium, soldHigh, soldRange)
     end
     if not (minBuyout or marketValue or sold or change) then return end
     -- Any other variant link priced at its base item (Retail's bonus ids, a Classic random

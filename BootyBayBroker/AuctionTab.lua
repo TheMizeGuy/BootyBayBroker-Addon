@@ -646,8 +646,8 @@ local function verdictLine()
     end
     if neutralKeyed() then
         verdictBadgeState = "muted"
-        return label("SCANMSG_NEUTRAL_HOUSE_KEYED", "This is a neutral auction house. Its"
-            .. " scan is saved as a market of its own, apart from your faction's.")
+        return label("SCANMSG_NEUTRAL_HOUSE_KEYED", "This is a neutral auction house. Its scan is"
+            .. " saved separately from your faction's.")
     end
     -- On a standalone install the green arm names what runs there (the player's scans
     -- and their guild's, nothing uploaded): Core's StandaloneStatusText.
@@ -912,7 +912,7 @@ local function hintLine(state)
     -- Not beside a refusal (a shut lane runs no scan) nor at a neutral house.
     if scanLaneShut() or neutralHouse() then return nil end
     return label("AH_TAB_SCAN_REWARD",
-        "A finished scan prices your item tooltips and bags on this realm at once.")
+        "When a scan finishes, your item tooltips and bags show this realm's prices right away.")
 end
 
 -- The PANEL's regions, not the progress section's: the section is down whenever there

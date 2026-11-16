@@ -2420,10 +2420,11 @@ local TEXT = {
         return label("VENDOR_DOCK_SELL_NO_HISTORY", "Sell needs the vendor history, which is off.")
     end,
     dockSellNoPrices = function()
-        return label("VENDOR_DOCK_SELL_NO_PRICES", "No auction prices now: junk only.")
+        return label("VENDOR_DOCK_SELL_NO_PRICES", "No auction prices now, so only junk is listed.")
     end,
     dockSellNoPool = function()
-        return label("VENDOR_DOCK_SELL_NO_POOL", "No auction prices on this realm: junk only.")
+        return label("VENDOR_DOCK_SELL_NO_POOL",
+            "This realm has no auction prices, so only junk is listed.")
     end,
     -- The two tabs over the dock's lists (Retail and WoW Forever), each with its list's
     -- count: a count, never a figure, and none at zero.
@@ -3194,10 +3195,10 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
                 ticking = tick
                 if text ~= nil and single then
                     sourceText = BBB.FormatLabel("VENDOR_VALUES_SOURCE",
-                        "Auction now: min buyout, else market value · %s", text)
+                        "Auction now: min buyout or market value · %s", text)
                 elseif text ~= nil then
                     sourceText = BBB.FormatLabel("VENDOR_VALUES_OLDEST",
-                        "Auction now: min buyout, else market value · several readings (oldest: %s)",
+                        "Auction now: min buyout or market value · oldest price: %s",
                         text)
                 end
             elseif pane.closed then
@@ -4752,10 +4753,10 @@ local function buildDock(owner, container)
         local sentence = nil
         if text ~= nil and single then
             sentence = BBB.FormatLabel("VENDOR_DOCK_SOURCE",
-                "Auction values: min buyout, else market value · %s", text)
+                "Auction values: min buyout or market value · %s", text)
         elseif text ~= nil then
             sentence = BBB.FormatLabel("VENDOR_DOCK_SOURCE_OLDEST",
-                "Auction values: min buyout, else market value · several readings (oldest: %s)",
+                "Auction values: min buyout or market value · oldest price: %s",
                 text)
         end
         container.sourceWhole = sentence

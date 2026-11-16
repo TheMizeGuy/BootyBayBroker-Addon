@@ -1700,8 +1700,7 @@ function BBB:AHCancelRefusalText(reason)
             or (pausable and "pausable" or "held"))
     elseif reason == "budget_spent" then
         return BBB.LocaleLabel("AHCANCEL_BUDGET_SPENT",
-            "this visit's searches are spent; close and"
-            .. " reopen the auction house to scan the rest")
+            "no searches left this visit; close and reopen the auction house to scan the rest")
     elseif reason == "visit_query" then
         return BBB.LocaleLabel("AHCANCEL_VISIT_QUERY",
             "still waiting for the auction house to send your listings")
@@ -2585,8 +2584,8 @@ end
 function BBB:AHCancelRecheckText(reason)
     if reason == "budget_spent" then
         return BBB.LocaleLabel("AHCANCEL_RECHECK_BUDGET_SPENT",
-            "this visit's searches are spent; close and reopen the auction house to"
-            .. " re-check this price")
+            "no searches left this visit; close and reopen the auction"
+            .. " house to re-check this price")
     elseif reason == "item_pages_spent" then
         return BBB.LocaleLabel("AHCANCEL_RECHECK_PAGES_SPENT",
             "this item cannot be searched again on this visit; close and reopen the"

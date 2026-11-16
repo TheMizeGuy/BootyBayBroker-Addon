@@ -2318,8 +2318,8 @@ end
 local REFUSAL_TEXT = {
     plan_stale = function()
         return label("VENDOR_REFUSAL_PLAN_OUT_OF_DATE",
-            "your task list is out of date; once the desktop app fetches a new one, it can"
-            .. " show by itself, and a reload loads it at once.")
+            "your task list is out of date; the next one from the desktop app can load on its own,"
+            .. " or right away after a reload.")
     end,
     schema_unsupported = function()
         return label("VENDOR_REFUSAL_SCHEMA_UNSUPPORTED",
@@ -2327,7 +2327,7 @@ local REFUSAL_TEXT = {
     end,
     validation_failed = function()
         return label("VENDOR_REFUSAL_VALIDATION_FAILED",
-            "that vendor row did not survive checking and will not be offered.")
+            "that vendor task failed the addon's checks, so it is not offered.")
     end,
     wrong_realm = function()
         return label("VENDOR_REFUSAL_WRONG_REALM", "that row belongs to another realm.")
@@ -2385,7 +2385,7 @@ local REFUSAL_TEXT = {
     end,
     vendor_value_changed = function()
         return label("VENDOR_REFUSAL_VALUE_CHANGED",
-            "this is worth more than your task list was willing to lose it for.")
+            "this item is now worth more than your task list's limit for vendoring it.")
     end,
     quote_unavailable = function()
         return label("VENDOR_REFUSAL_QUOTE_UNAVAILABLE",
@@ -2404,18 +2404,18 @@ local REFUSAL_TEXT = {
     end,
     action_forbidden = function()
         return label("VENDOR_REFUSAL_ACTION_FORBIDDEN",
-            "the game blocked that call from an addon; buy it yourself and this list follows.")
+            "the game does not let addons do this; buy it yourself and this list updates.")
     end,
     action_blocked = function()
         return label("VENDOR_REFUSAL_ACTION_BLOCKED",
-            "the game blocked that call here; buy it yourself and this list follows.")
+            "the game blocked this; buy it yourself and this list updates.")
     end,
     client_refused = function()
         return label("VENDOR_REFUSAL_CLIENT_REFUSED", "the game did not make that purchase.")
     end,
     call_refused_unattributed = function()
         return label("VENDOR_REFUSAL_CALL_REFUSED_UNATTRIBUTED",
-            "the game did nothing and did not say why; buy it yourself and this list follows.")
+            "the game did nothing and gave no reason; buy it yourself and this list updates.")
     end,
     revalidation_diff = function()
         return label("VENDOR_REFUSAL_REVALIDATION_DIFF",
@@ -2437,7 +2437,7 @@ local SALE_TEXT = {
     end,
     house_closed = function()
         return label("VENDOR_REFUSAL_SALE_HOUSE_CLOSED",
-            "sells only on an open Merchant tab, not while repairing.")
+            "selling works only on the merchant's Merchant tab, with repair mode off.")
     end,
     destination_unsupported = function()
         return label("VENDOR_REFUSAL_SALE_OTHER_WINDOW", "close the other window first.")
@@ -2462,7 +2462,7 @@ local SALE_TEXT = {
     end,
     action_forbidden = function()
         return label("VENDOR_REFUSAL_SALE_BLOCKED",
-            "blocked from an addon; right-click the item in your bags.")
+            "the game blocked the addon's sale; right-click the item in your bags.")
     end,
     call_refused_unattributed = function()
         return label("VENDOR_REFUSAL_SALE_SILENT",
@@ -2514,18 +2514,18 @@ function BBB:VendorGuidedText(direction, count)
         local left = positive(count)
         if left == 1 then
             return BBB.FormatLabel("VENDOR_GUIDED_BUY_ONE",
-                "buy %d from the merchant yourself; this list checks it arrived and"
-                .. " moves on.", left)
+                "buy %d from the merchant yourself; this list moves on"
+                .. " once it is in your bags.", left)
         elseif left ~= nil and left > 1 then
             return BBB.FormatLabel("VENDOR_GUIDED_BUY_MANY",
-                "buy %d from the merchant yourself; this list checks they arrived and"
-                .. " moves on.", left)
+                "buy %d from the merchant yourself; this list moves on"
+                .. " once they are in your bags.", left)
         end
         return label("VENDOR_GUIDED_BUY",
-            "buy it from the merchant yourself; this list checks it arrived and moves on.")
+            "buy it from the merchant yourself; this list moves on once it is in your bags.")
     end
     return label("VENDOR_GUIDED_SELL",
-        "sell it at the merchant yourself; this list checks it went and moves on.")
+        "sell it at the merchant yourself; this list moves on once it is sold.")
 end
 
 -- ── The registry entries ────────────────────────────────────────────────────

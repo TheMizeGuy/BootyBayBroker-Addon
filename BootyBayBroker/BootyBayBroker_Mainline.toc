@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.70.2
+## Version: 0.71.1
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -120,6 +120,8 @@ AHBuy.lua
 ShoppingLists.lua
 # WoW Forever only: Watch, guided buying's watch list (decision 51).
 AHWatch.lua [AllowLoadGameType camelot]
+# WoW Forever only: the price in the game's own Sell slot for a variant of gear (decision 60).
+AHSellSlot.lua [AllowLoadGameType camelot]
 # The export store and record writer, then the scan-fresh price source, ahead of both
 # scan lanes, which take what they share with them at load. Both products scan: Retail's
 # sweep stays on this computer (ScanStore.lua's local store), never an export.

@@ -205,8 +205,7 @@ local COLUMN_TEXT = {
 -- The Gross head's hover: why a post's and a cancel's Gross is a dash.
 function TEXT.grossTipText()
     return label("UI_LEDGER_GROSS_TIP",
-        "The money a row moved. A post or a cancel moved none, so its listing price is on"
-        .. " the row's hover.")
+        "Money paid or received. Posts and cancels have none; hover the row for its listing price.")
 end
 
 -- The Net head's hover while the width has dropped the Gross column.
@@ -611,8 +610,8 @@ end
 
 function TEXT.emptyNextText()
     return label("UI_LEDGER_EMPTY_NEXT",
-        "A sale is booked when you open your mailbox; a purchase, post or cancel when you"
-        .. " make it with BootyBayBroker.")
+        "Sales appear when you open your mailbox; purchases, posts and cancels appear when you make"
+        .. " them with BootyBayBroker.")
 end
 
 -- Recording on and nowhere for a row to land (Ledger.lua `BBB:LedgerDestination`): an

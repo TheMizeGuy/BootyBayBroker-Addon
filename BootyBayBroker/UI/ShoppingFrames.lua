@@ -108,7 +108,7 @@ local CAPTION = {
         return label("SHOP_RUN_AT_HOUSE", "Open the auction house to run the list.")
     end,
     COMBAT = function()
-        return label("SHOP_COMBAT_BECAUSE", "Buy next comes back when the fight ends.")
+        return label("SHOP_COMBAT_BECAUSE", "Buy next works again when the fight ends.")
     end,
 }
 

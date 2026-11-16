@@ -763,8 +763,8 @@ settle = function(stopReason, complete)
         -- and a player who asked hears why nothing was saved.
         if chosen and current.manual then
             BBB:Print(BBB.LocaleLabel("SCANMSG_NO_WHOLE_ITEM",
-                "Scan finished: no item could be saved with all of its listings, so the"
-                .. " last saved scan stands."))
+                "Scan finished, but no item was read in full, so nothing new was saved. Your"
+                .. " last saved scan is kept."))
         elseif stopReason == "replicate-empty" and current.manual then
             -- The legacy lane's sentence for the same ending (Scanner.lua).
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",

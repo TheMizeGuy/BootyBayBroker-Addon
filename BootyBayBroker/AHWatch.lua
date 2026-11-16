@@ -236,13 +236,14 @@ local STOP_TEXT = {
             "No mouse or character movement for 5 minutes.")
     end,
     unanswered = function()
-        return label("SHOP_WATCH_STOPPED_UNANSWERED", "A listing waited a minute for you.")
+        return label("SHOP_WATCH_STOPPED_UNANSWERED",
+            "You did not buy or skip a found listing for a minute.")
     end,
     time = function()
-        return label("SHOP_WATCH_STOPPED_TIME", "It ran for 30 minutes, the limit.")
+        return label("SHOP_WATCH_STOPPED_TIME", "It reached its 30-minute limit.")
     end,
     searches = function()
-        return label("SHOP_WATCH_STOPPED_SEARCHES", "It made 1,800 searches, the limit.")
+        return label("SHOP_WATCH_STOPPED_SEARCHES", "It reached its limit of 1,800 searches.")
     end,
     refusals = function()
         return label("SHOP_WATCH_STOPPED_REFUSALS",
@@ -338,7 +339,7 @@ local REFUSAL_TEXT = {
         return label("SHOP_WATCH_MARK_NEEDS_CAP", "Type a max price to watch this item.")
     end,
     needs_typed = function()
-        return label("SHOP_WATCH_MARK_NEEDS_TYPED", "Watch takes only a max price you typed.")
+        return label("SHOP_WATCH_MARK_NEEDS_TYPED", "Type your own max price to watch this item.")
     end,
     done = function()
         return label("SHOP_WATCH_MARK_DONE",
@@ -364,7 +365,8 @@ local REFUSAL_TEXT = {
         return label("SHOP_WATCH_MARK_FIXED", "Stop Watch to change its list.")
     end,
     duplicate = function()
-        return label("SHOP_WATCH_MARK_DUPLICATE", "On the list twice: Watch watches the first.")
+        return label("SHOP_WATCH_MARK_DUPLICATE",
+            "This item is on the list twice; only the first is watched.")
     end,
     changed = function()
         return label("SHOP_WATCH_LINE_CHANGED", "You changed this item, so Watch stopped watching it.")

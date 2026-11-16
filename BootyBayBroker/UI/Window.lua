@@ -155,11 +155,11 @@ local NAV_HINT = {
     end,
     shopping = function()
         return label("UI_NAV_HINT_SHOPPING",
-            "Your shopping list, bought one confirmed purchase at a time at the auction house.")
+            "Buy your shopping list at the auction house, one confirmed purchase at a time.")
     end,
     auctioning = function()
         return label("UI_NAV_HINT_AUCTIONING",
-            "Your post queue and posting rules, posted at the auction house.")
+            "Post from your bags at the auction house, priced by your posting rules.")
     end,
     cancel = function()
         return label("UI_NAV_HINT_CANCEL",
@@ -172,7 +172,7 @@ local NAV_HINT = {
     end,
     crafting = function()
         return label("UI_NAV_HINT_CRAFTING",
-            "Your craft queue and the materials it needs, crafted at the profession window.")
+            "Your craft queue and the materials it needs.")
     end,
     leveling = function()
         return label("UI_NAV_HINT_LEVELING",
@@ -313,7 +313,7 @@ local TEXT = {
     end,
     screen = function()
         return label("UI_SETTINGS_SCREEN",
-            "Turn the strip that saves each scan without a reload on or off")
+            "Turn reading scans from the game window on or off")
     end,
     -- When the whole-house scan starts, never whether a scan is shared: `on` and `off`
     -- set this install's automatic scan, and nothing here stops what is uploaded.
@@ -354,6 +354,10 @@ local TEXT = {
             .. " duration.")
     end,
     auctioningRules = function() return label("AUC_RULES_OPEN", "Posting rules") end,
+    -- The items hidden from the Auctioning tab's bags list (AHPost.lua `AHPostHidden`).
+    hidden = function() return label("UI_SETTINGS_HIDDEN", "Hidden items") end,
+    hiddenShow = function() return label("UI_SETTINGS_HIDDEN_SHOW", "Show again") end,
+    hiddenNone = function() return label("UI_SETTINGS_HIDDEN_NONE", "None") end,
     -- The Vendor panel: the least profit the panel beside a vendor asks of a carried item
     -- (VendorHistory.lua's setting), typed as money.
     vendor = function() return label("UI_NAV_VENDOR", "Vendor") end,
@@ -375,16 +379,16 @@ local TEXT = {
     end,
     highlightPriceNote = function()
         return label("UI_SETTINGS_HIGHLIGHT_PRICE_NOTE",
-            "An item is marked only when all you carry of it is priced at least this much"
-                .. " at auction.")
+            "Items are marked only if the ones in your bags would sell for at least this much"
+                .. " at auction, all together.")
     end,
     highlightGain = function()
         return label("UI_SETTINGS_HIGHLIGHT_GAIN", "Minimum profit")
     end,
     highlightGainNote = function()
-        return label("UI_SETTINGS_HIGHLIGHT_GAIN_NOTE", "An item is marked only when the"
-            .. " auction house would pay at least this much more than a vendor for all you"
-            .. " carry of it, after its cut.")
+        return label("UI_SETTINGS_HIGHLIGHT_GAIN_NOTE", "Items are marked only if selling the ones"
+            .. " in your bags at auction earns at least this much more than selling them to a"
+            .. " vendor, after the auction house's cut.")
     end,
     highlightOff = function()
         return label("UI_SETTINGS_HIGHLIGHT_OFF", "The highlight is off, so nothing is"
@@ -3323,7 +3327,7 @@ grid.SETTINGS_TABS = {
     { id = "game", page = "game",
       groups = { "tooltip", "bags", "professions", "panels", "vendor" } },
     { id = "auction", page = "auction",
-      groups = { "scan", "share", "house", "auctioning", "highlight" } },
+      groups = { "scan", "share", "house", "sell", "auctioning", "highlight" } },
     { id = "help", groups = { "help" } },
 }
 
@@ -3339,6 +3343,7 @@ grid.PREF_GROUPS = {
     end,
     scan = function() return label("PREF_GROUP_SCAN", "Scanning") end,
     share = function() return label("PREF_GROUP_SHARE", "Sharing") end,
+    sell = function() return label("PREF_GROUP_SELL", "Sell tab") end,
 }
 
 -- The page's measures: every control the window's press height (grid.controlHeight), an
@@ -3700,7 +3705,7 @@ local function layoutAuctioningPanel(section, width)
     local foot, middle = placeBeside(panel.note, panel, grid.besideColumn(section, column),
         0, y, width)
     placeAt(panel.rules, "LEFT", panel, column, middle)
-    return foot
+    return grid.hidden.layout(section, panel, foot, width)
 end
 
 -- A sentence block a row gap under what stands above it; one that says nothing takes
@@ -4265,6 +4270,133 @@ function grid.highlight.build(section, canvas)
     return panel
 end
 
+-- THE HIDDEN ITEMS, a row of the Auctioning group on Retail and WoW Forever: the items the
+-- player hid from the Auctioning tab's bags list (AHPost.lua `AHPostHidden`), newest first,
+-- each by the name its row drew, and Show again for the one picked. What the player wrote,
+-- not a setting: no registry entry holds it, so Restore defaults never reaches it.
+grid.hidden = {
+    -- The list's width: the Bag highlight list's, and up to a long version name's where the
+    -- row has room for it with Show again beside it.
+    WIDTH = 216, WIDTH_MAX = 320,
+}
+
+function grid.hidden.offered()
+    if type(BBB.AHPostHidden) ~= "function" or type(BBB.AHPostShowAgain) ~= "function" then
+        return false
+    end
+    local version = grid.prefs.ask("GetGameVersion")
+    return version == "retail" or version == "forever"
+end
+
+-- A name the game has not given yet repaints the group when it arrives.
+function grid.hidden.arrived()
+    local section = window and window._sections and window._sections.settings
+    local panel = type(section) == "table" and section.auctioning or nil
+    if type(panel) == "table" then grid.hidden.paint(panel) end
+end
+
+-- An entry's name: its version's whole name, else the item's, with its item level where
+-- the level is what tells this entry apart (Retail gear keyed by its level).
+function grid.hidden.name(entry)
+    local name = nil
+    local suffix = tonumber(entry.suffix) or 0
+    if suffix > 0 then
+        name = grid.prefs.ask("ItemVersionName", entry.itemId, entry.suffix)
+    end
+    if type(name) ~= "string" or name == "" then
+        name = UI.ItemName(entry.itemId, grid.hidden.arrived)
+    end
+    if type(name) ~= "string" or name == "" then
+        name = BBB.FormatLabel("AUC_POSTED_ITEM_FALLBACK", "Item %d", entry.itemId)
+    end
+    if suffix == 0 and tonumber(entry.level) ~= nil then
+        name = BBB.FormatLabel("UI_SETTINGS_HIDDEN_LEVEL", "%s, item level %d", name,
+            entry.level)
+    end
+    return name
+end
+
+-- The list as the lane holds it, the player's pick kept while it is still hidden, else
+-- the newest; with none, the list says so in its field and both controls grey.
+function grid.hidden.paint(panel)
+    local drop = panel and panel.hidden
+    if drop == nil then return false end
+    local list = grid.prefs.ask("AHPostHidden")
+    if type(list) ~= "table" then list = {} end
+    local items, picked = {}, nil
+    for i = #list, 1, -1 do
+        local entry = list[i]
+        items[#items + 1] = { id = entry.identity, untrusted = grid.hidden.name(entry) }
+        if entry.identity == panel._hiddenPick then picked = entry.identity end
+    end
+    drop:SetItems(items, picked or (items[1] and items[1].id))
+    local any = #items > 0
+    drop:SetUIEnabled(any)
+    panel.showAgain:SetUIEnabled(any)
+    return true
+end
+
+function grid.hidden.show(panel)
+    local ok, identity = pcall(panel.hidden.Selected, panel.hidden)
+    if not ok or type(identity) ~= "string" then return false end
+    panel._hiddenPick = nil
+    local called, done = pcall(BBB.AHPostShowAgain, BBB, identity)
+    grid.hidden.paint(panel)
+    return called and done == true
+end
+
+-- The row a row gap under what stands above it: its label in the tab's column, the list
+-- in the control column, Show again beside it or under it where the row has no room.
+-- Answers the row's foot.
+function grid.hidden.layout(section, panel, y, width)
+    if panel.hidden == nil then return y end
+    local gapY, gapX = themeSpace("sm", 4), themeSpace("md", 8)
+    local rowH = grid.controlHeight()
+    local column = labelColumn(section)
+    y = y + gapY
+    local showW = panel.showAgain:FitWidth()
+    local wide = math.max(math.min(grid.hidden.WIDTH_MAX, width - column - gapX - showW),
+        grid.hidden.WIDTH)
+    wide = math.max(math.min(wide, width - column), UI.WINDOW_HIT_TARGET)
+    if panel._hiddenWide ~= wide then
+        panel._hiddenWide = wide
+        call(panel.hidden, "SetWidth", wide)
+    end
+    placeAt(panel.hiddenLabel, "LEFT", panel, 0, y + rowH / 2)
+    placeAt(panel.hidden, "LEFT", panel, column, y + rowH / 2)
+    local x = column + wide + gapX
+    if x + showW > width then
+        y = y + rowH + gapY
+        x = column
+    end
+    placeAt(panel.showAgain, "LEFT", panel, x, y + rowH / 2)
+    return y + rowH
+end
+
+-- The row's controls on the Auctioning group, where offered; nothing at all elsewhere.
+function grid.hidden.build(section, panel)
+    if not grid.hidden.offered() then return false end
+    local height = grid.controlHeight()
+    panel.hidden = UI.Dropdown(panel, {
+        dynamic = true, width = grid.hidden.WIDTH, height = height,
+        emptyText = TEXT.hiddenNone,
+        onSelect = function(id) panel._hiddenPick = id end,
+    })
+    panel.showAgain = UI.Button(panel, { kind = "secondary", fit = true, height = height,
+        onClick = function() grid.hidden.show(panel) end })
+    if not (panel.hidden and panel.showAgain) then
+        call(panel.hidden, "Hide")
+        call(panel.showAgain, "Hide")
+        panel.hidden, panel.showAgain = nil, nil
+        return false
+    end
+    panel.showAgain:SetWords(TEXT.hiddenShow)
+    panel.hiddenLabel = rowLabel(panel, TEXT.hidden)
+    grid.prefs.addLabel(section, "auction", panel.hiddenLabel)
+    grid.hidden.paint(panel)
+    return true
+end
+
 
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
 -- in a column after the longest. Each entry is [key region, meaning block], under
@@ -4732,9 +4864,20 @@ function grid.prefs.addLabel(section, tab, region)
     if region ~= nil and labels ~= nil then labels[#labels + 1] = region end
 end
 
+-- How many switches deep an entry hangs: one for a switch that needs another, two for one
+-- under that. A chain that does not end is cut at the page's deepest step.
+function grid.prefs.depth(def)
+    local depth = 0
+    while type(def) == "table" and def.needs ~= nil and depth < 3 do
+        depth = depth + 1
+        def = grid.prefs.ask("PreferenceInfo", def.needs)
+    end
+    return depth
+end
+
 function grid.prefs.row(section, panel, tab, id, def)
     local row = { id = id, def = def, panel = panel, section = section, tab = tab,
-        indent = def.needs ~= nil }
+        indent = grid.prefs.depth(def) }
     if def.kind == "toggle" then
         row.label = rowLabel(panel, def.label)
         row.check = checkRow(panel, def.text, false,
@@ -4862,7 +5005,8 @@ function grid.prefs.beside(panel, row, line, step, right)
 end
 
 -- A registry group's rows down the label column: a dependent switch one step in from
--- the control column, a choice's hint under its track. Answers the group's height.
+-- the control column for each switch it hangs under, a choice's hint under its track.
+-- Answers the group's height.
 function grid.prefs.layout(section, panel, width)
     local gapY = themeSpace("sm", 4)
     local column = labelColumn(section)
@@ -4875,7 +5019,7 @@ function grid.prefs.layout(section, panel, width)
             if placed > 0 then y = y + gapY end
             placed = placed + 1
             if row.check ~= nil then
-                local x = column + (row.indent and step or 0)
+                local x = column + row.indent * step
                 lines[row.id] = { y = y }
                 y = layoutCheck(panel, row.label, row.check, x, width, y)
                 lines[row.id].right = x + (tonumber(call(row.check, "GetWidth")) or 0)
@@ -5379,6 +5523,7 @@ local function buildSettings(win, host)
         })
         if auctioning.rules then auctioning.rules:SetWords(TEXT.auctioningRules) end
         auctioning.note = sentence(auctioning, TEXT.auctioningNote, "text.mid")
+        grid.hidden.build(section, auctioning)
     end
     section.auctioning = auctioning
 
@@ -5946,6 +6091,7 @@ local function buildWindow()
         if panel.dock then panel.dock:Choose(st.dockMount) end
         if panel.vendor then vendorGain.paint(self, panel.vendor) end
         if panel.highlight then grid.highlight.paint(panel.highlight) end
+        if panel.auctioning then grid.hidden.paint(panel.auctioning) end
         -- The reset press follows the mount in force: a window to move, or none.
         if panel.dockReset then
             call(panel.dockReset, dockIsWindow() and "Show" or "Hide")

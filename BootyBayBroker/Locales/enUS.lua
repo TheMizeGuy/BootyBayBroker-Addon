@@ -245,7 +245,7 @@ L["BAG_HIGHLIGHT_PROFILE_NUMBERED"] = "Profile %d"
 -- amounts in Settings. Both %s are money amounts ("10s 0c"). "after the auction house's
 -- cut" belongs to the second amount: the first is the auction price before the cut, for
 -- all of them together.
-L["BAG_HIGHLIGHT_RULE"] = "Marks an item when all you carry of it is priced at %s or more and brings at least %s more than a vendor pays, after the auction house's cut."
+L["BAG_HIGHLIGHT_RULE"] = "Marks items that would sell at auction for at least %s in total, and for at least %s more than a vendor pays, after the auction house's cut."
 -- The hover of the tickbox beside the bag value: a title saying what ticking it does,
 -- then the rule above, then "Profile" as the label of a row whose value is the name of
 -- the profile in force, then where the rule is changed. "Settings" and "Auction house" are
@@ -537,7 +537,7 @@ L["STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE"] = "WoW Forever ruleset unreada
 -- SCANMSG_CAPTURE_* pair they name no action. No trailing periods. "%s" is the shared
 -- listing phrase (STATUS_LISTING_ONE/MANY), never a bare number.
 L["OUTCOME_KEPT_BETTER"] = "scan finished: a larger recent scan is already saved"
-L["OUTCOME_NO_SERVER_TIME"] = "scan finished: the game gave no server time to stamp it"
+L["OUTCOME_NO_SERVER_TIME"] = "scan finished but not saved: the game did not report the server time"
 L["OUTCOME_IDENTITY"] = "scan finished: this character's realm or faction is unresolved"
 -- WoW Forever only: the ruleset the sweep was keyed under was not confirmed when it was
 -- written, so nothing it read was saved.
@@ -590,8 +590,8 @@ L["SCANMSG_NEUTRAL_HOUSE"] = "This is a neutral auction house, a market of its o
 -- The same house where the WoW Forever scan lane keys it as a market of its own
 -- (ReplicateScan.lua's NeutralHouseKeyed): its sweep is saved apart from the faction
 -- market and prices none of this client's tooltips, so it must not read as the faction's.
-L["SCANMSG_NEUTRAL_HOUSE_KEYED"] = "This is a neutral auction house. Its scan is saved as a market of its own, apart"
-    .. " from your faction's."
+L["SCANMSG_NEUTRAL_HOUSE_KEYED"] = "This is a neutral auction house. Its scan is saved"
+    .. " separately from your faction's."
 L["SCANMSG_ALREADY_RUNNING"] = "A scan is already running. It will report when it finishes."
 L["SCANMSG_THROTTLE_BUSY"] = "Can't query the auction house right now. Wait a few seconds."
 L["SCANMSG_QUERY_REFUSED"] = "The game refused the auction-house query. Try /reload."
@@ -635,12 +635,12 @@ L["SCANMSG_GETALL_FALLBACK"] = "The full download read nothing; reading the auct
 -- A capture that was read and then refused. The listing count is the shared
 -- ListingPhrase above, so these carry the phrase rather than a number.
 L["SCANMSG_KEPT_BETTER"] = "Scan finished: %s captured, keeping the larger recent scan already saved."
-L["SCANMSG_NO_CLOCK"] = "Scan finished: %s captured, but the game published no server time to stamp them with."
+L["SCANMSG_NO_CLOCK"] = "Scan finished: %s read, but not saved because the game did not report the server time."
 L["SCANMSG_UNRESOLVED_IDENTITY"] = "Scan finished: %s captured, but this character's realm or faction could not be resolved for upload."
 L["SCANMSG_RULESET"] = "Scan finished: %s captured, but this character's WoW Forever ruleset could not be confirmed, so nothing was saved."
 -- A WoW Forever scan that read the house but could keep no item with every one of its
 -- listings, so it saved nothing; manual scans only.
-L["SCANMSG_NO_WHOLE_ITEM"] = "Scan finished: no item could be saved with all of its listings, so the last saved scan stands."
+L["SCANMSG_NO_WHOLE_ITEM"] = "Scan finished, but no item was read in full, so nothing new was saved. Your last saved scan is kept."
 
 -- The two ways a sweep dies mid-flight, and the one way a turn does; manual scans only.
 -- One join each: the cause joins with a comma and the instruction stands as its own
@@ -687,7 +687,7 @@ L["AH_TAB_PAUSE_PENDING"] = "Pausing once the page in hand is read."
 -- The auction-house bars' title and sentence while the market sweep holds the visit's
 -- searches; the hint follows where the Pause scan press beside it can lift the hold.
 L["AH_SWEEP_TITLE"] = "Market scan running"
-L["AH_SWEEP_WAITS"] = "Your searches wait for it."
+L["AH_SWEEP_WAITS"] = "Your searches start when it finishes."
 L["AH_SWEEP_PAUSE_HINT"] = "Pause it to search now; it carries on next visit."
 L["AH_TAB_SYNC_TIP_RUNNING"] = "A scan is running. Reloading now ends it."
 -- The sync button's refusal, the one state that greys it: a reload is declined in
@@ -714,8 +714,8 @@ L["AH_TAB_SAVE_HINT"] = "Press Save now to write it to disk."
 -- bag line on the realm it read at once (the dock says it in the same words,
 -- UI_DOCK_SCAN_REWARD_FOREVER). Forward-looking and static: it names no realm, no
 -- deadline and no price, and never ties delivered prices to a scan (they need none).
-L["AH_TAB_SCAN_REWARD"] = "A finished scan prices your item tooltips and bags on this realm"
-    .. " at once."
+L["AH_TAB_SCAN_REWARD"] = "When a scan finishes, your item tooltips and bags show this"
+    .. " realm's prices right away."
 
 -- ── The right column: what the addon holds for you ──────────────────────────
 -- COUNTERS, never values: "%d stored" counts the rows this install holds, and the
@@ -875,8 +875,8 @@ L["CMD_STATUS_PRICES_FOREVER_RULESET_UNREADABLE"] = "in-game prices: this WoW Fo
 -- The /reload clause belongs to the delivered form alone: prices arrive in AppData.lua,
 -- which WoW reads only at addon load. A translation may reorder the clause but must not
 -- drop it. The scan form needs none: a finished sweep prices the realm at once.
-L["CMD_STATUS_PRICES_NONE"] = "in-game prices: none right now — a scan here prices this"
-    .. " realm at once"
+L["CMD_STATUS_PRICES_NONE"] = "in-game prices: none yet. Scan this auction"
+    .. " house to get them right away"
 L["CMD_STATUS_PRICES_NONE_DELIVERED"] = "in-game prices: none right now — the desktop"
     .. " app delivers them; /reload picks them up"
 -- The delivered form where the desktop app offers live updates and this session has one
@@ -923,7 +923,7 @@ L["CMD_STATUS_PRICES_PEER_OPEN"] = "in-game prices: %s from %s's scan"
 -- (Constants.lua LocalSweepOnlyMarket: plain Classic Era, Hardcore Era), when no sweep is
 -- pricing it now. It replaces CMD_STATUS_PRICES_NO_LANE there, which would say the
 -- realm has no price at all. Names no data source and no website.
-L["CMD_STATUS_PRICES_OWN_SCANS"] = "in-game prices: from your own scans only on this realm — a scan here prices it at once"
+L["CMD_STATUS_PRICES_OWN_SCANS"] = "in-game prices: only from your own scans on this realm. Scan here to get them right away"
 -- The same row on a WoW Forever client in a region with no WoW Forever delivery (KR,
 -- TW): it names the regions that are served, so the player learns why this one is not.
 L["CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION"] = "in-game prices: from your own scans only — WoW Forever prices are delivered in the Americas and Europe"
@@ -1021,8 +1021,8 @@ L["SV_DROPPED_MAILS"] = "%d mailbox readings"
 L["SV_DROPPED_AND"] = " and "
 -- The login print, once per logout record. The rescan tail only where a scan went: a
 -- name list refills on its own as items are seen.
-L["SV_BUDGET_LOGIN_EVICTED"] = "At your last logout your saved data was over the size the"
-    .. " game can safely load, so %s went to keep the rest"
+L["SV_BUDGET_LOGIN_EVICTED"] = "At your last logout your saved data was too large for the game to"
+    .. " load safely, so the addon removed %s to keep the rest"
 L["SV_BUDGET_LOGIN_RESCAN"] = " — scan again to bring its prices back."
 L["SV_BUDGET_LOGIN_END"] = "."
 L["SV_BUDGET_LOGIN_BREACH"] = "At your last logout your saved data was still over the size the game can safely load after"
@@ -1166,8 +1166,8 @@ L["CMD_HELP_MEANING_MARKET"] = "every item with a price at your auction house; /
 -- No count per press: one press makes one craft on most clients and the whole batch the
 -- bags cover on WoW Forever (CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR), so the row promises only
 -- that nothing is crafted without the player's press.
-L["CMD_HELP_MEANING_CRAFT"] = "your craft queue, crafted only when you press; /bbb craft reset"
-    .. " allows another after the game refuses one"
+L["CMD_HELP_MEANING_CRAFT"] = "your craft queue, which crafts only when you press; /bbb craft reset"
+    .. " lets you try again after the game refuses a craft"
 -- The logistics section, naming its mail allowlist by the typed forms: a mail task's
 -- "allow the name first" refusal leads here, and `forget` is the one way off the list.
 L["CMD_HELP_MEANING_LOGISTICS"] = "your warehouse, mail, vendor and destroy lists; /bbb logistics"
@@ -1193,7 +1193,7 @@ L["CMD_HELP_MEANING_TASKS_STANDALONE"] = "Shopping, Auctioning and Crafting hold
 -- unsaved rows of the sweep are lost.
 L["CMD_SYNC_COMBAT"] = "Not while you're in combat. Try again after the fight."
 L["CMD_SYNC_SAVING"] = "Saving your collected data now. The UI will reload."
-L["CMD_SYNC_MID_SCAN"] = " The scan in progress loses whatever it has not banked yet."
+L["CMD_SYNC_MID_SCAN"] = " The running scan stops, and anything it has not saved yet is lost."
 L["CMD_SYNC_NO_RELOAD"] = "The game could not reload the UI. Type /reload, or log out, to save."
 
 -- /bbb tooltip. Two whole sentences rather than a "%s" the caller fills with on/off,
@@ -1235,8 +1235,8 @@ L["CMD_TASKS_UNDISPLAYABLE_ONE"] = "%d row needs a newer addon version to displa
 -- The visit's targeted-search budget, spent. Said once per visit, with both numbers. The
 -- instruction is the point: no timer retries the search, so closing and reopening the
 -- auction house is what continues.
-L["CMD_TASKS_SEARCH_BUDGET_SPENT"] = "This visit's auction house searches are spent (%d of %d). Close and reopen the auction"
-    .. " house to continue."
+L["CMD_TASKS_SEARCH_BUDGET_SPENT"] = "You have used all the auction house searches for this visit"
+    .. " (%d of %d). Close and reopen the auction house to search again."
 -- /bbb tasks ack <number>, the acknowledge action (WorkflowReceipts.lua). %d is the
 -- display number /bbb tasks prints, echoed back. The two confirmations carry the /reload
 -- half in SCANMSG_SYNC_HINT's spelling: an acknowledgement reaches the website only after
@@ -1473,8 +1473,8 @@ L["CMD_CHAR_REALM_UNKNOWN"] = "Couldn't tell which realm this is, so no characte
     .. " collected."
 -- The open lanes, named: a client that never loads Inventory.lua gets a form that does
 -- not mention bag changes.
-L["CMD_CHAR_EMPTY_FULL"] = "Nothing captured for this character yet. Gold and bag changes record it."
-L["CMD_CHAR_EMPTY_GOLD"] = "Nothing captured for this character yet. A change in your gold records it."
+L["CMD_CHAR_EMPTY_FULL"] = "Nothing recorded for this character yet. Recording starts when your gold or bags change."
+L["CMD_CHAR_EMPTY_GOLD"] = "Nothing recorded for this character yet. Recording starts when your gold changes."
 
 -- The two stored-payload cells, promoted onto BBB (BBB:AuctionCompletenessText /
 -- BBB:InventoryCountText) because three surfaces render them. The auction ladder is
@@ -1738,7 +1738,7 @@ L["UI_STATUS_REASON"] = "· %s"
 -- The action captions: assisted execution, guided buying, "Buy next"; never "auto-buy",
 -- never a word that implies the addon acts on its own.
 L["UI_CONFIRM_BUY_NEXT"] = "Buy next"
-L["UI_CONFIRM_POST_NEXT"] = "Post next"
+L["UI_CONFIRM_POST_NEXT"] = "Post"
 L["UI_CONFIRM_CANCEL_NEXT"] = "Cancel next"
 L["UI_CONFIRM_CRAFT_NEXT"] = "Craft next"
 L["UI_CONFIRM_SEND_NEXT"] = "Send next"
@@ -1777,12 +1777,13 @@ L["UI_CONFIRM_TRY_BUTTON"] = "Use the addon's button"
 L["UI_CONFIRM_TRY_ENABLE"] = "Enable %s"
 L["UI_CONFIRM_TRY_WARNING"] = "The game may answer with a blocked-action message; nothing else happens if it does."
 -- One armed action per task, across every copy of a list that is open.
-L["UI_CONFIRM_TASK_HELD"] = "another copy of this list already has that task armed."
+L["UI_CONFIRM_TASK_HELD"] = "this task is already waiting for your press in"
+    .. " another copy of this list."
 -- The unknown latch. A client that never said what happened is not a client that
 -- said nothing happened, and re-arming on that silence is how one purchase becomes
 -- two.
 L["UI_CONFIRM_UNKNOWN_LATCH"] = "The game never said whether that went through. Check your bags and mail before trying again."
-L["UI_CONFIRM_DISARMED"] = "something moved, so this stood down."
+L["UI_CONFIRM_DISARMED"] = "something changed just before your press."
 
 -- The diff panel: the one surface that exists purely to say NO. Title, the two
 -- answers it offers, and the thirteen reasons an action stops.
@@ -1801,8 +1802,8 @@ L["UI_DIFF_REASON_FUNDS_SHORT"] = "you no longer have the money for this."
 L["UI_DIFF_REASON_CAP_EXCEEDED"] = "this would go over the max price you set."
 L["UI_DIFF_REASON_REALM_CHANGED"] = "this task list was built for another realm."
 L["UI_DIFF_REASON_ITEM_CHANGED"] = "that is not the item this task named."
-L["UI_DIFF_REASON_PLAN_OUT_OF_DATE"] = "your task list is out of date; once the desktop app"
-    .. " fetches a new one, it can show by itself, and a reload loads it at once."
+L["UI_DIFF_REASON_PLAN_OUT_OF_DATE"] = "your task list is out of date; the next one from the"
+    .. " desktop app can load on its own, or right away after a reload."
 L["UI_DIFF_REASON_QUOTE_CHANGED"] = "the auction house quoted a different price."
 L["UI_DIFF_REASON_REVALIDATION_RAISED"] = "the addon hit an error while re-checking; nothing was pressed."
 L["UI_DIFF_REASON_BID_CHANGED"] = "a bid landed on that listing before this could be confirmed."
@@ -1862,14 +1863,14 @@ L["DIFF_FIELD_AUCTION_UNIT"] = "Auction price, each"
 L["UI_GUIDED_VENDOR"] = "open the merchant and shift-click this stack to sell it."
 L["UI_GUIDED_DESTROY"] = "drag this item out of your bags and answer the game's warning."
 L["UI_GUIDED_MAIL_SEND"] = "open the mailbox, attach this stack and send it yourself."
-L["UI_GUIDED_GENERIC"] = "the game will not let an addon do this for you; do it yourself and this list follows along."
+L["UI_GUIDED_GENERIC"] = "the game does not let addons do this; do it yourself and this list updates."
 -- The auction families' own, per house: the tab named is the one each house's own
 -- frame shows (legacy Browse / Bids / Auctions, modern Buy / Sell / Auctions).
 L["UI_GUIDED_BUY_LEGACY"] = "buy it in the Browse tab, then check the count."
 L["UI_GUIDED_BUY_MODERN"] = "buy it in the Buy tab, then check the count."
-L["UI_GUIDED_POST_LEGACY"] = "post it in the Auctions tab; this list follows along."
-L["UI_GUIDED_POST_MODERN"] = "post it in the Sell tab; this list follows along."
-L["UI_GUIDED_CANCEL"] = "cancel it in the Auctions tab; this list follows along."
+L["UI_GUIDED_POST_LEGACY"] = "post it in the Auctions tab and this list updates."
+L["UI_GUIDED_POST_MODERN"] = "post it in the Sell tab and this list updates."
+L["UI_GUIDED_CANCEL"] = "cancel it in the Auctions tab and this list updates."
 
 -- A refusal the client attributed to US, by name, on a call this family makes.
 -- `%s` is the caption of the press the game blocked ("Buy next"); the second line is
@@ -1877,8 +1878,8 @@ L["UI_GUIDED_CANCEL"] = "cancel it in the Auctions tab; this list follows along.
 L["UI_REFUSED_TITLE"] = "The game refused that"
 L["UI_REFUSED_BECAUSE"] = "the game blocked the addon's %s press."
 L["UI_REFUSED_BECAUSE_PRESS"] = "the game blocked the addon's press."
-L["UI_REFUSED_NEXT"] = "you can still do it yourself; this list follows along."
-L["UI_REFUSED_NEXT_STEP"] = "You can still do it yourself; this list follows along."
+L["UI_REFUSED_NEXT"] = "you can still do it yourself, and this list updates."
+L["UI_REFUSED_NEXT_STEP"] = "You can still do it yourself, and this list updates."
 
 -- Blizzard's own confirmation, standing in front of our pending action. We never
 -- click it and never hide it; the only thing this addon does about it is wait, and
@@ -1902,7 +1903,7 @@ L["UI_ACTION_TITLE_COMBAT"] = "In combat"
 -- What the pending state says while the game has the action and nothing has
 -- answered: the one reassurance a player needs is that nothing else will fire.
 L["UI_ACTION_PENDING_BECAUSE"] = "the game has not answered yet; nothing else will be pressed."
-L["UI_ACTION_COMBAT_BECAUSE"] = "this comes back when the fight ends."
+L["UI_ACTION_COMBAT_BECAUSE"] = "this works again when the fight ends."
 -- The words beside the bar's unit price and total, where the line has room for them.
 L["UI_ACTION_CONTEXT_EACH"] = "each"
 L["UI_ACTION_CONTEXT_TOTAL"] = "total"
@@ -1936,14 +1937,14 @@ L["ACTION_REASON_KILL_SWITCH_OFF"] = "this action is switched off"
 -- theirs did it.
 L["ACTION_REASON_RELEASE_OFF"] = "this is paused for now; do it in the game's own window meanwhile."
 L["ACTION_REASON_API_ABSENT"] = "the game does not offer that action"
-L["ACTION_REASON_GENERATION_MISMATCH"] = "this realm's auction house is not the one this action speaks to"
+L["ACTION_REASON_GENERATION_MISMATCH"] = "this action does not work with this realm's auction house"
 L["ACTION_REASON_FRAME_CLOSED"] = "open the window this action needs"
 L["ACTION_REASON_PLAN_ABSENT"] = "no task list is loaded"
-L["ACTION_REASON_PLAN_STALE"] = "your task list is out of date; once the desktop app fetches a new one, it can"
-    .. " show by itself, and a reload loads it at once"
+L["ACTION_REASON_PLAN_STALE"] = "your task list is out of date; the next one from the desktop app"
+    .. " can load on its own, or right away after a reload"
 -- An unverified client is a statement about EVIDENCE, never a refusal: the family still
 -- runs, and nobody has yet confirmed it on this game version.
-L["ACTION_REASON_UNVERIFIED_CLIENT"] = "nobody has confirmed this action on this game version yet"
+L["ACTION_REASON_UNVERIFIED_CLIENT"] = "this action has not been tested on this game version yet"
 -- The two halves of one absence: the action has not loaded, or it registers lazily
 -- (`not_registered`) and nobody has opened its surface yet, which is the next move.
 L["ACTION_REASON_NOT_LOADED"] = "the addon has not loaded this action"
@@ -1951,7 +1952,7 @@ L["ACTION_REASON_NOT_REGISTERED"] = "this action has not been set up yet on this
 -- The guided-manual fallback, said out loud. A family the client refused once keeps
 -- refusing, so the honest line names the split — the addon still finds, values and
 -- orders the action, and the click is the player's.
-L["ACTION_REASON_PLAYER_EXECUTES"] = "the game will not let the addon make that call, so do it yourself; the addon keeps track"
+L["ACTION_REASON_PLAYER_EXECUTES"] = "the game does not let addons do this; do it yourself and this list updates"
 
 -- The other closed set (Actions.lua's ACTION_ARM_REFUSALS): why the click the player just
 -- made did not happen. Each names the player's NEXT MOVE: press it again, leave the
@@ -2016,20 +2017,21 @@ L["UI_GROUP_RECORDS"] = "Records"
 L["UI_NAV_BADGE_COUNT"] = "%s: %d"
 -- What each section is for, one whole sentence on its nav row's hover, under the
 -- row's word and above any badge's meaning, so a player learns the twelve sections
--- without opening each. Where the section works is part of the sentence. Name the
+-- without opening each. Most also say where the section works. Name the
 -- other sections by their nav words (UI_NAV_*) and the warehouse press by its caption
 -- (WAREHOUSE_MOVE_ALL). UI_NAV_HINT_TASKS_STANDALONE replaces UI_NAV_HINT_TASKS on an
 -- install the desktop app has never written to. The hover wraps, so length is free.
 L["UI_NAV_HINT_DASHBOARD"] = "Your gold across characters, your daily net and your own auctions."
 L["UI_NAV_HINT_TASKS"] = "Your task list from the desktop app, one confirmed step at a time."
 L["UI_NAV_HINT_TASKS_STANDALONE"] = "Task lists come with the desktop app; your own lists are in Shopping, Auctioning and Crafting."
-L["UI_NAV_HINT_SHOPPING"] = "Your shopping list, bought one confirmed purchase at a time at the auction house."
-L["UI_NAV_HINT_AUCTIONING"] = "Your post queue and posting rules, posted at the auction house."
+L["UI_NAV_HINT_SHOPPING"] = "Buy your shopping list at the auction house, one confirmed purchase at a time."
+L["UI_NAV_HINT_AUCTIONING"] = "Post from your bags at the auction house,"
+    .. " priced by your posting rules."
 L["UI_NAV_HINT_CANCEL"] = "Checks your own auctions for undercuts while the auction house is open."
 -- The Market row's hover: what the section is for. "From anywhere": it works away from
 -- the auction house too, over the prices the addon already holds.
 L["UI_NAV_HINT_MARKET"] = "Prices for every item at your auction house, to search, sort and compare from anywhere."
-L["UI_NAV_HINT_CRAFTING"] = "Your craft queue and the materials it needs, crafted at the profession window."
+L["UI_NAV_HINT_CRAFTING"] = "Your craft queue and the materials it needs."
 L["UI_NAV_HINT_MAIL"] = "The mail you opened and sent, and items to send to your other characters at a mailbox."
 L["UI_NAV_HINT_VENDOR"] = "What you sold to merchants, and what to sell or buy while one is open."
 L["UI_NAV_HINT_WAREHOUSE"] = "Rules for what stays in your bags and what goes to the bank; Move all works at the bank."
@@ -2101,7 +2103,7 @@ L["UI_SETTINGS_STATUS"] = "What the addon is doing on this realm, and anything s
 L["UI_SETTINGS_TOOLTIP"] = "Show or hide the BootyBayBroker line on item tooltips"
 L["UI_SETTINGS_BAGS"] = "Show or hide the bag value line"
 L["UI_SETTINGS_PEERS"] = "Share auction scans with your guild and group"
-L["UI_SETTINGS_SCREEN"] = "Turn the strip that saves each scan without a reload on or off"
+L["UI_SETTINGS_SCREEN"] = "Turn reading scans from the game window on or off"
 -- The automatic scan's command (/bbb autoscan on|off), offered where it answers: WHEN
 -- the whole-house scan starts, `on` and `off` naming the two choices as typed. It never
 -- says sharing: it does not stop what is uploaded.
@@ -2112,6 +2114,16 @@ L["UI_SETTINGS_AUTOSCAN"] = "Set on to scan the auction house when it opens, or 
 -- the vendor sentences state.
 L["UI_SETTINGS_VENDOR_GAIN"] = "Minimum profit"
 L["UI_SETTINGS_VENDOR_NOTE"] = "The panel beside a vendor names a carried item only when the auction house would pay at least this much more for it, after its cut."
+-- A row of Settings' Auctioning group (Retail and WoW Forever): the items hidden from Post
+-- from your bags with its Hide press (AUC_EDIT_HIDE), listed by name, and the press that
+-- puts the one chosen back. _NONE is the list's own word while nothing is hidden. The label
+-- stands in the label column: keep it as short as the English. _LEVEL names an entry by the
+-- item's name (%s) and the item level (%d) it was hidden at, where the level is what tells
+-- two entries of one item apart.
+L["UI_SETTINGS_HIDDEN"] = "Hidden items"
+L["UI_SETTINGS_HIDDEN_SHOW"] = "Show again"
+L["UI_SETTINGS_HIDDEN_NONE"] = "None"
+L["UI_SETTINGS_HIDDEN_LEVEL"] = "%s, item level %d"
 -- The Bag highlight group of Settings, on the Auction house tab (Retail and WoW Forever):
 -- the player's profiles for the marks on carried items (BAG_HIGHLIGHT_PROFILE_DEFAULT
 -- above says what a profile is). _PROFILE labels the list of them, with the New and
@@ -2125,9 +2137,9 @@ L["UI_SETTINGS_HIGHLIGHT_NEW"] = "New"
 L["UI_SETTINGS_HIGHLIGHT_DELETE"] = "Delete"
 L["UI_SETTINGS_HIGHLIGHT_NAME"] = "Name"
 L["UI_SETTINGS_HIGHLIGHT_PRICE"] = "Minimum price"
-L["UI_SETTINGS_HIGHLIGHT_PRICE_NOTE"] = "An item is marked only when all you carry of it is priced at least this much at auction."
+L["UI_SETTINGS_HIGHLIGHT_PRICE_NOTE"] = "Items are marked only if the ones in your bags would sell for at least this much at auction, all together."
 L["UI_SETTINGS_HIGHLIGHT_GAIN"] = "Minimum profit"
-L["UI_SETTINGS_HIGHLIGHT_GAIN_NOTE"] = "An item is marked only when the auction house would pay at least this much more than a vendor for all you carry of it, after its cut."
+L["UI_SETTINGS_HIGHLIGHT_GAIN_NOTE"] = "Items are marked only if selling the ones in your bags at auction earns at least this much more than selling them to a vendor, after the auction house's cut."
 -- Under the rule while the highlight's switch (PREF_BAGS_HIGHLIGHT) is off. "Bags" is
 -- PREF_GROUP_BAGS and "In game" is UI_SETTINGS_TAB_GAME: use those translations.
 L["UI_SETTINGS_HIGHLIGHT_OFF"] = "The highlight is off, so nothing is marked. Its switch is under Bags, on the In game tab."
@@ -2191,6 +2203,9 @@ L["PREF_GROUP_PANELS"] = "Panels beside the game's windows"
 L["PREF_GROUP_SCAN"] = "Scanning"
 L["PREF_GROUP_SHARE"] = "Sharing"
 L["PREF_GROUP_HOUSE"] = "Auction house window"
+-- WoW Forever: the auction house's own Sell tab, where the game fills in a price for an
+-- item put in its slot. "Sell" is the tab's name in your client.
+L["PREF_GROUP_SELL"] = "Sell tab"
 -- A ROW IS THREE STRINGS: `_LABEL`, one or two words in the label column; the key with
 -- no suffix, the words beside the tick box, an instruction with no closing full stop;
 -- and `_HINT`, whole sentences on the row's hover. Every switch only shows or hides
@@ -2234,14 +2249,31 @@ L["PREF_TOOLTIP_MARKET_HINT"] = "An item with no buyout to show still shows its 
 L["PREF_TOOLTIP_VARIANTS_LABEL"] = "Variants"
 L["PREF_TOOLTIP_VARIANTS"] = "List each variant's price"
 L["PREF_TOOLTIP_VARIANTS_HINT"] = "Weapons and armor such as \"of the Bear\", each variant with its own price."
--- The tooltip's two delivered rows under the prices: how many of the item sell per day
--- (an estimate with its range) and how far its price moved over one span the player picks.
+-- The tooltip's two delivered rows under the prices, a switch each: how many of the item
+-- sell per day (an estimate with its range) and how far its price moved over one span the
+-- player picks. The price change switch's text (PREF_TOOLTIP_PRICE_CHANGE) is drawn on the
+-- sold per day row after that switch's own text: keep both as short as the English.
+-- _SOLD_TIER_LABEL names the row under it, three switches on one line (_SOLD_HIGH,
+-- _SOLD_MEDIUM, _SOLD_LOW): how sure an estimate must be to be drawn. One word each.
+-- _SOLD_RANGE's text is drawn on that line after them: the estimate's low and high ends
+-- beside it ("120 (80-200)"), off until asked for. Keep it as short as the English.
 -- The three spans are the choice's members: keep them as short as the English.
 -- _CHANGE_LABEL reads on into the span picked ("Change over 3 days"); keep it no longer
 -- than the page's other labels, since the widest one sets the column for the whole tab.
-L["PREF_TOOLTIP_TREND_LABEL"] = "Sales and trend"
-L["PREF_TOOLTIP_TREND"] = "Show units sold per day and the price change"
-L["PREF_TOOLTIP_TREND_HINT"] = "Both come with the prices the desktop app delivers. An item without them shows neither."
+L["PREF_TOOLTIP_SOLD_LABEL"] = "Sold per day"
+L["PREF_TOOLTIP_SOLD"] = "Show est. sold per day"
+L["PREF_TOOLTIP_SOLD_HINT"] = "An estimate that comes with the prices the desktop app delivers."
+L["PREF_TOOLTIP_PRICE_CHANGE_LABEL"] = "Price change"
+L["PREF_TOOLTIP_PRICE_CHANGE"] = "Show the price change"
+L["PREF_TOOLTIP_PRICE_CHANGE_HINT"] = "Comes with the prices the desktop app delivers."
+L["PREF_TOOLTIP_SOLD_TIER_LABEL"] = "Confidence"
+L["PREF_TOOLTIP_SOLD_HIGH"] = "High"
+L["PREF_TOOLTIP_SOLD_MEDIUM"] = "Medium"
+L["PREF_TOOLTIP_SOLD_LOW"] = "Low"
+L["PREF_TOOLTIP_SOLD_TIER_HINT"] = "How sure the estimate is."
+L["PREF_TOOLTIP_SOLD_RANGE_LABEL"] = "Range"
+L["PREF_TOOLTIP_SOLD_RANGE"] = "Show the range"
+L["PREF_TOOLTIP_SOLD_RANGE_HINT"] = "The low and high ends of the estimate."
 L["PREF_TOOLTIP_CHANGE_LABEL"] = "Change over"
 L["PREF_TOOLTIP_CHANGE_1D"] = "24 hours"
 L["PREF_TOOLTIP_CHANGE_3D"] = "3 days"
@@ -2275,7 +2307,8 @@ L["PREF_PANEL_BANK"] = "Show the panel beside the bank"
 -- translation.
 L["PREF_AUTOSCAN_LABEL"] = "Automatic scan"
 L["PREF_AUTOSCAN"] = "Scan when the auction house opens"
-L["PREF_AUTOSCAN_HINT"] = "Off, the auction house is scanned only when you press Scan now."
+L["PREF_AUTOSCAN_HINT"] = "When this is off, the auction house is scanned only"
+    .. " when you press Scan now."
 -- How fast a paged scan reads the auction house: three choices on one segmented control,
 -- one word each.
 L["PREF_PACE_LABEL"] = "Scan pace"
@@ -2284,10 +2317,24 @@ L["PREF_PACE_BALANCED"] = "Balanced"
 L["PREF_PACE_FAST"] = "Fast"
 L["PREF_PEERS_LABEL"] = "Guild and group"
 L["PREF_PEERS"] = "Share auction scans with your guild and group"
-L["PREF_PEERS_HINT"] = "Your newest scan goes to guildmates and your own party or raid who ask for it, and theirs can stand in for yours. Off, neither happens."
+L["PREF_PEERS_HINT"] = "Sends your newest scan to guildmates and party or raid members who ask for it, and you can use the scans they share. When this is off, scans are neither sent nor received."
 L["PREF_SCREEN_LABEL"] = "Saving scans"
 L["PREF_SCREEN"] = "Save each scan without a reload"
-L["PREF_SCREEN_HINT"] = "A thin strip along the top of the game window does it. Off, a scan is saved at your next reload or logout."
+L["PREF_SCREEN_HINT"] = "Saves each scan through a thin strip along the top of the game window. When this is off, a scan is saved at your next reload or logout."
+-- WoW Forever (AHSellSlot.lua): the price the game fills in when a weapon or armor piece
+-- goes in the auction house's own Sell slot. "min buyout" and "variant" are the tooltip's
+-- words (TOOLTIP_LABEL, TOOLTIP_VARIANT_UNPRICED_LABEL): use the words your file uses
+-- there. "Sell slot" is the slot on the Sell tab (PREF_GROUP_SELL).
+L["PREF_SELL_SLOT_LABEL"] = "Sell price"
+L["PREF_SELL_SLOT"] = "Price gear at its variant's min buyout"
+L["PREF_SELL_SLOT_HINT"] = "For gear you put in the auction house's own Sell slot. A price you type or pick is kept."
+-- The one line under that price box, in the brand's form the tooltip leads with. _OWN: the
+-- box holds the min buyout of the variant in the slot; %s is how old that figure is, in
+-- the one age form (UI_AGE_AGO, "just now"). _OTHER: no price of that variant is held, and
+-- the price the game chose is another variant's listing. One line in a narrow band: keep
+-- each as short as the English.
+L["SELL_SLOT_OWN"] = "BootyBayBroker · this variant's min buyout · %s"
+L["SELL_SLOT_OTHER"] = "BootyBayBroker · that price is another variant's"
 
 -- ── The minimap launcher's hover (UI/Window.lua) ────────────────────────────
 --
@@ -2573,7 +2620,7 @@ L["UI_DOCK_SCAN_IDLE"] = "Press Scan now to read every listing in this auction h
 L["UI_DOCK_SCAN_IDLE_MANUAL"] = "The automatic scan is off. Press Scan now to read every listing in this auction house."
 -- In that prompt's place where the desktop app's prices already price this house: how
 -- old the newest is, as an age ("6 m ago"; CMD_STATUS_VERDICT_PRICED's wording).
-L["UI_DOCK_SCAN_IDLE_DELIVERED"] = "Prices are loaded, newest %s."
+L["UI_DOCK_SCAN_IDLE_DELIVERED"] = "Prices are loaded, last updated %s."
 L["UI_DOCK_SCAN_WAITING"] = "The auction house has not allowed a scan yet."
 L["UI_DOCK_SCAN_ASKED"] = "Waiting for the auction house to answer."
 -- The dock's scan line while the request is out and nothing has come back yet, with the
@@ -2651,8 +2698,8 @@ L["UI_DOCK_SCAN_SAVE_TIP"] = "Reloads your interface to save this scan now."
 -- source prices the tooltip and the bag line on this realm at once, the legacy panel's
 -- AH_TAB_SCAN_REWARD in the same words. No window, no figure, and nothing that ties
 -- delivered prices to a scan (they need none).
-L["UI_DOCK_SCAN_REWARD_FOREVER"] = "A finished scan prices your item tooltips and bags on"
-    .. " this realm at once."
+L["UI_DOCK_SCAN_REWARD_FOREVER"] = "When a scan finishes, your item tooltips and bags show this"
+    .. " realm's prices right away."
 -- The scan section's line while a fight greys its reload press (Reload to save, or the
 -- shut lane's Reload): the combat title (UI_ACTION_TITLE_COMBAT) and when a reload comes
 -- back. It stands in the save sentence's place and must stay as short: the dock does not
@@ -2798,7 +2845,7 @@ L["AH_POST_DEFER_RESERVED"] = "another row in this queue is holding these"
 L["AH_POST_DEFER_ITEM_DATA"] = "the game has not loaded this item yet"
 L["AH_POST_DEFER_SCAN_RUNNING"] = "a market scan is running; your searches wait for it"
 L["AH_POST_DEFER_BUDGET_SPENT"] =
-    "this visit's searches are spent; close and reopen the auction house"
+    "no searches left this visit; close and reopen the auction house"
 L["AH_POST_DEFER_PRICE_STALE"] = "re-checking the price"
 L["AH_POST_DEFER_OWNED_UNREAD"] = "reading your auctions to check your posting cap"
 -- The undercut arithmetic's own refusal: a read that cannot support it BLOCKS
@@ -2832,7 +2879,11 @@ L["AH_POST_ROW_SCHEMA_UNSUPPORTED"] = "this task list is newer than this addon; 
 L["AH_POST_ROW_REVALIDATION_DIFF"] = "something changed; check the difference before posting"
 L["AH_POST_ROW_THROTTLED"] = "the auction house is busy; try again in a moment"
 -- The bar after a press the game's message gate was shut for: nothing was sent, and the press comes back when the gate reopens.
-L["AH_POST_ROW_CLIENT_BUSY"] = "Nothing posted: the auction house is answering another request. The press comes back in a moment."
+L["AH_POST_ROW_CLIENT_BUSY"] = "Nothing posted: the auction house is busy with another request. Press again in a moment."
+-- A press refused because the stack it would list is in the auction house's own Sell slot.
+L["AH_POST_ROW_SELL_SLOT"] = "it is in the auction house's Sell slot; post it there or take it out"
+-- The same press refused over a stack locked by anything else (a move in flight, a trade).
+L["AH_POST_ROW_SLOT_LOCKED"] = "that stack is in use; try again in a moment"
 L["AH_POST_ROW_TASK_LIMIT"] = "this task's posting limit for this item is already reached"
 L["AH_POST_ROW_TASK_LISTED"] = "listed in full; nothing left to post"
 -- ── The cancel-scan lane (AHCancel.lua) ─────────────────────────────────────
@@ -2850,7 +2901,7 @@ L["AHCANCEL_OWNED_UNREADABLE"] =
     "your auction list could not be read; nothing was scanned"
 L["AHCANCEL_NO_ITEMS"] = "none of your listings is on this task's item list"
 L["AHCANCEL_BUDGET_SPENT"] =
-    "this visit's searches are spent; close and reopen the auction house to scan the rest"
+    "no searches left this visit; close and reopen the auction house to scan the rest"
 L["AHCANCEL_VISIT_QUERY"] =
     "still waiting for the auction house to send your listings"
 L["AHCANCEL_RESCAN_REQUIRED"] =
@@ -2859,7 +2910,7 @@ L["AHCANCEL_RESCAN_REQUIRED"] =
 -- nothing, after the title "Not done". The scan itself is finished, so these end on the
 -- one price, not on the rest of the scan. "press again" is the bar's own button.
 L["AHCANCEL_RECHECK_BUDGET_SPENT"] =
-    "this visit's searches are spent; close and reopen the auction house to re-check this price"
+    "no searches left this visit; close and reopen the auction house to re-check this price"
 L["AHCANCEL_RECHECK_PAGES_SPENT"] =
     "this item cannot be searched again on this visit; close and reopen the auction house"
     .. " to re-check this price"
@@ -2904,7 +2955,7 @@ L["AH_CANCEL_COST_WITH_BID_FORFEIT"] = "cancelling costs %s and forfeits the dep
 -- (the client publishes no success event), and its press (AH_BUY_TRY_AGAIN) neither
 -- strands a failed purchase nor invites paying twice: a bought item goes to the mail, so
 -- both name the mail check, and the press carries no purchase verb (it buys nothing).
-L["AH_BUY_PLAN_STALE"] = "your task list is out of date; once the desktop app fetches a new one, it can show by itself, and a reload loads it at once"
+L["AH_BUY_PLAN_STALE"] = "your task list is out of date; the next one from the desktop app can load on its own, or right away after a reload"
 L["AH_BUY_NOT_AVAILABLE_HERE"] = "this task belongs to another realm or another character"
 L["AH_BUY_NOT_AVAILABLE_CHARACTER_NAMED"] = "this task belongs to %s"
 -- A plan auction task refused at a neutral (goblin) auction house: the player is on the
@@ -2946,7 +2997,7 @@ L["AH_BUY_CAP_EXCEEDED"] = "that costs more than your max price allows"
 L["AH_BUY_CAP_EXCEEDED_TOTAL"] = "this costs %s, more than the %s you set for the whole purchase"
 L["AH_BUY_CAP_STALE"] = "your max price has not been refreshed lately; check it before you buy"
 L["AH_BUY_CAP_OVER_HELD"] = "your max price is over %d times your in-game market value or min buyout for this item; check it before you buy"
-L["AH_BUY_CAP_UNHELD"] = "nothing here prices this item, so your max price is unchecked; check it before you buy"
+L["AH_BUY_CAP_UNHELD"] = "the addon has no price for this item, so your max price cannot be compared; check it before you buy"
 L["AH_BUY_INSUFFICIENT_FUNDS"] = "you do not have enough gold for this"
 L["AH_BUY_INSUFFICIENT_FUNDS_NAMED"] = "this costs %s and you have %s"
 L["AH_BUY_COPPER_PRECISION"] = "the game accepts only whole silver for this purchase"
@@ -2976,7 +3027,7 @@ L["AH_BUY_OVER_CAP_ONLY"] = "nothing at or below your max price right now"
 L["AH_BUY_NOTHING_REMAINING"] = "you have already bought everything this task asked for"
 L["AH_BUY_QUOTE_UNAVAILABLE"] = "the game did not quote a price for that quantity"
 L["AH_BUY_THROTTLE_NOT_READY"] =
-    "the auction house is still catching up; the button arms itself"
+    "the auction house is still busy; try again in a moment"
 L["AH_BUY_QUOTE_CHANGED"] = "the price moved from %s to %s; check it before you confirm"
 L["AH_BUY_QUOTE_CHANGED_UNNAMED"] = "the price changed; check it before you confirm"
 L["AH_BUY_QUOTE_EXPIRED"] = "that quote expired; start the purchase again"
@@ -2999,12 +3050,12 @@ L["AH_BUY_SUPERSEDED"] = "another buy window took over this purchase; search aga
 -- words of BBB.WORKFLOW_ACTION_BLOCK_REASONS and BBB.WORKFLOW_RULE_BLOCK_REASONS one for one
 -- (the locale tests check both directions).
 
-L["LOGISTICS_BLOCKED_PLAN_STALE"] = "your task list is out of date; once the desktop app"
-    .. " fetches a new one, it can show by itself, and a reload loads it at once."
+L["LOGISTICS_BLOCKED_PLAN_STALE"] = "your task list is out of date; the next one from the desktop"
+    .. " app can load on its own, or right away after a reload."
 L["LOGISTICS_BLOCKED_SCHEMA_UNSUPPORTED"] =
     "the addon does not understand that task yet; update the addon."
 L["LOGISTICS_BLOCKED_VALIDATION_FAILED"] =
-    "that task did not survive checking and will not be offered."
+    "that task failed the addon's checks, so it is not offered."
 L["LOGISTICS_BLOCKED_ADAPTER_DISABLED"] =
     "this action is switched off in the addon."
 L["LOGISTICS_BLOCKED_ADAPTER_UNSUPPORTED"] =
@@ -3024,9 +3075,9 @@ L["LOGISTICS_BLOCKED_CLIENT_REFUSED"] =
 L["LOGISTICS_BLOCKED_THROTTLED"] =
     "the auction house is busy with another sweep; try again shortly."
 L["LOGISTICS_BLOCKED_ACTION_FORBIDDEN"] =
-    "the game blocked that call from an addon; do it yourself and this list follows."
+    "the game does not let addons do this; do it yourself and this list updates."
 L["LOGISTICS_BLOCKED_ACTION_BLOCKED"] =
-    "the game blocked that call here; do it yourself and this list follows."
+    "the game blocked this; do it yourself and this list updates."
 L["LOGISTICS_FRAME_CLOSED_BANK"] = "Open your bank to work through this list."
 L["LOGISTICS_FRAME_CLOSED_MAILBOX"] = "Open a mailbox to work through this list."
 L["LOGISTICS_FRAME_CLOSED_MERCHANT"] = "Open a merchant to work through this list."
@@ -3036,8 +3087,8 @@ L["LOGISTICS_TITLE_MAILBOX_CLOSED"] = "Mailbox closed"
 L["LOGISTICS_TITLE_MERCHANT_CLOSED"] = "Merchant closed"
 L["LOGISTICS_STATE_LOADING"] = "Your task list's rows for this section are still coming in."
 L["LOGISTICS_STATE_EMPTY"] = "Your task list has nothing for this section."
-L["LOGISTICS_STATE_PLAN_EXPIRED"] = "Your task list has expired. Once the desktop app fetches a"
-    .. " new one, it can show here by itself, and a reload loads it at once."
+L["LOGISTICS_STATE_PLAN_EXPIRED"] = "Your task list has expired. The next one from the desktop app"
+    .. " can load on its own, or right away after a reload."
 L["LOGISTICS_STATE_NO_PLAN_THIS_COMPUTER"] = "No task list on this computer. Task lists come"
     .. " from the desktop app."
 -- Plain words for a version of WoW with no character upload lane (plain Classic Era):
@@ -3127,7 +3178,7 @@ L["LOGISTICS_SKIPPED_TASK"] = "you skipped this task; it is offered again after 
 L["LOGISTICS_GUIDED_MAIL_SET"] = "open the mailbox, attach all %d items listed above and send it yourself."
 L["LOGISTICS_MAIL_CUT"] = "this window is too small to show the whole mail; make it taller to send from here."
 L["LOGISTICS_MAIL_CHANGED"] = "this mail changed since you read it; nothing was sent. Pick its row again to read it as it is now."
-L["LOGISTICS_MAIL_ROW_CHANGED"] = "Changed; the mail above shows it as it now reads"
+L["LOGISTICS_MAIL_ROW_CHANGED"] = "Changed; the mail above now shows its current contents"
 L["LOGISTICS_MARK_DONE"] = "Mark as done"
 L["LOGISTICS_SKIP_FULL"] = "this market's skip list already holds %d items; stop skipping one first with /bbb logistics unskip."
 L["LOGISTICS_SKIP_MARKETS_FULL"] = "skip lists are already kept for %d markets; clear one with /bbb logistics unskip all while playing on that market."
@@ -3174,7 +3225,7 @@ L["SHOP_STATUS_UNCONFIRMED"] = "Not confirmed"
 --
 -- The run's words and its closed status vocabulary. No status word carries a figure: a
 -- run leaves at most one task in flight, so a number on any other row would have no
--- action to attribute it to. SHOP_RUN_PACE is measured and says so; this screen promises
+-- action to attribute it to. SHOP_RUN_PACE is a measured average; this screen promises
 -- no total. SHOP_REDUCE_REMAINING carries no number (the count sits on SHOP_STOCK_HAVE
 -- beside it). SHOP_ALREADY_STOCKED closes the task as a SKIP, never as a completion; its
 -- caption shares no word with the bar's Skip press (UI_BTN_SKIP), which only passes on to
@@ -3189,9 +3240,9 @@ L["SHOP_SKIPPED"] = "Skipped. A later list can bring it back."
 L["SHOP_RUN_START"] = "Run the list"
 L["SHOP_RUN_STOP"] = "Stop"
 L["SHOP_RUN_PROGRESS"] = "%d of %d searched"
-L["SHOP_RUN_PACE"] = "%d ms each, measured"
-L["SHOP_RUN_THROTTLED"] = "The auction house is throttling searches. It frees in %d seconds."
-L["SHOP_RUN_THROTTLED_VISIT"] = "This visit's auction house searches are spent. Close and reopen the auction house to continue."
+L["SHOP_RUN_PACE"] = "About %d ms per search"
+L["SHOP_RUN_THROTTLED"] = "The auction house is limiting searches; the run resumes in %d seconds."
+L["SHOP_RUN_THROTTLED_VISIT"] = "No searches left this visit. Close and reopen the auction house to continue."
 L["SHOP_RUN_DONE"] = "Every item on the list has been searched."
 L["SHOP_REMAINING"] = "%d still wanted"
 L["SHOP_REDUCE_REMAINING"] = "Reduce remaining to what I have"
@@ -3217,15 +3268,17 @@ L["SHOP_TIME_VERY_LONG"] = "over 12 h"
 -- under it carries, so the question keeps to the bar's two lines and no line end splits a
 -- figure's coins. The max price itself stands on the cap line above the question.
 L["SHOP_ACK_OVER_DELIVERY"] = "Buy the whole stack anyway"
-L["SHOP_ACK_OVER_DELIVERY_WHY"] = "this listing is %d and you still need %d; buying it takes the extra."
+L["SHOP_ACK_OVER_DELIVERY_WHY"] = "this listing has %d and you need %d more; buying it gets you the extra too."
 L["SHOP_ACK_CAP_STALE"] = "Use this older max price anyway"
-L["SHOP_ACK_CAP_STALE_WHY"] = "your max price was read %s, past the %s this task allows."
+L["SHOP_ACK_CAP_STALE_WHY"] = "your max price was last updated %s; this task"
+    .. " allows one up to %s old."
 L["SHOP_ACK_CAP_OVER_HELD"] = "Use this high max price anyway"
 L["SHOP_ACK_CAP_OVER_MARKET_WHY"] = "your max price is over %d times your in-game market value:"
 L["SHOP_ACK_CAP_OVER_BUYOUT_WHY"] = "your max price is over %d times your in-game min buyout:"
 L["SHOP_ACK_CAP_HELD_FIGURE"] = "%s (%s)."
 L["SHOP_ACK_CAP_UNHELD"] = "Use this max price anyway"
-L["SHOP_ACK_CAP_UNHELD_WHY"] = "nothing here prices this item, so your max price is unchecked:"
+L["SHOP_ACK_CAP_UNHELD_WHY"] = "the addon has no price for this item to"
+    .. " compare your max price with:"
 L["SHOP_ACK_CAP_UNHELD_FIGURE"] = "%s each."
 -- The commodity two-stage's own line: the modern house charges for a QUOTE the server
 -- returns, so the player reads this line and its money before the second press.
@@ -3247,10 +3300,10 @@ L["SHOP_LOAD_PAGE"] = "Load page %d"
 --
 -- One sentence per refusal the move adapter can answer, plus the guided-manual
 -- instruction the shipped fallback shows.
-L["MOVE_REFUSAL_PLAN_OUT_OF_DATE"] = "your task list is out of date; once the desktop app"
-    .. " fetches a new one, it can show by itself, and a reload loads it at once."
+L["MOVE_REFUSAL_PLAN_OUT_OF_DATE"] = "your task list is out of date; the next one from the desktop"
+    .. " app can load on its own, or right away after a reload."
 L["MOVE_REFUSAL_SCHEMA_UNSUPPORTED"] = "the addon does not understand that move yet; update the addon."
-L["MOVE_REFUSAL_VALIDATION_FAILED"] = "that move did not survive checking and will not be offered."
+L["MOVE_REFUSAL_VALIDATION_FAILED"] = "that move failed the addon's checks, so it is not offered."
 L["MOVE_REFUSAL_PLAN_INCONSISTENT"] = "your task list moves the same item both ways; none of it will be run."
 L["MOVE_REFUSAL_WRONG_REALM"] = "that move belongs to another realm."
 L["MOVE_REFUSAL_WRONG_CHARACTER"] = "that move belongs to another character."
@@ -3260,19 +3313,21 @@ L["MOVE_REFUSAL_IN_COMBAT"] = "not while you are in combat."
 L["MOVE_REFUSAL_LOCALLY_IGNORED"] = "you asked this addon to skip this item."
 L["MOVE_REFUSAL_VARIANT_MISMATCH"] = "that slot no longer holds the item this move named."
 L["MOVE_REFUSAL_ITEM_ABSENT"] = "that item is not where this move expected it."
-L["MOVE_REFUSAL_QTY_SHORT"] = "that stack is short once the amount held back is left behind."
+L["MOVE_REFUSAL_QTY_SHORT"] = "that stack is too small: moving this many would dip"
+    .. " into the amount you keep."
 L["MOVE_REFUSAL_SLOT_LOCKED"] = "the game is still moving that stack; wait for it to land."
 L["MOVE_REFUSAL_DESTINATION_FULL"] = "there is no room for it where it is going."
 L["MOVE_REFUSAL_DESTINATION_REJECTS_ITEM"] = "that bank will not take this item."
 L["MOVE_REFUSAL_DESTINATION_UNSUPPORTED"] = "the game has nowhere of that kind to move it to."
 L["MOVE_REFUSAL_HOUSE_CLOSED"] = "open your bank to work through this list."
-L["MOVE_REFUSAL_ACTION_FORBIDDEN"] = "the game blocked that call from an addon; drag it yourself and this list follows."
-L["MOVE_REFUSAL_ACTION_BLOCKED"] = "the game blocked that call here; drag it yourself and this list follows."
+L["MOVE_REFUSAL_ACTION_FORBIDDEN"] = "the game does not let addons do this; drag it yourself and this list updates."
+L["MOVE_REFUSAL_ACTION_BLOCKED"] = "the game blocked this; drag it yourself and this list updates."
 L["MOVE_REFUSAL_CLIENT_REFUSED"] = "the game did not pick that stack up."
 L["MOVE_REFUSAL_CURSOR_BUSY"] = "your cursor is holding something; put it down, then press again."
 L["MOVE_REFUSAL_CURSOR_STUCK"] = "something was left on your cursor; it has been put back."
 L["MOVE_REFUSAL_REVALIDATION_DIFF"] = "something changed since this was checked; look at the difference first."
-L["MOVE_GUIDED_DRAG"] = "drag the stack yourself; this list checks it landed and moves on."
+L["MOVE_GUIDED_DRAG"] = "drag the stack yourself; this list moves to the next"
+    .. " one when it is in place."
 -- ── The mail send lane (MailAdapter.lua) ────────────────────────────────────
 --
 -- One sentence per refusal the send lane can reach, so no click does nothing silently.
@@ -3281,8 +3336,8 @@ L["MAIL_SEND_BLOCK_ADAPTER_UNSUPPORTED"] = "the game does not let this addon sen
 L["MAIL_SEND_BLOCK_MAILBOX_CLOSED"] = "open a mailbox first."
 L["MAIL_SEND_BLOCK_IN_COMBAT"] = "not while you are in combat."
 L["MAIL_SEND_BLOCK_VALIDATION_FAILED"] = "this task is not sendable."
-L["MAIL_SEND_BLOCK_PLAN_OUT_OF_DATE"] = "your task list is out of date; once the desktop app"
-    .. " fetches a new one, it can show by itself, and a reload loads it at once."
+L["MAIL_SEND_BLOCK_PLAN_OUT_OF_DATE"] = "your task list is out of date; the next one from the"
+    .. " desktop app can load on its own, or right away after a reload."
 L["MAIL_SEND_BLOCK_ITEM_IGNORED"] = "you asked to skip an item in this mail always; nothing will be sent."
 L["MAIL_SEND_BLOCK_WRONG_CHARACTER"] = "this mail was selected for another character."
 L["MAIL_SEND_BLOCK_MONEY_UNSUPPORTED"] = "the addon does not attach gold or set a cash-on-delivery charge on mail it sends; send this one from the mailbox yourself."
@@ -3333,10 +3388,10 @@ L["MAIL_SEND_TRY_AGAIN"] = "Try sending again"
 -- One sentence per refusal either arm can answer, plus the two guided-manual
 -- instructions. The sell arm's guided form is the shipped shape, not an error: the
 -- player makes the sale in Blizzard's own window.
-L["VENDOR_REFUSAL_PLAN_OUT_OF_DATE"] = "your task list is out of date; once the desktop app"
-    .. " fetches a new one, it can show by itself, and a reload loads it at once."
+L["VENDOR_REFUSAL_PLAN_OUT_OF_DATE"] = "your task list is out of date; the next one from the"
+    .. " desktop app can load on its own, or right away after a reload."
 L["VENDOR_REFUSAL_SCHEMA_UNSUPPORTED"] = "the addon does not understand that vendor row yet; update the addon."
-L["VENDOR_REFUSAL_VALIDATION_FAILED"] = "that vendor row did not survive checking and will not be offered."
+L["VENDOR_REFUSAL_VALIDATION_FAILED"] = "that vendor task failed the addon's checks, so it is not offered."
 L["VENDOR_REFUSAL_WRONG_REALM"] = "that row belongs to another realm."
 L["VENDOR_REFUSAL_WRONG_CHARACTER"] = "that row belongs to another character."
 L["VENDOR_REFUSAL_ADAPTER_DISABLED"] = "vendoring is switched off."
@@ -3352,30 +3407,32 @@ L["VENDOR_REFUSAL_VARIANT_MISMATCH"] = "that slot no longer holds the item this 
 L["VENDOR_REFUSAL_VARIANT_UNRESOLVED"] = "the game will not say which item that is."
 L["VENDOR_REFUSAL_QTY_SHORT"] = "there is not that much of it here."
 L["VENDOR_REFUSAL_SLOT_LOCKED"] = "the game is still moving that stack; wait for it to land."
-L["VENDOR_REFUSAL_VALUE_CHANGED"] = "this is worth more than your task list was willing to lose it for."
+L["VENDOR_REFUSAL_VALUE_CHANGED"] = "this item is now worth more than your task list's limit for vendoring it."
 L["VENDOR_REFUSAL_QUOTE_UNAVAILABLE"] = "the game has not said what that is worth yet."
 L["VENDOR_REFUSAL_EXTENDED_COST"] = "that one costs currency rather than gold."
 L["VENDOR_REFUSAL_CAP_EXCEEDED"] = "that costs more than your max price."
 L["VENDOR_REFUSAL_INSUFFICIENT_FUNDS"] = "you cannot afford that."
-L["VENDOR_REFUSAL_ACTION_FORBIDDEN"] = "the game blocked that call from an addon; buy it yourself and this list follows."
-L["VENDOR_REFUSAL_ACTION_BLOCKED"] = "the game blocked that call here; buy it yourself and this list follows."
+L["VENDOR_REFUSAL_ACTION_FORBIDDEN"] = "the game does not let addons do this; buy it yourself and this list updates."
+L["VENDOR_REFUSAL_ACTION_BLOCKED"] = "the game blocked this; buy it yourself and this list updates."
 L["VENDOR_REFUSAL_CLIENT_REFUSED"] = "the game did not make that purchase."
-L["VENDOR_REFUSAL_CALL_REFUSED_UNATTRIBUTED"] = "the game did nothing and did not say why; buy it yourself and this list follows."
+L["VENDOR_REFUSAL_CALL_REFUSED_UNATTRIBUTED"] = "the game did nothing and gave no reason; buy it yourself and this list updates."
 L["VENDOR_REFUSAL_REVALIDATION_DIFF"] = "something changed since this was checked; look at the difference first."
-L["VENDOR_GUIDED_BUY"] = "buy it from the merchant yourself; this list checks it arrived and moves on."
-L["VENDOR_GUIDED_BUY_ONE"] = "buy %d from the merchant yourself; this list checks it arrived and moves on."
-L["VENDOR_GUIDED_BUY_MANY"] = "buy %d from the merchant yourself; this list checks they arrived and moves on."
-L["VENDOR_GUIDED_SELL"] = "sell it at the merchant yourself; this list checks it went and moves on."
+L["VENDOR_GUIDED_BUY"] = "buy it from the merchant yourself; this list moves on once it is in your bags."
+L["VENDOR_GUIDED_BUY_ONE"] = "buy %d from the merchant yourself; this list moves on once it is in your bags."
+L["VENDOR_GUIDED_BUY_MANY"] = "buy %d from the merchant yourself; this list moves on once they are in your bags."
+L["VENDOR_GUIDED_SELL"] = "sell it at the merchant yourself; this list moves on once it is sold."
 L["VENDOR_REFUSAL_SALE_DISABLED"] = "selling is switched off."
 L["VENDOR_REFUSAL_SALE_UNSUPPORTED"] = "not available here; right-click the item in your bags."
-L["VENDOR_REFUSAL_SALE_HOUSE_CLOSED"] = "sells only on an open Merchant tab, not while repairing."
+L["VENDOR_REFUSAL_SALE_HOUSE_CLOSED"] = "selling works only on the merchant's Merchant"
+    .. " tab, with repair mode off."
 L["VENDOR_REFUSAL_SALE_OTHER_WINDOW"] = "close the other window first."
 L["VENDOR_REFUSAL_SALE_CURSOR"] = "clear your cursor first."
 L["VENDOR_REFUSAL_SALE_COUNT"] = "the stack size changed; check the difference."
 L["VENDOR_REFUSAL_SALE_VALUE"] = "the merchant's price changed; check the difference."
 L["VENDOR_REFUSAL_SALE_NOT_SOLD_HERE"] = "no longer on this list; check your bags."
 L["VENDOR_REFUSAL_SALE_IN_FLIGHT"] = "wait for the last sale or purchase."
-L["VENDOR_REFUSAL_SALE_BLOCKED"] = "blocked from an addon; right-click the item in your bags."
+L["VENDOR_REFUSAL_SALE_BLOCKED"] = "the game blocked the addon's sale;"
+    .. " right-click the item in your bags."
 L["VENDOR_REFUSAL_SALE_SILENT"] = "the game did nothing; right-click the item in your bags."
 L["VENDOR_REFUSAL_SALE_FAILED"] = "it is still in your bags."
 L["VENDOR_REFUSAL_SALE_UNKNOWN"] = "check your bags before pressing again."
@@ -3800,8 +3857,8 @@ L["UI_LEDGER_COL_FEE"] = "Fee"
 L["UI_LEDGER_COL_NET"] = "Net"
 L["UI_LEDGER_COL_WHO"] = "Character"
 -- The Gross column head's hover: why a post's and a cancel's Gross is drawn grey.
-L["UI_LEDGER_GROSS_TIP"] = "The money a row moved. A post or a cancel moved none, so its"
-    .. " listing price is on the row's hover."
+L["UI_LEDGER_GROSS_TIP"] = "Money paid or received. Posts and cancels have none; hover the"
+    .. " row for its listing price."
 -- A row's own lines on its hover, each beside its figure: what the auction house took
 -- from a sale, what a post put down, and the deposit a sale's mail or a cancel brought
 -- back. None of the three has a column of its own. HOVER_LISTED stands beside a post's
@@ -3895,8 +3952,8 @@ L["UI_LEDGER_EMPTY_RANGE_ACTION"] = "Show all"
 L["UI_LEDGER_EMPTY_FILTER"] = "No row in this range matches the search."
 -- The empty store's next step: a sale is read from its invoice mail, so it appears once
 -- the mailbox is opened; the other kinds as the addon's own presses make them.
-L["UI_LEDGER_EMPTY_NEXT"] = "A sale is booked when you open your mailbox; a purchase, post or cancel when"
-    .. " you make it with BootyBayBroker."
+L["UI_LEDGER_EMPTY_NEXT"] = "Sales appear when you open your mailbox; purchases, posts and cancels"
+    .. " appear when you make them with BootyBayBroker."
 -- Recording on and nowhere for a row to land (Ledger.lua `LedgerDestination` nil): an
 -- install the desktop app wrote once whose settings are not loaded now, a hand-replaced
 -- copy or an update over a helper-managed install. Its empty view's title, sentence and
@@ -3974,9 +4031,9 @@ L["AUC_STATE_READING"] = "Reading your auctions."
 L["AUC_STATE_AH_CLOSED"] = "open the auction house to work this list."
 L["AUC_STATE_WRONG_SCOPE"] = "These posting tasks belong to another character or realm."
 L["AUC_STATE_ADAPTER_DISABLED"] = "posting is switched off."
-L["AUC_STATE_ADAPTER_UNSUPPORTED"] = "The game will not let an addon post for you. Post in the auction house's own window and this list follows along."
+L["AUC_STATE_ADAPTER_UNSUPPORTED"] = "The game will not let an addon post for you. Post in the auction house's own window and this list updates."
 L["AUC_STATE_IN_COMBAT"] = "not while you are in combat."
-L["AUC_STATE_SWEEP_RUNNING"] = "A market scan is running. It finishes first."
+L["AUC_STATE_SWEEP_RUNNING"] = "A market scan is running; posting waits until it finishes."
 L["AUC_STATE_PLAYER_RESULTS"] = "waiting: you or another addon is searching."
 L["AUC_STATE_SEARCH_BUDGET"] = "no searches left this visit; close and reopen the auction house."
 L["AUC_STATE_THROTTLED"] = "The auction house is throttling. Waiting for a turn."
@@ -4020,7 +4077,7 @@ L["AUC_TIME_SHORT"] = "under 30 min"
 L["AUC_TIME_MEDIUM"] = "30 min – 2 h"
 L["AUC_TIME_LONG"] = "2 – %d h"
 L["AUC_TIME_VERY_LONG"] = "over %d h"
--- The presses. "Post next" and "Cancel next" are the shared confirmation catalog's
+-- The presses. "Post" and "Cancel next" are the shared confirmation catalog's
 -- (UI/Confirm.lua) and "Rescan"/"Skip" the shared button catalog's; only the words
 -- neither of them owns live here.
 -- The client's own second press: an ACTION caption, because it lists the auction the
@@ -4155,10 +4212,10 @@ L["DESTROY_VALUE_UNKNOWN"] = "unknown"
 L["DESTROY_CONFIRM_VALUE"] = "this stack is worth %s; the expected gain is %s"
 L["DESTROY_PROGRESS"] = "%d of %d destroyed"
 L["DESTROY_COMBINE_STACKS"] = "your largest stack has %d of the %d needed for one go; combine your stacks first."
-L["DESTROY_GUIDED_PLAIN"] = "do it yourself from your bags; this list checks it happened."
+L["DESTROY_GUIDED_PLAIN"] = "do it yourself from your bags; this list updates once it is done."
 -- The first %s is the spell's name, the second the item's, which the player picks in
 -- their bags after the cast.
-L["DESTROY_GUIDED_SLOT"] = "cast %s yourself, then pick the %s in your bags; this list checks it happened."
+L["DESTROY_GUIDED_SLOT"] = "cast %s yourself, then pick the %s in your bags; this list updates once it is done."
 L["DESTROY_CAST_FIRST"] = "cast %s first"
 L["DESTROY_REFUSAL_ADAPTER_DISABLED"] = "destroying is switched off in the addon."
 L["DESTROY_REFUSAL_ADAPTER_UNSUPPORTED"] = "the game does not offer the call this destroy needs."
@@ -4166,10 +4223,10 @@ L["DESTROY_REFUSAL_IN_COMBAT"] = "not while you are in combat."
 -- The record queue is full: it frees once the desktop app has collected what is waiting
 -- (read at a /reload or logout) and synced, not at the reload itself.
 L["DESTROY_REFUSAL_THROTTLED"] = "there is no room to record this; /reload or log out, then try again once the desktop app has synced."
-L["DESTROY_REFUSAL_PLAN_OUT_OF_DATE"] = "your task list is out of date; once the desktop app"
-    .. " fetches a new one, it can show by itself, and a reload loads it at once."
+L["DESTROY_REFUSAL_PLAN_OUT_OF_DATE"] = "your task list is out of date; the next one from the"
+    .. " desktop app can load on its own, or right away after a reload."
 L["DESTROY_REFUSAL_SCHEMA_UNSUPPORTED"] = "the addon does not understand that destroy yet; update the addon."
-L["DESTROY_REFUSAL_VALIDATION_FAILED"] = "that destroy did not survive checking and will not be offered."
+L["DESTROY_REFUSAL_VALIDATION_FAILED"] = "that destroy failed the addon's checks, so it is not offered."
 L["DESTROY_REFUSAL_WRONG_REALM"] = "that destroy belongs to another realm."
 L["DESTROY_REFUSAL_WRONG_CHARACTER"] = "that destroy belongs to another character."
 L["DESTROY_REFUSAL_HOUSE_CLOSED"] = "open the window this destroy needs."
@@ -4184,9 +4241,9 @@ L["DESTROY_REFUSAL_LOCALLY_IGNORED"] = "you asked this addon to skip this item."
 L["DESTROY_REFUSAL_NEGATIVE_MARGIN"] = "your task list expects that to lose money; it will not be offered."
 L["DESTROY_REFUSAL_DESTROY_IN_FLIGHT"] = "the last one has not finished; wait for your bags to settle."
 L["DESTROY_REFUSAL_REVALIDATION_DIFF"] = "something changed since this was checked; look at the difference first."
-L["DESTROY_REFUSAL_ACTION_FORBIDDEN"] = "the game blocked that call from an addon; do it yourself and this list follows."
-L["DESTROY_REFUSAL_ACTION_BLOCKED"] = "the game blocked that call here; do it yourself and this list follows."
-L["DESTROY_REFUSAL_CALL_REFUSED_UNATTRIBUTED"] = "the game did nothing and did not say why; do it yourself and this list follows."
+L["DESTROY_REFUSAL_ACTION_FORBIDDEN"] = "the game does not let addons do this; do it yourself and this list updates."
+L["DESTROY_REFUSAL_ACTION_BLOCKED"] = "the game blocked this; do it yourself and this list updates."
+L["DESTROY_REFUSAL_CALL_REFUSED_UNATTRIBUTED"] = "the game did nothing and gave no reason; do it yourself and this list updates."
 -- Stacks short of one go in total, with the counts: how many the player has, and how
 -- many one go needs.
 L["DESTROY_REFUSAL_MIN_STACK_SHORT_COUNTS"] = "you have %d of this item; one go needs %d."
@@ -4378,7 +4435,7 @@ L["SHOP_BUY_OVER_CEILING_SAMPLE"] = "No listing checked so far fits your max tot
 -- Why Buy next is greyed when the cheapest price of a stackable item also holds units of
 -- another of the player's characters (the game does not say how many), on the press's
 -- hover: Buy next never buys there, nor at any price above it.
-L["SHOP_BUY_HELD_TIER"] = "The cheapest price holds another of your characters' units; buy in the auction house's own window or cancel that listing."
+L["SHOP_BUY_HELD_TIER"] = "Another of your characters is selling at the cheapest price; buy in the auction house's own window or cancel that listing."
 -- The Shopping bar's title over a task this auction house refuses outright (a neutral
 -- goblin house: the task is for the faction's house). A title, not a failure ("Not done"
 -- read as an attempt that went wrong).
@@ -4399,9 +4456,9 @@ L["SHOP_DONT_BUY"] = "Don't buy"
 -- its caption (UI_CONFIRM_COMPLETE_PURCHASE) reads in this language. Lower case: it
 -- follows the title on one line.
 L["SHOP_QUOTE_MOVED"] = "the auction house's price moved; nothing is bought until you press Complete purchase."
--- After "In combat:" on the Shopping bar: the press that comes back by name, as
--- AUC_COMBAT_BECAUSE names Post next (UI_CONFIRM_BUY_NEXT's caption in this language).
-L["SHOP_COMBAT_BECAUSE"] = "Buy next comes back when the fight ends."
+-- After "In combat:" on the Shopping bar: the press that works again, by name, as
+-- AUC_COMBAT_BECAUSE names Post (UI_CONFIRM_POST_NEXT's caption in this language).
+L["SHOP_COMBAT_BECAUSE"] = "Buy next works again when the fight ends."
 L["AUC_PANE_POST_BAGS"] = "Post from your bags"
 L["AUC_STATE_BAGS_EMPTY"] = "Nothing in your bags can be auctioned. Carry something to sell and it shows up here."
 L["AUC_STATE_CHOOSE"] = "pick an item to price and post it, or price them all."
@@ -4441,6 +4498,10 @@ L["AUC_EDIT_QUANTITY"] = "Quantity"
 L["AUC_EDIT_STACKS"] = "Stacks"
 L["AUC_EDIT_DURATION"] = "Duration"
 L["AUC_EDIT_RESET"] = "Use suggested"
+-- The bag row editor's press that takes the item off Post from your bags for good, and its
+-- hover; Settings' Hidden items (UI_SETTINGS_HIDDEN) brings it back.
+L["AUC_EDIT_HIDE"] = "Hide"
+L["AUC_EDIT_HIDE_TIP"] = "Hides it from this list. Show it again in Settings."
 L["AUC_DURATION_SHORT"] = "Short"
 L["AUC_DURATION_MEDIUM"] = "Medium"
 L["AUC_DURATION_LONG"] = "Long"
@@ -4466,6 +4527,9 @@ L["AUC_DEFAULT_REFUSED_UNREADABLE"] = "Your auctioning settings could not be rea
 L["AUC_TERMS_REFUSED_NOT_LOCAL"] = "Only an item from your bags takes your own price."
 L["AUC_TERMS_REFUSED_IN_FLIGHT"] = "A post of this item is still being confirmed. Wait for it first."
 L["AUC_TERMS_REFUSED_TOO_LOW"] = "This auction house takes whole silver. Type at least 1 silver."
+L["AUC_HIDE_REFUSED"] = "Only an item from your bags can be hidden."
+L["AUC_HIDE_FULL"] = "The hidden list is full. Show one again in Settings first."
+L["AUC_HIDE_UNREADABLE"] = "Your hidden items could not be read. Nothing was changed."
 L["AH_POST_DEFER_NEEDS_PRICE"] = "Nothing prices this item yet. Type the price you want."
 L["AUC_NEEDS_PRICE_UNREAD"] = "No listings could be read for this item yet. Type the price you want."
 L["AUC_SOURCE_CEILING"] = "your max price · %s"
@@ -4528,14 +4592,14 @@ L["AUC_EDIT_PRICE_UNREADABLE"] = "Can't read this"
 -- The detail line under that box: how a price is written. The three %s are this
 -- client's own coin marks (gold, silver, copper), in that order.
 L["AUC_EDIT_PRICE_HOW"] = "Write the price in whole coins, each with its mark: %s, %s and %s."
--- The bar's title after a Post next press that listed nothing and stands armed again;
+-- The bar's title after a Post press that listed nothing and stands armed again;
 -- the three values after it say why (two sentences each, after the title's colon).
 L["AUC_TITLE_NOT_POSTED"] = "Not posted"
 L["AUC_NOT_POSTED_UNREADABLE"] = "The price in the box could not be read. Fix it, or empty the box to use the suggested price."
 -- The reading behind the press had aged, so the press re-checked the price instead.
-L["AUC_NOT_POSTED_RECHECKED"] = "The price was checked again. Press Post next to post at it."
+L["AUC_NOT_POSTED_RECHECKED"] = "The price was checked again. Press Post to post at it."
 -- The press set the price the player had typed (without Enter) instead of posting.
-L["AUC_NOT_POSTED_TYPED"] = "Your price is set now. Press Post next to post at it."
+L["AUC_NOT_POSTED_TYPED"] = "Your price is set now. Press Post to post at it."
 -- The bar while the price box holds a typed amount not set yet (after "Your move:").
 L["AUC_PRICE_DRAFT"] = "press Enter to use the price you typed."
 -- The title of a stop where the bags hold less than a row has left to post: each press
@@ -4546,13 +4610,13 @@ L["AUC_ACCEPT_POST_COUNT"] = "Post %d"
 -- The stop's other press on the auctioning bar: it searches the item again.
 L["AUC_DIFF_SEARCH_AGAIN"] = "Search again"
 -- After "In combat:" on the auctioning bar: the press that comes back by name.
-L["AUC_COMBAT_BECAUSE"] = "Post next comes back when the fight ends."
+L["AUC_COMBAT_BECAUSE"] = "Post works again when the fight ends."
 -- The same line on the Cancel scan bar: its press (UI_CONFIRM_CANCEL_NEXT's caption) by name.
-L["AUC_CANCEL_COMBAT_BECAUSE"] = "Cancel next comes back when the fight ends."
+L["AUC_CANCEL_COMBAT_BECAUSE"] = "Cancel next works again when the fight ends."
 -- A price the player typed that is under their own min price or the vendor price: the
 -- bar's title and sentence before the press (the typed price is still what posts).
 L["AUC_TITLE_TYPED_LOW"] = "Low price"
-L["AUC_TYPED_LOW_BAR"] = "Your price is under what your posting rules allow. Post next posts it as typed."
+L["AUC_TYPED_LOW_BAR"] = "Your price is under what your posting rules allow. Post lists it as typed."
 -- The detail line's figures for that price (each %s is an amount in coins).
 L["AUC_TYPED_UNDER_BOTH"] = "under your min price %s and the vendor price %s"
 L["AUC_TYPED_UNDER_MIN"] = "under your min price %s"
@@ -4613,20 +4677,20 @@ L["AUC_SUB_NO_SEARCHES"] = "no searches left"
 -- The bar's own short form of the AUC_VARIANT_* sentences above, after "Your move:".
 L["AUC_VARIANT_BAR_SELL"] = "post it yourself in the auction house's Sell tab."
 L["AUC_VARIANT_BAR_AUCTIONS"] = "post it yourself in the auction house's Auctions tab."
--- The bar after a Post next press that set a stack size, stack count or duration the
+-- The bar after a Post press that set a stack size, stack count or duration the
 -- player typed instead of posting (AUC_NOT_POSTED_TYPED is the same for a price).
-L["AUC_NOT_POSTED_CHANGED"] = "Your change is set now. Press Post next to post with it."
+L["AUC_NOT_POSTED_CHANGED"] = "Your change is set now. Press Post to post with it."
 -- The press was over a task the task list then changed under the same revision (AHPost.lua
 -- steps.checkChoke): nothing posted, and the row shows the task as it now stands.
-L["AUC_NOT_POSTED_PLAN"] = "Your task list changed this task. Check what it shows now, then press Post next."
+L["AUC_NOT_POSTED_PLAN"] = "Your task list changed this task. Check what it shows now, then press Post."
 -- The bar once the game's message gate reopened after a press it was shut for.
-L["AUC_NOT_POSTED_BUSY"] = "The auction house was answering another request. Press Post next to post now."
+L["AUC_NOT_POSTED_BUSY"] = "The auction house was answering another request. Press Post to post now."
 -- The detail line of a task-list row whose bags hold part of what it has left: the bags' count, then the task's remainder.
 L["AUC_TASK_SHORT_BAGS"] = "%d of the %d left are in your bags"
--- Why the guided row's "Enable Post next" press is greyed after the game refused the
--- addon's Post next during this auction-house visit (it is offered again next visit).
+-- Why the guided row's "Enable Post" press is greyed after the game refused the
+-- addon's Post during this auction-house visit (it is offered again next visit).
 -- Name the press as POST_NEXT's caption reads in this language.
-L["AUC_TRY_REFUSED"] = "The game refused Post next on this visit; post in the auction house's own window."
+L["AUC_TRY_REFUSED"] = "The game refused Post on this visit; post in the auction house's own window."
 -- The same on the Cancel scan bar's guided row, greyed "Enable Cancel next" press: name
 -- the press as UI_CONFIRM_CANCEL_NEXT's caption reads in this language.
 L["AUC_CANCEL_TRY_REFUSED"] = "The game refused Cancel next on this visit; cancel in the auction house's own window."
@@ -4654,7 +4718,7 @@ L["AUC_STATUS_POSTED"] = "%d posted"
 -- since nothing was tried and nothing about the row is wrong.
 L["AUC_ROW_PAUSED"] = "Paused"
 -- Under the legacy auction house's Auctioning bar until the game has answered the
--- addon's Post next once (its quiet "Enable Post next" press tries it): what that
+-- addon's Post once (its quiet "Enable Post" press tries it): what that
 -- press changes and what a blocked try costs. "Auctions tab" is the game's own tab,
 -- named as UI_GUIDED_POST_LEGACY names it.
 L["AUC_TRY_POST_NOTE"] = "The addon lists each stack only when you press. If the game blocks it, nothing is posted and you can post in the Auctions tab."
@@ -4742,7 +4806,7 @@ L["CRAFT_AGE_PEER"] = "%s's scan · %s"
 L["CRAFT_SHOP_LIST_NAME"] = "Crafting materials"
 L["CRAFT_SHOP_ADDED"] = "Added %d materials to your list '%s'."
 L["CRAFT_SHOP_ADDED_ONE"] = "Added %d material to your list '%s'."
-L["CRAFT_SHOP_ALREADY"] = "Your list '%s' already has what this is short of."
+L["CRAFT_SHOP_ALREADY"] = "Your list '%s' already has every missing material."
 L["CRAFT_SHOP_FAILED"] = "Your shopping list could not be changed. Type /reload, then try again."
 L["CRAFT_NEEDS_EMPTY"] = "Queue a recipe and what it takes shows here: what you have, what is short, and what that costs."
 L["CRAFT_NEEDS_EMPTY_TITLE"] = "No materials yet"
@@ -4829,11 +4893,11 @@ L["CRAFT_FIGURE_LOSS_MANY"] = "Loss for %d"
 -- them back (every install the desktop app writes), _LAPSED_SCAN where only the player's
 -- own scan does. Neither says "yet" nor implies prices can be bought; the overlay's
 -- narrow block uses the first clause alone.
-L["CRAFT_NO_PRICES_LAPSED"] = "Your in-game prices have ended; they come back with the next"
-    .. " delivery. Counts and materials still work."
-L["CRAFT_NO_PRICES_LAPSED_SCAN"] = "Your in-game prices have ended. Scan the auction house"
-    .. " again to bring them back."
-L["CRAFT_OVERLAY_NO_PRICES_LAPSED"] = "Your in-game prices have ended."
+L["CRAFT_NO_PRICES_LAPSED"] = "Your prices have expired; the desktop app brings new ones. Counts"
+    .. " and materials still work."
+L["CRAFT_NO_PRICES_LAPSED_SCAN"] = "Your prices have expired. Scan the auction"
+    .. " house again to refresh them."
+L["CRAFT_OVERLAY_NO_PRICES_LAPSED"] = "Your prices have expired."
 -- The Recipes banner while the profession chooser narrows the list: how many it shows
 -- of every recipe seen, then the chosen profession's name (`%s`, the game's own), as a
 -- sentence: the realm's price note follows it on the same line.
@@ -4925,8 +4989,8 @@ L["VENDOR_DOCK_NO_PRICES_SHORT"] = "No auction prices yet: scan the auction hous
 -- list, and the muted line under a list that has no auction prices to judge by. Junk is the
 -- game's grey items.
 L["VENDOR_DOCK_SELL_EMPTY"] = "Nothing to sell here."
-L["VENDOR_DOCK_SELL_NO_PRICES"] = "No auction prices now: junk only."
-L["VENDOR_DOCK_SELL_NO_POOL"] = "No auction prices on this realm: junk only."
+L["VENDOR_DOCK_SELL_NO_PRICES"] = "No auction prices now, so only junk is listed."
+L["VENDOR_DOCK_SELL_NO_POOL"] = "This realm has no auction prices, so only junk is listed."
 -- Under the list to sell while the vendor history is switched off: Sell is the press
 -- (VENDOR_DOCK_SELL_PRESS) that is then not offered. The panel's only line about it.
 L["VENDOR_DOCK_SELL_NO_HISTORY"] = "Sell needs the vendor history, which is off."
@@ -4949,8 +5013,8 @@ L["VENDOR_DETAIL_SOLD"] = "%s ×%d sold for %s (%s each)."
 L["VENDOR_DETAIL_SOLD_AT"] = "%s ×%d sold to %s for %s (%s each)."
 L["VENDOR_DETAIL_BOUND"] = "It was bound, so it could not have been listed on the auction house."
 L["VENDOR_DETAIL_AUCTION"] = "On the auction house now: %s (%s each; %s)."
-L["VENDOR_VALUES_SOURCE"] = "Auction now: min buyout, else market value · %s"
-L["VENDOR_VALUES_OLDEST"] = "Auction now: min buyout, else market value · several readings (oldest: %s)"
+L["VENDOR_VALUES_SOURCE"] = "Auction now: min buyout or market value · %s"
+L["VENDOR_VALUES_OLDEST"] = "Auction now: min buyout or market value · oldest price: %s"
 L["VENDOR_TOTALS"] = "Total: %d sales, %d items"
 L["VENDOR_TOTALS_ONE"] = "Total: 1 sale"
 L["VENDOR_TOTALS_PRICED"] = "%d of %d priced"
@@ -4971,8 +5035,8 @@ L["VENDOR_DOCK_VISIT_ONE"] = "This visit: sold %s ×%d for %s."
 L["VENDOR_DOCK_VISIT_NONE"] = "Nothing sold at this merchant yet; your sales are recorded as you make them."
 L["VENDOR_DOCK_VISIT_ALL_BACK"] = "This visit: you bought back everything you sold."
 L["VENDOR_BOUGHT_BACK_NOT_COUNTED"] = "Bought back, not counted: %d."
-L["VENDOR_DOCK_SOURCE"] = "Auction values: min buyout, else market value · %s"
-L["VENDOR_DOCK_SOURCE_OLDEST"] = "Auction values: min buyout, else market value · several readings (oldest: %s)"
+L["VENDOR_DOCK_SOURCE"] = "Auction values: min buyout or market value · %s"
+L["VENDOR_DOCK_SOURCE_OLDEST"] = "Auction values: min buyout or market value · oldest price: %s"
 -- Retail and WoW Forever's one-line source line under the dock's list: %s is the age
 -- (BBB:PriceAgeText); the two lines above are its hover there.
 L["VENDOR_DOCK_SOURCE_CUT"] = "Auction prices: %s"
@@ -5063,7 +5127,7 @@ L["WAREHOUSE_COUNT"] = "Count"
 L["WAREHOUSE_LEAVE_IN_BANK"] = "Leave in bank"
 L["WAREHOUSE_MOVE_ALL"] = "Move all"
 L["WAREHOUSE_MOVE_ALL_TIP"] = "Moves every stack on the list, each one after the last has landed. Any change to your bags or bank stops it."
-L["WAREHOUSE_MOVE_ALL_UNVERIFIED"] = "Nobody has confirmed moves on this version of WoW yet. If the game refuses one, the list becomes moves you make by hand."
+L["WAREHOUSE_MOVE_ALL_UNVERIFIED"] = "Move all is untested on this version of WoW. If the game blocks a move, drag the stacks yourself."
 L["WAREHOUSE_STOP"] = "Stop"
 L["WAREHOUSE_COL_RULE"] = "Rule"
 L["WAREHOUSE_COL_BAGS"] = "Bags"
@@ -5093,21 +5157,21 @@ L["WAREHOUSE_POLICY_ALL_BAGS"] = "All to bags"
 L["WAREHOUSE_RULE_OFF_TEXT"] = "%s (off)"
 L["WAREHOUSE_PREVIEW_BANK_SHUT"] = "%s: %s. Open your bank to see what that would bring to your bags."
 L["WAREHOUSE_PREVIEW"] = "%s: %s. As your bags and bank are now, that moves %d to the bank and %d to your bags."
-L["WAREHOUSE_PREVIEW_OTHER"] = "%s: %s. Another character follows this rule, so it moves nothing here."
-L["WAREHOUSE_VALUES_SOURCE"] = "Value: what you hold at min buyout, else market value · %s"
-L["WAREHOUSE_VALUES_OLDEST"] = "Value: what you hold at min buyout, else market value · several readings (oldest: %s)"
+L["WAREHOUSE_PREVIEW_OTHER"] = "%s: %s. This rule is for another character, so nothing moves here."
+L["WAREHOUSE_VALUES_SOURCE"] = "Value of what you hold: min buyout or market value · %s"
+L["WAREHOUSE_VALUES_OLDEST"] = "Value of what you hold: min buyout or market value · oldest price: %s"
 L["WAREHOUSE_RULES_ONE"] = "%d rule"
 L["WAREHOUSE_RULES_MANY"] = "%d rules"
 L["WAREHOUSE_RUN_DONE"] = "moved %d items in %d stacks."
 L["WAREHOUSE_RUN_DONE_ONE"] = "moved one stack of %d."
 L["WAREHOUSE_RUN_STOPPED"] = "stopped as you asked, after %d stacks."
 L["WAREHOUSE_RUN_STOPPED_ONE"] = "stopped as you asked, after one stack."
-L["WAREHOUSE_RUN_CHANGED"] = "your bags changed while the list worked (%s planned, now %s); press Move all to go on."
-L["WAREHOUSE_RUN_CHANGED_ITEM"] = "your bags changed while the list worked; press Move all to go on."
-L["WAREHOUSE_RUN_CHANGED_NAMED"] = "your %s changed while the list worked (%s planned, now %s); press Move all to go on."
+L["WAREHOUSE_RUN_CHANGED"] = "your bags changed during the moves (%s planned, now %s); press Move all to continue."
+L["WAREHOUSE_RUN_CHANGED_ITEM"] = "your bags changed during the moves; press Move all to continue."
+L["WAREHOUSE_RUN_CHANGED_NAMED"] = "your %s changed during the moves (%s planned, now %s); press Move all to continue."
 L["WAREHOUSE_RUN_UNKNOWN"] = "a stack did not land where it was sent, so the list stopped; check your bags and bank."
-L["WAREHOUSE_RUN_PROGRESS"] = "%d of about %d stacks moved; each goes when the last one lands."
-L["WAREHOUSE_RUN_PROGRESS_ONE"] = "moving the one stack; the list ends when it lands."
+L["WAREHOUSE_RUN_PROGRESS"] = "%d of about %d stacks moved."
+L["WAREHOUSE_RUN_PROGRESS_ONE"] = "moving 1 stack."
 L["WAREHOUSE_RUN_SUMMARY_ONE"] = "1 move, %d items in about %d stacks"
 L["WAREHOUSE_RUN_SUMMARY_ONE_STACK"] = "1 move, one stack of %d"
 L["WAREHOUSE_RUN_SUMMARY_MANY"] = "%d moves, %d items in about %d stacks"
@@ -5131,7 +5195,7 @@ L["WAREHOUSE_RULE_LAST"] = "this rule is already last."
 L["WAREHOUSE_SCOPE_OTHER_ONLY"] = "%s only"
 -- Why that locked box is greyed: the rule's count and policy can change here, who it
 -- is for only on that character. A fragment the hover opens on a capital.
-L["WAREHOUSE_SCOPE_LOCKED"] = "another character follows this rule; change who it is for on that character."
+L["WAREHOUSE_SCOPE_LOCKED"] = "this rule is for another character; change who it is for while playing that character."
 -- A Move all run a fight ended, after "In combat:" on the bar: nothing resumes it, so the
 -- line names the press. Lower case, a fragment after the title.
 L["WAREHOUSE_RUN_COMBAT_ONE"] = "the move list stopped after one stack; press Move all once the fight ends."
@@ -5147,22 +5211,23 @@ L["WAREHOUSE_RUN_COMBAT_OVER_NONE"] = "the move list stopped for the fight befor
     .. " anything; press Move all to start."
 -- The bank dock's empty list while the task list still has moves the dock does not run,
 -- and its pointer at them (the window's Warehouse section runs them). %d counts them.
-L["WAREHOUSE_DOCK_RULES_MET"] = "Your rules want nothing moved here."
+L["WAREHOUSE_DOCK_RULES_MET"] = "Nothing here to move for your rules."
 L["WAREHOUSE_DOCK_TASKS_ONE"] = "Your task list has 1 more move, in the Warehouse section."
 L["WAREHOUSE_DOCK_TASKS"] = "Your task list has %d more moves, in the Warehouse section."
 -- The editor's sentence under another character's rule, naming that character as the
 -- rule's row and the box do: the item, the rule, then the character's name (keep the
 -- three in this order).
-L["WAREHOUSE_PREVIEW_OTHER_NAMED"] = "%s: %s. %s follows this rule, so it moves nothing here."
+L["WAREHOUSE_PREVIEW_OTHER_NAMED"] = "%s: %s. This rule is for %s, so nothing moves here."
 L["MOVE_REFUSAL_RULE_SATISFIED"] = "your bags already hold what this rule asks for."
 L["MOVE_REFUSAL_RUN_ACTIVE"] = "the move list is still working; let it finish or press Stop."
 L["LOGISTICS_WAREHOUSE_OPEN_BANK"] = "Nothing goes to the bank right now; open your bank to see what your rules would bring to your bags."
 L["LOGISTICS_WAREHOUSE_NO_RULES"] = "Tell the warehouse what to keep in your bags: open the Rules tab and add a rule."
 L["LOGISTICS_WAREHOUSE_OPEN_BANK_ONE"] = "Open your bank to make this move."
 L["LOGISTICS_WAREHOUSE_OPEN_BANK_MOVES"] = "Open your bank to make these %d moves."
-L["LOGISTICS_WAREHOUSE_RUNNING"] = "Move all is working through this list. Stop ends it after the stack in flight."
-L["LOGISTICS_NOTE_COVERED_ONE"] = "%d task-list move is left to your own rule for that item."
-L["LOGISTICS_NOTE_COVERED_MANY"] = "%d task-list moves are left to your own rules for those items."
+L["LOGISTICS_WAREHOUSE_RUNNING"] = "Moving stacks. Stop ends it after the current stack."
+L["LOGISTICS_NOTE_COVERED_ONE"] = "%d task-list move is skipped: your own rule for that item wins."
+L["LOGISTICS_NOTE_COVERED_MANY"] = "%d task-list moves are skipped: your own"
+    .. " rules for those items win."
 -- No task list on screen, by why. _NONE: a desktop app install that has never been
 -- delivered one, so nothing asks for a sync or a reload. The DESTROY_ forms are the
 -- Destroy section's own, which has no list of the player's: what the section does,
@@ -5186,8 +5251,10 @@ L["LOGISTICS_RELOAD_AFTER_FIGHT"] = "In combat: reload once the fight ends."
 -- The note under the Warehouse list naming the item whose task-list moves the player's
 -- own rule for it takes over (the rule wins). %s is the item's name; the _ITEM form's %d
 -- counts the moves.
-L["LOGISTICS_NOTE_COVERED_ITEM_ONE"] = "The task list's move of %s is left to your own rule for it."
-L["LOGISTICS_NOTE_COVERED_ITEM"] = "%d task-list moves of %s are left to your own rule for it."
+L["LOGISTICS_NOTE_COVERED_ITEM_ONE"] = "The task list's move of %s is skipped:"
+    .. " your own rule for it wins."
+L["LOGISTICS_NOTE_COVERED_ITEM"] = "%d task-list moves of %s are skipped:"
+    .. " your own rule for it wins."
 -- A section the website paused for this version of the addon: said once, in the section's
 -- banner. Each names what is paused and what to use meanwhile. "for now": the website can
 -- lift it with no update, so never promise one. _VENDOR_SELL and _VENDOR_BUY name one of
@@ -5296,7 +5363,7 @@ L["UI_DASH_GOLD_NONE"] = "Your gold history starts the first time your gold chan
 -- Under the Dashboard's gold chart: the chart adds up each character's newest balance
 -- for at most the first %d days after it was read, then leaves that character out.
 -- UI_DASH_GOLD_LEFT_OUT_* follows it, naming who its newest point leaves out.
-L["UI_DASH_GOLD_CARRY"] = "The chart counts each character at their last balance for up to %d days."
+L["UI_DASH_GOLD_CARRY"] = "Each character's last known gold counts for up to %d days."
 -- In the Dashboard's gold card, in place of the chart, where the chart is empty because
 -- every balance in the range was read longer ago than %d days.
 L["UI_DASH_GOLD_PAST_HORIZON"] = "The chart leaves out balances older than %d days."
@@ -5333,7 +5400,8 @@ L["UI_DASH_START_VISIT"] = "Visit an auctioneer to count the auctions you have l
 L["UI_DASH_START_LISTS"] = "Make a shopping list of the items you want to buy."
 L["UI_DASH_START_RULES"] = "Set warehouse rules for what stays in your bags and what goes to"
     .. " the bank."
-L["UI_DASH_RECENT_NONE"] = "A sale is booked when you open your mailbox; a purchase when you buy."
+L["UI_DASH_RECENT_NONE"] = "Sales appear when you open their auction mail."
+    .. " Purchases appear when you buy."
 L["UI_DASH_OPEN_LEDGER"] = "Open ledger"
 -- The same press while the page shows more than the character playing (all characters,
 -- or another one): the Ledger holds only the playing character's own record, so the
@@ -5479,16 +5547,16 @@ L["UI_DASH_LEDGER_NEARLY_FULL"] = "the ledger is %d%% full"
 -- After UI_DASH_GOLD_CARRY under the gold chart: the character (%s, a name) whose
 -- balance is older than that limit, so the chart's newest point leaves them out; _MANY
 -- adds how many more. A full sentence.
-L["UI_DASH_GOLD_LEFT_OUT_ONE"] = "%s is left out."
-L["UI_DASH_GOLD_LEFT_OUT_MANY"] = "%s and %d more are left out."
+L["UI_DASH_GOLD_LEFT_OUT_ONE"] = "%s's gold is too old to count."
+L["UI_DASH_GOLD_LEFT_OUT_MANY"] = "%s and %d more have gold too old to count."
 -- The gold chart's hover, beside the date and balance it reads, where the total steps
 -- because a character (%s, a name) comes into it (a first balance, or one read again
 -- after it was left out) or leaves it (the balance grew too old). No full stop: a
 -- clause in the card's title row. _MANY adds how many more did the same.
-L["UI_DASH_GOLD_JOINS_ONE"] = "%s joins the chart"
-L["UI_DASH_GOLD_JOINS_MANY"] = "%s and %d more join the chart"
-L["UI_DASH_GOLD_LEAVES_ONE"] = "%s leaves the chart"
-L["UI_DASH_GOLD_LEAVES_MANY"] = "%s and %d more leave the chart"
+L["UI_DASH_GOLD_JOINS_ONE"] = "%s's gold added"
+L["UI_DASH_GOLD_JOINS_MANY"] = "Gold added for %s and %d more"
+L["UI_DASH_GOLD_LEAVES_ONE"] = "%s's gold dropped (too old)"
+L["UI_DASH_GOLD_LEAVES_MANY"] = "Gold dropped for %s and %d more (too old)"
 -- The hover of another character's row in the Dashboard's Recent table, under the
 -- row naming that character: clicking it opens nothing, because the Ledger section
 -- shows only the character playing's record. %s is that other character's name.
@@ -5517,7 +5585,7 @@ L["UI_DASH_START_VISIT_NO_POOL"] = "Visit an auctioneer to count your auctions. 
 -- Under the gold chart wherever it draws a thin vertical line: the line marks the hour a
 -- character's balance comes into the total or leaves it (no money moved there). A full
 -- sentence; it follows the carry rule (UI_DASH_GOLD_CARRY) on the same line when both show.
-L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character joins or leaves the chart."
+L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character's gold is added or dropped."
 -- Standalone mode (scanning, status)
 --
 -- An install the desktop app has never written to runs on its own (BBB:IsStandalone): it
@@ -6021,7 +6089,7 @@ L["SHOP_WATCH_EMPTY"] = "Add an item with the box above."
 -- is the hint of a gear item added with no variant ("it" is that item), _VARIANT_UNKNOWN
 -- a variant this addon's data does not have, _VARIANTS_MANY a link that names several.
 L["SHOP_WATCH_MARK_NEEDS_CAP"] = "Type a max price to watch this item."
-L["SHOP_WATCH_MARK_NEEDS_TYPED"] = "Watch takes only a max price you typed."
+L["SHOP_WATCH_MARK_NEEDS_TYPED"] = "Type your own max price to watch this item."
 L["SHOP_WATCH_MARK_DONE"] = "Nothing left to buy: raise its quantity or press Reset bought."
 L["SHOP_WATCH_MARK_AMBIGUOUS"] = "Watch cannot tell pets apart."
 L["SHOP_WATCH_MARK_NEEDS_VARIANT"] = "Remove it and add a variant."
@@ -6029,7 +6097,7 @@ L["SHOP_WATCH_VARIANT_UNKNOWN"] = "This addon does not know that variant."
 L["SHOP_WATCH_VARIANTS_MANY"] = "That link names more than one variant."
 L["SHOP_WATCH_MARK_FULL"] = "Watch takes at most 10 items. Remove one to add another."
 L["SHOP_WATCH_MARK_FIXED"] = "Stop Watch to change its list."
-L["SHOP_WATCH_MARK_DUPLICATE"] = "On the list twice: Watch watches the first."
+L["SHOP_WATCH_MARK_DUPLICATE"] = "This item is on the list twice; only the first is watched."
 L["SHOP_WATCH_LINE_CHANGED"] = "You changed this item, so Watch stopped watching it."
 L["SHOP_WATCH_LINE_UNCONFIRMED"] = "Watch skips this item until your last purchase of it is"
     .. " confirmed."
@@ -6055,12 +6123,12 @@ L["SHOP_STATUS_NONE_LISTED"] = "Nothing listed"
 -- Ready: the idle pane before Start. The title names how many items (%d; _ONE for one).
 -- SHOP_WATCH_SPEND's %s is an amount of gold, silver and copper ("4g 20s 00c"): the most
 -- the items could cost in all. It is a bound the player set, not a price the addon found.
--- _SPEND_HINT, on that line's hover, says how it is reckoned: each item's own max price
--- times the quantity it still has to buy, added up.
+-- _SPEND_HINT, on that line's hover, says what that total is: everything still to buy,
+-- each at its own max price.
 L["SHOP_WATCH_READY_TITLE"] = "Watch %d items"
 L["SHOP_WATCH_READY_TITLE_ONE"] = "Watch 1 item"
-L["SHOP_WATCH_SPEND"] = "At most %s."
-L["SHOP_WATCH_SPEND_HINT"] = "Each item's max price times what is left to buy, added up."
+L["SHOP_WATCH_SPEND"] = "Max spend: %s."
+L["SHOP_WATCH_SPEND_HINT"] = "What it costs to buy everything still on this list at its max price."
 L["SHOP_WATCH_START"] = "Start watching"
 L["SHOP_WATCH_STOP"] = "Stop watching"
 -- Why Start watching is greyed, on its hover and in the pane. "List run": the run of
@@ -6113,8 +6181,8 @@ L["SHOP_WATCH_CHAT_HIT"] = "Watch found %s at or under your max price."
 -- buys nothing because the mouse wheel is bound to the same press (any of its keys).
 -- "Press the auction bar's button" is the key binding's name (BINDING_NAME_
 -- BBB_PRESS_AUCTION_BAR below): use this language's name for it.
-L["SHOP_WATCH_WHEEL_KEY"] = "The key for Press the auction bar's button does not buy a listing"
-    .. " Watch found while the mouse wheel is also bound to it: click Buy next."
+L["SHOP_WATCH_WHEEL_KEY"] = "Your \"Press the auction bar's button\" key cannot buy while the mouse"
+    .. " wheel is bound to it too: click Buy next."
 -- Stopped: the pane's title, then why Watch stopped: the REASON ALONE, one short sentence
 -- that never says "Watch stopped" again, since it stands under that title (and after
 -- "Last stop:" in /bbb watch). "It" is Watch. _PLAYER is the one whole sentence: it is
@@ -6134,9 +6202,9 @@ L["SHOP_WATCH_STOPPED_BUY_OFF"] = "Buying is switched off for this version of th
 L["SHOP_WATCH_STOPPED_KILL"] = "Auction-house actions are switched off."
 L["SHOP_WATCH_STOPPED_AFK"] = "The game marked you away."
 L["SHOP_WATCH_STOPPED_IDLE"] = "No mouse or character movement for 5 minutes."
-L["SHOP_WATCH_STOPPED_UNANSWERED"] = "A listing waited a minute for you."
-L["SHOP_WATCH_STOPPED_TIME"] = "It ran for 30 minutes, the limit."
-L["SHOP_WATCH_STOPPED_SEARCHES"] = "It made 1,800 searches, the limit."
+L["SHOP_WATCH_STOPPED_UNANSWERED"] = "You did not buy or skip a found listing for a minute."
+L["SHOP_WATCH_STOPPED_TIME"] = "It reached its 30-minute limit."
+L["SHOP_WATCH_STOPPED_SEARCHES"] = "It reached its limit of 1,800 searches."
 L["SHOP_WATCH_STOPPED_REFUSALS"] = "The auction house refused its searches three times in 5"
     .. " minutes."
 L["SHOP_WATCH_STOPPED_SLOW"] = "The auction house kept slowing it down."
@@ -6223,7 +6291,7 @@ L["CRAFT_LEVEL_CRAFTS_ONE"] = "about 1 craft"
 -- "147 /" before the target's box, which the player types or steps, and its hover), the
 -- rank's ceiling while the next rank is not yet trained (a fragment), the money lines and
 -- the compact card's hover title. The headline is the expected cost net of selling what
--- the route makes to a vendor, and says so. "Nine runs in ten stay under" heads the
+-- the route makes to a vendor, and says so. "Cost if unlucky" heads the
 -- figure that cost stays under in nine runs out of ten. "From your bags" is what the
 -- materials already carried are worth (what using them gives up), shown only when the
 -- route uses some; the vendor's line is drawn with a minus. On the hover, materials to
@@ -6234,15 +6302,15 @@ L["CRAFT_LEVEL_SKILL_TO"] = "%s /"
 L["CRAFT_LEVEL_TARGET_HINT"] = "The skill the route ends at."
 L["CRAFT_LEVEL_TRAINED_TO"] = "trained to %d"
 L["CRAFT_LEVEL_EXPECTED"] = "Expected cost after vendoring"
-L["CRAFT_LEVEL_NINETY"] = "Nine runs in ten stay under"
+L["CRAFT_LEVEL_NINETY"] = "Cost if unlucky"
 -- The card's outlay: the materials still to buy plus the one-off costs, in cash.
 L["CRAFT_LEVEL_TO_BUY"] = "To buy"
 L["CRAFT_LEVEL_MATERIALS"] = "Materials to buy"
 L["CRAFT_LEVEL_FROM_BAGS"] = "From your bags"
 L["CRAFT_LEVEL_ONE_OFF"] = "One-off costs"
-L["CRAFT_LEVEL_ONE_OFF_UNSEEN"] = "plus %d trainer fees not seen yet"
-L["CRAFT_LEVEL_ONE_OFF_UNSEEN_ONE"] = "plus 1 trainer fee not seen yet"
-L["CRAFT_LEVEL_BACK"] = "Back if you vendor what you make"
+L["CRAFT_LEVEL_ONE_OFF_UNSEEN"] = "plus %d trainer fees not known yet"
+L["CRAFT_LEVEL_ONE_OFF_UNSEEN_ONE"] = "plus 1 trainer fee not known yet"
+L["CRAFT_LEVEL_BACK"] = "What a vendor pays for what you make"
 L["CRAFT_LEVEL_TOTALS_HOVER"] = "Where the cost goes"
 L["CRAFT_LEVEL_CHOOSER_HINT"] = "Choose which profession's route to show."
 
@@ -6279,9 +6347,9 @@ L["CRAFT_LEVEL_UNREAD_TITLE"] = "Open %s once"
 L["CRAFT_LEVEL_NO_PRICES_TITLE"] = "No prices for a route yet"
 -- The no-prices clause, by what keeps the prices away.
 L["CRAFT_LEVEL_NO_PRICES_SCAN"] = "Scan the auction house."
-L["CRAFT_LEVEL_NO_PRICES_DELIVERY"] = "Prices come with the next delivery."
-L["CRAFT_LEVEL_NO_PRICES_ENDED"] = "Your prices ended; the next delivery brings more."
-L["CRAFT_LEVEL_NO_PRICES_ENDED_SCAN"] = "Your prices ended; scan the auction house again."
+L["CRAFT_LEVEL_NO_PRICES_DELIVERY"] = "Prices arrive from the desktop app."
+L["CRAFT_LEVEL_NO_PRICES_ENDED"] = "Your prices expired; the desktop app brings new ones."
+L["CRAFT_LEVEL_NO_PRICES_ENDED_SCAN"] = "Your prices expired; scan the auction house again."
 L["CRAFT_LEVEL_NO_PRICES_OFF"] = "Prices are switched off in the addon."
 L["CRAFT_LEVEL_NO_PRICES_NO_POOL"] = "This realm has no market prices."
 L["CRAFT_LEVEL_GAP_TITLE"] = "Nothing to craft from %d"
@@ -6325,13 +6393,13 @@ L["CRAFT_LEVEL_REPLACED_LIST"] = "Your shopping list still holds the old route's
 
 -- The selected step's card: a figure line's name, then its source (a lower-case
 -- fragment after the figure; LEARN_UNSEEN follows LEARN_TRAINER after " · " for a recipe
--- no trainer has shown yet). A long shot is a step whose last point takes four
+-- no trainer has shown yet). A slow step is one whose last point takes four
 -- crafts or more on average.
 L["CRAFT_LEVEL_GAP_HEAD"] = "Points %d – %d"
-L["CRAFT_LEVEL_LONG_SHOT"] = "A long shot: by %d, about %d crafts give one point."
+L["CRAFT_LEVEL_LONG_SHOT"] = "Slow step: near %d, each point takes about %d crafts."
 L["CRAFT_LEVEL_LEARN_TRAINER"] = "Learn at a trainer from skill %d"
 L["CRAFT_LEVEL_SEEN_AT_TRAINER"] = "seen at a trainer · %s"
-L["CRAFT_LEVEL_LEARN_UNSEEN"] = "not seen there yet"
+L["CRAFT_LEVEL_LEARN_UNSEEN"] = "no trainer has shown it yet"
 L["CRAFT_LEVEL_BUY_RECIPE"] = "Buy %s"
 L["CRAFT_LEVEL_BOUND_RECIPE"] = "binds when picked up: no auction price"
 L["CRAFT_LEVEL_PLACE_STATION"] = "Place %s"
@@ -6348,12 +6416,13 @@ L["CRAFT_LEVEL_NEXT_BEST_SAME"] = "costs the same for these points"
 
 -- A step's row hover: the Crafts figure (a fragment), and one sentence per thing the
 -- step needs; FEE labels a trainer's fee.
-L["CRAFT_LEVEL_HOVER_CRAFTS"] = "about %s; nine runs in ten need at most %s"
+L["CRAFT_LEVEL_HOVER_CRAFTS"] = "about %s; up to %s if unlucky"
 L["CRAFT_LEVEL_HOW_READY"] = "You know it and it gives points now."
 L["CRAFT_LEVEL_HOW_KNOWN"] = "You know it."
 L["CRAFT_LEVEL_HOW_TRAINER"] = "Learn it from a %s trainer from skill %d."
 L["CRAFT_LEVEL_FEE"] = "Fee"
-L["CRAFT_LEVEL_HOW_UNSEEN"] = "Not seen at a trainer: skill %d guessed, fee not counted."
+L["CRAFT_LEVEL_HOW_UNSEEN"] = "No trainer has shown you this yet: skill %d is a guess and"
+    .. " its fee is not counted."
 L["CRAFT_LEVEL_HOW_RECIPE"] = "Learn it from %s."
 L["CRAFT_LEVEL_HOW_BOUND"] = "%s binds when picked up: no auction price."
 L["CRAFT_LEVEL_HOW_REPUTATION"] = "%s needs a reputation with its seller."
@@ -6401,7 +6470,8 @@ L["CRAFT_LEVEL_QUEUE_ALREADY_ONE"] = "1 craft of it is already on your queue."
 -- rather than the steps' sum: a pair label before the sum, then why the two differ.
 L["CRAFT_LEVEL_USE_RECIPE"] = "Use %s from your bags"
 L["CRAFT_LEVEL_STEPS_SUM"] = "The steps add up to"
-L["CRAFT_LEVEL_HELD_BINDS"] = "Some runs outlast your stock and buy the rest."
+L["CRAFT_LEVEL_HELD_BINDS"] = "Expected cost is higher because unlucky skill-ups can use up your"
+    .. " materials and make you buy more."
 -- What the two presses say when the route refuses one: whole sentences on the bar's
 -- note, where the greyed press's reasons above are lower-case clauses.
 L["CRAFT_LEVEL_REFUSE_NO_ROUTE"] = "There is no route to shop for yet."
@@ -6428,12 +6498,12 @@ L["CRAFT_LEVEL_SOLVING_COMBAT"] = "Paused in combat."
 -- and the sentences after a press, which name what went on the queue ahead of the step.
 L["CRAFT_LEVEL_MAKE_FIRST"] = "Make %s first"
 L["CRAFT_LEVEL_MAKE_FIRST_LEARN"] = "%s · learn it first"
-L["CRAFT_LEVEL_QUEUE_HINT_FIRST"] = "What it needs made first goes on ahead of it."
-L["CRAFT_LEVEL_QUEUE_HINT_ONLY_FIRST"] = "Puts what %s needs made first on your queue."
+L["CRAFT_LEVEL_QUEUE_HINT_FIRST"] = "Anything it needs crafted first is queued before it."
+L["CRAFT_LEVEL_QUEUE_HINT_ONLY_FIRST"] = "Queues the items %s needs crafted first."
 L["CRAFT_LEVEL_QUEUED_SIDE"] = "%s crafts of %s"
 L["CRAFT_LEVEL_QUEUED_SIDE_ONE"] = "1 craft of %s"
 L["CRAFT_LEVEL_QUEUED_FIRST_ONLY"] = "On your queue: %s, to make first for %s."
-L["CRAFT_LEVEL_QUEUED_FIRST"] = "Ahead of them: %s."
+L["CRAFT_LEVEL_QUEUED_FIRST"] = "Queued before them: %s."
 L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN"] = "%s is not on your queue: you do not know it yet."
 L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN_MANY"] = "%s are not on your queue: you do not know them yet."
 
@@ -6471,13 +6541,14 @@ L["BAG_SPACE_VERDICT_NONE"] = "Free: %d of %d"
 L["BAG_SPACE_VERDICT_NONE_REAGENT"] = "Free: %d of %d · reagent bag %d of %d"
 L["BAG_SPACE_VERDICT_QUEST"] = "Quest item waiting: %s"
 L["BAG_SPACE_VERDICT_COMBINE"] = "Frees a slot, nothing lost"
-L["BAG_SPACE_VERDICT_WORTH_MORE"] = "Waiting: %s, about %s (%s)"
-L["BAG_SPACE_VERDICT_WORTH_MORE_VENDOR"] = "Waiting: %s, %s (vendor price)"
-L["BAG_SPACE_VERDICT_LEAVE_IT"] = "Waiting: %s, about %s (%s). Nothing listed is worth less."
-L["BAG_SPACE_VERDICT_LEAVE_IT_VENDOR"] = "Waiting: %s, %s (vendor price). Nothing listed is worth less."
-L["BAG_SPACE_VERDICT_UNKNOWN"] = "Waiting: %s, no price"
-L["BAG_SPACE_WAITING_PLAIN"] = "Waiting: %s"
-L["BAG_SPACE_NO_AUCTION"] = "No auction prices here: junk only"
+L["BAG_SPACE_VERDICT_WORTH_MORE"] = "Still to loot: %s, about %s (%s)"
+L["BAG_SPACE_VERDICT_WORTH_MORE_VENDOR"] = "Still to loot: %s, %s (vendor price)"
+L["BAG_SPACE_VERDICT_LEAVE_IT"] = "Still to loot: %s, about %s (%s)."
+    .. " Everything listed is worth more."
+L["BAG_SPACE_VERDICT_LEAVE_IT_VENDOR"] = "Still to loot: %s, %s (vendor price). Everything listed is worth more."
+L["BAG_SPACE_VERDICT_UNKNOWN"] = "Still to loot: %s, no price"
+L["BAG_SPACE_WAITING_PLAIN"] = "Still to loot: %s"
+L["BAG_SPACE_NO_AUCTION"] = "No auction prices here, so only junk is listed"
 -- The line over the press: with the combine picked, the two stacks' counts and the item;
 -- with a delete row picked, that deleting is permanent.
 L["BAG_SPACE_COMBINE_ROW"] = "Combine %d + %d %s"
@@ -6548,6 +6619,6 @@ L["PREF_BAGS_SPACE_HINT"] = "Lists what costs least to give up. Nothing is delet
 -- assigns any of them.
 _G.BINDING_HEADER_BOOTYBAYBROKER = "BootyBayBroker"
 _G.BINDING_NAME_BBB_TOGGLE_WINDOW = "Toggle the BootyBayBroker window"
--- The second row: a key that presses the auction bar's Buy next, Post next or
+-- The second row: a key that presses the auction bar's Buy next, Post or
 -- Cancel next ("button" is the press on the bar under the BootyBayBroker tab).
 _G.BINDING_NAME_BBB_PRESS_AUCTION_BAR = "Press the auction bar's button"

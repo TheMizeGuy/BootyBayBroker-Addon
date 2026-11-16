@@ -2079,7 +2079,8 @@ local function buildView(container, host)
         combatSentence = function()
             local press = type(view.bar) == "table" and view.bar.cancel or nil
             if call(press, "Mechanism") == "player-executes" then return UI.CombatText() end
-            return label("AUC_CANCEL_COMBAT_BECAUSE", "Cancel next comes back when the fight ends.")
+            return label("AUC_CANCEL_COMBAT_BECAUSE",
+                "Cancel next works again when the fight ends.")
         end,
     })
     view.bar = bar

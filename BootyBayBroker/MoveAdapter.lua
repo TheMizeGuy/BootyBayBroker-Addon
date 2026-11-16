@@ -1993,8 +1993,8 @@ end
 local REFUSAL_TEXT = {
     plan_stale = function()
         return label("MOVE_REFUSAL_PLAN_OUT_OF_DATE",
-            "your task list is out of date; once the desktop app fetches a new one, it can"
-            .. " show by itself, and a reload loads it at once.")
+            "your task list is out of date; the next one from the desktop app can load on its own,"
+            .. " or right away after a reload.")
     end,
     schema_unsupported = function()
         return label("MOVE_REFUSAL_SCHEMA_UNSUPPORTED",
@@ -2002,7 +2002,7 @@ local REFUSAL_TEXT = {
     end,
     validation_failed = function()
         return label("MOVE_REFUSAL_VALIDATION_FAILED",
-            "that move did not survive checking and will not be offered.")
+            "that move failed the addon's checks, so it is not offered.")
     end,
     plan_inconsistent = function()
         return label("MOVE_REFUSAL_PLAN_INCONSISTENT",
@@ -2038,7 +2038,7 @@ local REFUSAL_TEXT = {
     end,
     qty_short = function()
         return label("MOVE_REFUSAL_QTY_SHORT",
-            "that stack is short once the amount held back is left behind.")
+            "that stack is too small: moving this many would dip into the amount you keep.")
     end,
     slot_locked = function()
         return label("MOVE_REFUSAL_SLOT_LOCKED",
@@ -2060,11 +2060,11 @@ local REFUSAL_TEXT = {
     end,
     action_forbidden = function()
         return label("MOVE_REFUSAL_ACTION_FORBIDDEN",
-            "the game blocked that call from an addon; drag it yourself and this list follows.")
+            "the game does not let addons do this; drag it yourself and this list updates.")
     end,
     action_blocked = function()
         return label("MOVE_REFUSAL_ACTION_BLOCKED",
-            "the game blocked that call here; drag it yourself and this list follows.")
+            "the game blocked this; drag it yourself and this list updates.")
     end,
     client_refused = function()
         return label("MOVE_REFUSAL_CLIENT_REFUSED", "the game did not pick that stack up.")
@@ -2106,7 +2106,7 @@ end
 --- orders and verifies, and the player performs the drag in Blizzard's own UI.
 function BBB:MoveGuidedText()
     return label("MOVE_GUIDED_DRAG",
-        "drag the stack yourself; this list checks it landed and moves on.")
+        "drag the stack yourself; this list moves to the next one when it is in place.")
 end
 
 -- ── The registry entry ──────────────────────────────────────────────────────

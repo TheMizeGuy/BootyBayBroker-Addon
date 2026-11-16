@@ -38,6 +38,8 @@ local DB_DEFAULTS = {
         chat = { scan = true, peers = true, vendor = true, watch = true },
         -- Watch's alert sound (AHWatch.lua, WoW Forever).
         watch = { sound = true },
+        -- The price in the game's own Sell slot (AHSellSlot.lua, WoW Forever).
+        sellSlot = { price = true },
         -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
         -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
         -- value equal to a default at logout, losing the player's choice. `getAll` is an
@@ -269,6 +271,8 @@ function BBB:OnInitialize()
     step(self, "bags", self.InitBags)            -- Bags.lua
     -- The profession-window overlay, the third such surface.
     step(self, "craft overlay", self.InitCraftOverlay)  -- CraftOverlay.lua
+    -- The price in the auction house's own Sell slot (WoW Forever alone loads the file).
+    step(self, "sell slot", self.InitAHSellSlot)  -- AHSellSlot.lua
     -- Realm/faction are reliable once the player logs in; record then for the helper.
     self:RegisterEvent("PLAYER_LOGIN", "RecordRealm")  -- Bridge.lua
     -- A Pandaren on the Wandering Isle is faction-NEUTRAL at PLAYER_LOGIN, and both the
@@ -624,7 +628,7 @@ function BBB:RequestSync()
         local ok, progress = pcall(self.GetScanProgress, self)
         if ok and type(progress) == "table" and progress.running then
             announcement = announcement .. BBB.LocaleLabel("CMD_SYNC_MID_SCAN",
-                " The scan in progress loses whatever it has not banked yet.")
+                " The running scan stops, and anything it has not saved yet is lost.")
         end
     end
     self:Print(announcement)
@@ -1522,8 +1526,8 @@ function BBB:ReportSavedVarsBudget()
     local dropped, scanWent = droppedPhrase(self, record)
     if dropped then
         local line = BBB.FormatLabel("SV_BUDGET_LOGIN_EVICTED",
-            "At your last logout your saved data was over the size the game can safely"
-                .. " load, so %s went to keep the rest", dropped)
+            "At your last logout your saved data was too large for the game to load safely, so the"
+                .. " addon removed %s to keep the rest", dropped)
         if scanWent then
             line = line .. BBB.LocaleLabel("SV_BUDGET_LOGIN_RESCAN",
                 " — scan again to bring its prices back.")
@@ -1593,7 +1597,7 @@ function BBB:ScanOutcomeText(outcome)
             "scan finished: a larger recent scan is already saved")
     elseif reason == "no-clock" then
         return BBB.LocaleLabel("OUTCOME_NO_SERVER_TIME",
-            "scan finished: the game gave no server time to stamp it")
+            "scan finished but not saved: the game did not report the server time")
     elseif reason == "identity" then
         return BBB.LocaleLabel("OUTCOME_IDENTITY",
             "scan finished: this character's realm or faction is unresolved")
@@ -2230,8 +2234,7 @@ local function localSweepStatusText(self, displaysDark)
             "SHUT"
     end
     return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS",
-        "in-game prices: from your own scans only on this realm — a scan here prices"
-        .. " it at once")
+        "in-game prices: only from your own scans on this realm. Scan here to get them right away")
 end
 
 -- The same sentence for a store scoped by MARKET (`<Realm>-<Faction>` on every flavor:
@@ -3315,8 +3318,7 @@ function slash.statusReport(self)
                 if earnable and not delivers then
                     -- The scan-fresh source prices the realm as soon as it banks.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE",
-                        "in-game prices: none right now — a scan here prices this"
-                        .. " realm at once")
+                        "in-game prices: none yet. Scan this auction house to get them right away")
                     priceArm = "SCAN"
                 elseif agedOut and restamped then
                     -- A returning player's realm, which the app fetches only once the
@@ -3671,8 +3673,8 @@ function slash.helpBlock(self, ctx, all)
         and self.CraftSlashCommand then
         commands[#commands + 1] = { "craft",
             BBB.LocaleLabel("CMD_HELP_MEANING_CRAFT",
-                "your craft queue, crafted only when you press; /bbb craft reset"
-                .. " allows another after the game refuses one") }
+                "your craft queue, which crafts only when you press; /bbb craft reset lets you try"
+                .. " again after the game refuses a craft") }
     end
     -- `/bbb locations` is not offered: like `probe`, `verify` and `record` it is a
     -- diagnostic read-out. The logistics row names the mail allowlist command a mail

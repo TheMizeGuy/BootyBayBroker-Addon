@@ -178,10 +178,10 @@ function BBB:CraftOverlayNoFiguresText(cause)
         if ok then cause = word end
     end
     if cause == "lapsed" then
-        return label("CRAFT_OVERLAY_NO_PRICES_LAPSED", "Your in-game prices have ended.")
+        return label("CRAFT_OVERLAY_NO_PRICES_LAPSED", "Your prices have expired.")
     elseif cause == "lapsed_scan" then
         return label("CRAFT_NO_PRICES_LAPSED_SCAN",
-            "Your in-game prices have ended. Scan the auction house again to bring them back.")
+            "Your prices have expired. Scan the auction house again to refresh them.")
     end
     if cause == "off" then
         return label("CRAFT_OVERLAY_NO_PRICES_OFF", "Prices are switched off in the addon.")

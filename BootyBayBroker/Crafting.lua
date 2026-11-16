@@ -3688,11 +3688,11 @@ function BBB:CraftNoFiguresText(cause)
     end
     -- Prices this session showed and that ended: said as ended, never "not yet".
     if cause == "lapsed" then
-        return label("CRAFT_NO_PRICES_LAPSED", "Your in-game prices have ended; they come"
-            .. " back with the next delivery. Counts and materials still work.")
+        return label("CRAFT_NO_PRICES_LAPSED", "Your prices have expired; the desktop app brings"
+            .. " new ones. Counts and materials still work.")
     elseif cause == "lapsed_scan" then
         return label("CRAFT_NO_PRICES_LAPSED_SCAN",
-            "Your in-game prices have ended. Scan the auction house again to bring them back.")
+            "Your prices have expired. Scan the auction house again to refresh them.")
     end
     if cause == "off" then
         return label("CRAFT_NO_PRICES_OFF",
@@ -4217,7 +4217,7 @@ local function shopSaid(self, listId, added, code, sentence)
     end
     if (tonumber(added) or 0) == 0 then
         return BBB.FormatLabel("CRAFT_SHOP_ALREADY",
-            "Your list '%s' already has what this is short of.", self:CraftShopListName())
+            "Your list '%s' already has every missing material.", self:CraftShopListName())
     end
     if tonumber(added) == 1 then
         return BBB.FormatLabel("CRAFT_SHOP_ADDED_ONE", "Added %d material to your list '%s'.",

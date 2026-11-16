@@ -850,8 +850,8 @@ function BBB:AHBuyRefusalText(reason, detail)
         -- The live slots can carry the new list in without a reload, as the other
         -- surfaces' plan-stale sentences say.
         return BBB.LocaleLabel("AH_BUY_PLAN_STALE",
-            "your task list is out of date; once the desktop app fetches a new one, it"
-            .. " can show by itself, and a reload loads it at once")
+            "your task list is out of date; the next one from the desktop app can load on its own,"
+            .. " or right away after a reload")
     elseif reason == "not_available_here" then
         -- The task's own realm, faction and character, at a neutral house: not another
         -- realm's task, and the player's fix is the faction house, not another toon.
@@ -974,8 +974,8 @@ function BBB:AHBuyRefusalText(reason, detail)
     elseif reason == "cap_over_held" then
         if type(detail) == "table" and detail.unheld == true then
             return BBB.LocaleLabel("AH_BUY_CAP_UNHELD",
-                "nothing here prices this item, so your max price is unchecked; check it"
-                .. " before you buy")
+                "the addon has no price for this item, so your max price cannot be compared;"
+                .. " check it before you buy")
         end
         local multiple = type(detail) == "table" and tonumber(detail.multiple)
             or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
@@ -1023,7 +1023,7 @@ function BBB:AHBuyRefusalText(reason, detail)
             "the game did not quote a price for that quantity")
     elseif reason == "throttle_not_ready" then
         return BBB.LocaleLabel("AH_BUY_THROTTLE_NOT_READY",
-            "the auction house is still catching up; the button arms itself")
+            "the auction house is still busy; try again in a moment")
     elseif reason == "quote_changed" then
         -- BOTH figures where the refusal carries them, as money; the sentence with
         -- no numbers where it does not — a caller that asks with the bare word (the

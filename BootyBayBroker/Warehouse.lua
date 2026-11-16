@@ -741,7 +741,7 @@ local TEXT = {
     end,
     -- The same, while the task list still has moves the dock does not run.
     dockRulesMet = function()
-        return label("WAREHOUSE_DOCK_RULES_MET", "Your rules want nothing moved here.")
+        return label("WAREHOUSE_DOCK_RULES_MET", "Nothing here to move for your rules.")
     end,
     nothingToMove = function()
         return label("WAREHOUSE_RUN_NOTHING", "nothing to move right now.")
@@ -1430,7 +1430,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             -- The kit's greyed check row: the box greys with its words, keeps its edge,
             -- and the hover says why.
             box:SetReason("WAREHOUSE_SCOPE_LOCKED",
-                "another character follows this rule; change who it is for on that character.")
+                "this rule is for another character; change who it is for while"
+                .. " playing that character.")
             box:SetChecked(true)
         elseif state.mineLocked and box ~= nil then
             call(box, "SetReason", nil)
@@ -1545,11 +1546,11 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
                 -- This character's bags and bank say nothing about what the rule
                 -- moves for the character who follows it, named as the box names them.
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_OTHER_NAMED",
-                    "%s: %s. %s follows this rule, so it moves nothing here.",
+                    "%s: %s. This rule is for %s, so nothing moves here.",
                     name, owner:WarehousePolicyText(preview) or "", whose)
             elseif other then
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_OTHER",
-                    "%s: %s. Another character follows this rule, so it moves nothing here.",
+                    "%s: %s. This rule is for another character, so nothing moves here.",
                     name, owner:WarehousePolicyText(preview) or "")
             elseif inBank == nil and POLICY_PULLS[f.pol] then
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_BANK_SHUT",
@@ -1682,10 +1683,10 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
                 ticking = tick
                 if text ~= nil and single then
                     lines[#lines + 1] = BBB.FormatLabel("WAREHOUSE_VALUES_SOURCE",
-                        "Value: what you hold at min buyout, else market value · %s", text)
+                        "Value of what you hold: min buyout or market value · %s", text)
                 elseif text ~= nil then
                     lines[#lines + 1] = BBB.FormatLabel("WAREHOUSE_VALUES_OLDEST",
-                        "Value: what you hold at min buyout, else market value · several readings (oldest: %s)",
+                        "Value of what you hold: min buyout or market value · oldest price: %s",
                         text)
                 end
             end
@@ -1945,16 +1946,16 @@ local function runEndSentence(self, state)
         local name = id and itemName(id) or nil
         if field and field.key == "qty" and name ~= nil then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED_NAMED",
-                "your %s changed while the list worked (%s planned, now %s); press Move all to go on.",
+                "your %s changed during the moves (%s planned, now %s); press Move all to continue.",
                 BBB.SafeEcho(name, 64), tostring(field.was), tostring(field.now))
         end
         if field and field.key == "qty" then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED",
-                "your bags changed while the list worked (%s planned, now %s); press Move all to go on.",
+                "your bags changed during the moves (%s planned, now %s); press Move all to continue.",
                 tostring(field.was), tostring(field.now))
         end
         return label("WAREHOUSE_RUN_CHANGED_ITEM",
-            "your bags changed while the list worked; press Move all to go on.")
+            "your bags changed during the moves; press Move all to continue.")
     end
     if reason == "unknown" then
         return label("WAREHOUSE_RUN_UNKNOWN",
@@ -1972,10 +1973,10 @@ local function runProgress(state)
     local total = math.max(stacks, state.stacks or 0)
     if total <= 1 then
         return label("WAREHOUSE_RUN_PROGRESS_ONE",
-            "moving the one stack; the list ends when it lands.")
+            "moving 1 stack.")
     end
     return BBB.FormatLabel("WAREHOUSE_RUN_PROGRESS",
-        "%d of about %d stacks moved; each goes when the last one lands.",
+        "%d of about %d stacks moved.",
         state.stacks or 0, total)
 end
 
@@ -2258,7 +2259,7 @@ function BBB.WarehouseRunPress(owner, bar, opts)
                 local verdict = ask(owner, "ActionEvidence", "move")
                 if verdict == "available" or verdict == "harness_only" then return nil end
                 return label("WAREHOUSE_MOVE_ALL_UNVERIFIED",
-                    "Nobody has confirmed moves on this version of WoW yet. If the game refuses one, the list becomes moves you make by hand.")
+                    "Move all is untested on this version of WoW. If the game blocks a move, drag the stacks yourself.")
             end,
         })
     end

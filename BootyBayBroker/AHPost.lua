@@ -504,6 +504,27 @@ function steps.unaddressableText()
         "this version of the item cannot be posted from here; post it by hand")
 end
 
+-- The press refused because the stack it would list is in Blizzard's own Sell slot.
+function steps.sellSlotText()
+    return label("AH_POST_ROW_SELL_SLOT",
+        "it is in the auction house's Sell slot; post it there or take it out")
+end
+
+-- The press refused because the stack it would list is locked by anything else (a move
+-- in flight, a trade): a lock clears.
+function steps.slotLockedText()
+    return label("AH_POST_ROW_SLOT_LOCKED", "that stack is in use; try again in a moment")
+end
+
+-- The refusal word and sentence for a post that would need locked units: the Sell slot
+-- only where the game's own sell frame holds one of them (anchorSlot's `sellHeld`).
+function steps.lockedRefusal(anchor)
+    if type(anchor) == "table" and anchor.sellHeld then
+        return "sell_slot", steps.sellSlotText()
+    end
+    return "slot_locked", steps.slotLockedText()
+end
+
 -- The version a held slot posts as (see above), its status (`ok`, `pending`,
 -- `unaddressable`) and, with `house`, the key it was read from. `house` reads the modern
 -- house's key; without it the link names the version, the wire's own grammar. A slot
@@ -539,23 +560,85 @@ function steps.byHouse(variant, bagRow)
     return bagRow == true or type(variant) == "string"
 end
 
+--- Whether this client is Retail or WoW Forever, read at the call. The post press's rules
+--- for those two alone go through it (its freshness window, the re-reads, a typed price's
+--- freshness, one search per row, the gate stand-down, the hover, the Sell slot): every
+--- other client posts exactly as it did.
+function BBB:AHPostRetailOrForever()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
+-- Whether a locked bag slot is passed over when the lane picks the stack it posts from:
+-- on the modern house of Retail and WoW Forever, Blizzard's own Sell slot locks the item
+-- it holds and keeps its bag location, so a post that empties that slot leaves the frame
+-- a location whose item is gone, and its own deposit read raises.
+function steps.skipsLocked()
+    local modern = BBB:AHPostGeneration() == "modern"
+    return modern and BBB:AHPostRetailOrForever()
+end
+
+-- Whether the client holds one bag slot locked: the container read's own cell, else
+-- C_Item.IsLocked on the slot's location.
+function steps.slotLocked(bag, slot, held)
+    if held ~= nil and held.locked == true then return true end
+    local ns = _G.C_Item
+    if type(ns) ~= "table" or not callable(ns.IsLocked) then return false end
+    local location = itemLocationFor(bag, slot)
+    if location == nil then return false end
+    local ok, locked = guarded(ns.IsLocked, location)
+    return ok and locked == true
+end
+
+-- The bag slots the game's own sell frames hold, as `bag:slot` keys: what
+-- AuctionHouseFrame's ItemSellFrame and CommoditiesSellFrame answer through GetItem.
+-- A read only, contained.
+function steps.sellFrameSlots()
+    local out = {}
+    local house = _G.AuctionHouseFrame
+    if type(house) ~= "table" then return out end
+    for _, key in ipairs({ "ItemSellFrame", "CommoditiesSellFrame" }) do
+        local frame = house[key]
+        if type(frame) == "table" and callable(frame.GetItem) then
+            local ok, location = pcall(frame.GetItem, frame)
+            if ok and type(location) == "table" then
+                local bag, slot = location.bagID, location.slotIndex
+                if callable(location.GetBagAndSlot) then
+                    local read, readBag, readSlot = pcall(location.GetBagAndSlot, location)
+                    if read then bag, slot = readBag, readSlot end
+                end
+                if type(bag) == "number" and type(slot) == "number" then
+                    out[bag .. ":" .. slot] = true
+                end
+            end
+        end
+    end
+    return out
+end
+
 -- The deterministic anchor slot: lowest bag, then lowest slot, among unbound slots whose
 -- item id AND version match the task's; the staging chain and the modern `ItemLocation`
 -- both derive from it, so a bag reshuffle cannot post the wrong stack. `want`, where
 -- known, prefers the first slot holding at least that many (a legacy post splits out of
 -- one slot). The answer also carries the largest matching slot, the most one legacy post
 -- can stage (legacyStackLimit). `bagRow` reads the version as a bag row does
--- (steps.byHouse). With no anchor: the refusal word, and the sentence where the slots of
--- the item are only versions no house here addresses.
+-- (steps.byHouse). Where locked slots are passed over (steps.skipsLocked) the anchor is an
+-- unlocked slot, `locked` marks one where every matching slot is locked, `lockedUnits`
+-- counts the units those hold (`total` counts every unit), and `sellHeld` says the game's
+-- own sell frame holds one of them. With no anchor: the refusal word, and the sentence
+-- where the slots of the item are only versions no house here addresses.
 local function anchorSlot(itemId, variant, want, bagRow)
     local api = BBB.Containers.readApi()
     if not api then return nil, "item_absent" end
     local total, anchor, anchorCount, largest = 0, nil, nil, 0
     local fit, fitCount = nil, nil
+    local lockedAnchor, lockedCount, lockedUnits, sellHeld = nil, nil, 0, false
     local need = positiveInt(want)
     local unreadable, unaddressed = false, false
     local scratch = {}
     local house = steps.byHouse(variant, bagRow)
+    local skipLocked = steps.skipsLocked()
+    local sellSlots = nil
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         local slots = tonumber(api.slots(bag)) or 0
         if slots > 0 then
@@ -571,19 +654,30 @@ local function anchorSlot(itemId, variant, want, bagRow)
                     elseif slotVariant == variant then
                         total = total + count
                         if count > largest then largest = count end
-                        if not anchor then
-                            anchor = { bag = bag, slot = slot }
-                            anchorCount = count
-                        end
-                        if need and not fit and count >= need then
-                            fit = { bag = bag, slot = slot }
-                            fitCount = count
+                        if skipLocked and steps.slotLocked(bag, slot, held) then
+                            lockedUnits = lockedUnits + count
+                            sellSlots = sellSlots or steps.sellFrameSlots()
+                            if sellSlots[bag .. ":" .. slot] then sellHeld = true end
+                            if not lockedAnchor then
+                                lockedAnchor = { bag = bag, slot = slot, locked = true }
+                                lockedCount = count
+                            end
+                        else
+                            if not anchor then
+                                anchor = { bag = bag, slot = slot }
+                                anchorCount = count
+                            end
+                            if need and not fit and count >= need then
+                                fit = { bag = bag, slot = slot }
+                                fitCount = count
+                            end
                         end
                     end
                 end
             end
         end
     end
+    if not anchor and lockedAnchor then anchor, anchorCount = lockedAnchor, lockedCount end
     if not anchor then
         if unreadable then return nil, "variant_unresolved" end
         if unaddressed then return nil, "adapter_unsupported", steps.unaddressableText() end
@@ -592,6 +686,8 @@ local function anchorSlot(itemId, variant, want, bagRow)
     if fit then anchor, anchorCount = fit, fitCount end
     anchor.count = anchorCount
     anchor.total = total
+    anchor.lockedUnits = lockedUnits
+    anchor.sellHeld = sellHeld or nil
     anchor.largest = largest
     return anchor
 end
@@ -965,6 +1061,12 @@ function BBB:AHPostPrepare(request)
     if anchor.total < quantity then
         return refuse("qty_short", { have = anchor.total, want = quantity })
     end
+    -- The post would need units in a locked slot (steps.skipsLocked): Blizzard's own Sell
+    -- slot, or anything else holding them for now.
+    if anchor.total - (anchor.lockedUnits or 0) < quantity then
+        local held, sentence = steps.lockedRefusal(anchor)
+        return refuse("staging_mismatch", { sentence = sentence, held = held })
+    end
 
     local price, priceReason = self:AHPostUnitPrice(action, request.unitCopper)
     if not price then
@@ -1133,7 +1235,8 @@ function steps.stageModern(prepared)
             -- and failing that stop and show the difference rather than posting from
             -- a handle the client no longer honours.
             local anchor = anchorSlot(prepared.itemId, prepared.variant, nil, prepared.bagRow)
-            local rebuilt = anchor and itemLocationFor(anchor.bag, anchor.slot) or nil
+            local rebuilt = anchor and not anchor.locked and itemLocationFor(anchor.bag, anchor.slot)
+                or nil
             if rebuilt == nil then
                 return commitRefusal(prepared, "client_refused")
             end
@@ -1707,7 +1810,7 @@ local DEFER_TEXT = {
     end,
     budget_spent = function()
         return label("AH_POST_DEFER_BUDGET_SPENT",
-            "this visit's searches are spent; close and reopen the auction house")
+            "no searches left this visit; close and reopen the auction house")
     end,
     price_stale = function()
         return label("AH_POST_DEFER_PRICE_STALE", "re-checking the price")
@@ -1827,9 +1930,13 @@ local ROW_TEXT = {
     -- and the row never takes this as its state, so the sentence is the bar's.
     client_busy = function()
         return label("AH_POST_ROW_CLIENT_BUSY",
-            "Nothing posted: the auction house is answering another request. The press"
-            .. " comes back in a moment.")
+            "Nothing posted: the auction house is busy with another request."
+            .. " Press again in a moment.")
     end,
+    -- A press refused because a locked slot holds the stack (AHPostPrepare): Blizzard's own
+    -- Sell slot, or another lock. Nothing sent and the row unmoved, like `client_busy`.
+    sell_slot = steps.sellSlotText,
+    slot_locked = steps.slotLockedText,
     cap_exceeded = function()
         return label("AH_POST_ROW_TASK_LIMIT",
             "this task's posting limit for this item is already reached")
@@ -1971,15 +2078,22 @@ end
 
 -- How old a priced row may be and still ARM, and which half decided it.
 --
--- `max(AHC_REFRESH_MIN + AHC_RESPONSE_TIMEOUT, 4 x observed round trip)`. The
--- first term is the floor a client cannot beat — a P1 pre-warm cannot re-fire
--- inside the refresh minimum and a request has the response timeout to answer —
--- and the second is this client's own measured latency. Answers those seconds and
--- the source word — `floor` or `observed` — naming which half decided them.
+-- `max(floor, 4 x observed round trip)`. The floor is what a client cannot beat (a P1
+-- pre-warm cannot re-fire inside the refresh minimum, and a request has the response
+-- timeout to answer); on Retail and WoW Forever (BBB:AHPostRetailOrForever) it is never
+-- under the press's own freshness bound (UI.CONFIRM_FRESHNESS_MAX) and two seconds more,
+-- for the whole second the surface's published age rounds away and a frame between the
+-- two clocks, so a press the bar drew armed never meets this stop inside its click. The
+-- second half is this client's own measured latency. Answers those seconds and the
+-- source word — `floor` or `observed` — naming which half decided them.
 function BBB:AHPostRevalidateMaxAge()
     local refresh = tonumber(BBB.AHC_REFRESH_MIN) or 3
     local timeout = tonumber(BBB.AHC_RESPONSE_TIMEOUT) or 8
     local floorSeconds = refresh + timeout
+    local press = type(BBB.UI) == "table" and tonumber(BBB.UI.CONFIRM_FRESHNESS_MAX) or nil
+    if press ~= nil and press + 2 > floorSeconds and BBB:AHPostRetailOrForever() then
+        floorSeconds = press + 2
+    end
     local derived = 4 * roundTripSeconds
     if derived > floorSeconds then return derived, "observed" end
     return floorSeconds, "floor"
@@ -2249,6 +2363,37 @@ local function postableUnits(row, total)
     return units
 end
 
+-- The refusal word a press listing `quantity` of this row meets because it would need
+-- units in a locked slot (`sell_slot` or `slot_locked`, steps.lockedRefusal), or nil.
+function steps.lockStop(row, quantity)
+    if not steps.skipsLocked() then return nil end
+    local ok, anchor = pcall(anchorSlot, row.itemId, row.variant, nil, isLocalUid(row.taskUid))
+    if not ok or type(anchor) ~= "table" or (anchor.lockedUnits or 0) <= 0 then return nil end
+    -- A post the client holds for its second press replays its own location, so that very
+    -- slot, read live, decides: free units elsewhere are not what the replay lists.
+    local tuple = row.awaitingConfirmation and row.pendingPost or nil
+    local location = type(tuple) == "table" and tuple[1] or nil
+    if type(location) == "table" then
+        local bag, slot = location.bagID, location.slotIndex
+        if callable(location.GetBagAndSlot) then
+            local read, readBag, readSlot = pcall(location.GetBagAndSlot, location)
+            if read then bag, slot = readBag, readSlot end
+        end
+        if type(bag) == "number" and type(slot) == "number" then
+            local api = BBB.Containers.readApi()
+            local cell = api and BBB.Containers.readSlot(api, bag, slot) or nil
+            if steps.slotLocked(bag, slot, cell) then
+                return (steps.lockedRefusal({
+                    sellHeld = steps.sellFrameSlots()[bag .. ":" .. slot] == true }))
+            end
+        end
+    end
+    if postableUnits(row, anchor.total - anchor.lockedUnits) >= (tonumber(quantity) or 1) then
+        return nil
+    end
+    return (steps.lockedRefusal(anchor))
+end
+
 -- Whether a task-list row has listed everything its task asked for this visit. Such a
 -- row is DONE (setState): no reading, focus, gate or press makes it postable again,
 -- because anything it listed now would be units the task never asked for.
@@ -2273,6 +2418,15 @@ local function pressQuantity(row)
     if limit and size > limit then size = limit end
     if size > left then size = left end
     return size
+end
+
+--- Whether the next press on a row would meet a locked slot, and the refusal word it would
+--- meet (`sell_slot` or `slot_locked`), or nil once the lock has cleared: what a surface
+--- holding that press back waits on.
+function BBB:AHPostStackHeld(taskUid)
+    local row = rowsByUid[taskUid]
+    if not row then return nil end
+    return steps.lockStop(row, math.max(1, pressQuantity(row)))
 end
 
 -- The shape one press on a task-list row's ITEM path posts, as `stackSize, numStacks`:
@@ -2631,6 +2785,12 @@ end
 -- second, against the DERIVED window rather than a literal.
 local function rowFresh(self, row)
     if row.state ~= "ready" then return false end
+    -- A price the player typed is priced against no listing (snapshotPrice) and its
+    -- deposit is read live at prepare: on Retail and WoW Forever no reading ages it.
+    if isLocalUid(row.taskUid) and type(row.action) == "table" and row.action.fixed
+        and BBB:AHPostRetailOrForever() then
+        return true
+    end
     if row.crossed then return false end
     local now, at = frameClock(), row.pricedAt
     if now == nil or at == nil then return true end
@@ -2746,7 +2906,7 @@ function BBB:AHSweepHoldText(which)
     if which == "pausing" then
         return label("AH_TAB_PAUSE_PENDING", "Pausing once the page in hand is read.")
     end
-    local waits = label("AH_SWEEP_WAITS", "Your searches wait for it.")
+    local waits = label("AH_SWEEP_WAITS", "Your searches start when it finishes.")
     if which ~= "pausable" then return waits end
     return waits .. " " .. label("AH_SWEEP_PAUSE_HINT",
         "Pause it to search now; it carries on next visit.")
@@ -4008,6 +4168,7 @@ local function syncLocalRows(self)
     syncDirty = false
     local holds = planHolds()
     local groups, order = bagGroups(self)
+    local hidden = steps.hiddenIndex(self)
     local plan, previous = {}, {}
     for _, row in ipairs(queue) do
         if isLocalUid(row.taskUid) then
@@ -4042,7 +4203,7 @@ local function syncLocalRows(self)
     for _, key in ipairs(order) do
         local group = groups[key]
         local free = group.total - (holds[key] or 0)
-        if free > 0 then
+        if free > 0 and not steps.hiddenIn(hidden, key) then
             local uid = LOCAL_UID_PREFIX .. key
             local row = previous[uid]
             previous[uid] = nil
@@ -4141,6 +4302,245 @@ end
 --- defaults moved. Cheap, and it does nothing else — the next read pays for it.
 function BBB:AHPostMarkDirty()
     syncDirty = true
+    return true
+end
+
+-- ── The items the player hid from the bags list (db.profile.auctionHidden) ──
+--
+-- A plain list of bag-row identities as identityKey writes them, in the order hidden:
+-- what the player wrote, so never evicted, refused past its cap and written nil when
+-- empty. A hide or a Show again adds or removes its own entries and keeps every other
+-- entry in place, one this build cannot read included; a stored value this build cannot
+-- write back whole is never written. Read on Retail and WoW Forever alone. Two identities
+-- name the same item where the item and the house's suffix (0 the plain item) agree, and
+-- the level too where both state one: Retail keys gear by its level, and an entry whose
+-- key left the level out still covers every level.
+
+steps.HIDDEN_CEILING = 200
+steps.HIDDEN_POSITIONS = 400
+steps.HIDDEN_IDENTITY_BYTES = 40
+
+steps.hideText = {
+    refused = function()
+        return label("AUC_HIDE_REFUSED", "Only an item from your bags can be hidden.")
+    end,
+    full = function()
+        return label("AUC_HIDE_FULL",
+            "The hidden list is full. Show one again in Settings first.")
+    end,
+    unreadable = function()
+        return label("AUC_HIDE_UNREADABLE",
+            "Your hidden items could not be read. Nothing was changed.")
+    end,
+}
+
+-- An identity's item id, suffix and the level its key states (nil for none), or nil for
+-- text no bag row's identity could be.
+function steps.hiddenParts(identity)
+    if type(identity) ~= "string" or #identity > steps.HIDDEN_IDENTITY_BYTES then return nil end
+    local id, version = identity:match("^(%d+):(.+)$")
+    id = positiveInt(tonumber(id))
+    if id == nil then return nil end
+    local level, suffix = version:match("^(%d+)/(%-?%d+)$")
+    if level == nil then suffix = version:match("^%-?%d+$") end
+    suffix, level = tonumber(suffix), tonumber(level)
+    if suffix == nil then return nil end
+    if level == 0 then level = nil end
+    return { id = id, suffix = suffix, level = level }
+end
+
+function steps.hiddenSame(a, b)
+    return a.id == b.id and a.suffix == b.suffix
+        and (a.level == nil or b.level == nil or a.level == b.level)
+end
+
+function steps.hiddenCap()
+    local cap = BBB.StoredBound(BBB.AUCTION_HIDDEN_MAX, steps.HIDDEN_CEILING)
+    return math.max(0, math.min(math.floor(cap), steps.HIDDEN_CEILING))
+end
+
+-- The stored list: `raw`, every entry in order, `readable`, the ones this build reads
+-- (`{ identity, parts }`, each identity once), and `writable`, false where the table holds
+-- more than a list this build reads whole. nil and true where it cannot be read at all.
+function steps.hiddenStored(self)
+    local db = self.db
+    local ok, raw = pcall(function() return db.profile.auctionHidden end)
+    if not ok then return nil, true end
+    if raw == nil then return { raw = {}, readable = {}, writable = true }, false end
+    if type(raw) ~= "table" then return nil, true end
+    local read, store = pcall(function()
+        local n = 0
+        while n < steps.HIDDEN_POSITIONS and raw[n + 1] ~= nil do n = n + 1 end
+        local keys = 0
+        for _ in pairs(raw) do keys = keys + 1 end
+        local out = { raw = {}, readable = {}, writable = keys == n }
+        local seen = {}
+        for i = 1, n do
+            local value = raw[i]
+            out.raw[i] = value
+            local parts = steps.hiddenParts(value)
+            if parts ~= nil and not seen[value] and #out.readable < steps.HIDDEN_CEILING then
+                seen[value] = true
+                out.readable[#out.readable + 1] = { identity = value, parts = parts }
+            end
+        end
+        return out
+    end)
+    if not read then return nil, true end
+    return store, false
+end
+
+function steps.storeHidden(self, list)
+    local copy = nil
+    if #list > 0 then
+        copy = {}
+        for i = 1, #list do copy[i] = list[i] end
+    end
+    local db = self.db
+    return (pcall(function() db.profile.auctionHidden = copy end))
+end
+
+-- The hidden entries by item and suffix, `any` set where there is one; none off Retail
+-- and WoW Forever.
+function steps.hiddenIndex(self)
+    local index = {}
+    if not steps.retailOrForever(self) then return index end
+    local store = steps.hiddenStored(self)
+    for _, entry in ipairs(store and store.readable or {}) do
+        local key = ("%.0f:%.0f"):format(entry.parts.id, entry.parts.suffix)
+        index[key] = index[key] or {}
+        index[key][#index[key] + 1] = entry.parts
+        index.any = true
+    end
+    return index
+end
+
+function steps.hiddenIn(index, identity)
+    if not index.any then return false end
+    local parts = steps.hiddenParts(identity)
+    if parts == nil then return false end
+    for _, entry in ipairs(index[("%.0f:%.0f"):format(parts.id, parts.suffix)] or {}) do
+        if steps.hiddenSame(entry, parts) then return true end
+    end
+    return false
+end
+
+-- Whether a bag row's item is one the player hid.
+function steps.rowHidden(self, row)
+    return isLocalUid(row.taskUid) and row.kind == nil
+        and steps.hiddenIn(steps.hiddenIndex(self), row.identity)
+end
+
+-- A row just hidden leaves the queue at once, whatever a build is doing: it gives back
+-- what it held, and the build walks past it. A row a post is still open on stays until
+-- that post settles.
+function steps.dropHidden(row)
+    if attempt ~= nil and not attempt.done and attempt.taskUid == row.taskUid then return false end
+    releaseRow(row)
+    local out = {}
+    for _, other in ipairs(queue) do
+        if other ~= row then out[#out + 1] = other end
+    end
+    queue = out
+    rowsByUid[row.taskUid] = nil
+    if focusedUid == row.taskUid then focusedUid = nil end
+    local build = buildRun
+    if build ~= nil and type(build.rows) == "table" then
+        for i = #build.rows, build.index, -1 do
+            if build.rows[i] == row then table.remove(build.rows, i) end
+        end
+    end
+    return true
+end
+
+-- The bags' rows follow at the next read, and every surface showing the list hears it.
+function steps.hiddenChanged(self)
+    syncDirty = true
+    if callable(self.PreferenceChanged) then
+        pcall(self.PreferenceChanged, self, "auctioning.hidden")
+    end
+end
+
+--- The items hidden from the bags list, in the order hidden: `{ identity, itemId, suffix,
+--- level }` each, `suffix` 0 for the plain item and `level` nil where the entry states
+--- none. None off Retail and WoW Forever.
+function BBB:AHPostHidden()
+    local out = {}
+    if not steps.retailOrForever(self) then return out end
+    local store = steps.hiddenStored(self)
+    for _, entry in ipairs(store and store.readable or {}) do
+        out[#out + 1] = { identity = entry.identity, itemId = entry.parts.id,
+            suffix = entry.parts.suffix, level = entry.parts.level }
+    end
+    return out
+end
+
+--- Whether the list holds its cap, so a hide would add nothing.
+function BBB:AHPostHiddenFull()
+    local store = steps.hiddenStored(self)
+    return store ~= nil and #store.readable >= steps.hiddenCap()
+end
+
+--- Hide a bag row from the bags list for good. Answers true, or nil, the refusal word
+--- (`not_local`, `full`, `unreadable`) and the sentence. A task list's row, and a row
+--- whose item the game has not named yet, is never hidden.
+function BBB:AHPostHide(taskUid)
+    if not steps.retailOrForever(self) then
+        return nil, "not_local", steps.hideText.refused()
+    end
+    ensureSynced(self)
+    local row = rowsByUid[taskUid]
+    local parts = row and steps.hiddenParts(row.identity) or nil
+    if not row or not isLocalUid(taskUid) or row.kind ~= nil or parts == nil then
+        return nil, "not_local", steps.hideText.refused()
+    end
+    local store, unreadable = steps.hiddenStored(self)
+    if unreadable or not store.writable then
+        return nil, "unreadable", steps.hideText.unreadable()
+    end
+    local present = false
+    for _, entry in ipairs(store.readable) do
+        if steps.hiddenSame(entry.parts, parts) then present = true end
+    end
+    if not present then
+        if #store.readable >= steps.hiddenCap() then
+            return nil, "full", steps.hideText.full()
+        end
+        local list = store.raw
+        list[#list + 1] = row.identity
+        if not steps.storeHidden(self, list) then
+            return nil, "unreadable", steps.hideText.unreadable()
+        end
+    end
+    steps.dropHidden(row)
+    steps.hiddenChanged(self)
+    return true
+end
+
+--- Show a hidden item on the bags list again: every entry that names it goes. Answers
+--- true (an item not hidden too), or nil, the refusal word (`invalid`, `unreadable`) and
+--- the sentence.
+function BBB:AHPostShowAgain(identity)
+    local parts = steps.hiddenParts(identity)
+    if parts == nil then return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid() end
+    local store, unreadable = steps.hiddenStored(self)
+    if unreadable or not store.writable then
+        return nil, "unreadable", steps.hideText.unreadable()
+    end
+    local rest, found = {}, false
+    for _, value in ipairs(store.raw) do
+        local other = steps.hiddenParts(value)
+        if other ~= nil and steps.hiddenSame(other, parts) then
+            found = true
+        else
+            rest[#rest + 1] = value
+        end
+    end
+    if not found then return true end
+    if not steps.storeHidden(self, rest) then
+        return nil, "unreadable", steps.hideText.unreadable()
+    end
+    steps.hiddenChanged(self)
     return true
 end
 
@@ -4453,6 +4853,12 @@ end
 local function searchRow(self, row, band, done)
     local allowed, why = self:WorkflowSearchAllowed()
     if not allowed then
+        -- On Retail and WoW Forever a re-read refused over a reading still fresh ends the
+        -- re-read and keeps the reading.
+        if row.state == "ready" and rowFresh(self, row) and self:AHPostRetailOrForever() then
+            if done then done(false, why or "throttled") end
+            return false, sweepRunning(self) and "scan_running" or "budget_spent"
+        end
         if sweepRunning(self) then
             setState(self, row, "deferred", "scan_running")
         else
@@ -4468,6 +4874,10 @@ local function searchRow(self, row, band, done)
     -- waits ("checking the price") rather than a sentence about a row nobody asked.
     row.pricing = true
     row.throttled = nil
+    -- This row's latest search: on Retail and WoW Forever one a newer search for the same
+    -- row took the slot from leaves the row, its reading and `pricing` to that newer one.
+    row.searchSeq = (row.searchSeq or 0) + 1
+    local seq = row.searchSeq
     local started = self:AHSearch({
         itemId = row.itemId,
         -- The row's variant goes with its id, so the search's one identity rule
@@ -4495,9 +4905,10 @@ local function searchRow(self, row, band, done)
             if startedAt and frameClock() and not preempted then
                 self:AHPostObserveRoundTrip(frameClock() - startedAt)
             end
-            priceRow(self, row, searchOk, result, searchReason)
+            local superseded = row.searchSeq ~= seq and self:AHPostRetailOrForever()
+            if not superseded then priceRow(self, row, searchOk, result, searchReason) end
             if done then
-                if preempted then done(false, searchReason) else done(true, nil) end
+                if preempted then done(false, searchReason, superseded) else done(true, nil) end
             end
         end,
     })
@@ -4516,6 +4927,11 @@ local rowGates, prewarmNext
 buildNext = function(self)
     if not buildRun or not buildRun.running then return end
     local row = buildRun.rows[buildRun.index]
+    -- A row the player hid since the build began costs no search.
+    while row ~= nil and steps.rowHidden(self, row) do
+        buildRun.index = buildRun.index + 1
+        row = buildRun.rows[buildRun.index]
+    end
     if row == nil then
         buildRun.running = false
         buildRun.reason = "complete"
@@ -4554,18 +4970,20 @@ buildNext = function(self)
     -- forty-row build would price one row every three seconds; P0b is the band
     -- §9.2D declares for exactly this — a run the player started, walked at the
     -- token rate rather than the refresh rate.
-    searchRow(self, row, "P0b", function(ran)
+    searchRow(self, row, "P0b", function(ran, _, superseded)
         if not ran then
             -- The shared rule refused, or another search took the slot (the row is
-            -- then waiting, `not_priced`). Every remaining row inherits the same
-            -- state, and no timer retries: reopening the auction house, or a focus
-            -- on the row, is next — a build that searched on would take the slot
-            -- back from the search that just took it.
+            -- then waiting, `not_priced`; a focus's own search for it still prices
+            -- it). Every remaining row inherits that state, and no timer retries:
+            -- reopening the auction house, or a focus on the row, is next — a build
+            -- that searched on would take the slot back from the search that just took it.
+            local state, reason = row.state, row.reason
+            if superseded then state, reason = "deferred", "not_priced" end
             for index = buildRun.index, #buildRun.rows do
-                setState(self, buildRun.rows[index], row.state, row.reason)
+                setState(self, buildRun.rows[index], state, reason)
             end
             buildRun.running = false
-            buildRun.reason = row.reason
+            buildRun.reason = reason
             return
         end
         buildNext(self)
@@ -5170,20 +5588,30 @@ function BBB:AHPostFocus(taskUid, opts)
     -- `price = false` is a focus with nothing to search against — the auction house
     -- is shut and the list is a preview — so the row is selected and nothing else.
     if type(opts) == "table" and opts.price == false then return true, nil end
+    -- The row's own search is still out: it prices the row, and another would only take
+    -- its slot (Retail and WoW Forever; the other clients search again).
+    local current = self:AHPostRetailOrForever()
+    if row.pricing and current then return true, nil end
     -- A row no build has gated holds no stock yet (a row minted between builds, or
     -- one the bags made): its gates run now, before it costs a search.
     if row.action and row.reservedUnits == nil and row.state ~= "ready"
         and row.state ~= "armed_stale" then
         if not rowGates(self, row) then return false, row.reason end
     end
-    local needsPrice = row.state ~= "ready" or not rowFresh(self, row)
+    -- `reread`: search again whatever the reading's age (a Refresh, the press's hover, the
+    -- advance after a post, whose own listing the reading predates), on Retail and WoW
+    -- Forever.
+    local reread = current and type(opts) == "table" and opts.reread == true
+    local needsPrice = reread or row.state ~= "ready" or not rowFresh(self, row)
     if needsPrice then
         -- No pre-warm behind a search that lost its slot: the search that took it is
         -- the player's newer one, and the next row's would take it back.
-        searchRow(self, row, "P0", function(ran)
+        local _, kept = searchRow(self, row, "P0", function(ran)
             if ran and BBB.AH_POST_PREWARM_ENABLED then prewarmNext(BBB) end
         end)
-        return true, nil
+        -- A re-read refused over a reading it kept: the focus moved, and the third answer
+        -- says why nothing was read (`budget_spent` or `scan_running`).
+        return true, nil, kept
     end
     if BBB.AH_POST_PREWARM_ENABLED then prewarmNext(self) end
     return true, nil
@@ -5198,7 +5626,7 @@ prewarmNext = function(self)
         if row.taskUid == focusedUid then
             seen = true
         elseif seen and row.action and row.state ~= "blocked" and row.state ~= "skipped"
-            and row.state ~= "done" then
+            and row.state ~= "done" and not steps.rowHidden(self, row) then
             if row.state ~= "ready" or not rowFresh(self, row) then
                 searchRow(self, row, "P1", nil)
             end
@@ -6627,6 +7055,10 @@ function BBB:AHPostConfirm(taskUid, opts)
             receipt(self, "task_skipped", taskUid, { reasonCode = refusal.skip })
             return false, refusal.skip
         end
+        -- A locked slot holds the stack (Blizzard's own Sell slot, or another lock): nothing
+        -- is sent and the row keeps its state, so the press is the player's again once the
+        -- lock clears (BBB:AHPostStackHeld).
+        if refusal and refusal.held then return false, refusal.held, refusal end
         local reason = refusal and refusal.reason or "validation_failed"
         setState(self, row, "blocked", reason)
         -- A refusal that names its figures (the deposit and the purse) says them on the
@@ -6840,6 +7272,10 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- The confirm is a message like the post: into a shut gate it is not sent, and the
     -- client keeps holding the post for the next press.
     if not self:AHPostGateOpen() then return false, "client_busy" end
+    -- Nor while the units it lists are in a locked slot (steps.lockStop): a lock clears, so
+    -- the client keeps holding the post for the press after it.
+    local locked = steps.lockStop(row, held.quantity)
+    if locked ~= nil then return false, locked end
     row.awaitingConfirmation = nil
     row.pendingPost = nil
 

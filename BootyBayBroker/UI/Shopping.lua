@@ -488,9 +488,8 @@ TEXT.idle = {
     -- The cheapest tier holds units of another of the player's characters, in a number
     -- the game does not say: the lane never buys it, nor anything past it.
     heldTier = function()
-        return label("SHOP_BUY_HELD_TIER", "The cheapest price holds another of your"
-            .. " characters' units; buy in the auction house's own window or cancel that"
-            .. " listing.")
+        return label("SHOP_BUY_HELD_TIER", "Another of your characters is selling at the cheapest"
+            .. " price; buy in the auction house's own window or cancel that listing.")
     end,
 }
 
@@ -702,7 +701,7 @@ function TEXT.runProgress(searched, total)
 end
 
 function TEXT.runPace(millis)
-    return BBB.FormatLabel("SHOP_RUN_PACE", "%d ms each, measured", millis)
+    return BBB.FormatLabel("SHOP_RUN_PACE", "About %d ms per search", millis)
 end
 
 -- TWO SENTENCES FOR TWO DIFFERENT REFUSALS, because one of them cannot be counted
@@ -717,11 +716,11 @@ function TEXT.runThrottled(seconds)
         return UI.SweepHold.title()
     end
     if seconds == nil or seconds <= 0 then
-        return label("SHOP_RUN_THROTTLED_VISIT", "This visit's auction house searches are"
-            .. " spent. Close and reopen the auction house to continue.")
+        return label("SHOP_RUN_THROTTLED_VISIT", "No searches left this visit. Close and reopen the"
+            .. " auction house to continue.")
     end
     return BBB.FormatLabel("SHOP_RUN_THROTTLED",
-        "The auction house is throttling searches. It frees in %d seconds.", seconds)
+        "The auction house is limiting searches; the run resumes in %d seconds.", seconds)
 end
 
 -- The quantity line, and the only place this surface formats one. `%d of %d` is the
@@ -751,13 +750,14 @@ end
 -- found against the remainder it exceeds; the cap's measured age against the task's.
 function TEXT.overDelivery(count, remaining)
     return BBB.FormatLabel("SHOP_ACK_OVER_DELIVERY_WHY",
-        "this listing is %d and you still need %d; buying it takes the extra.",
+        "this listing has %d and you need %d more; buying it gets you the extra too.",
         count, remaining)
 end
 
 function TEXT.capStale(ageText, allowedText)
     return BBB.FormatLabel("SHOP_ACK_CAP_STALE_WHY",
-        "your max price was read %s, past the %s this task allows.", ageText, allowedText)
+        "your max price was last updated %s; this task"
+        .. " allows one up to %s old.", ageText, allowedText)
 end
 
 -- Check 8c's question: the max price (on the cap line above, set by the task list) over
@@ -782,7 +782,7 @@ end
 -- own line.
 function TEXT.capUnheld(cap)
     return BBB.LocaleLabel("SHOP_ACK_CAP_UNHELD_WHY",
-        "nothing here prices this item, so your max price is unchecked:") .. "\n"
+        "the addon has no price for this item to compare your max price with:") .. "\n"
         .. BBB.FormatLabel("SHOP_ACK_CAP_UNHELD_FIGURE", "%s each.", moneyText(cap) or "")
 end
 
@@ -6000,7 +6000,7 @@ local function paintView(view)
                 local fallback = "nothing can be bought for this task"
                 if type(first) == "table" and first.ownerUnread == true then
                     key = "SHOP_BUY_HELD_TIER"
-                    fallback = "The cheapest price holds another of your characters' units;"
+                    fallback = "Another of your characters is selling at the cheapest price;"
                         .. " buy in the auction house's own window or cancel that listing."
                 end
                 own.standDownTry(paintIdlePress(detail, bar, key, fallback), key, fallback)
@@ -6658,13 +6658,13 @@ function TEXT.watchSpend(copper)
         end
         text = UI.CompactMoney(text, size) or text
     end
-    return BBB.FormatLabel("SHOP_WATCH_SPEND", "At most %s.", text or "")
+    return BBB.FormatLabel("SHOP_WATCH_SPEND", "Max spend: %s.", text or "")
 end
 
 -- How the spend bound is reckoned, on its line's hover.
 function TEXT.watchSpendHint()
     return label("SHOP_WATCH_SPEND_HINT",
-        "Each item's max price times what is left to buy, added up.")
+        "What it costs to buy everything still on this list at its max price.")
 end
 
 function TEXT.watchStart() return label("SHOP_WATCH_START", "Start watching") end
@@ -6692,7 +6692,7 @@ own.WATCH_REASONS = {
         .. " see why." },
     barred = { "SHOP_WATCH_BARRED", "Watch stays off until you type /reload or log in again." },
     needs_cap = { "SHOP_WATCH_MARK_NEEDS_CAP", "Type a max price to watch this item." },
-    needs_typed = { "SHOP_WATCH_MARK_NEEDS_TYPED", "Watch takes only a max price you typed." },
+    needs_typed = { "SHOP_WATCH_MARK_NEEDS_TYPED", "Type your own max price to watch this item." },
     done = { "SHOP_WATCH_MARK_DONE", "Nothing left to buy: raise its quantity or press Reset"
         .. " bought." },
     ambiguous = { "SHOP_WATCH_MARK_AMBIGUOUS", "Watch cannot tell pets apart." },
@@ -6701,7 +6701,8 @@ own.WATCH_REASONS = {
     versions_many = { "SHOP_WATCH_VARIANTS_MANY", "That link names more than one variant." },
     full = { "SHOP_WATCH_MARK_FULL", "Watch takes at most 10 items. Remove one to add another." },
     fixed = { "SHOP_WATCH_MARK_FIXED", "Stop Watch to change its list." },
-    duplicate = { "SHOP_WATCH_MARK_DUPLICATE", "On the list twice: Watch watches the first." },
+    duplicate = { "SHOP_WATCH_MARK_DUPLICATE",
+        "This item is on the list twice; only the first is watched." },
     -- Words that name no switched-off action, each in the sentence the engine says for it.
     generation_unknown = { "AHC_NOT_READY_GENERATION",
         "this addon does not recognise this auction house" },

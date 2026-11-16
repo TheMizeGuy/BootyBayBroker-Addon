@@ -326,12 +326,12 @@ function W.noPrices()
         return label("CRAFT_LEVEL_NO_PRICES_NO_POOL", "This realm has no market prices.")
     elseif cause == "lapsed" then
         return label("CRAFT_LEVEL_NO_PRICES_ENDED",
-            "Your prices ended; the next delivery brings more.")
+            "Your prices expired; the desktop app brings new ones.")
     elseif cause == "lapsed_scan" then
         return label("CRAFT_LEVEL_NO_PRICES_ENDED_SCAN",
-            "Your prices ended; scan the auction house again.")
+            "Your prices expired; scan the auction house again.")
     elseif cause == "delivered" or cause == "no_scan" then
-        return label("CRAFT_LEVEL_NO_PRICES_DELIVERY", "Prices come with the next delivery.")
+        return label("CRAFT_LEVEL_NO_PRICES_DELIVERY", "Prices arrive from the desktop app.")
     end
     return label("CRAFT_LEVEL_NO_PRICES_SCAN", "Scan the auction house.")
 end
@@ -563,7 +563,7 @@ local function hoverFor(vm, step, stamp)
     local name = W.profession(vm)
     put("pair", label("CRAFT_LEVEL_COL_SKILL", "Skill"), W.span(step.from, step.to))
     put("pair", label("CRAFT_LEVEL_COL_CRAFTS", "Crafts"),
-        BBB.FormatLabel("CRAFT_LEVEL_HOVER_CRAFTS", "about %s; nine runs in ten need at most %s",
+        BBB.FormatLabel("CRAFT_LEVEL_HOVER_CRAFTS", "about %s; up to %s if unlucky",
             count(W.crafts(step)), count(step.crafts90)))
     put("pair", label("CRAFT_LEVEL_COL_CHANCE", "Chance"), W.chance(step))
     if vm.figures and type(step.cost) == "number" then
@@ -571,8 +571,8 @@ local function hoverFor(vm, step, stamp)
         put("age", stamp)
     end
     if step.longShot then
-        put("text", BBB.FormatLabel("CRAFT_LEVEL_LONG_SHOT", "A long shot: by %d, about %d crafts give one"
-            .. " point.", whole(step.to), whole(step.longShotCrafts)))
+        put("text", BBB.FormatLabel("CRAFT_LEVEL_LONG_SHOT", "Slow step: near %d, each"
+            .. " point takes about %d crafts.", whole(step.to), whole(step.longShotCrafts)))
     end
     if step.known and step.current and not atRankCeiling(vm) then
         put("text", label("CRAFT_LEVEL_HOW_READY", "You know it and it gives points now."))
@@ -595,7 +595,8 @@ local function hoverFor(vm, step, stamp)
         end
     elseif type(learn) == "table" and learn.kind == "trainer" then
         put("text", BBB.FormatLabel("CRAFT_LEVEL_HOW_UNSEEN",
-            "Not seen at a trainer: skill %d guessed, fee not counted.", whole(learn.skill)))
+            "No trainer has shown you this yet: skill %d is a guess and"
+            .. " its fee is not counted.", whole(learn.skill)))
     elseif type(learn) == "table" and learn.kind == "scroll" then
         local scroll = itemName(learn.item)
         put("text", BBB.FormatLabel("CRAFT_LEVEL_HOW_RECIPE", "Learn it from %s.", scroll))
@@ -1581,7 +1582,7 @@ local function paintCard(vm)
         -- route makes, and says so.
         local headline = type(totals.expected) == "number" and totals.expected or totals.net
         put(rows.expected, label("CRAFT_LEVEL_EXPECTED", "Expected cost after vendoring"), headline, nil)
-        put(rows.ninety, label("CRAFT_LEVEL_NINETY", "Nine runs in ten stay under"), totals.p90,
+        put(rows.ninety, label("CRAFT_LEVEL_NINETY", "Cost if unlucky"), totals.p90,
             nil)
         -- Spend holds the bags' units at what using them gives up: To buy is the cash
         -- (materials still to buy and the one-off costs), From your bags the rest, and the
@@ -1593,9 +1594,9 @@ local function paintCard(vm)
         local unseen = tonumber(vm.feesUnseen) or 0
         local unseenText = nil
         if unseen == 1 then
-            unseenText = label("CRAFT_LEVEL_ONE_OFF_UNSEEN_ONE", "plus 1 trainer fee not seen yet")
+            unseenText = label("CRAFT_LEVEL_ONE_OFF_UNSEEN_ONE", "plus 1 trainer fee not known yet")
         elseif unseen > 1 then
-            unseenText = BBB.FormatLabel("CRAFT_LEVEL_ONE_OFF_UNSEEN", "plus %d trainer fees not seen yet",
+            unseenText = BBB.FormatLabel("CRAFT_LEVEL_ONE_OFF_UNSEEN", "plus %d trainer fees not known yet",
                 whole(unseen))
         end
         put(rows.buy, label("CRAFT_LEVEL_TO_BUY", "To buy"), cash and (cash + fees) or nil, nil)
@@ -1610,7 +1611,7 @@ local function paintCard(vm)
         end
         put(rows.stock, label("CRAFT_LEVEL_FROM_BAGS", "From your bags"), stock, nil)
         local back = type(totals.recoup) == "number" and totals.recoup or nil
-        put(rows.back, label("CRAFT_LEVEL_BACK", "Back if you vendor what you make"),
+        put(rows.back, label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"),
             back ~= nil and back ~= 0 and -back or back, nil)
         -- Where the cost goes, line by line: the outlay parted into materials and one-off
         -- costs, the bags, the vendor's pay.
@@ -1627,14 +1628,16 @@ local function paintCard(vm)
         end
         if stock ~= nil then pair(label("CRAFT_LEVEL_FROM_BAGS", "From your bags"), stock) end
         if back ~= nil and back ~= 0 then
-            pair(label("CRAFT_LEVEL_BACK", "Back if you vendor what you make"), -back)
+            pair(label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"), -back)
         end
         -- The hover is the compact card's, which keeps nine runs in ten here.
-        pair(label("CRAFT_LEVEL_NINETY", "Nine runs in ten stay under"), totals.p90)
+        pair(label("CRAFT_LEVEL_NINETY", "Cost if unlucky"), totals.p90)
         if headline ~= totals.net then
             local note = { "pair", label("CRAFT_LEVEL_STEPS_SUM", "The steps add up to"),
                 inlineMoney(totals.net) or false, "text",
-                label("CRAFT_LEVEL_HELD_BINDS", "Some runs outlast your stock and buy the rest."),
+                label("CRAFT_LEVEL_HELD_BINDS",
+                    "Expected cost is higher because unlucky skill-ups can use up your"
+                    .. " materials and make you buy more."),
                 false }
             for index = 1, #note do hover[#hover + 1] = note[index] end
             V.cardNote = note
@@ -1757,8 +1760,8 @@ local function detailLines(vm, step)
         return out
     end
     if step.longShot then
-        add(warnGlyph() .. " " .. BBB.FormatLabel("CRAFT_LEVEL_LONG_SHOT", "A long shot: by %d, about %d"
-            .. " crafts give one point.", whole(step.to), whole(step.longShotCrafts)), nil, nil,
+        add(warnGlyph() .. " " .. BBB.FormatLabel("CRAFT_LEVEL_LONG_SHOT", "Slow step: near %d, each"
+            .. " point takes about %d crafts.", whole(step.to), whole(step.longShotCrafts)), nil, nil,
             "warn", true)
     end
     if step.rank ~= nil or (step.current and atRankCeiling(vm)) then
@@ -1774,7 +1777,7 @@ local function detailLines(vm, step)
             (figures and seen ~= nil) and tonumber(learn.fee) or nil, seen)
     elseif type(learn) == "table" and learn.kind == "trainer" then
         add(warnGlyph() .. " " .. BBB.FormatLabel("CRAFT_LEVEL_LEARN_TRAINER", "Learn at a trainer from skill %d",
-            whole(learn.skill)) .. " · " .. label("CRAFT_LEVEL_LEARN_UNSEEN", "not seen there yet"),
+            whole(learn.skill)) .. " · " .. label("CRAFT_LEVEL_LEARN_UNSEEN", "no trainer has shown it yet"),
             nil, nil, "warn", true)
     elseif type(learn) == "table" and learn.kind == "scroll" and learn.held then
         add(BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", itemName(learn.item)),
@@ -2071,10 +2074,10 @@ local function paintBar(vm, current, shown)
             end
             if (tonumber(vm.sidesOwed) or 0) > 0 and queued >= qty then
                 V.queueHint = BBB.FormatLabel("CRAFT_LEVEL_QUEUE_HINT_ONLY_FIRST",
-                    "Puts what %s needs made first on your queue.", W.recipe(current))
+                    "Queues the items %s needs crafted first.", W.recipe(current))
             elseif (tonumber(vm.sidesOwed) or 0) > 0 then
                 V.queueHint = V.queueHint .. " " .. label("CRAFT_LEVEL_QUEUE_HINT_FIRST",
-                    "What it needs made first goes on ahead of it.")
+                    "Anything it needs crafted first is queued before it.")
             end
         end
         -- What the last queue press said stands only while the queue still holds it.
@@ -2286,7 +2289,7 @@ function V.shopMissing()
         return false
     end
     if (tonumber(added) or 0) == 0 then
-        said = BBB.FormatLabel("CRAFT_SHOP_ALREADY", "Your list '%s' already has what this is short of.",
+        said = BBB.FormatLabel("CRAFT_SHOP_ALREADY", "Your list '%s' already has every missing material.",
             listName)
     elseif tonumber(added) == 1 then
         said = BBB.FormatLabel("CRAFT_SHOP_ADDED_ONE", "Added %d material to your list '%s'.", 1, listName)
@@ -2373,7 +2376,8 @@ function V.queueNext()
         V.saidQueued = total
     end
     if qty ~= nil and whole(qty) > 0 and #added > 0 then
-        V.said = V.said .. " " .. BBB.FormatLabel("CRAFT_LEVEL_QUEUED_FIRST", "Ahead of them: %s.",
+        V.said = V.said .. " " .. BBB.FormatLabel("CRAFT_LEVEL_QUEUED_FIRST",
+            "Queued before them: %s.",
             W.sideCrafts(added))
     end
     if qty ~= nil and #unknown > 0 then

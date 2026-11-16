@@ -633,10 +633,12 @@ function BBB:PrintCharacterStatus()
         -- Bag changes record only where Inventory.lua loaded and full collection is on.
         if self.InitInventory and self:CharacterCollectionAllowed(region) then
             self:Print(BBB.LocaleLabel("CMD_CHAR_EMPTY_FULL",
-                "Nothing captured for this character yet. Gold and bag changes record it."))
+                "Nothing recorded for this character yet. Recording starts when"
+                .. " your gold or bags change."))
         else
             self:Print(BBB.LocaleLabel("CMD_CHAR_EMPTY_GOLD",
-                "Nothing captured for this character yet. A change in your gold records it."))
+                "Nothing recorded for this character yet. Recording starts"
+                .. " when your gold changes."))
         end
     end
     -- The alts on this path too; the sync hint only when there is something stored.

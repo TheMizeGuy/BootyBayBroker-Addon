@@ -691,7 +691,8 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
             captured))
     elseif reason == "no-clock" then
         BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
-            "Scan finished: %s captured, but the game published no server time to stamp them with.",
+            "Scan finished: %s read, but not saved because the game did not"
+            .. " report the server time.",
             captured))
     elseif localStoreOnly() then
         -- A sweep kept only locally uploads nothing, so the sentence names no upload.

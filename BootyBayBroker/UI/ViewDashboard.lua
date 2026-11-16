@@ -135,34 +135,36 @@ local TEXT = {
     -- leans on it, then who that point leaves out by name.
     goldCarried = function(days)
         return BBB.FormatLabel("UI_DASH_GOLD_CARRY",
-            "The chart counts each character at their last balance for up to %d days.", days)
+            "Each character's last known gold counts for up to %d days.", days)
     end,
     goldLeftOut = function(name, more)
         if more > 0 then
-            return BBB.FormatLabel("UI_DASH_GOLD_LEFT_OUT_MANY", "%s and %d more are left out.",
+            return BBB.FormatLabel("UI_DASH_GOLD_LEFT_OUT_MANY",
+                "%s and %d more have gold too old to count.",
                 name, more)
         end
-        return BBB.FormatLabel("UI_DASH_GOLD_LEFT_OUT_ONE", "%s is left out.", name)
+        return BBB.FormatLabel("UI_DASH_GOLD_LEFT_OUT_ONE", "%s's gold is too old to count.", name)
     end,
     -- The hover's words on a bucket where a character comes into the total or leaves it.
     goldJoins = function(name, more)
         if more > 0 then
-            return BBB.FormatLabel("UI_DASH_GOLD_JOINS_MANY", "%s and %d more join the chart",
+            return BBB.FormatLabel("UI_DASH_GOLD_JOINS_MANY", "Gold added for %s and %d more",
                 name, more)
         end
-        return BBB.FormatLabel("UI_DASH_GOLD_JOINS_ONE", "%s joins the chart", name)
+        return BBB.FormatLabel("UI_DASH_GOLD_JOINS_ONE", "%s's gold added", name)
     end,
     goldLeaves = function(name, more)
         if more > 0 then
-            return BBB.FormatLabel("UI_DASH_GOLD_LEAVES_MANY", "%s and %d more leave the chart",
+            return BBB.FormatLabel("UI_DASH_GOLD_LEAVES_MANY",
+                "Gold dropped for %s and %d more (too old)",
                 name, more)
         end
-        return BBB.FormatLabel("UI_DASH_GOLD_LEAVES_ONE", "%s leaves the chart", name)
+        return BBB.FormatLabel("UI_DASH_GOLD_LEAVES_ONE", "%s's gold dropped (too old)", name)
     end,
     -- Under the chart wherever a roster rule is drawn: what the vertical line means.
     goldRules = function()
         return label("UI_DASH_GOLD_RULES",
-            "A vertical line marks where a character joins or leaves the chart.")
+            "A vertical line marks where a character's gold is added or dropped.")
     end,
     -- Where every bucket of the range is past that horizon: why the chart is empty.
     goldPastHorizon = function(days)
@@ -190,7 +192,7 @@ local TEXT = {
     recentTitle = function() return label("UI_DASH_RECENT_TITLE", "Recent sales and purchases") end,
     recentNone = function()
         return label("UI_DASH_RECENT_NONE",
-            "A sale is booked when you open your mailbox; a purchase when you buy.")
+            "Sales appear when you open their auction mail. Purchases appear when you buy.")
     end,
     openLedger = function() return label("UI_DASH_OPEN_LEDGER", "Open ledger") end,
     -- The same press while the page shows more than the character playing: the Ledger

@@ -402,7 +402,8 @@ local SCAN_TEXT = {
     -- at once. No window, no figure and no site: a promise about the next scan.
     rewardForever = function()
         return label("UI_DOCK_SCAN_REWARD_FOREVER",
-            "A finished scan prices your item tooltips and bags on this realm at once.")
+            "When a scan finishes, your item tooltips and bags show this"
+            .. " realm's prices right away.")
     end,
     -- THE LANE'S OWN SENTENCE for the allowance window, with the minutes filled in: it
     -- is what `/bbb scan` prints in the same state, and one state gets one wording.
@@ -417,7 +418,8 @@ local SCAN_TEXT = {
     -- idle hint), because it is the same scan-fresh source on the same lanes.
     reward = function()
         return label("AH_TAB_SCAN_REWARD",
-            "A finished scan prices your item tooltips and bags on this realm at once.")
+            "When a scan finishes, your item tooltips and bags show this"
+            .. " realm's prices right away.")
     end,
     -- The greyed button's reason inside the allowance window: the RULE, without the
     -- minutes, because a hover reason is resolved when the player hovers and the line
@@ -576,8 +578,8 @@ end
 
 -- And where that house is scanned as its own market.
 local function neutralKeyedText()
-    return label("SCANMSG_NEUTRAL_HOUSE_KEYED", "This is a neutral auction house. Its scan is"
-        .. " saved as a market of its own, apart from your faction's.")
+    return label("SCANMSG_NEUTRAL_HOUSE_KEYED", "This is a neutral auction house. Its scan is saved"
+        .. " separately from your faction's.")
 end
 
 -- The server-clock instant THIS visit began, stamped at the dock's show edge. The lane's
@@ -801,7 +803,8 @@ local function scanVerdict()
         -- are instead of asking for a scan the player does not need.
         local delivered = deliveredAgeText()
         if delivered ~= nil then
-            return BBB.FormatLabel("UI_DOCK_SCAN_IDLE_DELIVERED", "Prices are loaded, newest %s.",
+            return BBB.FormatLabel("UI_DOCK_SCAN_IDLE_DELIVERED",
+                "Prices are loaded, last updated %s.",
                 delivered), "info", SCAN_STATE.ready, true
         end
         return label("UI_DOCK_SCAN_IDLE_MANUAL", "The automatic scan is off. Press Scan now"

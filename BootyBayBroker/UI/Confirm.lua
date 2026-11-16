@@ -124,7 +124,7 @@ UI.CONFIRM_REFUSAL_WINDOW = 1.0
 
 local CONFIRM_CAPTIONS = {
     BUY_NEXT = function() return label("UI_CONFIRM_BUY_NEXT", "Buy next") end,
-    POST_NEXT = function() return label("UI_CONFIRM_POST_NEXT", "Post next") end,
+    POST_NEXT = function() return label("UI_CONFIRM_POST_NEXT", "Post") end,
     CANCEL_NEXT = function() return label("UI_CONFIRM_CANCEL_NEXT", "Cancel next") end,
     CRAFT_NEXT = function() return label("UI_CONFIRM_CRAFT_NEXT", "Craft next") end,
     SEND_NEXT = function() return label("UI_CONFIRM_SEND_NEXT", "Send next") end,
@@ -198,8 +198,8 @@ local DIFF_REASONS = {
     end,
     plan_stale = function()
         return label("UI_DIFF_REASON_PLAN_OUT_OF_DATE",
-            "your task list is out of date; once the desktop app fetches a new one, it can"
-            .. " show by itself, and a reload loads it at once.")
+            "your task list is out of date; the next one from the desktop app can load on its own,"
+            .. " or right away after a reload.")
     end,
     quote_changed = function()
         return label("UI_DIFF_REASON_QUOTE_CHANGED",
@@ -362,8 +362,7 @@ local GUIDED_TEXTS = {
     end,
     GENERIC = function()
         return label("UI_GUIDED_GENERIC",
-            "the game will not let an addon do this for you; do it yourself and"
-            .. " this list follows along.")
+            "the game does not let addons do this; do it yourself and this list updates.")
     end,
     -- The auction families' own (item 13): what to do and in which tab, in the words
     -- each house's own frame uses — the legacy AuctionFrame's Browse / Bids / Auctions,
@@ -380,15 +379,15 @@ local GUIDED_TEXTS = {
     end,
     POST_LEGACY = function()
         return label("UI_GUIDED_POST_LEGACY",
-            "post it in the Auctions tab; this list follows along.")
+            "post it in the Auctions tab and this list updates.")
     end,
     POST_MODERN = function()
         return label("UI_GUIDED_POST_MODERN",
-            "post it in the Sell tab; this list follows along.")
+            "post it in the Sell tab and this list updates.")
     end,
     CANCEL = function()
         return label("UI_GUIDED_CANCEL",
-            "cancel it in the Auctions tab; this list follows along.")
+            "cancel it in the Auctions tab and this list updates.")
     end,
     -- The merchant dock's sale, said to a player already standing at the merchant.
     VENDOR_SELL = function()
@@ -450,7 +449,7 @@ end
 
 function UI.RefusedNext()
     return label("UI_REFUSED_NEXT",
-        "you can still do it yourself; this list follows along.")
+        "you can still do it yourself, and this list updates.")
 end
 
 -- The same next step said ON ITS OWN, where it is not spliced after the action bar's
@@ -459,7 +458,7 @@ end
 -- bar's fragment.
 function UI.RefusedNextStep()
     return label("UI_REFUSED_NEXT_STEP",
-        "You can still do it yourself; this list follows along.")
+        "You can still do it yourself, and this list updates.")
 end
 
 -- What a refusal the client blamed on us says: the blocked press by the words the
@@ -495,7 +494,7 @@ end
 
 function UI.TaskHeldText()
     return label("UI_CONFIRM_TASK_HELD",
-        "another copy of this list already has that task armed.")
+        "this task is already waiting for your press in another copy of this list.")
 end
 
 function UI.UnknownLatchText()
@@ -505,7 +504,7 @@ function UI.UnknownLatchText()
 end
 
 function UI.DisarmedText()
-    return label("UI_CONFIRM_DISARMED", "something moved, so this stood down.")
+    return label("UI_CONFIRM_DISARMED", "something changed just before your press.")
 end
 
 -- ONE TITLE PER STATE (spec 2026-09-22 section 2.4): an UNKNOWN purchase titled
@@ -554,7 +553,7 @@ end
 -- window lets go of the idle presses it stood down (Window.lua OnUIWindowCombatEnd).
 -- Nothing acts on its own when it does.
 function UI.CombatText()
-    return label("UI_ACTION_COMBAT_BECAUSE", "this comes back when the fight ends.")
+    return label("UI_ACTION_COMBAT_BECAUSE", "this works again when the fight ends.")
 end
 
 -- ── The mechanism registry (per family, per flavor, per generation) ─────────
@@ -3965,6 +3964,14 @@ function confirmKit.dwelling(st)
     return at ~= nil and (at - heldAt) < UI.CONFIRM_SETTLE_SECONDS
 end
 
+-- Whether a press's revalidate re-reads its whole input live, so no age of its context
+-- proves anything more: the button's own `freshnessFromRevalidate`, or one context's
+-- (an action over no reading at all, as a price the player typed).
+function confirmKit.liveInputs(st, ctx)
+    return st.freshnessFromRevalidate == true
+        or (type(ctx) == "table" and ctx.freshnessFromRevalidate == true)
+end
+
 confirmKit.now = frameNow
 
 -- A PRESS THE TRY PRESS BROUGHT BACK (`st.shown`): an arm inside
@@ -4787,10 +4794,11 @@ local function onConfirmClick(button)
     --    the surface's own (asynchronous) refresh phase. A context that declares no
     --    reading (`ctx.asOf`) is aged from its arm; both are nil only on a client with no
     --    frame clock. A press whose revalidate re-reads its whole input live
-    --    (`freshnessFromRevalidate`) is proven fresh by step 5 itself.
+    --    (`freshnessFromRevalidate`, on the press or on this context) is proven fresh by
+    --    step 5 itself.
     local asOf = tonumber(ctx.asOf) or st.armedAt
     local now = frameNow()
-    if not st.freshnessFromRevalidate and asOf ~= nil and now ~= nil
+    if not confirmKit.liveInputs(st, ctx) and asOf ~= nil and now ~= nil
         and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
         confirmKit.sound("press")
         button:SetStale()
@@ -5341,7 +5349,7 @@ function UI.ConfirmButton(parent, opts)
         end
         local asOf = tonumber(ctx.asOf)
         local now = frameNow()
-        if not st.freshnessFromRevalidate and asOf ~= nil and now ~= nil
+        if not confirmKit.liveInputs(st, ctx) and asOf ~= nil and now ~= nil
             and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
             self:SetStale()
             return true, "stale"
@@ -5541,9 +5549,9 @@ function UI.PressAuctionBar(watchOnly)
     if dwell ~= nil and confirmKit.wheelBound() then
         if type(dwell) == "table" and not dwell.wheelSaid and type(BBB.Print) == "function" then
             dwell.wheelSaid = true
-            pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY", "The key for Press the auction"
-                .. " bar's button does not buy a listing Watch found while the mouse wheel is"
-                .. " also bound to it: click Buy next."))
+            pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY", "Your \"Press the"
+                .. " auction bar's button\" key cannot buy while the mouse wheel is"
+                .. " bound to it too: click Buy next."))
         end
         return false
     end

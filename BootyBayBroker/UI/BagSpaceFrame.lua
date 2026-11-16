@@ -80,7 +80,7 @@ F.TEXT = {
     vendor = function() return label("BAG_SPACE_VENDOR_PRICE", "vendor price") end,
     permanent = function() return label("BAG_SPACE_PERMANENT", "Deleting is permanent.") end,
     noAuction = function()
-        return label("BAG_SPACE_NO_AUCTION", "No auction prices here: junk only")
+        return label("BAG_SPACE_NO_AUCTION", "No auction prices here, so only junk is listed")
     end,
     combineVerdict = function()
         return label("BAG_SPACE_VERDICT_COMBINE", "Frees a slot, nothing lost")
@@ -299,26 +299,30 @@ function F.verdictText(r)
         if best then words, vendor = F.lootSource(best.item) end
         local name = F.lootName(best)
         if money == nil or words == nil then
-            return BBB.FormatLabel("BAG_SPACE_WAITING_PLAIN", "Waiting: %s", name)
+            return BBB.FormatLabel("BAG_SPACE_WAITING_PLAIN", "Still to loot: %s", name)
         end
         if verdict == "worth_more" and vendor then
             return BBB.FormatLabel("BAG_SPACE_VERDICT_WORTH_MORE_VENDOR",
-                "Waiting: %s, %s (vendor price)", name, money)
+                "Still to loot: %s, %s (vendor price)", name, money)
         elseif verdict == "worth_more" then
-            return BBB.FormatLabel("BAG_SPACE_VERDICT_WORTH_MORE", "Waiting: %s, about %s (%s)",
+            return BBB.FormatLabel("BAG_SPACE_VERDICT_WORTH_MORE",
+                "Still to loot: %s, about %s (%s)",
                 name, money, words)
         elseif vendor then
             return BBB.FormatLabel("BAG_SPACE_VERDICT_LEAVE_IT_VENDOR",
-                "Waiting: %s, %s (vendor price). Nothing listed is worth less.", name, money)
+                "Still to loot: %s, %s (vendor price). Everything"
+                .. " listed is worth more.", name, money)
         end
         return BBB.FormatLabel("BAG_SPACE_VERDICT_LEAVE_IT",
-            "Waiting: %s, about %s (%s). Nothing listed is worth less.", name, money, words)
+            "Still to loot: %s, about %s (%s). Everything"
+            .. " listed is worth more.", name, money, words)
     elseif verdict == "unknown" then
         -- With every waiting value known and nothing listed, no item is the unpriced one.
         if r.unknownLoot == nil then
-            return BBB.FormatLabel("BAG_SPACE_WAITING_PLAIN", "Waiting: %s", F.lootName(r.bestLoot))
+            return BBB.FormatLabel("BAG_SPACE_WAITING_PLAIN",
+                "Still to loot: %s", F.lootName(r.bestLoot))
         end
-        return BBB.FormatLabel("BAG_SPACE_VERDICT_UNKNOWN", "Waiting: %s, no price",
+        return BBB.FormatLabel("BAG_SPACE_VERDICT_UNKNOWN", "Still to loot: %s, no price",
             F.lootName(r.unknownLoot))
     end
     if tonumber(r.reagentSlots) ~= nil then

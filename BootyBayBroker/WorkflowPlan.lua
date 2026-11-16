@@ -2579,8 +2579,8 @@ function BBB:WorkflowSearchAllowed()
         workflowSearchAnnounced = true
         if type(self.Print) == "function" then
             pcall(self.Print, self, BBB.FormatLabel("CMD_TASKS_SEARCH_BUDGET_SPENT",
-                "This visit's auction house searches are spent (%d of %d)."
-                .. " Close and reopen the auction house to continue.",
+                "You have used all the auction house searches for this visit (%d of %d). Close and"
+                .. " reopen the auction house to search again.",
                 spent, ceiling))
         end
     end

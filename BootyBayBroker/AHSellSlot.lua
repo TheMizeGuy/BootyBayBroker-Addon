@@ -1,0 +1,671 @@
+-- AHSellSlot.lua — WoW Forever: the price the game's own Sell slot fills in for a piece of
+-- gear is the cheapest listing of ANY of its variants (the sell search clears the key's
+-- suffix and level, and the frame takes the cheapest row it loaded). Here that figure is
+-- replaced by the min buyout of the variant in the slot, with one line of ours under the
+-- box naming where the figure came from and how old it is. docs/addon-design.md
+-- decision 60.
+-- Read-only toward Blizzard: only `hooksecurefunc` and `HookScript`, no field written on
+-- any Blizzard table, no auction-house search of our own. The one write is
+-- `PriceInput:SetAmount`, and only over a figure nobody typed or picked.
+
+local _, BBB = ...
+
+local BLIZZARD_ADDON = "Blizzard_AuctionHouseUI"
+local COPPER_PER_SILVER = 100
+local PREFERENCE = "sell.slot"
+local SEEN_KEYS = 64
+
+-- The line's place, from Blizzard_AuctionHouseSellFrame.xml: PriceInput is a 200x30 row
+-- of a VerticalLayoutFrame (spacing 15) whose MoneyInputFrame (33 tall, centred 2 below
+-- the row's middle) hangs 3.5 under the row, and the Duration row starts 15 under it. The
+-- line's top sits just under the box, its 10-point face inside the band; its width is the
+-- sell frame's 363 less the layout's padding (11 and 10).
+local LINE = { DROP = -4, HEIGHT = 10, WIDTH = 342, FONT = "GameFontDisableSmall",
+    LEVEL = 10 }
+
+local function callable(value) return type(value) == "function" end
+
+-- A method call on an object we do not own, contained: `ok, result`.
+local function call(object, method, ...)
+    if type(object) ~= "table" then return false end
+    local ok, fn = pcall(function() return object[method] end)
+    if not ok or not callable(fn) then return false end
+    return pcall(fn, object, ...)
+end
+
+local function field(object, name)
+    if type(object) ~= "table" then return nil end
+    local ok, value = pcall(function() return object[name] end)
+    if ok then return value end
+    return nil
+end
+
+local function answer(object, method, ...)
+    local ok, value = call(object, method, ...)
+    if ok then return value end
+    return nil
+end
+
+-- A whole number of copper above zero, else nil.
+local function copper(value)
+    value = tonumber(value)
+    if not value or value ~= value or value < 1 or value >= 2 ^ 53
+        or value ~= math.floor(value) then
+        return nil
+    end
+    return value
+end
+
+local function amountOf(input)
+    local value = tonumber(answer(input, "GetAmount"))
+    if not value or value ~= value then return nil end
+    return value
+end
+
+local function shown(object) return answer(object, "IsShown") == true end
+
+local function ns(name)
+    local value = rawget(_G, name)
+    if type(value) == "table" then return value end
+    return nil
+end
+
+local function api(space, name)
+    local t = ns(space)
+    local fn = t and field(t, name) or nil
+    if callable(fn) then return fn end
+    return nil
+end
+
+local function ask(method, ...)
+    local fn = BBB[method]
+    if not callable(fn) then return nil end
+    local ok, value = pcall(fn, BBB, ...)
+    if ok then return value end
+    return nil
+end
+
+local function serverNow()
+    local now = ask("ServerNow")
+    if type(now) ~= "number" or now ~= now then return nil end
+    return math.floor(now)
+end
+
+-- ── State ───────────────────────────────────────────────────────────────────
+
+local state = {
+    installed = false,
+    -- A hook that would not go in: the file stays inert.
+    broken = false,
+    host = nil,
+    frame = nil,
+    watcher = nil,
+    line = nil,
+    -- Inside our own SetAmount: its OnTextChanged is ours.
+    writing = false,
+    -- A look at the slot is due on the next frame.
+    pending = false,
+    -- Inside one of Blizzard's pricing passes (from its ClearSearchResultPrice to the
+    -- pass's end): a change to the box or a row selected outside one is not Blizzard's.
+    inPass = false,
+    -- The slot this file looks after, one item put in it: `location` (its ItemLocation),
+    -- `box` (what the box holds as far as this file knows: Blizzard's figure or ours),
+    -- `prior` (the last figure Blizzard put there itself) and `priorPick` (that it was its
+    -- pick of a row), `kind` and `quote` (ours: "live" or "held", and what dates it), and
+    -- `player` (the player set the box: never touched again).
+    slot = nil,
+    -- Each sell-list key's rows as last read: `{ print, at }`, `at` when they arrived, nil
+    -- where no results event has been heard for them. Kept across visits: the client keeps
+    -- its rows too.
+    seen = {},
+    seenCount = 0,
+}
+
+-- ── What the slot holds ─────────────────────────────────────────────────────
+
+local function linkOf(location)
+    local read = api("C_Item", "GetItemLink")
+    if read then
+        local ok, link = pcall(read, location)
+        if ok and type(link) == "string" then return link end
+    end
+    local ok, bag, slot = call(location, "GetBagAndSlot")
+    local info = api("C_Container", "GetContainerItemInfo")
+    if ok and type(bag) == "number" and type(slot) == "number" and info then
+        local okInfo, record = pcall(info, bag, slot)
+        if okInfo and type(record) == "table" and type(record.hyperlink) == "string" then
+            return record.hyperlink
+        end
+    end
+    return nil
+end
+
+-- The price variant a link names (Containers.PriceVariantOf), with the link's own id;
+-- nil, nil for a link that names none.
+local function variantOf(link)
+    local C = BBB.Containers
+    local read = type(C) == "table" and C.PriceVariantOf or nil
+    if not callable(read) or type(link) ~= "string" then return nil, nil end
+    local ok, variant, id = pcall(read, link)
+    if not ok then return nil, nil end
+    return variant, id
+end
+
+local function itemLocation()
+    local ok, location = call(state.frame, "GetItem")
+    if ok and type(location) == "table" then return location end
+    return nil
+end
+
+-- The slot's item as one variant of gear that rolls them: `{ link, itemId, variant,
+-- suffix, location }` (`suffix` the house's, nil where the shipped table cannot say).
+local function slotVersion(frame)
+    local ok, location = call(frame, "GetItem")
+    if not ok or type(location) ~= "table" or answer(location, "IsValid") ~= true then
+        return nil
+    end
+    local link = linkOf(location)
+    local variant, itemId = variantOf(link)
+    if not variant or not itemId or ask("ItemVersionKind", itemId) ~= "versions" then
+        return nil
+    end
+    local okVersion, id, suffix = pcall(BBB.ItemVersionOfLink, BBB, link)
+    if not okVersion or id ~= itemId or type(suffix) ~= "number" then suffix = nil end
+    return { link = link, itemId = itemId, variant = variant, suffix = suffix,
+        location = location }
+end
+
+-- ── The rows Blizzard loaded ────────────────────────────────────────────────
+
+-- Whether one of the rows Blizzard loaded is the slot's variant: its link names it and
+-- its key's suffix is none or the variant's own. A row with no link is not counted.
+local function sameVersion(info, version)
+    if type(info) ~= "table" or type(info.itemLink) ~= "string" then return false end
+    local variant, id = variantOf(info.itemLink)
+    if id ~= version.itemId or variant ~= version.variant then return false end
+    local key = info.itemKey
+    local suffix = type(key) == "table" and tonumber(key.itemSuffix or 0) or nil
+    if suffix == nil then return false end
+    return suffix == 0 or (version.suffix ~= nil and suffix == version.suffix)
+end
+
+-- One key's cells as one string.
+local function keyIdentity(key)
+    if type(key) ~= "table" then return nil end
+    return ("%s:%s:%s:%s"):format(tonumber(key.itemID) or 0, tonumber(key.itemLevel) or 0,
+        tonumber(key.itemSuffix) or 0, tonumber(key.battlePetSpeciesID) or 0)
+end
+
+local function fullSet(key)
+    local full = api("C_AuctionHouse", "HasFullItemSearchResults")
+    if not full then return false end
+    local ok, all = pcall(full, key)
+    return ok and all == true
+end
+
+-- Whether the context's first sort is by buyout, cheapest first, which loads the cheapest
+-- rows first.
+local function cheapestFirst(frame)
+    local okContext, context = call(frame, "GetSearchContext")
+    if not okContext or context == nil then return false end
+    local sorts = answer(state.host, "GetSortsForContext", context)
+    local first = type(sorts) == "table" and field(sorts, 1) or nil
+    local enum = ns("Enum")
+    local order = enum and field(enum, "AuctionHouseSortOrder") or nil
+    local buyout = type(order) == "table" and field(order, "Buyout") or nil
+    return type(first) == "table" and buyout ~= nil and field(first, "sortOrder") == buyout
+        and field(first, "reverseSort") ~= true
+end
+
+-- The rows under the sell list's own key, each read once: `fn(info)` per row. Answers the
+-- key, or nil where the list shows no key.
+local function eachRow(frame, fn)
+    local key = field(frame, "listDisplayedItemKey")
+    if type(key) ~= "table" then return nil end
+    local count, info = api("C_AuctionHouse", "GetNumItemSearchResults"),
+        api("C_AuctionHouse", "GetItemSearchResultInfo")
+    if not count or not info then return nil end
+    local ok, n = pcall(count, key)
+    n = ok and tonumber(n) or 0
+    for i = 1, math.min(n, 5000) do
+        local okRow, row = pcall(info, key, i)
+        if okRow and type(row) == "table" then fn(row) end
+    end
+    return key
+end
+
+-- When the rows under `identity`, reading `print` now, arrived: the stamp they were seen
+-- with while they read the same; rows that read otherwise arrived with a results event
+-- (`heard`), and stay undated until one is heard. `fresh`: an answer under this very key.
+local function dateRows(identity, print, heard, fresh)
+    local rec = state.seen[identity]
+    if rec == nil or rec.print ~= print then
+        if rec == nil then
+            state.seenCount = state.seenCount + 1
+            if state.seenCount > SEEN_KEYS then state.seen, state.seenCount = {}, 1 end
+        end
+        rec = { print = print, at = heard and serverNow() or nil }
+        state.seen[identity] = rec
+    elseif fresh or (heard and rec.at == nil) then
+        rec.at = serverNow()
+    end
+    return rec.at
+end
+
+-- What the rows Blizzard loaded say now, for the slot's variant where `version` is given:
+-- `count`, `own` (the cheapest buyout of the variant's rows), `dearest` (the dearest
+-- buyout of any row), `full`, `cheapestFirst`, `at` (when they arrived). nil where the
+-- list shows no key. `heard`/`fresh` as dateRows takes them.
+local function rowsReading(frame, version, heard, fresh)
+    local reading, ids, sum, first, last = { count = 0 }, 0, 0, 0, 0
+    local key = eachRow(frame, function(row)
+        reading.count = reading.count + 1
+        local id = tonumber(row.auctionID) or 0
+        local buyout = copper(row.buyoutAmount)
+        ids, sum, last = ids + id, sum + (buyout or 0), id
+        if reading.count == 1 then first = id end
+        if not buyout then return end
+        if reading.dearest == nil or buyout > reading.dearest then reading.dearest = buyout end
+        if version ~= nil and sameVersion(row, version)
+            and (reading.own == nil or buyout < reading.own) then
+            reading.own = buyout
+        end
+    end)
+    if key == nil then return nil end
+    if version ~= nil and tonumber(key.itemID) ~= version.itemId then return nil end
+    local identity = keyIdentity(key)
+    local print = ("%d:%d:%d:%d:%d"):format(reading.count, ids, sum, first, last)
+    reading.at = dateRows(identity, print, heard, fresh)
+    reading.identity = identity
+    reading.full = fullSet(key)
+    reading.cheapestFirst = cheapestFirst(frame)
+    return reading
+end
+
+-- Whether Blizzard's figure `prior` is a row naming another variant of the slot's item and
+-- no row of this variant at that price.
+local function priorIsAnotherVariant(frame, version, prior)
+    local other, own = false, false
+    eachRow(frame, function(row)
+        if copper(row.buyoutAmount) ~= prior then return end
+        if sameVersion(row, version) then
+            own = true
+        elseif type(row.itemLink) == "string" then
+            local variant, id = variantOf(row.itemLink)
+            if id == version.itemId and variant ~= nil and variant ~= version.variant then
+                other = true
+            end
+        end
+    end)
+    return other and not own
+end
+
+-- ── The held figure ─────────────────────────────────────────────────────────
+
+-- Whether the open house is a WoW Forever goblin house, which the delivered figures (the
+-- player's faction house's) do not describe.
+local function goblinHouse()
+    return ask("IsNeutralAuctionHouse") == true
+end
+
+-- The held figure: the delivered min buyout of exactly this variant, the player's own
+-- sources' (another player's figure never prices a post), supported by its row, read
+-- within HELD_VERDICT_MAX_AGE_SECONDS. Answers `copper, quote` with the quote led by it.
+local function heldFigure(version)
+    if goblinHouse() then return nil end
+    local quote = ask("ItemPriceQuote", version.itemId, nil, version.variant)
+    if type(quote) ~= "table" or quote.variantExact ~= true then return nil end
+    if quote.fromPeer then
+        local own = {}
+        for key, value in pairs(quote) do own[key] = value end
+        own.buyout, own.fromScan = quote.ownBuyout, quote.ownFromScan == true
+        own.source, own.asOf = quote.ownSource, quote.ownAsOf
+        own.fromPeer, own.peerFrom = false, nil
+        own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
+        quote = own
+    end
+    local figure = copper(quote.buyout)
+    if not figure or quote.buyoutUnsupported then return nil end
+    local at, now = ask("QuoteFigureStamp", quote), ask("ServerNow")
+    local maxAge = tonumber(BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+    if type(at) ~= "number" or type(now) ~= "number" or not maxAge or now - at > maxAge then
+        return nil
+    end
+    return figure, quote
+end
+
+-- ── The decision ────────────────────────────────────────────────────────────
+
+-- THE ONE RULE, a pure function of what is loaded now: `figure, kind`, or nil where the
+-- box should hold Blizzard's own figure. Rows that hold the cheapest listing there is
+-- (every row loaded, or cheapest first) price the variant from its own rows; where they
+-- do not, the held figure does, only once the house has answered and only where nothing
+-- loaded contradicts it: not above a loaded row of the variant, and, where a cheapest-
+-- first part holds none of it, not under its dearest row (every listing left costs at
+-- least that).
+local function decide(rows, held)
+    if rows == nil or (rows.count == 0 and not rows.full) then return nil end
+    local trusted = rows.full or rows.cheapestFirst
+    if rows.own ~= nil and trusted then return rows.own, "live" end
+    if held == nil or (rows.own ~= nil and held > rows.own) then return nil end
+    if rows.own == nil and not rows.full and rows.cheapestFirst and rows.dearest ~= nil
+        and held < rows.dearest then
+        return nil
+    end
+    return held, "held"
+end
+
+-- The figure as this house takes it: whole silver, at least one, where copper is not.
+local function grain(value)
+    local supports = api("C_AuctionHouse", "SupportsCopperValues")
+    local ok, copperValues = false, false
+    if supports then ok, copperValues = pcall(supports) end
+    if ok and copperValues == true then return value end
+    return math.max(COPPER_PER_SILVER, math.floor(value / COPPER_PER_SILVER) * COPPER_PER_SILVER)
+end
+
+-- ── The line ────────────────────────────────────────────────────────────────
+
+local function lineParts()
+    if state.line ~= nil then return state.line or nil end
+    state.line = false
+    local create, parent = rawget(_G, "CreateFrame"), rawget(_G, "UIParent")
+    if not callable(create) or parent == nil then return nil end
+    local ok, holder = pcall(create, "Frame", nil, parent)
+    if not ok or type(holder) ~= "table" then return nil end
+    local okText, text = call(holder, "CreateFontString", nil, "OVERLAY", LINE.FONT)
+    if not okText or type(text) ~= "table" then return nil end
+    call(holder, "SetSize", LINE.WIDTH, LINE.HEIGHT)
+    call(text, "SetAllPoints", holder)
+    call(text, "SetJustifyH", "LEFT")
+    call(text, "SetJustifyV", "TOP")
+    call(text, "SetWordWrap", false)
+    call(holder, "Hide")
+    state.line = { frame = holder, text = text }
+    return state.line
+end
+
+local function hideLine()
+    local parts = state.line
+    if parts then
+        call(parts.frame, "Hide")
+        call(parts.text, "SetText", "")
+    end
+end
+
+-- Draw `words` under the slot's price box, on the house's own strata above the box.
+local function showLine(frame, words)
+    local parts = lineParts()
+    local input = field(frame, "PriceInput")
+    if not parts or type(input) ~= "table" or type(words) ~= "string" then
+        hideLine()
+        return
+    end
+    local holder = parts.frame
+    call(holder, "ClearAllPoints")
+    call(holder, "SetPoint", "TOPLEFT", input, "BOTTOMLEFT", 0, LINE.DROP)
+    local strata = answer(state.host, "GetFrameStrata")
+    if type(strata) == "string" then call(holder, "SetFrameStrata", strata) end
+    local level = tonumber(answer(input, "GetFrameLevel"))
+    if level then call(holder, "SetFrameLevel", level + LINE.LEVEL) end
+    call(parts.text, "SetText", words)
+    call(holder, "Show")
+end
+
+-- The line for a figure whose quote dates it, its age read now; nil where none can be said.
+local function lineFor(quote)
+    local age = ask("PriceAgeText", quote, nil, true, true)
+    if type(age) ~= "string" or age == "" then return nil end
+    return BBB.FormatLabel("SELL_SLOT_OWN", "BootyBayBroker · this variant's min buyout · %s", age)
+end
+
+local function paint(frame, slot, version)
+    if slot.kind ~= nil then
+        showLine(frame, lineFor(slot.quote))
+    elseif slot.priorPick and priorIsAnotherVariant(frame, version, slot.prior) then
+        showLine(frame, BBB.LocaleLabel("SELL_SLOT_OTHER",
+            "BootyBayBroker · that price is another variant's"))
+    else
+        hideLine()
+    end
+end
+
+-- ── The pass ────────────────────────────────────────────────────────────────
+
+local function enabled()
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
+    if ask("GetGameVersion") ~= "forever" then return false end
+    return ask("Preference", PREFERENCE) == true
+end
+
+local function autoPopulates()
+    local auto = api("C_AuctionHouse", "ShouldAutoPopulatePrice")
+    if not auto then return false end
+    local ok, populates = pcall(auto)
+    return ok and populates == true
+end
+
+local function write(input, value)
+    state.writing = true
+    call(input, "SetAmount", value)
+    state.writing = false
+end
+
+-- The player (or anything but Blizzard's pass and this file) set the box of the slot in
+-- `location`: that slot is never touched again.
+local function playerOwns(location)
+    local slot = state.slot
+    if slot == nil or slot.location ~= location then
+        slot = { location = location }
+        state.slot = slot
+    end
+    slot.player = true
+    hideLine()
+end
+
+-- One look at the slot (`pass`: inside Blizzard's UpdatePriceSelection, so
+-- GetSearchResultPrice is that pass's own pick). The box holds Blizzard's figure or ours;
+-- the rule decides which, and the box is set to it where they differ.
+local function evaluate(frame, pass)
+    local input = field(frame, "PriceInput")
+    local version = answer(frame, "IsVisible") == true and slotVersion(frame) or nil
+    if version == nil or type(input) ~= "table" then
+        if itemLocation() == nil then state.slot = nil end
+        hideLine()
+        return
+    end
+    local slot = state.slot
+    if slot == nil or slot.location ~= version.location then
+        slot = { location = version.location }
+        state.slot = slot
+    end
+    local amount = amountOf(input)
+    if slot.player or amount == nil then
+        hideLine()
+        return
+    end
+    -- Who set the box since the last look, kept whether or not this file may write.
+    if amount ~= slot.box then
+        local pick = pass and copper(answer(frame, "GetSearchResultPrice")) or nil
+        local default = tonumber(answer(frame, "GetDefaultPrice"))
+        if amount ~= default and amount ~= pick then
+            playerOwns(version.location)
+            return
+        end
+        slot.box, slot.prior, slot.priorPick = amount, amount, amount ~= default
+        slot.kind, slot.quote = nil, nil
+    end
+    if not enabled() or not autoPopulates() or shown(field(frame, "SecondaryPriceInput")) then
+        hideLine()
+        return
+    end
+    local rows = rowsReading(frame, version, false, false)
+    local held, heldQuote = nil, nil
+    if rows ~= nil and not (rows.own ~= nil and (rows.full or rows.cheapestFirst)) then
+        held, heldQuote = heldFigure(version)
+    end
+    local figure, kind = decide(rows, held)
+    local quote = kind == "live" and { source = "continuous", asOf = rows.at } or heldQuote
+    if figure ~= nil and lineFor(quote) == nil then figure, kind = nil, nil end
+    local target = figure ~= nil and grain(figure) or slot.prior
+    if target ~= amount then write(input, target) end
+    slot.box, slot.kind, slot.quote = target, kind, figure ~= nil and quote or nil
+    paint(frame, slot, version)
+end
+
+-- ── The hooks ───────────────────────────────────────────────────────────────
+
+-- A change to the box that is neither ours nor inside Blizzard's pass: the item put in
+-- anew (SetItem writes its default with the new location already set), else the player.
+local function onBoxChanged()
+    if state.writing or state.inPass or state.slot == nil then return end
+    local location = itemLocation()
+    if location == nil or location ~= state.slot.location then
+        state.slot = nil
+        hideLine()
+        return
+    end
+    playerOwns(location)
+end
+
+-- Blizzard's pricing pass starts with ClearSearchResultPrice.
+local function onPassStart() state.inPass = true end
+
+local function onPriceSelection(frame)
+    local ok = state.broken ~= true and pcall(evaluate, frame, true)
+    state.inPass = false
+    if not ok then pcall(hideLine) end
+end
+
+-- A row selected outside a pass is the player's pick, where the list really took it (a
+-- linking click is refused by Blizzard's own callback and selects nothing).
+local function onRowSelected(list, row)
+    if state.inPass or row == nil or not rawequal(answer(list, "GetSelectedEntry"), row) then
+        return
+    end
+    local location = itemLocation()
+    if location ~= nil then playerOwns(location) end
+end
+
+local function lookNow()
+    local frame = state.frame
+    if frame == nil or state.broken or not shown(frame) then return end
+    if not pcall(evaluate, frame, false) then pcall(hideLine) end
+end
+
+local function lookLater()
+    state.pending = false
+    lookNow()
+end
+
+-- Rows arrived: those under the sell list's own key are dated, and a slot this file looks
+-- after is looked at again, whatever key the event names. Blizzard prices on its own
+-- UPDATED, before or after this frame hears it, so an UPDATED is looked at on the next
+-- frame, after both; a page added is looked at now.
+local function onResults(event, payload)
+    -- No pass is running between events; a pass that raised left its marker behind.
+    state.inPass = false
+    local frame = state.frame
+    if frame == nil or state.broken then return end
+    local listKey = field(frame, "listDisplayedItemKey")
+    local identity = keyIdentity(listKey)
+    if identity == nil then return end
+    rowsReading(frame, nil, true, keyIdentity(payload) == identity)
+    if state.slot == nil or not shown(frame) then return end
+    local after = api("C_Timer", "After")
+    if event ~= "ITEM_SEARCH_RESULTS_UPDATED" or not after then return lookNow() end
+    if state.pending then return end
+    state.pending = pcall(after, 0, lookLater)
+end
+
+-- The house closed: the slot goes with it (the rows' dates stay, as the client's rows do).
+local function onHouseHidden()
+    state.slot, state.inPass = nil, false
+    hideLine()
+end
+
+local function hookScript(object, script, fn)
+    if type(object) ~= "table" then return end
+    call(object, "HookScript", script, fn)
+end
+
+-- The hooks, once, on the loaded frames: Blizzard's pricing pass and where it starts, the
+-- sell list's selection, the box's three edit boxes, the bid row appearing, the sell frame
+-- coming and going (the Buy tab and back keeps the slot) and the house closing.
+local function install()
+    if state.installed then return true end
+    local host = ns("AuctionHouseFrame")
+    local frame = host and field(host, "ItemSellFrame") or nil
+    local list = host and field(host, "ItemSellList") or nil
+    local hook = rawget(_G, "hooksecurefunc")
+    if type(frame) ~= "table" or type(list) ~= "table" or not callable(hook)
+        or not callable(field(frame, "UpdatePriceSelection"))
+        or not callable(field(frame, "ClearSearchResultPrice"))
+        or not callable(field(list, "SetSelectedEntry")) then
+        return false
+    end
+    state.installed, state.host, state.frame = true, host, frame
+    state.broken = not (pcall(hook, frame, "ClearSearchResultPrice", onPassStart)
+        and pcall(hook, list, "SetSelectedEntry", onRowSelected)
+        and pcall(hook, frame, "UpdatePriceSelection", onPriceSelection))
+    local money = field(field(frame, "PriceInput"), "MoneyInputFrame")
+    for _, name in ipairs({ "GoldBox", "SilverBox", "CopperBox" }) do
+        hookScript(field(money, name), "OnTextChanged", onBoxChanged)
+    end
+    hookScript(field(frame, "SecondaryPriceInput"), "OnShow", hideLine)
+    hookScript(frame, "OnShow", lookNow)
+    hookScript(frame, "OnHide", hideLine)
+    hookScript(host, "OnHide", onHouseHidden)
+    call(state.watcher, "RegisterEvent", "ITEM_SEARCH_RESULTS_UPDATED")
+    call(state.watcher, "RegisterEvent", "ITEM_SEARCH_RESULTS_ADDED")
+    return true
+end
+
+local function addonLoaded(name)
+    local fn = api("C_AddOns", "IsAddOnLoaded") or rawget(_G, "IsAddOnLoaded")
+    if not callable(fn) then return false end
+    local ok, loaded = pcall(fn, name)
+    return ok and (loaded == true or loaded == 1)
+end
+
+local function onWatcherEvent(_, event, payload)
+    if event == "ADDON_LOADED" then
+        if payload == BLIZZARD_ADDON then install() end
+    elseif event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED" then
+        onResults(event, payload)
+    end
+end
+
+-- The switch or the kill switch moved: off, the line goes at once and the box and the
+-- slot stay as they are; on again, the slot is looked at.
+local function onSwitched(id)
+    if id ~= nil and id ~= PREFERENCE then return end
+    if enabled() then lookNow() else hideLine() end
+end
+
+--- Watch for Blizzard_AuctionHouseUI (load-on-demand) and hook it once it is loaded,
+--- now where it already is.
+function BBB:InitAHSellSlot()
+    if state.watcher == nil then
+        state.watcher = false
+        local create = rawget(_G, "CreateFrame")
+        local ok, frame = false, nil
+        if callable(create) then ok, frame = pcall(create, "Frame") end
+        if ok and type(frame) == "table" then
+            call(frame, "SetScript", "OnEvent", onWatcherEvent)
+            call(frame, "RegisterEvent", "ADDON_LOADED")
+            state.watcher = frame
+        end
+        ask("OnPreferenceChanged", onSwitched)
+        ask("RegisterPriceSourcesListener", onSwitched)
+    end
+    if addonLoaded(BLIZZARD_ADDON) then install() end
+    return state.installed
+end
+
+--- Whether this client offers the Sell slot's price: WoW Forever, where the file loads.
+function BBB:AHSellSlotOffered()
+    if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and version == "forever"
+end

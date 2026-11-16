@@ -197,8 +197,8 @@ local REASON_TEXT = {
     end,
     plan_stale = function()
         return label("MAIL_SEND_BLOCK_PLAN_OUT_OF_DATE",
-            "your task list is out of date; once the desktop app fetches a new one, it can"
-            .. " show by itself, and a reload loads it at once.")
+            "your task list is out of date; the next one from the desktop app can load on its own,"
+            .. " or right away after a reload.")
     end,
     wrong_character = function()
         return label("MAIL_SEND_BLOCK_WRONG_CHARACTER",

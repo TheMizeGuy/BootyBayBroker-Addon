@@ -135,6 +135,11 @@ end
 function TEXT.myShow() return label("AUC_MY_SHOW", "Show") end
 function TEXT.myHide() return label("AUC_MY_HIDE", "Hide") end
 
+-- The hover of a bag row's Hide press (surface.hideRow).
+function TEXT.hideTip()
+    return label("AUC_EDIT_HIDE_TIP", "Hides it from this list. Show it again in Settings.")
+end
+
 function TEXT.nothingPosted()
     return label("AUC_MY_EMPTY", "You have nothing posted on this realm.")
 end
@@ -150,7 +155,7 @@ function TEXT.closedTitle()
 end
 
 -- Under the legacy house's guided bar until the game has answered the post press once:
--- what "Enable Post next" changes and what a refusal costs, said where it can be read
+-- what "Enable Post" changes and what a refusal costs, said where it can be read
 -- rather than only on the press's hover (surface.paintTryNote).
 function TEXT.tryPostNote()
     return label("AUC_TRY_POST_NOTE", "The addon lists each stack only when you press. If"
@@ -215,27 +220,27 @@ TEXT.NOT_POSTED = {
     end,
     stale = function()
         return label("AUC_NOT_POSTED_RECHECKED",
-            "The price was checked again. Press Post next to post at it.")
+            "The price was checked again. Press Post to post at it.")
     end,
     typed = function()
         return label("AUC_NOT_POSTED_TYPED",
-            "Your price is set now. Press Post next to post at it.")
+            "Your price is set now. Press Post to post at it.")
     end,
     -- The click set a stack, stack count or duration the player typed, not a price.
     changed = function()
         return label("AUC_NOT_POSTED_CHANGED",
-            "Your change is set now. Press Post next to post with it.")
+            "Your change is set now. Press Post to post with it.")
     end,
     -- The task list changed the task under the row the click was over (AHPost.lua
     -- `steps.checkChoke`): the row is drawn again from the new task first.
     plan = function()
         return label("AUC_NOT_POSTED_PLAN",
-            "Your task list changed this task. Check what it shows now, then press Post next.")
+            "Your task list changed this task. Check what it shows now, then press Post.")
     end,
     -- The click met the game's message gate shut (AHPost.lua BBB:AHPostGateOpen).
     busy = function()
         return label("AUC_NOT_POSTED_BUSY",
-            "The auction house was answering another request. Press Post next to post now.")
+            "The auction house was answering another request. Press Post to post now.")
     end,
     -- A typed figure the lane would not take; the stop carries the lane's own sentence,
     -- and this one stands in only where it has none.
@@ -253,7 +258,7 @@ end
 
 function TEXT.typedLow()
     return label("AUC_TYPED_LOW_BAR",
-        "Your price is under what your posting rules allow. Post next posts it as typed.")
+        "Your price is under what your posting rules allow. Post lists it as typed.")
 end
 
 -- While the focused row's price box holds a figure the player typed and has not set.
@@ -285,7 +290,7 @@ end
 
 -- The combat line, naming the press that comes back.
 function TEXT.combat()
-    return label("AUC_COMBAT_BECAUSE", "Post next comes back when the fight ends.")
+    return label("AUC_COMBAT_BECAUSE", "Post works again when the fight ends.")
 end
 
 -- The section states, one sentence each. `ready` has none: a queue that is ready
@@ -313,15 +318,15 @@ local STATE_TEXT = {
     end,
     adapter_unsupported = function()
         return label("AUC_STATE_ADAPTER_UNSUPPORTED",
-            "The game will not let an addon post for you. Post in the auction house's"
-            .. " own window and this list follows along.")
+            "The game will not let an addon post for you. Post in the auction house's own"
+            .. " window and this list updates.")
     end,
     in_combat = function()
         return label("AUC_STATE_IN_COMBAT", "not while you are in combat.")
     end,
     sweep_in_flight = function()
         return label("AUC_STATE_SWEEP_RUNNING",
-            "A market scan is running. It finishes first.")
+            "A market scan is running; posting waits until it finishes.")
     end,
     waiting_coordinator = function()
         return label("AUC_STATE_PLAYER_RESULTS",
@@ -1175,6 +1180,7 @@ function surface.heldKey(row, version)
         end
     end
     if priceVariant ~= nil then return itemId .. ":" .. priceVariant, itemId, priceVariant end
+    if forever and ask("ItemRollsSuffixes", itemId) == false then return itemId, itemId, nil end
     if representable ~= true or variant ~= nil then return nil end
     if version == "retail" and not surface.retailOneVersion(itemId) then return nil end
     -- A WoW Forever item that rolls versions, linked with none: no row describes it.
@@ -1478,8 +1484,9 @@ end
 
 -- Focus a row. `fromList`: the list announced it, so the highlight is already there;
 -- any other caller has its focus drawn and scrolled into view. This is the move alone:
--- `focusRow` repaints after it, and advanceAfterPost runs it inside a repaint.
-local function moveFocus(taskUid, fromList)
+-- `focusRow` repaints after it, and advanceAfterPost runs it inside a repaint. `reread`
+-- searches the row again whatever its reading's age (the advance after a post).
+local function moveFocus(taskUid, fromList, reread)
     if taskUid ~= selected then
         -- What the player typed goes to the row they typed it for, before the
         -- selection moves (commitTerms).
@@ -1497,7 +1504,11 @@ local function moveFocus(taskUid, fromList)
         -- Away from the house there is nothing to search: the row is selected, and its
         -- editor opens over the estimate.
         local focusOpts = nil
-        if not visitOpen then focusOpts = { price = false } end
+        if not visitOpen then
+            focusOpts = { price = false }
+        elseif reread then
+            focusOpts = { reread = true }
+        end
         ask("AHPostFocus", taskUid, focusOpts)
     end
     for _, view in ipairs(views) do view.mirror = not fromList end
@@ -1515,6 +1526,21 @@ local function focusRow(taskUid, fromList, handedOn)
     if not handedOn then surface.handOn = nil end
     moveFocus(taskUid, fromList)
     BBB:AuctioningRefresh()
+    -- On Retail and WoW Forever a pick whose own repaint arms no press (its row searched
+    -- first or waiting to be priced, or the game's message gate shut) arms later, under
+    -- wherever the pointer is then, so that press waits out the dwell too. A row that
+    -- waits for the player's own price arms on what they type in front of them.
+    if not handedOn and taskUid ~= nil and ask("AHPostRetailOrForever") == true then
+        local row = ask("AHPostRow", taskUid)
+        local armedNow = false
+        for _, view in ipairs(views) do
+            if view.armedPress ~= nil then armedNow = true end
+        end
+        if not armedNow and type(row) == "table" and (row.pricing or (row.state == "deferred"
+            and row.reason ~= "needs_price") or row.state == "ready") then
+            surface.handOn = { primaryOnly = true }
+        end
+    end
     return true
 end
 
@@ -1525,6 +1551,14 @@ end
 -- player's next click posts. It runs on the repaint the post's settle asked for, never a
 -- timer, and a row the player picked meanwhile keeps their pick.
 local advanceFrom = nil
+
+-- Whether another row's reading is old enough that the advance onto it reads it again
+-- (the age the hover re-reads at, surface.HOVER_REREAD_AGE): a fresh pre-warm stands.
+function surface.readingAged(model)
+    local live = type(model) == "table" and model.live or nil
+    local age = type(live) == "table" and tonumber(live.ageSeconds) or nil
+    return age ~= nil and age > surface.HOVER_REREAD_AGE
+end
 
 local function postable(model)
     if type(model) ~= "table" then return false end
@@ -1549,7 +1583,8 @@ local function advanceAfterPost(uid)
         local press = tonumber(current.pressQty)
         if press == nil or press < 1 then press = tonumber(current.stackSize) or math.huge end
         if left >= press then
-            moveFocus(uid, false)
+            -- Read again: the house now holds the listing just posted.
+            moveFocus(uid, false, true)
             return true
         end
     end
@@ -1559,7 +1594,7 @@ local function advanceAfterPost(uid)
         local model = rows[index]
         -- Never onto a row the player's filter hides: a press there is a press unseen.
         if model.taskUid ~= uid and postable(model) and surface.filterPasses(model) then
-            moveFocus(model.taskUid, false)
+            moveFocus(model.taskUid, false, surface.readingAged(model))
             return true
         end
     end
@@ -1610,6 +1645,8 @@ function BBB:AuctioningConfirmClient()
     if reason == "client_busy" then
         surface.gateWait = { taskUid = selected }
         surface.watchGate()
+    elseif reason == "sell_slot" or reason == "slot_locked" then
+        surface.watchLock(selected, reason)
     end
     BBB:AuctioningRefresh()
     if ok ~= true then return false, reason end
@@ -3287,6 +3324,9 @@ end
 UI.AUCTIONING_EDITOR_ONE_LINE = 840
 UI.AUCTIONING_EDITOR_TWO_LINES = 480
 
+-- What the coin echo of a typed amount takes on the editor's one line.
+UI.AUCTIONING_ECHO_ROOM = 96
+
 local function editorLines(width, mode)
     if mode == "compact" then return 3 end
     local w = tonumber(width)
@@ -3361,6 +3401,83 @@ local function commitPrice(box, editor, fromEnter)
     local taking = fromEnter == true and editor._offered ~= nil and copper == editor._offered
     if copper == box._painted and not taking then return end
     commitTerms({ unitCopper = copper }, editor._uid)
+end
+
+-- ── Hide: a bag row off the list for good (Retail and WoW Forever) ──────────
+
+function surface.hideOffered()
+    return surface.filterOffered() and type(BBB.AHPostHide) == "function"
+end
+
+-- Hide over the focused bag row, greyed with its reason while the list is full.
+function surface.paintHide(editor)
+    local press = editor.hide
+    if press == nil then return end
+    if rulesOpen then
+        call(press, "Hide")
+        return
+    end
+    local full = ask("AHPostHiddenFull") == true
+    if editor._hideFull ~= full then
+        editor._hideFull = full
+        if full then
+            call(press, "SetReason", "AUC_HIDE_FULL",
+                "The hidden list is full. Show one again in Settings first.")
+        else
+            call(press, "SetReason", nil)
+        end
+    end
+    call(press, "Show")
+end
+
+-- The press: the row leaves the list at once, with no confirmation, since it moves no
+-- money and Settings shows it again. The focus moves on by advanceAfterPost's rule, from
+-- where the row stood. The Hide that takes its place under the pointer acts only once it
+-- has stood UI.CONFIRM_SETTLE_SECONDS, so a double-click hides one item.
+function surface.hideRow(editor)
+    local uid = type(editor) == "table" and editor._uid or nil
+    if painting or uid == nil or uid ~= selected or rulesOpen then return false end
+    local now, held = frameNow(), surface.hideHeld
+    if held ~= nil and held.uid == uid and now ~= nil
+        and now - held.at < (UI.CONFIRM_SETTLE_SECONDS or 0.4) then
+        return false
+    end
+    surface.lastPosted, surface.notPosted = nil, nil
+    if pressInFlight() then
+        editNote = { taskUid = uid, sentence = label("AUC_TERMS_REFUSED_IN_FLIGHT",
+            "A post of this item is still being confirmed. Wait for it first.") }
+        BBB:AuctioningRefresh()
+        return false
+    end
+    releaseEditorFocus()
+    local at = nil
+    for index, model in ipairs(queueRows()) do
+        if model.taskUid == uid then
+            at = index
+            break
+        end
+    end
+    local ok, _, sentence = ask("AHPostHide", uid)
+    if ok ~= true then
+        editNote = { taskUid = uid, sentence = type(sentence) == "string" and sentence
+            or defaultEditRefusal() }
+        BBB:AuctioningRefresh()
+        return false
+    end
+    editNote = nil
+    if surface.lockWait and surface.lockWait.taskUid == uid then surface.lockRelease() end
+    local rows, nextUid = queueRows(), nil
+    for step = 1, #rows do
+        local model = rows[((at or 1) + step - 2) % #rows + 1]
+        if model.taskUid ~= uid and postable(model) and surface.filterPasses(model) then
+            nextUid = model.taskUid
+            break
+        end
+    end
+    moveFocus(nextUid, false)
+    surface.hideHeld = (nextUid ~= nil and now ~= nil) and { uid = nextUid, at = now } or nil
+    BBB:AuctioningRefresh()
+    return true
 end
 
 -- Let go of the editor's keyboard focus on every mount, BEFORE the selection or the
@@ -3588,6 +3705,15 @@ buildEditorControls = function(editor)
         selected = "medium",
         onSelect = function(id) commitTerms({ durationCode = id }, editor._uid) end,
     })
+    if surface.hideOffered() then
+        editor.hide = UI.Button(editor, {
+            kind = "ghost", fit = true, height = editor._press,
+            key = "AUC_EDIT_HIDE", fallback = "Hide",
+            tooltipKey = "AUC_EDIT_HIDE_TIP", tooltipFallback = TEXT.hideTip(),
+            onClick = function() surface.hideRow(editor) end,
+        })
+        call(editor.hide, "Hide")
+    end
     -- Tab and Shift-Tab walk the editor's three boxes in reading order (price, stack,
     -- stacks), skipping one a commodity hides; leaving a box commits it, as a click
     -- away does.
@@ -3656,7 +3782,52 @@ local function layoutEditor(editor, lines, quantityOnly)
         after(editor.durationLabel, last, wide)
     end
     after(editor.duration, editor.durationLabel, gap)
+    -- Hide at the duration's line's right end, away from the post's own controls.
+    if editor.hide ~= nil then
+        call(editor.hide, "ClearAllPoints")
+        call(editor.hide, "SetPoint", "RIGHT", editor, "TOPRIGHT", 0, -(lines - 0.5) * line)
+    end
     call(editor, "SetHeight", lines * line)
+end
+
+-- What the duration's line holds before Hide at `lines` lines, measured as layoutEditor
+-- places it: on one line the price's own controls too, with room for the coin echo a
+-- typed amount puts up.
+function surface.durationLineWidth(editor, lines, quantityOnly)
+    local gap, md, wide = themeSpace("sm", 4), themeSpace("md", 8), themeSpace("lg", 12)
+    local function w(region) return tonumber(call(region, "GetWidth")) or 0 end
+    local captions = { editor.priceLabel, editor.stackLabel, editor.durationLabel }
+    local widest = 0
+    for _, region in ipairs(captions) do
+        widest = math.max(widest, math.ceil(UI.TextWidth(region, 0)))
+    end
+    local function caption(region)
+        if lines > 1 then return widest end
+        return math.ceil(UI.TextWidth(region, 0))
+    end
+    local duration = caption(editor.durationLabel) + gap + w(editor.duration)
+    if lines == 3 then return duration end
+    local shape = caption(editor.stackLabel) + gap + w(editor.stack)
+    if not quantityOnly then
+        shape = shape + md + math.ceil(UI.TextWidth(editor.stacksLabel, 0)) + gap
+            + w(editor.stacks)
+    end
+    local width = shape + wide + duration
+    if lines == 2 then return width end
+    local press = math.max(w(editor.reset), w(editor.accept))
+    return caption(editor.priceLabel) + gap + w(editor.price) + gap
+        + UI.AUCTIONING_ECHO_ROOM + md + press + wide + width
+end
+
+-- The editor's lines at `width` with Hide on the duration's line: one more wherever that
+-- line has no room for it, three at most.
+function surface.hideLines(editor, lines, width, quantityOnly)
+    if editor.hide == nil or width == nil or width <= 0 then return lines end
+    local need = themeSpace("lg", 12) + (tonumber(call(editor.hide, "GetWidth")) or 0)
+    while lines < 3 and surface.durationLineWidth(editor, lines, quantityOnly) + need > width do
+        lines = lines + 1
+    end
+    return lines
 end
 
 -- ── The posting rules: the local default operation ──────────────────────────
@@ -4175,6 +4346,9 @@ local STOP_CODES = {
     -- The game's message gate was shut: nothing was sent, and the press comes back when
     -- it reopens (surface.gateHeld).
     client_busy = true,
+    -- The stack is in a locked slot (Blizzard's own Sell slot, or another lock): nothing
+    -- was sent, and the press comes back when the lock clears (surface.lockHeld).
+    sell_slot = true, slot_locked = true,
     -- The task list changed the task under the row: it is drawn and priced again.
     plan_changed = true,
 }
@@ -4190,6 +4364,41 @@ function surface.gateHeld(row)
         return false
     end
     return true
+end
+
+-- And before any press, on Retail and WoW Forever (AHPost.lua `AHPostRetailOrForever`):
+-- while the gate reads shut nothing arms over the row, a press armed before it shut
+-- stands down, and the reopen re-arms it (surface.watchGate). A stop's own press, or a
+-- stale one, keeps what it shows.
+function surface.gateShut(row, primary)
+    if surface.gateHeld(row) then return true end
+    if type(row) ~= "table" or ask("AHPostRetailOrForever") ~= true then return false end
+    if ask("AHPostGateOpen") ~= false then return false end
+    surface.gateWait = { taskUid = row.taskUid, quiet = true }
+    surface.watchGate()
+    if call(primary, "Phase") == "armed" then call(primary, "Disarm") end
+    return true
+end
+
+-- A LOCKED STACK. A press refused because the stack it lists is in a locked slot holds
+-- its row's press down while the lane still finds it locked (AHPost.lua
+-- `AHPostStackHeld`), saying why; ITEM_LOCK_CHANGED, heard only while the hold stands,
+-- repaints, and the press comes back once the lock has cleared.
+function surface.lockHeld(row)
+    local wait = surface.lockWait
+    if wait == nil or type(row) ~= "table" or wait.taskUid ~= row.taskUid then return false end
+    local code = ask("AHPostStackHeld", row.taskUid)
+    if code == nil then
+        surface.lockRelease()
+        return false
+    end
+    wait.code = code
+    return true
+end
+
+function surface.lockText()
+    local wait = surface.lockWait
+    return (wait ~= nil and ask("AHPostRowText", wait.code)) or ""
 end
 
 -- Whether the task under a press is not the one it was armed over: the plan changed it
@@ -4308,6 +4517,8 @@ function surface.settleFor(view, press, key, plain)
     local pending = surface.handOn
     if type(pending) ~= "table" or press == nil then return nil end
     if pending.view ~= nil and pending.view ~= view then return nil end
+    -- A pick's or a hover's record waits for the posting press, never a plain one.
+    if plain and pending.primaryOnly then return nil end
     if not plain and call(press, "Mechanism") ~= "insecure-call" then return nil end
     if pending.press ~= press or pending.key ~= key then
         local now = frameNow()
@@ -4423,16 +4634,68 @@ local function warningLine(record)
     end
 end
 
--- AN AGED READING IS RE-READ, NEVER LEFT STANDING: the lane's arming window (AHPost.lua
--- `steps.checkFreshness`, about eleven seconds) is shorter than the press's belt
--- (thirty), so a press between the two stops on `price_stale`, and one past the belt
--- stands stale. Either way the focused row is searched again; a SEARCH is guidance, and
--- the post is still the player's next click.
+-- AN AGED READING IS RE-READ, NEVER LEFT STANDING: a press past its belt stands stale,
+-- and the lane's own `price_stale` stop (a press over the price quote) asks the same. The
+-- focused row is searched again whatever the lane's own window (AHPost.lua
+-- `AHPostRevalidateMaxAge`, never under the belt) says, unless its search is still out;
+-- a SEARCH is guidance, and the post is still the player's next click.
 local function repriceFocused(uid)
     if uid == nil or uid ~= selected or not visitOpen then return false end
-    ask("AHPostFocus", uid)
+    local _, _, refused = ask("AHPostFocus", uid, { reread = true })
     scheduleRefresh()
+    -- The re-read refused over the reading it kept: the visit's searches are spent, or
+    -- the market sweep holds them (AHPost.lua `searchRow`).
+    return true, refused
+end
+
+-- An explicit Refresh's re-read the lane refused: the bar says why nothing was read, in
+-- the wait's own words, and never that the price was checked again.
+function surface.refreshRefused(uid, refused)
+    if uid == nil or refused == nil then return false end
+    surface.notPosted = { taskUid = uid, kind = "searches",
+        sentence = refused == "scan_running" and STATE_TEXT.sweep_in_flight()
+            or STATE_TEXT.budget_spent() }
     return true
+end
+
+-- How old the focused reading may be before the pointer entering Post has it read
+-- again (surface.hoverReread): under the belt, so the answer lands before it goes stale.
+surface.HOVER_REREAD_AGE = 20
+
+-- THE POINTER ON POST OVER AN AGING READING, on Retail and WoW Forever: one re-read
+-- through the Refresh press's own path (repriceFocused), and none while the row's own
+-- search is out. A re-read that moves nothing the post depends on moves only the
+-- reading's time, and the press stays armed with no dwell; one that moves an input that
+-- matters re-arms after the dwell (surface.settleFor). A price the player typed depends
+-- on no reading and asks none.
+function surface.hoverReread(view)
+    local bar = type(view) == "table" and view.bar or nil
+    local press = type(bar) == "table" and bar.post or nil
+    if press == nil or selected == nil or not visitOpen then return false end
+    if ask("AHPostRetailOrForever") ~= true then return false end
+    local ctx = call(press, "Context")
+    if type(ctx) ~= "table" or ctx.taskUid ~= selected then return false end
+    local phase = call(press, "Phase")
+    if phase ~= "armed" and phase ~= "stale" then return false end
+    local row = ask("AHPostRow", selected)
+    if type(row) ~= "table" or row.pricing then return false end
+    local now, asOf = frameNow(), tonumber(ctx.asOf)
+    if phase == "armed" and (asOf == nil or now == nil
+        or (now - asOf) <= surface.HOVER_REREAD_AGE) then
+        return false
+    end
+    -- Only a press the pointer found armed is exempt from the dwell: one that read Refresh
+    -- comes back as Post under a click the player aimed at Refresh. A record an
+    -- earlier click left, already served and past its wait, says nothing about this
+    -- re-read, so this one replaces it.
+    local pending = surface.handOn
+    if pending == nil or pending.view ~= view or (pending.at ~= nil and now ~= nil
+        and (now - pending.at) >= (UI.CONFIRM_SETTLE_SECONDS or 0.4)) then
+        local armed = phase == "armed"
+        surface.handOn = { view = view, fromPress = armed and press or nil,
+            fromKey = armed and view.shownKey or nil, primaryOnly = true }
+    end
+    return repriceFocused(selected)
 end
 
 -- What a press refused while the client lists an earlier post as several auctions is
@@ -4556,6 +4819,14 @@ local function postOutcome(pressRef)
                         return surface.pressFailure("client_busy") or ""
                     end })
                 end
+            elseif code == "sell_slot" or code == "slot_locked" then
+                -- Held until the lock clears (surface.lockHeld), saying why.
+                surface.watchLock(uid, code)
+                local held = barOf(press)
+                if held ~= nil then
+                    pcall(held.SetState, held, "disarmed", { titleResolver = TEXT.notPostedTitle,
+                        becauseResolver = surface.lockText, tone = "warn" })
+                end
             elseif code == "price_stale" then
                 repriceFocused(uid)
                 surface.notPosted = { taskUid = uid, kind = "stale" }
@@ -4603,9 +4874,9 @@ local function postOutcome(pressRef)
     end
 end
 
--- The try press's words over the game's refusal of Post next: the guided row shows it
+-- The try press's words over the game's refusal of Post: the guided row shows it
 -- greyed with them (UI.TryMechanismRow) until the visit ends, as Shopping's Buy next.
-surface.TRY_REFUSED = { key = "AUC_TRY_REFUSED", fallback = "The game refused Post next on"
+surface.TRY_REFUSED = { key = "AUC_TRY_REFUSED", fallback = "The game refused Post on"
     .. " this visit; post in the auction house's own window." }
 
 -- The difference's press at the widest count a short bag leaves it: four digits, one
@@ -4645,8 +4916,8 @@ local function mountPostConfirms(view)
         caption = "POST_NEXT",
         width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         actionBar = bar,
-        -- The remount arms Post next inside the click that moved the mechanism, on
-        -- the spot the guided row's "Enable Post next" stood (the bar's right edge, with
+        -- The remount arms Post inside the click that moved the mechanism, on
+        -- the spot the guided row's "Enable Post" stood (the bar's right edge, with
         -- no secondary beside it): the press it brings back waits out the dwell
         -- (surface.noteHandOn), or the double-click's second click posts.
         onMechanismChanged = function()
@@ -4663,10 +4934,18 @@ local function mountPostConfirms(view)
         failureSentence = surface.pressFailure,
         outcome = postOutcome(function() return post end),
         -- The stale press's own click: the reading it stood over is re-read, and the
-        -- press armed over the new one waits out the dwell (surface.noteHandOn).
+        -- press armed over the new one waits out the dwell (surface.noteHandOn). On Retail
+        -- and WoW Forever a click on Post as the bar drew it, which this click found
+        -- aged, posted nothing, and the bar says so once the press is back.
         onRefresh = function(ctx)
+            local uid = ctx and ctx.taskUid
+            local drawnArmed = view.armedPress == post
             surface.noteHandOn(view, true)
-            repriceFocused(ctx and ctx.taskUid)
+            local _, refused = repriceFocused(uid)
+            if surface.refreshRefused(uid, refused) then return end
+            if uid ~= nil and drawnArmed and ask("AHPostRetailOrForever") == true then
+                surface.notPosted = { taskUid = uid, kind = "stale" }
+            end
         end,
         revalidate = function(ctx)
             -- A figure the player typed and has not committed is committed FIRST: a
@@ -4717,7 +4996,7 @@ local function mountPostConfirms(view)
             and UI.ConfirmMechanism("post")) or "insecure-call",
         width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         key = "AUC_ACCEPT_DIFF", fallback = "Post the difference",
-        -- The guided row's try press brings back the family's own press, "Post next":
+        -- The guided row's try press brings back the family's own press, "Post":
         -- "Enable Post the difference" named a press that only exists over a stop.
         tryCaption = "POST_NEXT",
         actionBar = bar,
@@ -4738,7 +5017,8 @@ local function mountPostConfirms(view)
         -- retires the difference it drew (AHPost.lua `priceRow`): the checks run again.
         onRefresh = function(ctx)
             surface.noteHandOn(view, true)
-            repriceFocused(ctx and ctx.taskUid)
+            local _, refused = repriceFocused(ctx and ctx.taskUid)
+            surface.refreshRefused(ctx and ctx.taskUid, refused)
         end,
         revalidate = function(ctx)
             -- A typed figure commits first, as on the Post press, and unreadable text
@@ -4769,6 +5049,9 @@ local function mountPostConfirms(view)
     })
     bar.post, bar.accept = post, accept
     bar._acceptWordsKey = nil
+    if post ~= nil then
+        call(post, "HookScript", "OnEnter", function() surface.hoverReread(view) end)
+    end
     -- Every word the primary's slot can wear, so the press stands at one width.
     local family = { surface.widestAcceptCount, TEXT.acceptLow }
     if post ~= nil then family[#family + 1] = post end
@@ -5896,6 +6179,7 @@ local function clearEditor(editor)
     editor._uid, editor._offered = nil, nil
     surface.boxTone(editor, false)
     call(editor.accept, "Hide")
+    call(editor.hide, "Hide")
     painting = was
     call(editor, "Hide")
 end
@@ -5919,10 +6203,14 @@ end
 -- is private and on another clock), so the instant is this clock's now less that age,
 -- taken when the content first stands and kept while it does. A reading minutes old is
 -- judged stale at once, and the lane's own `steps.checkFreshness` stops a press over it
--- regardless.
+-- regardless. On Retail and WoW Forever the key holds only what the post depends on (the
+-- figure, the quantities, the duration, the listing it undercuts, the task's shape, a
+-- latched difference); the reading's own instant and the delivery's are its STAMP, so a
+-- re-read that moved nothing else re-stamps the press without counting as a new one
+-- (surface.settleFor). Elsewhere the stamp is part of the key.
 local reading = nil
 
-local function readingKey(uid, row, sourceName, sourceAsOf)
+local function readingKey(uid, row, sourceName)
     local live = type(row.live) == "table" and row.live or nil
     local diff = type(row.diff) == "table" and row.diff or nil
     return table.concat({
@@ -5931,25 +6219,26 @@ local function readingKey(uid, row, sourceName, sourceAsOf)
         tostring(row.itemId), tostring(row.shapeKey),
         tostring(live and live.unitCopper), tostring(live and live.totalCopper),
         tostring(live and live.lowestCopper), tostring(live and live.lowestScope),
-        tostring(live and live.lowestAt),
         tostring(row.qty), tostring(row.stackSize), tostring(row.numStacks),
         tostring(row.durationHours),
         tostring(diff and diff.kind), tostring(diff and diff.was),
         tostring(diff and diff.now),
-        tostring(sourceName), tostring(sourceAsOf), tostring(row.termsKey),
+        tostring(sourceName), tostring(row.termsKey),
     }, "\1")
 end
 
 -- ONE SLOT, never a keyed table (an unbounded cache on a repaint path). Alternating rows
 -- re-stamp from their own reading's age.
 local function noteReading(uid, row, sourceName, sourceAsOf)
-    local key = readingKey(uid, row, sourceName, sourceAsOf)
-    if reading == nil or reading.key ~= key then
+    local key = readingKey(uid, row, sourceName)
+    local live = type(row.live) == "table" and row.live or nil
+    local stamp = tostring(live and live.lowestAt) .. "\1" .. tostring(sourceAsOf)
+    if ask("AHPostRetailOrForever") ~= true then key = key .. "\1" .. stamp end
+    if reading == nil or reading.key ~= key or reading.stamp ~= stamp then
         local at = frameNow()
-        local live = type(row.live) == "table" and row.live or nil
         local age = live and tonumber(live.ageSeconds) or nil
         if at ~= nil and age ~= nil and age > 0 then at = at - age end
-        reading = { key = key, at = at }
+        reading = { key = key, stamp = stamp, at = at }
     end
     return reading.at
 end
@@ -6006,6 +6295,9 @@ local function pickPrimary(bar, row, state)
         end
         return nil
     end
+    -- On Retail and WoW Forever nothing arms while the row's own search is out: the answer
+    -- is about to re-arm it, and a press now would stand over the reading it replaces.
+    if row.pricing and ask("AHPostRetailOrForever") == true then return nil end
     if type(row.diff) == "table" then return bar.accept end
     -- A row Ready off the price quote arms only where its live check can run now: not
     -- while its search is out, nor while the sweep or the spent budget holds it.
@@ -6109,10 +6401,11 @@ local function paintEditor(view, row)
     end
     -- "Use suggested" only where there is a typed price to take back.
     call(editor.reset, row.fixedCopper ~= nil and "Show" or "Hide")
+    surface.paintHide(editor)
     painting = false
     local width = type(detail.GetWidth) == "function" and tonumber(detail:GetWidth()) or nil
     if width ~= nil and width > 0 then width = width - 2 * select(2, surface.detailPad(view)) end
-    local lines = editorLines(width, view.mode)
+    local lines = surface.hideLines(editor, editorLines(width, view.mode), width, commodity)
     local line = surface.editorLine(view)
     local layoutKey = tostring(lines) .. tostring(commodity) .. tostring(line)
     if view.editorLayout ~= layoutKey then
@@ -6612,6 +6905,16 @@ local WAIT_STATES = {
 local function sectionLine(bar, state, row)
     local primary = bar:Primary()
     local phase = primary ~= nil and call(primary, "Phase") or nil
+    -- A Refresh the lane could not read for (surface.refreshRefused) says why over the
+    -- press it left, aged or armed.
+    local refused = surface.notPosted
+    if row ~= nil and type(refused) == "table" and refused.kind == "searches"
+        and refused.taskUid == row.taskUid and (phase == "stale" or phase == "armed") then
+        local said = refused.sentence
+        bar:SetState("disarmed", { titleResolver = TEXT.notPostedTitle,
+            becauseResolver = function() return said end, tone = "warn" })
+        return true
+    end
     -- The press speaks for itself while it waits, stops, ages or has ended, and a
     -- guided row armed on the bar says "Your move" with its own instruction.
     if phase == "pending" or phase == "blizzard_confirm" or phase == "review"
@@ -6637,6 +6940,19 @@ local function sectionLine(bar, state, row)
                 or (latched.kind == "low_price" and TEXT.typedLowTitle) or nil,
             becauseResolver = function() return surface.diffText(latched) end,
         })
+        return true
+    end
+    -- A press refused over a locked stack, held until the lock clears (surface.lockHeld).
+    if row ~= nil and not DISARMED_STATES[state] and surface.lockHeld(row) then
+        bar:SetState("disarmed", { titleResolver = TEXT.notPostedTitle,
+            becauseResolver = surface.lockText, tone = "warn" })
+        return true
+    end
+    -- The game's message gate, shut over a press nothing refused yet (surface.gateShut).
+    local wait = surface.gateWait
+    if row ~= nil and primary ~= nil and phase == "idle" and type(wait) == "table"
+        and wait.quiet and wait.taskUid == row.taskUid and not DISARMED_STATES[state] then
+        bar:SetState("pending", { becauseResolver = STATE_TEXT.throttled })
         return true
     end
     if row ~= nil and row.reason == "awaiting_client_confirmation"
@@ -7110,10 +7426,18 @@ local function paintBar(view, state)
     -- Arm the primary, on the mount the player is looking at, against the reading the
     -- bar is showing (never the arm: the belt bounds the figure's age).
     local armedPress, armedKey = nil, nil
+    view.shownKey = nil
     if primary ~= nil and not inFlight(primary) and row ~= nil and not spent[row.taskUid]
-        and not surface.gateHeld(row) then
+        and not surface.gateShut(row, primary) and not surface.lockHeld(row) then
         local readAt = noteReading(uid, row, name, asOf)
         local key = type(reading) == "table" and reading.key or nil
+        view.shownKey = key
+        -- On Retail and WoW Forever a price the player typed depends on no reading: its
+        -- press declares none, and its whole input is read again inside the click
+        -- (AHPost.lua `rowFresh`).
+        local typed = row.source == "local" and type(row.live) == "table"
+            and row.live.basis == "fixed" and ask("AHPostRetailOrForever") == true
+        if typed then readAt = nil end
         -- The figure the bar shows (pressPost): the live one, or the price quote's.
         local unit = select(2, pressPost(row))
         local acceptDiff = primary == bar.accept
@@ -7125,7 +7449,7 @@ local function paintBar(view, state)
             pcall(primary.SetContext, primary, { taskUid = uid, asOf = readAt, opts = opts,
                 -- When a press handed on by a click on the bar was first shown armed,
                 -- so it acts only once it has stood on screen (surface.settleFor).
-                shownAt = shownAt })
+                shownAt = shownAt, freshnessFromRevalidate = typed or nil })
         end
         if call(primary, "Phase") == "armed" then armedPress, armedKey = primary, key end
         -- A guided row renders its instruction on `Refresh`, so the sentence resolves at
@@ -7270,6 +7594,14 @@ function BBB:AuctioningRefresh()
     end
     armAgeTick()
     return #views
+end
+
+-- The hidden items moved (a Hide on another mount, Show again in Settings): every mount
+-- repaints from the lane.
+if type(BBB.OnPreferenceChanged) == "function" then
+    BBB:OnPreferenceChanged(function(id)
+        if id == "auctioning.hidden" then scheduleRefresh() end
+    end)
 end
 
 -- ── The registration ────────────────────────────────────────────────────────
@@ -7455,6 +7787,24 @@ function surface.gateRelease()
     surface.gateHeard = nil
 end
 
+-- The hold a locked stack set (surface.lockHeld) listens for the client's lock changes
+-- while it stands; the visit's end or the lock clearing drops it. Both only repaint.
+function surface.watchLock(uid, code)
+    surface.lockWait = { taskUid = uid, code = code }
+    local frame = listener
+    if frame ~= nil and not surface.lockHeard then
+        surface.lockHeard = pcall(frame.RegisterEvent, frame, "ITEM_LOCK_CHANGED")
+    end
+end
+
+function surface.lockRelease()
+    surface.lockWait = nil
+    if surface.lockHeard and listener ~= nil then
+        pcall(listener.UnregisterEvent, listener, "ITEM_LOCK_CHANGED")
+    end
+    surface.lockHeard = nil
+end
+
 function surface.gateWake()
     if surface.gateWait ~= nil and visitOpen and ask("AHPostGateOpen") == false then
         surface.watchGate()
@@ -7507,7 +7857,8 @@ local function ensureListener()
             surface.handOn = nil
             surface.sweepWatch.shown = nil
             surface.gateRelease()
-            -- The game's refusal of Post next was this visit's: the next one offers the
+            surface.lockRelease()
+            -- The game's refusal of Post was this visit's: the next one offers the
             -- try press again.
             if type(UI.ForgetMechanismRefusal) == "function" then
                 UI.ForgetMechanismRefusal("post")
@@ -7525,6 +7876,8 @@ local function ensureListener()
         elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
             surface.gateWake()
             return
+        elseif event == "ITEM_LOCK_CHANGED" then
+            if surface.lockWait == nil then return end
         elseif event == "GET_ITEM_INFO_RECEIVED" then
             local id = tonumber(first)
             if id == nil or not displayedItems[id] then return end

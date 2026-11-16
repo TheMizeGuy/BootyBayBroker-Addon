@@ -400,24 +400,103 @@ declare({
     end,
 }, cell("tooltip", "variants", true))
 
--- The delivered row's units sold per day and price change (Tooltip.lua), where this
--- client's prices carry them: a row with neither draws nothing either way.
+-- The delivered row's estimated units sold per day (Tooltip.lua), where this client's
+-- prices carry it: a row without one draws nothing either way. Its cell is `sold`; while
+-- unset it follows `trend`, which switched this row and the price change together before
+-- each had its own switch.
 declare({
-    id = "tooltip.trend", page = "game", group = "tooltip", kind = "toggle", default = true,
+    id = "tooltip.sold", page = "game", group = "tooltip", kind = "toggle", default = true,
     needs = "tooltip", apply = refillPinned,
     offered = function(self)
         return self:PreferenceOffered("tooltip") and answers(self, "TooltipTrendOffered")
     end,
-    label = function() return label("PREF_TOOLTIP_TREND_LABEL", "Sales and trend") end,
-    text = function()
-        return label("PREF_TOOLTIP_TREND", "Show units sold per day and the price change")
+    read = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return nil end
+        if t.sold == nil then return t.trend ~= false end
+        return t.sold == true
     end,
+    write = function(self, on)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        t.sold = on and true or false
+        return true
+    end,
+    label = function() return label("PREF_TOOLTIP_SOLD_LABEL", "Sold per day") end,
+    text = function() return label("PREF_TOOLTIP_SOLD", "Show est. sold per day") end,
     hint = function()
-        return label("PREF_TOOLTIP_TREND_HINT",
-            "Both come with the prices the desktop app delivers. An item without them"
-            .. " shows neither.")
+        return label("PREF_TOOLTIP_SOLD_HINT",
+            "An estimate that comes with the prices the desktop app delivers.")
     end,
-}, cell("tooltip", "trend"))
+})
+
+-- How sure an estimate must be for the sold per day row to draw it: one switch a
+-- confidence, all on until switched off, the three on one line under that row's switch.
+local SOLD_TIERS = {
+    { id = "high", field = "soldHigh",
+        text = function() return label("PREF_TOOLTIP_SOLD_HIGH", "High") end },
+    { id = "medium", field = "soldMedium",
+        text = function() return label("PREF_TOOLTIP_SOLD_MEDIUM", "Medium") end },
+    { id = "low", field = "soldLow",
+        text = function() return label("PREF_TOOLTIP_SOLD_LOW", "Low") end },
+}
+
+for index, tier in ipairs(SOLD_TIERS) do
+    declare({
+        id = "tooltip.sold." .. tier.id, page = "game", group = "tooltip", kind = "toggle",
+        default = true, needs = "tooltip.sold", apply = refillPinned,
+        beside = index > 1 and "tooltip.sold." .. SOLD_TIERS[1].id or nil,
+        offered = function(self) return self:PreferenceOffered("tooltip.sold") end,
+        label = function() return label("PREF_TOOLTIP_SOLD_TIER_LABEL", "Confidence") end,
+        text = tier.text,
+        hint = function()
+            return label("PREF_TOOLTIP_SOLD_TIER_HINT", "How sure the estimate is.")
+        end,
+    }, cell("tooltip", tier.field))
+end
+
+-- The estimate's range beside it ("120 (80-200)"), off until asked for, on the confidence
+-- line after its three switches.
+declare({
+    id = "tooltip.sold.range", page = "game", group = "tooltip", kind = "toggle",
+    default = false, needs = "tooltip.sold", beside = "tooltip.sold." .. SOLD_TIERS[1].id,
+    apply = refillPinned,
+    offered = function(self) return self:PreferenceOffered("tooltip.sold") end,
+    label = function() return label("PREF_TOOLTIP_SOLD_RANGE_LABEL", "Range") end,
+    text = function() return label("PREF_TOOLTIP_SOLD_RANGE", "Show the range") end,
+    hint = function()
+        return label("PREF_TOOLTIP_SOLD_RANGE_HINT", "The low and high ends of the estimate.")
+    end,
+}, cell("tooltip", "soldRange", true))
+
+-- The delivered row's price change, drawn on the sold per day switch's line, or under the
+-- confidence row where that line has no room for it. A write first settles a `sold` cell
+-- still following this one, so the two part for good.
+declare({
+    id = "tooltip.trend", page = "game", group = "tooltip", kind = "toggle", default = true,
+    needs = "tooltip", beside = "tooltip.sold", apply = refillPinned,
+    offered = function(self)
+        return self:PreferenceOffered("tooltip") and answers(self, "TooltipTrendOffered")
+    end,
+    read = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return nil end
+        return t.trend ~= false
+    end,
+    write = function(self, on)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        if t.sold == nil then t.sold = t.trend ~= false end
+        t.trend = on and true or false
+        return true
+    end,
+    label = function() return label("PREF_TOOLTIP_PRICE_CHANGE_LABEL", "Price change") end,
+    text = function() return label("PREF_TOOLTIP_PRICE_CHANGE", "Show the price change") end,
+    hint = function()
+        return label("PREF_TOOLTIP_PRICE_CHANGE_HINT",
+            "Comes with the prices the desktop app delivers.")
+    end,
+})
 
 local TREND_SPANS = { "1d", "3d", "7d" }
 
@@ -616,7 +695,7 @@ declare({
     text = function() return label("PREF_AUTOSCAN", "Scan when the auction house opens") end,
     hint = function()
         return label("PREF_AUTOSCAN_HINT",
-            "Off, the auction house is scanned only when you press Scan now.")
+            "When this is off, the auction house is scanned only when you press Scan now.")
     end,
 })
 
@@ -671,8 +750,8 @@ declare({
     end,
     hint = function()
         return label("PREF_PEERS_HINT",
-            "Your newest scan goes to guildmates and your own party or raid who ask for"
-            .. " it, and theirs can stand in for yours. Off, neither happens.")
+            "Sends your newest scan to guildmates and party or raid members who ask for it, and you"
+            .. " can use the scans they share. When this is off, scans are neither sent nor received.")
     end,
 })
 
@@ -689,7 +768,25 @@ declare({
     text = function() return label("PREF_SCREEN", "Save each scan without a reload") end,
     hint = function()
         return label("PREF_SCREEN_HINT",
-            "A thin strip along the top of the game window does it. Off, a scan is saved"
-            .. " at your next reload or logout.")
+            "Saves each scan through a thin strip along the top of the game window. When this is"
+            .. " off, a scan is saved at your next reload or logout.")
     end,
 })
+
+-- The price the game's own Sell slot takes for a variant of gear (AHSellSlot.lua, WoW
+-- Forever only), and its line under the box. Off, the game's own price stays.
+declare({
+    id = "sell.slot", page = "auction", group = "sell", kind = "toggle", default = true,
+    offered = function(self)
+        return answers(self, "AHSellSlotOffered") and self:ProfileTable("sellSlot") ~= nil
+    end,
+    label = function() return label("PREF_SELL_SLOT_LABEL", "Sell price") end,
+    text = function()
+        return label("PREF_SELL_SLOT", "Price gear at its variant's min buyout")
+    end,
+    hint = function()
+        return label("PREF_SELL_SLOT_HINT",
+            "For gear you put in the auction house's own Sell slot. A price you type or pick"
+            .. " is kept.")
+    end,
+}, cell("sellSlot", "price"))

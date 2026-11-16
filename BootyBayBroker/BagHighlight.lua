@@ -425,8 +425,8 @@ function BBB:BagHighlightRuleText()
         return nil
     end
     return BBB.FormatLabel("BAG_HIGHLIGHT_RULE",
-        "Marks an item when all you carry of it is priced at %s or more and brings at least"
-            .. " %s more than a vendor pays, after the auction house's cut.",
+        "Marks items that would sell at auction for at least %s in total, and for at least %s more"
+            .. " than a vendor pays, after the auction house's cut.",
         price, gain)
 end
 

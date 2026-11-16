@@ -1078,7 +1078,7 @@ local REASON_TEXT = {
     end,
     generation_mismatch = function()
         return label("ACTION_REASON_GENERATION_MISMATCH",
-            "this realm's auction house is not the one this action speaks to")
+            "this action does not work with this realm's auction house")
     end,
     frame_closed = function()
         return label("ACTION_REASON_FRAME_CLOSED", "open the window this action needs")
@@ -1087,13 +1087,12 @@ local REASON_TEXT = {
         return label("ACTION_REASON_PLAN_ABSENT", "no task list is loaded")
     end,
     plan_stale = function()
-        return label("ACTION_REASON_PLAN_STALE", "your task list is out of date; once the"
-            .. " desktop app fetches a new one, it can show by itself, and a reload loads it"
-            .. " at once")
+        return label("ACTION_REASON_PLAN_STALE", "your task list is out of date; the next one from"
+            .. " the desktop app can load on its own, or right away after a reload")
     end,
     unverified_client = function()
         return label("ACTION_REASON_UNVERIFIED_CLIENT",
-            "nobody has confirmed this action on this game version yet")
+            "this action has not been tested on this game version yet")
     end,
     -- Every declared family's adapter file is in every TOC, so this never claims the
     -- game version lacks the action.
@@ -1109,8 +1108,7 @@ local REASON_TEXT = {
     -- also has a reason sentence (AHPostRowText falls through to this map).
     player_executes = function()
         return label("ACTION_REASON_PLAYER_EXECUTES",
-            "the game will not let the addon make that call, so"
-            .. " do it yourself; the addon keeps track")
+            "the game does not let addons do this; do it yourself and this list updates")
     end,
 }
 

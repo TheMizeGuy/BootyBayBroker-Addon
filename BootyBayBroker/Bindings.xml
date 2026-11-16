@@ -13,7 +13,7 @@
   draws one BootyBayBroker row over both. The bodies are guarded because the client
   loads this file even when the addon's Lua never published the globals they call
   (BBB_ToggleWindow in UI/Window.lua, BBB_PressAuctionBar in UI/Confirm.lua). The second
-  presses the auction bar's plain Buy next, Post next or Cancel next through that
+  presses the auction bar's plain Buy next, Post or Cancel next through that
   press's own click path, and does nothing over any other state of the bar. It hands
   on the key's state, which only a binding's body is given, so the same global called
   without it from a macro or another addon presses nothing.
