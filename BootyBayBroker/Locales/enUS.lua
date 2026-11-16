@@ -4451,10 +4451,17 @@ L["AUC_RULES_UNDERCUT_SILVER"] = "Undercut in whole silver"
 L["AUC_RULES_FLOOR"] = "Min price"
 L["AUC_RULES_CEILING"] = "Max price"
 L["AUC_RULES_OF_VALUE"] = "of value"
+-- Where the min price is also a share of the min buyout (Retail and WoW Forever): that
+-- share's unit after the code's own "% ", and the caption of the share of value under it
+-- ("Min price 95 % of min buyout", "At least 50 % of value"). Both stand in a narrow column.
+L["AUC_RULES_OF_BUYOUT"] = "of min buyout"
+L["AUC_RULES_AT_LEAST"] = "At least"
 L["AUC_RULES_VENDOR"] = "Never post below the vendor price unless typed"
 L["AUC_RULES_NOTE"] = "An item's value is its market value, else its min buyout, else what you last posted it at. A price you type on an item replaces these rules for it."
 L["AUC_DEFAULT_REFUSED_INVALID"] = "That is not a value this setting takes. Nothing was changed."
 L["AUC_DEFAULT_REFUSED_ORDER"] = "Your min price has to stay at or under your max price. Nothing was changed."
+-- The same refusal where the share of value stands under the caption AUC_RULES_AT_LEAST.
+L["AUC_DEFAULT_REFUSED_ORDER_AT_LEAST"] = "\"At least\" has to stay at or under your max price. Nothing was changed."
 L["AUC_DEFAULT_REFUSED_UNREADABLE"] = "Your auctioning settings could not be read. Nothing was changed. Type /reload, then try again."
 L["AUC_TERMS_REFUSED_NOT_LOCAL"] = "Only an item from your bags takes your own price."
 L["AUC_TERMS_REFUSED_IN_FLIGHT"] = "A post of this item is still being confirmed. Wait for it first."
@@ -4501,6 +4508,8 @@ L["AUC_MY_HIDE"] = "Hide"
 L["AUC_SETTINGS_NOTE"] = "How your items are posted: the undercut, the limits you accept and the duration."
 L["AUC_SKIP_FIGURES"] = "lowest listing %s · your min price %s"
 L["AUC_SKIP_FIGURES_AGED"] = "lowest listing %s · %s · your min price %s"
+-- The same line where the price on offer passes the listings under the min price over: the listing it undercuts.
+L["AUC_SKIP_NEXT"] = "lowest listing %s · your min price %s · next listing %s"
 -- A row its search has not priced yet, where the held min buyout already lands under
 -- the min price: that figure, its age ("6 m ago") and the min price.
 L["AUC_HELD_UNDER_MIN"] = "min buyout %s · %s · your min price %s"
@@ -4571,6 +4580,7 @@ L["AUC_SOURCE_LIVE_AT"] = "lowest listing %s · %s"
 L["AUC_SOURCE_CEILING_HELD"] = "held to your max price"
 L["AUC_SOURCE_CEILING_MARKET"] = "held to your max price · from market value · %s"
 L["AUC_SOURCE_MAX_BUYOUT"] = "your max price %s · from min buyout · %s"
+L["AUC_SOURCE_MAX_MARKET"] = "your max price %s · from market value · %s"
 L["AUC_SOURCE_MAX_LAST"] = "your max price %s · from your last post · %s"
 L["AUC_SOURCE_ASKS"] = "over your max price"
 L["AUC_STATE_ASKS"] = "The lowest listing is over your max price. Type a price, or use the price on offer."

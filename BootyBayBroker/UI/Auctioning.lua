@@ -2576,6 +2576,14 @@ local function rowStateText(model, full)
                 return BBB.FormatLabel("AUC_SKIP_VENDOR",
                     "lowest listing %s · vendor price %s", low, vendor)
             end
+            -- The listing the offered price undercuts, where the lane passed the ones
+            -- under the min price over.
+            local nextOver = tonumber(skip.offerCopper) ~= nil and tonumber(skip.nextCopper) ~= nil
+                and surface.coins(skip.nextCopper) or nil
+            if low ~= nil and min ~= nil and nextOver ~= nil then
+                return BBB.FormatLabel("AUC_SKIP_NEXT",
+                    "lowest listing %s · your min price %s · next listing %s", low, min, nextOver)
+            end
             if low ~= nil and min ~= nil then
                 -- The lowest listing is a figure and names its age where the lane says
                 -- it (`skip.ageSeconds`).
@@ -3380,11 +3388,12 @@ end
 local buildEditorControls
 
 -- One Tab order over a form's boxes (UI.ChainFocus), from a list that may hold a
--- missing control (a widget the client could not build) as `false`.
-function surface.chainBoxes(list)
+-- missing control (a widget the client could not build, or one this client has none of)
+-- as `false`; `slots` is the list's length where it is over four.
+function surface.chainBoxes(list, slots)
     if type(UI.ChainFocus) ~= "function" then return 0 end
     local boxes = {}
-    for index = 1, 4 do
+    for index = 1, slots or 4 do
         local box = list[index]
         if type(box) == "table" then boxes[#boxes + 1] = box end
     end
@@ -3653,8 +3662,9 @@ end
 -- ── The posting rules: the local default operation ──────────────────────────
 --
 -- The defaults are EDITABLE (the undercut, the undercut where the house posts whole
--- silver, the floor and ceiling as percents of market value, the vendor-price floor,
--- the duration: `db.profile.auctioning`, AHPost.lua's `AuctioningDefaults`). Edited HERE,
+-- silver, the floor and ceiling as percents of market value, the floor's share of the min
+-- buyout where the lane holds the min price to it, the vendor-price floor, the duration:
+-- `db.profile.auctioning`, AHPost.lua's `AuctioningDefaults`). Edited HERE,
 -- never in the window's Settings section, which carries no price control (GUARD 18's
 -- in-game half). The panel takes pane 2's place while open.
 
@@ -3670,6 +3680,10 @@ local RULE_TEXT = {
     -- The unit the percent steppers count in; the sign is the code's, so no translation
     -- carries a bare "%" its checks would read as a format conversion.
     percent = function() return "% " .. label("AUC_RULES_OF_VALUE", "of value") end,
+    -- Where the min price is also a share of the min buyout (BBB:AuctioningFloorOffBuyout):
+    -- that share's unit, and the caption the share of value then stands under.
+    ofBuyout = function() return "% " .. label("AUC_RULES_OF_BUYOUT", "of min buyout") end,
+    atLeast = function() return label("AUC_RULES_AT_LEAST", "At least") end,
     vendor = function()
         return label("AUC_RULES_VENDOR", "Never post below the vendor price unless typed")
     end,
@@ -3768,19 +3782,28 @@ local function buildRulesControls(rules)
             call(echo, "Hide")
         end
     end
+    -- Built only on a client whose lane ever holds the min price to the min buyout, so
+    -- every other client's panel is the frames it was.
+    if ask("AuctioningFloorOffBuyout", true) == true then
+        rules.buyout = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
+            step = 5, width = 96, height = header,
+            onChange = function(value) commitRule("buyoutPercent", value) end })
+    end
     rules.floor = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
         step = 5, width = 96, height = header,
         onChange = function(value) commitRule("floorPercent", value) end })
     rules.ceiling = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
         step = 5, width = 96, height = header,
         onChange = function(value) commitRule("ceilingPercent", value) end })
-    for _, handle in ipairs({ "floor", "ceiling" }) do
-        local unit = UI.Label(rules, { font = "small", color = "text.mid" })
-        setResolver(unit, RULE_TEXT.percent)
-        if rules[handle] ~= nil then
-            call(unit, "SetPoint", "LEFT", rules[handle], "RIGHT", themeSpace("sm", 4), 0)
+    for _, handle in ipairs({ "buyout", "floor", "ceiling" }) do
+        if handle ~= "buyout" or rules.buyout ~= nil then
+            local unit = UI.Label(rules, { font = "small", color = "text.mid" })
+            setResolver(unit, handle == "buyout" and RULE_TEXT.ofBuyout or RULE_TEXT.percent)
+            if rules[handle] ~= nil then
+                call(unit, "SetPoint", "LEFT", rules[handle], "RIGHT", themeSpace("sm", 4), 0)
+            end
+            rules[handle .. "Unit"] = unit
         end
-        rules[handle .. "Unit"] = unit
     end
     -- The vendor floor's caption is part of its press (UI.CheckBox's row shape): a
     -- click on the words ticks it, where a separate label beside an empty box did not.
@@ -3795,13 +3818,18 @@ local function buildRulesControls(rules)
         onSelect = function(id) commitRule("durationCode", id) end,
     })
     surface.chainBoxes({ rules.undercut, rules.silver,
+        type(rules.buyout) == "table" and rules.buyout.box,
         type(rules.floor) == "table" and rules.floor.box,
-        type(rules.ceiling) == "table" and rules.ceiling.box })
+        type(rules.ceiling) == "table" and rules.ceiling.box }, 5)
     if grid ~= nil then
         grid:AddRow("copper", { labelResolver = RULE_TEXT.undercut, kind = "control",
             control = rules.undercut, controlWidth = 96 })
         grid:AddRow("silver", { labelResolver = RULE_TEXT.silver, kind = "control",
             control = rules.silver, controlWidth = 96 })
+        if rules.buyout ~= nil then
+            grid:AddRow("buyout", { labelResolver = RULE_TEXT.floor, kind = "control",
+                control = rules.buyout, controlWidth = 96 })
+        end
         grid:AddRow("floor", { labelResolver = RULE_TEXT.floor, kind = "control",
             control = rules.floor, controlWidth = 96 })
         grid:AddRow("ceiling", { labelResolver = RULE_TEXT.ceiling, kind = "control",
@@ -3811,6 +3839,7 @@ local function buildRulesControls(rules)
         -- The captions under their old handles, for whatever reads them by name.
         rules.undercutLabel = grid.copper and grid.copper.label or nil
         rules.silverLabel = grid.silver and grid.silver.label or nil
+        rules.buyoutLabel = grid.buyout and grid.buyout.label or nil
         rules.floorLabel = grid.floor and grid.floor.label or nil
         rules.ceilingLabel = grid.ceiling and grid.ceiling.label or nil
         rules.durationLabel = grid.duration and grid.duration.label or nil
@@ -3886,6 +3915,7 @@ local function layoutRules(rules, width, pad)
         local applies = rules._undercutRows
         grid:ShowRow("copper", applies == nil or applies == "copper")
         grid:ShowRow("silver", applies == nil or applies == "silver")
+        if rules.buyout ~= nil then grid:ShowRow("buyout", rules._buyoutRow == true) end
         local w = tonumber(width)
         if w ~= nil and w > 0 then call(grid, "SetWidth", math.max(1, w - 2 * pad)) end
         top = pad + grid:Layout()
@@ -3993,7 +4023,7 @@ local function paintRules(view)
             surface.ruleEcho(rules.undercutEcho, rules.undercut, nil)
             surface.ruleEcho(rules.silverEcho, rules.silver, nil)
             clearLabel(rules.refusal)
-            for _, handle in ipairs({ "floor", "ceiling" }) do
+            for _, handle in ipairs({ "buyout", "floor", "ceiling" }) do
                 local stepper = rules[handle]
                 if type(stepper) == "table" and type(stepper.box) == "table" then
                     pcall(stepper.box.SetContents, stepper.box, "")
@@ -4049,8 +4079,23 @@ local function paintRules(view)
             end
         end
     end
+    -- The share of the min buyout only where the lane holds the min price to it: there it
+    -- is the Min price row and the share of value stands under "At least".
+    local shared = rules.buyout ~= nil and ask("AuctioningFloorOffBuyout") == true
+    rules._buyoutRow = shared
+    setResolver(rules.floorLabel, shared and RULE_TEXT.atLeast or RULE_TEXT.floor)
+    if type(rules.buyout) == "table" then
+        for _, part in ipairs({ rules.buyout, rules.buyoutUnit, rules.buyoutLabel }) do
+            call(part, shared and "Show" or "Hide")
+        end
+        if not shared and type(rules.buyout.box) == "table" then
+            -- Rule 4, as the undercut that does not apply: put away and emptied.
+            pcall(rules.buyout.box.SetContents, rules.buyout.box, "")
+        end
+    end
     -- Never under the player's own cursor, as the money boxes above.
-    for _, pair in ipairs({ { rules.floor, defaults.floorPercent },
+    for _, pair in ipairs({ { shared and rules.buyout or nil, defaults.buyoutPercent },
+        { rules.floor, defaults.floorPercent },
         { rules.ceiling, defaults.ceilingPercent } }) do
         local stepper = pair[1]
         if type(stepper) == "table" and not stepperFocused(stepper) then
@@ -6003,9 +6048,10 @@ local function paintEditor(view, row)
     editor._uid = row.taskUid
     -- The price box: the typed price, else the figure the next press posts (live, else
     -- the estimate), else the price on offer. Never rewritten under the player's cursor,
-    -- and never a figure no press posts: a row skipped under the min price OFFERS the min
-    -- price, beside a press that takes it, save on a row that says a vendor pays more
-    -- (the offer would be a post against the row's own words).
+    -- and never a figure no press posts: a row skipped under the min price OFFERS a
+    -- price (the next listing less the undercut, else the min price), beside a press that
+    -- takes it, save on a row that says a vendor pays more (the offer would be a post
+    -- against the row's own words).
     local live = type(row.live) == "table" and row.live or nil
     local belowFloor = row.state == "skipped" and row.reason == BBB.AH_SKIP_REASON_BELOW_MIN
     local estimate = (not belowFloor and type(row.estimate) == "table") and row.estimate
@@ -6015,8 +6061,10 @@ local function paintEditor(view, row)
     local floorOffer = false
     if offered == nil and row.fixedCopper == nil and belowFloor and type(row.skip) == "table"
         and tonumber(row.skip.minCopper) ~= nil and tonumber(row.skip.vendorCopper) == nil then
-        offered = tonumber(row.skip.minCopper)
-        floorOffer = true
+        -- The price that passes the listings under the min price over, where the lane
+        -- found one (AHPost.lua steps.skipOffer); else the min price itself.
+        offered = tonumber(row.skip.offerCopper) or tonumber(row.skip.minCopper)
+        floorOffer = tonumber(row.skip.offerCopper) == nil
     end
     local shown = row.fixedCopper or (live and live.unitCopper)
         or (estimate and estimate.unitCopper) or offered or nil
@@ -6163,6 +6211,10 @@ function surface.asksText(asks, offer)
         if from.kind == "last" then
             said = BBB.FormatLabel("AUC_SOURCE_MAX_LAST",
                 "your max price %s · from your last post · %s", max, (surface.maxFromAge(from)))
+        elseif from.kind == "market" then
+            -- A version's max price asks even off its market value (AHPost.lua localAction).
+            said = BBB.FormatLabel("AUC_SOURCE_MAX_MARKET",
+                "your max price %s · from market value · %s", max, (surface.maxFromAge(from)))
         else
             said = BBB.FormatLabel("AUC_SOURCE_MAX_BUYOUT",
                 "your max price %s · from min buyout · %s", max, (surface.maxFromAge(from)))
@@ -6677,8 +6729,12 @@ local function sectionLine(bar, state, row)
                 becauseResolver = STATE_TEXT.vendor_more })
             return true
         end
+        -- With a price on offer that is not the min price, the bar asks as it does over
+        -- any offered price; the detail line names the figures.
+        local offer = not overMax and type(row.skip) == "table"
+            and tonumber(row.skip.offerCopper) ~= nil
         bar:SetState("guided", { becauseResolver = overMax and STATE_TEXT.over_max
-            or STATE_TEXT.below_floor })
+            or offer and STATE_TEXT.needs_price or STATE_TEXT.below_floor })
         return true
     end
     -- A focused task the search cannot address: the way past it on the bar, in the

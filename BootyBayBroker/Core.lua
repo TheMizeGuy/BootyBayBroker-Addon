@@ -50,7 +50,7 @@ local DB_DEFAULTS = {
         -- equal to its default at logout, so an untouched operation costs nothing.
         auctioning = {
             undercut = 1, undercutSilver = 100, durationCode = "medium",
-            floorPercent = 50, ceilingPercent = 300, vendorFloor = true,
+            floorPercent = 50, buyoutPercent = 95, ceilingPercent = 300, vendorFloor = true,
         },
     },
     global = {

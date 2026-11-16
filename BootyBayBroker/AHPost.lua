@@ -849,7 +849,12 @@ function BBB:AHPostSnapshotVerdict(ok, result, reason)
     if ok ~= true then return "unavailable", reason end
     if type(result) ~= "table" then return "unavailable", reason end
     local rows = result.rows
-    if type(rows) ~= "table" or #rows == 0 then return "empty" end
+    if type(rows) ~= "table" or #rows == 0 then
+        -- Every row set aside as another version's (AHSearch.lua's held-slot key check):
+        -- the house answered, and not with nothing.
+        if (tonumber(result.keyDropped) or 0) > 0 then return "unavailable", reason end
+        return "empty"
+    end
     return "answered"
 end
 
@@ -2412,6 +2417,18 @@ function steps.retailOrForever(self)
     return ok and (version == "retail" or version == "forever")
 end
 
+-- The two clients the bag rows' newer rules reach: Retail and WoW Forever.
+function steps.modernRules(self)
+    return steps.retailOrForever(self)
+end
+
+-- Whether the min price is also held to a share of the held min buyout: on those clients,
+-- save at a goblin house, whose listings the held min buyout (the faction house's) does
+-- not describe. Elsewhere it is the share of the item's value alone.
+function steps.buyoutFloor(self)
+    return steps.modernRules(self) and not steps.goblinHouse(self)
+end
+
 function steps.quoted(self, row, estimate)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or (steps.versioned(row) and steps.rowQuote(self, row) == nil)
@@ -2556,7 +2573,8 @@ local function rowModel(row)
     if type(row.skipFigures) == "table" then
         model.skip = { lowestCopper = row.skipFigures.lowestCopper,
             minCopper = row.skipFigures.minCopper, maxCopper = row.skipFigures.maxCopper,
-            vendorCopper = row.skipFigures.vendorCopper }
+            vendorCopper = row.skipFigures.vendorCopper,
+            nextCopper = row.skipFigures.nextCopper, offerCopper = row.skipFigures.offerCopper }
     end
     -- The held post is the in-flight action itself.
     model.pending = heldFigures(row)
@@ -3008,6 +3026,7 @@ BBB.AUCTIONING_DEFAULTS = BBB.AUCTIONING_DEFAULTS or {
     undercutSilver = 100,
     durationCode = "medium",
     floorPercent = 50,
+    buyoutPercent = 95,
     ceilingPercent = 300,
     vendorFloor = true,
 }
@@ -3015,12 +3034,15 @@ BBB.AUCTIONING_DEFAULTS = BBB.AUCTIONING_DEFAULTS or {
 -- The widest percentage either bound takes: a hundred times the reference.
 BBB.AUCTIONING_PERCENT_MAX = BBB.AUCTIONING_PERCENT_MAX or 10000
 
--- The six fields and what each holds. CLOSED: a field outside it is refused rather
+-- The seven fields and what each holds. CLOSED: a field outside it is refused rather
 -- than stored, which is what keeps this player-authored store inside the eight fields
--- the SavedVariables budget bills it for.
+-- the SavedVariables budget bills it for. `floorPercent` and `ceilingPercent` are shares
+-- of the item's value; `buyoutPercent` is the share of the held min buyout the min price
+-- is also never under, read only where steps.buyoutFloor.
 local DEFAULT_KINDS = {
     undercut = "money", undercutSilver = "money", durationCode = "duration",
-    floorPercent = "percent", ceilingPercent = "percent", vendorFloor = "bool",
+    floorPercent = "percent", buyoutPercent = "percent", ceilingPercent = "percent",
+    vendorFloor = "bool",
 }
 
 local function moneyCeiling()
@@ -3046,7 +3068,7 @@ local function defaultsSection(self)
     return self:ProfileTable("auctioning")
 end
 
---- The local default operation as it stands: a fresh table of the six fields, each
+--- The local default operation as it stands: a fresh table of the seven fields, each
 --- the stored value where it is readable and valid and the shipped default where it
 --- is not. A stored floor above the stored ceiling reads as both defaults.
 function BBB:AuctioningDefaults()
@@ -3071,13 +3093,27 @@ function BBB:AuctioningDefaults()
     return out
 end
 
+--- Whether the min price is also held to a share of the min buyout at the house in
+--- reach, or with `anywhere` on this client at all (the Posting rules panel builds that
+--- share's control for the second and shows it for the first).
+function BBB:AuctioningFloorOffBuyout(anywhere)
+    if anywhere == true then return steps.modernRules(self) end
+    return steps.buyoutFloor(self)
+end
+
 -- The sentences a refused default says, one home each.
 local DEFAULT_REFUSAL_TEXT = {
     invalid = function()
         return label("AUC_DEFAULT_REFUSED_INVALID",
             "That is not a value this setting takes. Nothing was changed.")
     end,
-    order = function()
+    -- `atLeast`: the share of value stands under that caption (steps.buyoutFloor), and
+    -- the refusal names the control the player touched.
+    order = function(atLeast)
+        if atLeast then
+            return label("AUC_DEFAULT_REFUSED_ORDER_AT_LEAST",
+                "\"At least\" has to stay at or under your max price. Nothing was changed.")
+        end
         return label("AUC_DEFAULT_REFUSED_ORDER",
             "Your min price has to stay at or under your max price. Nothing was changed.")
     end,
@@ -3103,7 +3139,7 @@ function BBB:SetAuctioningDefault(field, value)
     local current = self:AuctioningDefaults()
     if (field == "floorPercent" and value > current.ceilingPercent)
         or (field == "ceilingPercent" and value < current.floorPercent) then
-        return nil, "order", DEFAULT_REFUSAL_TEXT.order()
+        return nil, "order", DEFAULT_REFUSAL_TEXT.order(steps.buyoutFloor(self))
     end
     local db = self.db
     local profileOk, profile = pcall(function() return db and db.profile end)
@@ -3531,16 +3567,50 @@ local function localReference(quote, remembered)
     return nil
 end
 
+-- The rule's own min price for a local row, before the vendor's price and the house's
+-- grain, with the name and the instant of the figure that set it: the player's share of
+-- the row's value (localReference), and where the held min buyout counts
+-- (steps.buyoutFloor) their share of that min buyout where it is the larger. A share that
+-- is a discount never forbids one undercut of the min buyout (on a whole-silver house a
+-- silver is more than a twentieth of a cheap item), and the share never stands over the
+-- highest price the house takes at or under `maximum`, the max price.
+function steps.ruleFloor(self, quote, remembered, defaults, grain, maximum)
+    local reference, kind, asOf = localReference(quote, remembered)
+    if not reference then return nil end
+    local minimum = math.floor(reference * defaults.floorPercent / 100)
+    local buyout = quote and positiveInt(quote.buyout) or nil
+    if buyout and steps.buyoutFloor(self) then
+        local share = math.floor(buyout * defaults.buyoutPercent / 100)
+        if defaults.buyoutPercent < 100 then
+            local once = buyout - ((grain > 1) and defaults.undercutSilver or defaults.undercut)
+            if grain > 1 then once = math.floor(once / grain) * grain end
+            if once >= 1 and once < share then share = once end
+        end
+        local cap = maximum
+        if cap and grain > 1 then cap = math.floor(cap / grain) * grain end
+        if cap and share > cap then share = cap end
+        if share > minimum then
+            return share, quote.fromScan and "scan" or "buyout", quote.asOf
+        end
+    end
+    return minimum, kind, asOf
+end
+
 -- What a row's reference is right now, as one comparable word: `fixed` for a price
 -- the player typed, `none` where nothing prices it, else the reference's kind and
--- figure. A row priced under one key and read under another is re-priced
--- (settleRow).
+-- figure, and the min buyout where it measures the min price. A row priced under one key
+-- and read under another is re-priced (settleRow).
 referenceKeyOf = function(self, row)
     local terms = localTerms[row.identity]
     if terms and positiveInt(terms.unitCopper) then return "fixed" end
-    local reference, kind = localReference(steps.rowQuote(self, row), rememberedPrice(self, row))
+    local quote, remembered = steps.rowQuote(self, row), rememberedPrice(self, row)
+    local reference, kind = localReference(quote, remembered)
     if not reference then return "none" end
-    return kind .. ":" .. tostring(reference)
+    local key = kind .. ":" .. tostring(reference)
+    if quote and quote.buyout and steps.buyoutFloor(self) then
+        key = key .. ":" .. tostring(quote.buyout)
+    end
+    return key
 end
 
 -- What a bag row's floor and max price are measured off right now, for a surface that
@@ -3609,16 +3679,20 @@ local function localBlock(self, row, quote)
         normalLeaf = leaf(fixed, "yourPrice", terms.at)
         undercut = 0
     else
-        local reference, kind, asOf = localReference(quote, rememberedPrice(self, row))
+        local remembered = rememberedPrice(self, row)
+        local reference, kind, asOf = localReference(quote, remembered)
         if not reference then return nil, "needs_price" end
         basis = kind
-        local minimum = math.floor(reference * defaults.floorPercent / 100)
         local maximum = math.floor(reference * defaults.ceilingPercent / 100)
-        local minName = kind
+        local minimum, minName, minAsOf = steps.ruleFloor(self, quote, remembered, defaults,
+            grain, maximum)
         if defaults.vendorFloor then
             local facts = itemFacts(row.itemId)
             local vendor = facts and facts.sellPrice or nil
-            if vendor and vendor > minimum then
+            -- At the same figure the vendor's price is the min price as much as the
+            -- rule's is, and the row says the vendor's.
+            if vendor and (vendor > minimum
+                or (vendor == minimum and steps.modernRules(self))) then
                 minimum, minName, vendorMin = vendor, "vendor", vendor
             end
         end
@@ -3633,7 +3707,7 @@ local function localBlock(self, row, quote)
         local normal = reference
         if normal < minimum then normal = minimum end
         if normal > maximum then normal = maximum end
-        minLeaf = leaf(minimum, minName, minName == "vendor" and now or asOf)
+        minLeaf = leaf(minimum, minName, minName == "vendor" and now or minAsOf)
         maxLeaf = leaf(maximum, kind, asOf)
         normalLeaf = leaf(normal, kind, asOf)
         undercut = (grain > 1) and defaults.undercutSilver or defaults.undercut
@@ -3677,8 +3751,10 @@ local function localAction(self, row, quote)
     -- What the vendor pays, where that and no figure of the player's is the min price.
     action.vendorMinCopper = vendorMin
     -- A max price measured off one listing (a sweep's or a delivery's min buyout) or off
-    -- the last post never cuts a live price short: the row asks (AHPostUnitPrice).
-    action.maxAsks = basis ~= "fixed" and basis ~= "market"
+    -- the last post never cuts a live price short: the row asks (AHPostUnitPrice). Nor
+    -- does a version's market value, which is one snapshot's few listings of it.
+    action.maxAsks = basis ~= "fixed"
+        and (basis ~= "market" or (steps.versioned(row) and steps.modernRules(self)))
     return action, basis, block
 end
 
@@ -3761,13 +3837,21 @@ estimateFor = function(self, row)
         out.at = remembered and remembered.at or nil
     end
     -- A price the player typed posts as typed, under every rule (localBlock); what it
-    -- stands under by those rules is said, never applied: the min price the item's value
-    -- would set, and the vendor price where the rules keep a post above it.
+    -- stands under by those rules is said, never applied: the rule's own min price
+    -- (steps.ruleFloor) on the house's grain, which is what a skipped row names where no
+    -- vendor's price sets its min price, and the vendor price where the rules keep a
+    -- post above it.
     if action.fixed then
         local defaults = self:AuctioningDefaults()
         local under = {}
-        local reference = localReference(quote, rememberedPrice(self, row))
-        local minimum = reference and math.floor(reference * defaults.floorPercent / 100) or nil
+        local remembered = rememberedPrice(self, row)
+        local reference = localReference(quote, remembered)
+        local grain = self:AHPostPriceGrain()
+        local minimum = reference and steps.ruleFloor(self, quote, remembered, defaults, grain,
+            math.floor(reference * defaults.ceilingPercent / 100)) or nil
+        if minimum ~= nil and grain > 1 and steps.modernRules(self) then
+            minimum = math.ceil(minimum / grain) * grain
+        end
         if minimum ~= nil and minimum >= 1 and unit < minimum then under.minCopper = minimum end
         local facts = defaults.vendorFloor and itemFacts(row.itemId) or nil
         local vendor = facts and positiveInt(facts.sellPrice) or nil
@@ -3798,6 +3882,52 @@ function steps.vendorOver(self, action, lowest)
         if min * (10000 - bps) > vendor * 10000 then return nil end
     end
     return vendor
+end
+
+-- The reading's per-unit prices, cheapest first as its rows arrive ranked, up to the first
+-- row whose owner is unread (it may be the player's own, as the head's is weighed): what a
+-- row skipped under its min price is offered against (steps.skipOffer).
+function steps.unitsOf(result)
+    local rows = type(result) == "table" and result.rows or nil
+    if type(rows) ~= "table" then return nil end
+    local out = {}
+    for _, entry in ipairs(rows) do
+        if entry.hasAllInfo == false then break end
+        local count, buyout = tonumber(entry.count) or 0, tonumber(entry.buyoutCopper) or 0
+        if count > 0 and buyout > 0 then
+            out[#out + 1] = math.floor(buyout / count)
+            if #out >= 200 then break end
+        end
+    end
+    return out
+end
+
+-- What a bag row skipped under its min price is offered in that min price's place: the
+-- price its rules would post if the listings under the min price were not there, which
+-- is the cheapest listing at or over the min price less the undercut. Answers that listing
+-- and the price. Nil where that price would land at or under the min price (as the lowest
+-- listing's own does, so a row nothing was passed over for has none), where the max price
+-- cuts it or asks, or where the reading is not the whole listing: the surface then offers
+-- the min price. Retail and WoW Forever only.
+function steps.skipOffer(self, action, snap)
+    if not steps.retailOrForever(self) or type(snap) ~= "table" or snap.scope ~= "market"
+        or type(snap.units) ~= "table" then
+        return nil
+    end
+    local min = type(action) == "table" and positiveInt(action.minUnitCopper) or nil
+    if not min then return nil end
+    local grain = self:AHPostPriceGrain()
+    for _, unit in ipairs(snap.units) do
+        if unit >= min then
+            local plain = unit - (tonumber(action.undercutCopper) or 0)
+            if grain > 1 then plain = math.floor(plain / grain) * grain end
+            local price = self:AHPostPrice(action, { state = "answered", lowest = unit,
+                scope = "market" })
+            if not positiveInt(price) or price ~= plain or price <= min then return nil end
+            return unit, price
+        end
+    end
+    return nil
 end
 
 -- A bag row waiting for its search whose quoted min buyout, undercut, would price under
@@ -4154,7 +4284,7 @@ local function priceRow(self, row, ok, result, reason)
     -- The reading, kept: a local row whose terms the player edits re-prices from it
     -- with no second search, and at the age it was read (applySnapshot).
     row.snap = { state = state, lowest = lowest, scope = scope, cold = cold,
-        at = frameClock() }
+        at = frameClock(), units = steps.unitsOf(state == "empty" and nil or result) }
     applySnapshot(self, row, row.snap, true)
     -- A live price other than the quote's figure that press agreed to stops on that
     -- difference, accepted on its own press as a recomputed price is (steps.checkPrice).
@@ -4251,9 +4381,13 @@ applySnapshot = function(self, row, snap, fromSearch)
                 local max = action.maxUnitCopper
                 local over = type(max) == "number" and max < action.minUnitCopper
                 if positiveInt(lowest) or over then
-                    row.skipFigures = { lowestCopper = positiveInt(lowest),
+                    local figures = { lowestCopper = positiveInt(lowest),
                         minCopper = action.minUnitCopper, maxCopper = over and max or nil,
                         vendorCopper = not over and steps.vendorOver(self, action, lowest) or nil }
+                    if not over and figures.vendorCopper == nil then
+                        figures.nextCopper, figures.offerCopper = steps.skipOffer(self, action, snap)
+                    end
+                    row.skipFigures = figures
                 end
             end
             if fromSearch then

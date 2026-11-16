@@ -313,6 +313,14 @@ local function keyCellsEqual(a, b)
     return true
 end
 
+--- Whether a search by a held slot's own house key holds each row to that key's item and
+--- suffix: Retail and WoW Forever.
+function BBB:AHSearchChecksRowKeys()
+    if not callable(self.GetGameVersion) then return false end
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and (version == "retail" or version == "forever")
+end
+
 --- Whether one item search row (`info`, as the client answered it) is the version a line
 --- names: its own key equals `sentKey` (the key the rows were read under) in all four
 --- cells, `sentKey` is `itemId`'s at `houseSuffix`, and its link names the item's own
@@ -915,6 +923,7 @@ local function completeSearch(self, search)
         droppedRows = search.droppedRows,
         versionDropped = versionDropped,
         versionUnread = versionUnread,
+        keyDropped = tonumber(search.keyDropped) or 0,
         pagesRead = search.pagesRead,
         pagesSpent = pagesSpent(search.identity),
         canCheckMore = (not whole)
@@ -1369,7 +1378,7 @@ local function readModernRows(self, search, request)
     -- events for one page give one list.
     search.rows = {}
     search.matched, search.ownCount, search.bidOnlyCount, search.droppedRows = 0, 0, 0, 0
-    search.versionDropped, search.versionUnread = 0, 0
+    search.versionDropped, search.versionUnread, search.keyDropped = 0, 0, 0
     local version = search.houseSuffix
     resetSortEvidence(search)
     local names = search.ownNames
@@ -1435,6 +1444,24 @@ local function readModernRows(self, search, request)
                     else
                         search.versionDropped = search.versionDropped + 1
                     end
+                    noteSortEvidence(search, buyout, quantity)
+                end
+            elseif quantity and quantity > 0 and buyout ~= nil and type(info.itemKey) == "table"
+                and search.houseKey ~= nil and type(search.itemKey) == "table"
+                and (tonumber(search.itemKey.itemSuffix) or 0) ~= 0
+                and self:AHSearchChecksRowKeys() then
+                -- A held slot's version, searched by the slot's own key: a row whose own
+                -- key names another item, another suffix or a pet is another version's
+                -- listing, never this one's competition. A key that names no item or no
+                -- suffix says nothing either way, and the row stays.
+                local own = info.itemKey
+                local ownId, ownSuffix = tonumber(own.itemID), tonumber(own.itemSuffix) or 0
+                if (ownId ~= nil and ownId ~= search.itemId)
+                    or (ownSuffix ~= 0 and ownSuffix ~= tonumber(search.itemKey.itemSuffix))
+                    or (tonumber(own.battlePetSpeciesID) or 0) ~= 0 then
+                    proven = false
+                    search.versionDropped = search.versionDropped + 1
+                    search.keyDropped = (search.keyDropped or 0) + 1
                     noteSortEvidence(search, buyout, quantity)
                 end
             end
