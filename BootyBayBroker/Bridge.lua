@@ -285,7 +285,8 @@ local function applyPrices(key, payload)
         -- kept undecoded: GetPriceRow decodes an item's string the first time a link asks.
         variants = variants,
         variantMemo = variantMemo,
-        -- Its last-seen strings beside them, for the item tooltip alone (PriceVariantLastSeen).
+        -- Its last-seen strings beside them (PriceVariantLastSeen), for the item tooltip and
+        -- the vendor warning, which they may raise and never clear.
         variantsLastSeen = lastSeen,
         lastSeenMemo = lastSeenMemo,
         -- The delivery window, unvalidated here: checked at read time (currentBucket),
@@ -2133,7 +2134,8 @@ end
 -- A continuous WoW Forever chunk may also carry `variantsLastSeen = { [itemId] =
 -- "<variantId>:<lastSeenBuyout>:<lastSeenAt>;..." }`, variants ascending, every cell
 -- present: the min buyout the newest sighting of a variant no current row holds saw.
--- Display only: GetPriceRow and the quote never read it.
+-- For the item tooltip, and for the vendor warning, which it may raise and never clear:
+-- GetPriceRow, the quote and every total, mark or other decision never read it.
 local function decodeVariantsLastSeen(text)
     if type(text) ~= "string" or text == "" or #text > MAX_VARIANT_TEXT then return false end
     local rows, last, pos = {}, 0, 1
@@ -2152,7 +2154,8 @@ end
 
 --- BBB:PriceVariantLastSeen(itemId, variant) -> copper, at
 --- The min buyout the newest sighting of one WoW Forever price variant saw and when, for
---- the item tooltip alone: no quote, total, mark or decision reads it. nil behind every
+--- the item tooltip, and for the vendor warning, which it may raise and never clear: no
+--- quote, total, mark or other decision reads it. nil behind every
 --- read-time choke (currentBucket), on a finite chunk, off WoW Forever, for an item with
 --- no base row or in UNPRICEABLE_ITEM_IDS, for an item whose string does not decode, for a
 --- figure under one copper or an instant past the clock's lead, and whenever the variant

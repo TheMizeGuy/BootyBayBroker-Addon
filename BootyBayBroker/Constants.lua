@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.69.0"
+BBB.PACKAGE_VERSION = "0.70.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1842,6 +1842,10 @@ BBB.LEVELING_HELD_MAX_BYTES = 900
 BBB.VENDOR_HISTORY_MAX = 1500
 BBB.VENDOR_HISTORY_MAX_NAMES = 400
 BBB.VENDOR_HISTORY_MAX_MERCHANTS = 64
+
+-- WoW Forever: the oldest last sighting of a price variant that may still raise the vendor
+-- warning for a piece with no price of its own (VendorHistory.lua); 0 switches that off.
+BBB.VENDOR_SEEN_WARN_MAX_AGE_SECONDS = 14 * 86400
 
 -- Standalone mode's two stores, bounded in their own modules and billed in the same
 -- block: the standalone ledger (`BootyBayBrokerCharDB.localLedger`, Ledger.lua's

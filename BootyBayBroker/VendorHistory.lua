@@ -2,7 +2,8 @@
 -- when and where, and what it would fetch on the auction house now): the capture, the
 -- stores, the reads, the Vendor section's History tab, the merchant dock (and its list of
 -- what to sell, on Retail and WoW Forever), and the warning before (and after) something
--- worth far more at auction goes to a vendor.
+-- worth far more at auction goes to a vendor. On WoW Forever a figure that is not a
+-- version's own may raise that warning and never clears it.
 -- It names no sale, buy-back or bulk junk-sale call (the logistics source guards ban those
 -- tokens here): the dock's Sell press hands one stack and its verdict to VendorAdapter.lua,
 -- whose commit makes the one container use. A sale is inferred per merchant visit from the
@@ -689,13 +690,13 @@ local function recordSale(self, sale)
     if visit ~= nil then
         -- Named as the version its link names, as the warning about it is.
         local made = { index = index, itemId = sale.itemId, variant = sale.variant or 0,
-            qty = sale.qty, total = sale.total, bound = sale.bound,
+            qty = sale.qty, total = sale.total, bound = sale.bound, quality = sale.quality,
             name = linkName(sale.link) or sale.name, entryName = sale.entryName }
         visit.sales[#visit.sales + 1] = made
         visit.proceeds = visit.proceeds + sale.total
         if index == nil and why == "full" then visit.unrecorded = visit.unrecorded + 1 end
         local warning = not sale.bound and self:VendorSaleWarning(sale.itemId, sale.qty,
-            sale.total, sale.link) or nil
+            sale.total, sale.link, sale.quality) or nil
         if warning ~= nil then
             warning.name = linkName(warning.link) or sale.name
             -- The sale it is about, so a buyback of that sale takes the warning with it.
@@ -1155,6 +1156,9 @@ local BEFORE_LINES = 3
 local looked = nil      -- the stackKeys valued at the merchant open now, or nil
 local toldInChat = {}   -- the stackKeys this session's chat has already warned about
 local worthMore         -- assigned with the reads below
+-- How a WoW Forever piece with no price of its own is judged: its members are attached
+-- below, beside the reads and the dock that use them.
+local variantRule = {}
 
 -- Whether a panel beside the merchant is there to list what chat leaves out: this install
 -- has one (UI/AHDock.lua) and the player has not switched it off. Showing the list to sell,
@@ -1648,11 +1652,34 @@ local function cutBps(self)
     return WARN_CUT_BPS
 end
 
+-- A WoW Forever variant's last sighting where it may still raise the warning: its min
+-- buyout and when, else nil. The one read of it here; it raises a warning and clears none.
+function variantRule.seen(self, itemId, variant)
+    local read = self.PriceVariantLastSeen
+    local bound = BBB.StoredBound(BBB.VENDOR_SEEN_WARN_MAX_AGE_SECONDS, 14 * 86400)
+    local now = serverNow(self)
+    if variant == nil or not callable(read) or bound <= 0 or now == nil then return nil end
+    local ok, copper, at = pcall(read, self, itemId, variant)
+    copper, at = ok and positive(copper) or nil, ok and tonumber(at) or nil
+    if copper == nil or at == nil or at > now or now - at > bound then return nil end
+    return copper, at
+end
+
+-- How long ago a last sighting was, in the tooltip's words ("3 d ago"), or nil.
+function variantRule.ago(self, at)
+    local now = serverNow(self)
+    if now == nil or type(at) ~= "number" or at > now then return nil end
+    local text = BBB.AgeAgoText(now - at)
+    return type(text) == "string" and text or nil
+end
+
 -- The warning's test with the house's cut and the player's minimum already read, so a
 -- pass over every carried stack reads them once. A `link` naming a WoW Forever version
 -- judges that version: its own figure and what a vendor pays for the stack. `variant`, where
--- given, is the one the link names, already read.
-local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain, link, variant)
+-- given, is the one the link names, already read. A figure that is not the version's own
+-- (its item's, then its last sighting, which no `poor` stack asks) may raise the warning
+-- and never clears it: where neither does, the second answer is true.
+local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain, link, variant, poor)
     local id = tonumber(itemId)
     qty = math.max(1, math.floor(tonumber(qty) or 1))
     if id == nil then return nil end
@@ -1664,18 +1691,33 @@ local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain, link, var
     vendorTotal = tonumber(vendorTotal)
     if vendorTotal == nil or vendorTotal <= 0 then return nil end
     local total, _, basis, quote = auctionValue(self, id, qty, true, variant)
-    if total == nil then return nil end
-    local net = total - math.floor(total * bps / 10000)
-    local profit = net - vendorTotal
-    if net >= WARN_RATIO * vendorTotal and profit >= minGain then
-        -- Eight fields with the name a caller adds: one more doubles every table's hash, so
-        -- the link and its variant are kept only where it names a version.
-        local warning = { itemId = id, qty = qty, auctionTotal = total,
-            vendorTotal = vendorTotal, profit = profit, basis = basis, quote = quote }
-        if variant ~= nil then warning.link, warning.variant = link, variant end
-        return warning
+    if total ~= nil then
+        local net = total - math.floor(total * bps / 10000)
+        local profit = net - vendorTotal
+        if net >= WARN_RATIO * vendorTotal and profit >= minGain then
+            -- Eight fields with the name a caller adds: one more doubles every table's hash,
+            -- so the link and its variant are kept only where it names a version.
+            local warning = { itemId = id, qty = qty, auctionTotal = total,
+                vendorTotal = vendorTotal, profit = profit, basis = basis, quote = quote }
+            if variant ~= nil then warning.link, warning.variant = link, variant end
+            return warning
+        end
     end
-    return nil
+    if variant == nil or poor or type(quote) ~= "table" or quote.variantExact == true then
+        return nil
+    end
+    local copper, at = variantRule.seen(self, id, variant)
+    if copper ~= nil then
+        local seenTotal = copper * qty
+        local net = seenTotal - math.floor(seenTotal * bps / 10000)
+        local profit = net - vendorTotal
+        if net >= WARN_RATIO * vendorTotal and profit >= minGain then
+            -- No auction figure, basis or quote: nothing can draw or date it as one.
+            return { itemId = id, qty = qty, vendorTotal = vendorTotal, profit = profit,
+                seenUnit = copper, seenAt = at, link = link, variant = variant }
+        end
+    end
+    return nil, true
 end
 
 --- The warning: `qty` of `itemId` sold (or about to be sold) for `vendorTotal` would,
@@ -1686,10 +1728,15 @@ end
 --- age), `profit` what it brings over the vendor after the cut. `vendorTotal` defaults
 --- to the item's own vendor value. With `link`, the stack's own, a WoW Forever version it
 --- names is judged on its own figure (BBB:AuctionOverVendor's) and its own vendor value, and
---- the warning carries the link as `link` and its variant as `variant`.
-function BBB:VendorSaleWarning(itemId, qty, vendorTotal, link)
+--- the warning carries the link as `link` and its variant as `variant`. Where that version
+--- has no figure of its own and the item's names nothing, a stack whose `quality` is not
+--- poor (0) is judged on the version's last sighting: such a warning is `{ itemId, qty,
+--- vendorTotal, profit, seenUnit, seenAt, link, variant }`, a unit min buyout and when it
+--- was seen, and no auction figure. A second answer, true, says nothing judged a version
+--- that has no figure of its own.
+function BBB:VendorSaleWarning(itemId, qty, vendorTotal, link, quality)
     return judgeSale(self, itemId, qty, vendorTotal, cutBps(self), (self:VendorWarnMinGain()),
-        link)
+        link, nil, tonumber(quality) == 0)
 end
 
 --- What a vendor pays for one of `itemId` (0 where none buys it), or nil while the client
@@ -1771,69 +1818,91 @@ end
 
 -- The carried items a vendor would buy and the auction house could take, by stackKey with
 -- the count carried, skipping the keys `seen` holds: a WoW Forever version is an item of its
--- own, with the link and the name its stacks show. `bags`, where given, is a reading the
--- caller already took (one per paint).
+-- own, with the link and the name its stacks show. `poor` is true where any carried stack of
+-- the key, bound or not, is poor quality: the game's own junk, which the list to sell's junk
+-- rule takes and a last sighting therefore never judges. `bags`, where given, is a reading
+-- the caller already took (one per paint).
 local function carriedSellable(seen, bags)
-    local byKey = {}
+    local byKey, poor = {}, {}
     for _, held in pairs(readingOr(bags).byKey) do
         -- Stack by stack: one bound stack of an item says nothing about the others.
         for _, slot in ipairs(held.slots) do
-            if not slot.bound and not slot.noValue then
-                local variant = slotVariant(slot, held.id)
-                local key = stackKey(held.id, variant)
-                if not (seen and seen[key]) then
-                    local entry = byKey[key]
-                    if entry == nil then
-                        entry = { itemId = held.id, qty = 0, name = held.name }
-                        if variant ~= nil then
-                            entry.link, entry.variant = slot.link, variant
-                            entry.name = slot.linkName or held.name
-                        end
-                        byKey[key] = entry
+            local variant = slotVariant(slot, held.id)
+            local key = stackKey(held.id, variant)
+            if slot.quality == 0 then poor[key] = true end
+            if not slot.bound and not slot.noValue and not (seen and seen[key]) then
+                local entry = byKey[key]
+                if entry == nil then
+                    entry = { itemId = held.id, qty = 0, name = held.name }
+                    if variant ~= nil then
+                        entry.link, entry.variant = slot.link, variant
+                        entry.name = slot.linkName or held.name
                     end
-                    entry.qty = entry.qty + slot.count
+                    byKey[key] = entry
                 end
+                entry.qty = entry.qty + slot.count
             end
         end
     end
+    for key, entry in pairs(byKey) do entry.poor = poor[key] == true end
     return byKey
 end
 
+-- A warning on a figure first, largest profit first; then one on a last sighting, by item:
+-- a sighting orders nothing.
 local function byProfit(a, b)
-    if a.profit ~= b.profit then return a.profit > b.profit end
+    local aSeen, bSeen = a.seenUnit ~= nil, b.seenUnit ~= nil
+    if aSeen ~= bSeen then return bSeen end
+    if not aSeen and a.profit ~= b.profit then return a.profit > b.profit end
     if a.itemId ~= b.itemId then return a.itemId < b.itemId end
     return (a.link or "") < (b.link or "")
 end
 
--- The carried stacks worth warning about, largest profit first, at most `limit` (all
--- of them for nil). `seen`, where given, is the set of items already valued this
--- merchant visit: those are skipped, and every item valued here joins it. `bags` as
--- carriedSellable's.
+function variantRule.byName(a, b)
+    local aName, bName = a.name or "", b.name or ""
+    if aName ~= bName then return aName < bName end
+    if a.itemId ~= b.itemId then return a.itemId < b.itemId end
+    return (a.link or "") < (b.link or "")
+end
+
+-- The carried stacks worth warning about, as byProfit orders them, at most `limit` (all
+-- of them for nil), and then every WoW Forever piece nothing judged (judgeSale's second
+-- answer) as `{ itemId, variant, link, qty, name }`, by name. `seen`, where given, is the
+-- set of items already valued this merchant visit: those are skipped, and every item
+-- valued here joins it. `bags` as carriedSellable's.
 worthMore = function(self, limit, seen, bags)
-    local out = {}
+    local out, unjudged = {}, {}
     local bps, minGain = cutBps(self), (self:VendorWarnMinGain())
     for key, entry in pairs(carriedSellable(seen, bags)) do
         if seen then seen[key] = true end
-        local warning = judgeSale(self, entry.itemId, entry.qty, nil, bps, minGain, entry.link,
-            entry.variant)
+        local warning, open = judgeSale(self, entry.itemId, entry.qty, nil, bps, minGain,
+            entry.link, entry.variant, entry.poor)
         if warning ~= nil then
             warning.name = entry.name or itemFacts(entry.itemId)
             out[#out + 1] = warning
+        elseif open then
+            unjudged[#unjudged + 1] = { itemId = entry.itemId, variant = entry.variant,
+                link = entry.link, qty = entry.qty, name = entry.name or itemFacts(entry.itemId) }
         end
     end
     table.sort(out, byProfit)
+    table.sort(unjudged, variantRule.byName)
     if limit ~= nil then
         local cap = math.max(1, math.floor(tonumber(limit) or 20))
         for i = #out, cap + 1, -1 do out[i] = nil end
     end
-    return out
+    return out, unjudged
 end
 
 --- The carried stacks the warning would fire for if they were sold: unbound items a
 --- vendor buys that would bring at least twice as much on the auction house after its
 --- cut, and the player's minimum profit more. Largest profit first, at most `limit`
---- (default 20). A read of the player's own bags, never an item looked up by name.
---- `bags` is the dock's own reading of them for one paint, where it has one.
+--- (default 20); a WoW Forever piece named by its version's last sighting (`seenUnit`, as
+--- BBB:VendorSaleWarning's) after those named on a figure, by item id. A read of the
+--- player's own bags, never an item looked up by name. `bags` is the dock's own reading of
+--- them for one paint, where it has one. A second answer lists the WoW Forever pieces above poor quality whose
+--- version has no figure of its own and that nothing named, `{ itemId, variant, link, qty,
+--- name }`, by name: nothing here says whether a vendor pays them what they are worth.
 function BBB:VendorWorthMoreCarried(limit, bags)
     return worthMore(self, tonumber(limit) or 20, nil, bags)
 end
@@ -1851,7 +1920,8 @@ end
 -- Neither list can name a stack the other names: every own figure is held to the lower of
 -- the stack's and the item's vendor price, and the warning asks twice the item's, or for a
 -- WoW Forever version twice the stack's own on the version's own figure, which the junk
--- rule asks too.
+-- rule asks too; a version's last sighting, which the junk rule does not ask, judges no
+-- poor-quality stack.
 
 local MODE_PREF = "panel.merchant.worthMore"
 -- The list's private helpers, kept in one table: this file is near Lua's local ceiling.
@@ -2142,7 +2212,7 @@ function BBB:VendorDockShouldShow()
     local bags = currentBags()
     for _, entry in pairs(carriedSellable(nil, bags)) do
         if judgeSale(self, entry.itemId, entry.qty, nil, bps, minGain, entry.link,
-            entry.variant) ~= nil then
+            entry.variant, entry.poor) ~= nil then
             return true
         end
     end
@@ -2160,19 +2230,36 @@ end
 --- The warning as a sentence. `after` says it about a sale already made, with the
 --- Buyback pointer; otherwise it is the warning before the sale. The auction figure
 --- carries its source and age beside it; nil where the age cannot be stated, since a
---- figure that cannot name its age is not shown.
+--- figure that cannot name its age is not shown. A warning on a last sighting (`seenUnit`)
+--- says that min buyout as last seen, with the sighting's age, beside what a vendor pays.
 function BBB:VendorWarningText(warning, after, icons)
     if type(warning) ~= "table" then return nil end
     local name = warning.name or itemFacts(warning.itemId)
         or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
     -- Coin textures where a frame draws the sentence, the coin letters in chat.
     local worth, paid
+    local figure = warning.seenUnit or warning.auctionTotal
     if icons and callable(self.FormatMoneyIcons) then
-        worth = self:FormatMoneyIcons(warning.auctionTotal)
+        worth = self:FormatMoneyIcons(figure)
         paid = self:FormatMoneyIcons(warning.vendorTotal)
     elseif callable(self.FormatChatMoney) then
-        worth = self:FormatChatMoney(warning.auctionTotal)
+        worth = self:FormatChatMoney(figure)
         paid = self:FormatChatMoney(warning.vendorTotal)
+    end
+    if warning.seenUnit ~= nil then
+        local ago = variantRule.ago(self, warning.seenAt)
+        if worth == nil or paid == nil or ago == nil then return nil end
+        -- A unit figure beside a stack's vendor total: the stack is named with its count.
+        if (tonumber(warning.qty) or 1) > 1 then
+            name = BBB.FormatLabel("VENDOR_DOCK_ITEM_COUNT", "%s ×%d", name, warning.qty)
+        end
+        if after then
+            return BBB.FormatLabel("VENDOR_WARN_SOLD_SEEN",
+                "You sold %s for %s; its last-seen min buyout was %s (%s). Buy it back on the merchant's Buyback tab.",
+                name, paid, worth, ago)
+        end
+        return BBB.FormatLabel("VENDOR_WARN_BEFORE_SEEN",
+            "%s: a vendor pays %s; last-seen min buyout %s (%s).", name, paid, worth, ago)
     end
     local age = figureAge(self, warning.quote, warning.basis)
     if worth == nil or paid == nil or age == nil then return nil end
@@ -2369,6 +2456,15 @@ local TEXT = {
     worthNone = function()
         return label("VENDOR_DOCK_WORTH_NONE", "Nothing you carry is worth far more.")
     end,
+    -- The WoW Forever pieces nothing judged: the Worth more tab's one muted line.
+    unpricedVariants = function(count)
+        if count == 1 then
+            return label("VENDOR_UNPRICED_VARIANTS_ONE", "No price for 1 variant you carry.")
+        end
+        return BBB.FormatLabel("VENDOR_UNPRICED_VARIANTS", "No price for %d variants you carry.",
+            count)
+    end,
+    seenCell = function() return label("VENDOR_DOCK_SEEN_CELL", "Last seen") end,
     noPricesShort = function()
         return BBB:VendorNoFiguresText()
             or label("VENDOR_DOCK_NO_PRICES_SHORT", "No auction prices yet: scan the auction house.")
@@ -3697,7 +3793,12 @@ local function makeWorthProvider(host)
         call(cells.auction, "SetInk", (record.variant ~= nil and type(quote) == "table"
             and quote.variantExact ~= true) and "text.low" or "text.hi")
         -- A junk row makes no auction claim: its cell is blank, never a figure of nothing.
-        if cells.auction and record.auctionTotal == nil and record.rule == "junk" then
+        -- A row named on its variant's last sighting says so in words, never as a figure
+        -- of the piece; its hover, the variant's own tooltip, gives that min buyout and age.
+        if cells.auction and record.seenUnit ~= nil then
+            call(cells.auction, "SetInk", "text.low")
+            cells.auction:SetResolver(TEXT.seenCell)
+        elseif cells.auction and record.auctionTotal == nil and record.rule == "junk" then
             cells.auction:Clear()
         elseif cells.auction then
             cells.auction:SetCopper(record.auctionTotal)
@@ -4395,6 +4496,90 @@ function sell.countTabs(container, sellCount, worthCount)
     call(container.tabs, "Layout")
 end
 
+-- The pieces the Worth more tab's muted line counts, one a line with its count, for the
+-- line's hover: the first twelve, then the ellipsis where more are carried.
+variantRule.NAMES_MAX = 12
+function variantRule.names(list)
+    local lines = {}
+    for i, piece in ipairs(list) do
+        if i > variantRule.NAMES_MAX then
+            lines[#lines + 1] = ELLIPSIS
+            break
+        end
+        local name = piece.name and BBB.SafeEcho(piece.name, 64)
+            or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", piece.itemId)
+        lines[#lines + 1] = BBB.FormatLabel("VENDOR_DOCK_ITEM_COUNT", "%s ×%d", name, piece.qty)
+    end
+    return table.concat(lines, "\n")
+end
+
+-- The same hover over the list's own empty sentence while that sentence counts them: made
+-- over the state view's line the first time it is wanted, and shown only while it is (the
+-- game gives a hidden frame no pointer).
+function variantRule.holdAloneHover(container)
+    local view = container.list and container.list.stateView
+    local line = type(view) == "table" and view.because or nil
+    local wanted = container.unpricedAlone ~= nil and line ~= nil
+        and call(view, "IsShown") ~= false
+    local hover = container.aloneHover
+    if hover == nil and wanted and callable(UI.AttachTooltip) then
+        hover = UI.Frame(view, {})
+        if hover == nil then return end
+        call(hover, "SetAllPoints", line)
+        if not call(hover, "SetMouseMotionEnabled", true) then call(hover, "EnableMouse", true) end
+        UI.AttachTooltip(hover, { bodyFn = function() return container.unpricedNames end })
+        container.aloneHover = hover
+    end
+    call(hover, wanted and "Show" or "Hide")
+end
+
+-- A callout line holding one money figure, kept as `{ before, figure, after }`: `sentence`
+-- is called with a mark in the figure's place. The whole sentence where the mark is lost.
+sell.MARK = "\001"
+function sell.figureParts(sentence, figure)
+    local marked = sentence(sell.MARK)
+    local at = marked:find(sell.MARK, 1, true)
+    if at == nil then return sentence(figure) end
+    return { marked:sub(1, at - 1), figure, marked:sub(at + #sell.MARK) }
+end
+
+-- One such line at `width`: where the figure, set after the words before it, would not end
+-- on the line it starts on, it starts a line of its own. The client folds at a space and
+-- before a coin that runs past the edge, so a figure left to the fold can lose a coin to
+-- the next line. Read with the client's own fold on `probe`, the title's hidden twin.
+function sell.figureLine(probe, width, part)
+    if type(part) ~= "table" then return part end
+    local before, figure, after = part[1], part[2], part[3]
+    if probe == nil or type(width) ~= "number" or width <= 1 or not before:find("%S") then
+        return before .. figure .. after
+    end
+    call(probe, "SetWidth", width)
+    fitting = before .. (figure:match("^[^|%s]+") or figure)
+    call(probe, "SetResolver", fittingText)
+    local starts = UI.TextHeight(probe, 0)
+    fitting = before .. figure .. (after:match("^%S*") or "")
+    call(probe, "SetResolver", fittingText)
+    local ends = UI.TextHeight(probe, 0)
+    -- Emptied: a figure left in a hidden region is still one this surface holds.
+    fitting = ""
+    call(probe, "Clear")
+    -- A live client answers 0 for a string it has not folded yet: no reading, no break.
+    if starts <= 0 or ends <= 0 or ends <= starts + 0.5 then return before .. figure .. after end
+    return before:gsub("%s+$", "") .. "|n" .. figure .. after
+end
+
+-- The callout's title from the lines its paint left, at the title's width now: said again
+-- when the title takes another width, since where a figure falls moves with it.
+function sell.sayTitle(callout)
+    local width = tonumber((call(callout.title and callout.title.text, "GetWidth")))
+    callout.saidWidth = width
+    local parts = callout.parts
+    if parts == nil then return say(callout.title, nil) end
+    local out = {}
+    for i, part in ipairs(parts) do out[i] = sell.figureLine(callout.probe, width, part) end
+    say(callout.title, table.concat(out, "\n"))
+end
+
 local function buildDock(owner, container)
     if not widgetsReady() then return false end
     local stack = UI.Stack(container, {
@@ -4434,6 +4619,18 @@ local function buildDock(owner, container)
     callout.age = UI.TextBlock(callout, { maxLines = 2, font = "small", color = "text.low",
         point = { { "TOPLEFT", callout.next or callout, "BOTTOMLEFT", 0, -2 },
             { "TOPRIGHT", callout.next or callout, "BOTTOMRIGHT", 0, -2 } } })
+    if sell.offered() and callout.title then
+        callout.probe = UI.Label(callout, { font = "body", wrap = true, maxLines = 8, width = 1 })
+        call(callout.probe, "Hide")
+        if callable(callout.title.HookScript) then
+            pcall(callout.title.HookScript, callout.title, "OnSizeChanged", function()
+                local width = tonumber((call(callout.title.text, "GetWidth")))
+                if callout.parts ~= nil and width ~= callout.saidWidth then
+                    sell.sayTitle(callout)
+                end
+            end)
+        end
+    end
     function callout:ContentHeight()
         if type(self.IsShown) == "function" and not self:IsShown() then return 0 end
         local h = 0
@@ -4512,8 +4709,16 @@ local function buildDock(owner, container)
     end
     if callable(UI.OnThemeChange) then UI.OnThemeChange(container) end
     -- Where the list stands on a realm with no market prices, why it does not: one muted line.
+    -- On Worth more it also counts the WoW Forever pieces nothing judged, named on its hover.
     container.noPool = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
     stack:Add(container.noPool, { measure = true })
+    if sell.offered() and container.noPool and callable(UI.AttachTooltip) then
+        local hover = UI.Frame(container.noPool, {})
+        call(hover, "SetAllPoints", container.noPool)
+        if not call(hover, "SetMouseMotionEnabled", true) then call(hover, "EnableMouse", true) end
+        UI.AttachTooltip(hover, { bodyFn = function() return container.unpricedNames end })
+        container.unpricedHover = hover
+    end
     -- Classic: three lines in the dock's 356 units, so the oldest-figure sentence keeps its
     -- age. Retail and WoW Forever: one line, the age; the whole sentence on its hover.
     container.source = UI.TextBlock(host, { maxLines = sell.offered() and 1 or 3,
@@ -4571,21 +4776,31 @@ local function buildDock(owner, container)
     -- This visit's warnings, VALUED NOW: each is asked again rather than repainted from
     -- the figure it carried at the sale, so one whose price window has since closed (or
     -- whose item fell below the threshold, or the kill switch) is simply gone. Answers
-    -- the sentences and the figures they show.
+    -- the sentences (on Retail and WoW Forever as sell.figureParts keeps them) and the
+    -- figures they show. A last sighting's line says its own age and is no figure the
+    -- source line dates.
     local function warningLines(current)
         local lines, figures = {}, {}
         for _, stored in ipairs(current and current.open and current.warnings or {}) do
+            local sale = type(stored.sale) == "table" and stored.sale or nil
             local warning = owner:VendorSaleWarning(stored.itemId, stored.qty, stored.vendorTotal,
-                stored.link)
+                stored.link, sale and sale.quality)
             if warning ~= nil then
                 warning.name = stored.name
                 local name = warning.name or itemFacts(warning.itemId)
                     or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
-                local worth = coins(owner, warning.auctionTotal)
-                if worth ~= nil then
-                    lines[#lines + 1] = sell.offered()
-                        and BBB.FormatLabel("VENDOR_WARN_WORTH_AUCTION",
-                            "%s ×%d is worth %s at auction", name, warning.qty, worth)
+                local worth = coins(owner, warning.seenUnit or warning.auctionTotal)
+                local ago = warning.seenUnit and variantRule.ago(owner, warning.seenAt)
+                if worth ~= nil and ago then
+                    lines[#lines + 1] = sell.figureParts(function(figure)
+                        return BBB.FormatLabel("VENDOR_WARN_SEEN_AUCTION",
+                            "%s ×%d: last-seen min buyout %s, %s", name, warning.qty, figure, ago)
+                    end, worth)
+                elseif worth ~= nil and warning.seenUnit == nil then
+                    lines[#lines + 1] = sell.offered() and sell.figureParts(function(figure)
+                            return BBB.FormatLabel("VENDOR_WARN_WORTH_AUCTION",
+                                "%s ×%d is worth %s at auction", name, warning.qty, figure)
+                        end, worth)
                         or BBB.FormatLabel("VENDOR_WARN_WORTH",
                             "%s ×%d is worth %s on the auction house", name, warning.qty, worth)
                     figures[#figures + 1] = warning
@@ -4600,7 +4815,8 @@ local function buildDock(owner, container)
     local function paintWarnings()
         local lines, figures = warningLines(owner:VendorVisit())
         local shown = #lines > 0
-        say(callout.title, shown and table.concat(lines, "\n") or nil)
+        callout.parts = shown and lines or nil
+        sell.sayTitle(callout)
         say(callout.next, shown and (sell.offered()
             and label("VENDOR_WARN_NEXT_BUYBACK", "Buy it back on the Buyback tab.")
             or label("VENDOR_WARN_NEXT", "Buy it back on the merchant's Buyback tab.")) or nil)
@@ -4736,18 +4952,39 @@ local function buildDock(owner, container)
             -- With no price pool the list of stacks worth more could never fill: the dock
             -- keeps this visit's line, the reason in the list's place, and the history press.
             container.poolless = poolless
+            local unjudged = {}
+            if poolless then
+                list = {}
+            else
+                list, unjudged = owner:VendorWorthMoreCarried(20, bags)
+            end
+            -- A row named by a last sighting shows no figure, so no source line dates it.
+            priced = {}
+            for _, row in ipairs(list) do
+                if row.seenUnit == nil then priced[#priced + 1] = row end
+            end
+            -- The pieces nothing judged: one muted line, and no all-clear while one is carried.
+            -- Under the rows it is a line of its own; with no row it stands where the
+            -- all-clear would, as the list's own empty sentence.
+            local clause = terse and type(unjudged) == "table" and #unjudged > 0
+                and TEXT.unpricedVariants(#unjudged) or nil
+            container.unpricedAlone = #list == 0 and clause or nil
             say(container.noPool, poolless
-                and (terse and TEXT.noPricesShort() or TEXT.dockNoPrices()) or nil)
-            list = poolless and {} or owner:VendorWorthMoreCarried(20, bags)
-            priced = list
+                and (terse and TEXT.noPricesShort() or TEXT.dockNoPrices())
+                or (container.unpricedAlone == nil and clause) or nil)
+            container.unpricedNames = clause and variantRule.names(unjudged) or nil
+            container.listHidden = poolless
         else
             -- The list to sell stands on any realm: its junk rows need no price.
             container.poolless = false
+            container.unpricedNames, container.unpricedAlone, container.listHidden = nil, nil, false
             list, priced = owner:VendorSellListCarried(bags), {}
             for _, row in ipairs(list) do
                 if row.rule == "priced" then priced[#priced + 1] = row end
             end
         end
+        call(container.unpricedHover, (container.unpricedNames and not container.unpricedAlone)
+            and "Show" or "Hide")
         -- Whether ANY price source is open, asked about an item the player carries:
         -- the quote is nil exactly when none is, whatever the item.
         local anyOpen = #priced > 0
@@ -4757,7 +4994,8 @@ local function buildDock(owner, container)
         end
         if worth then
             if terse then
-                container.emptyText = anyOpen and TEXT.worthNone() or TEXT.noPricesShort()
+                container.emptyText = container.unpricedAlone
+                    or (anyOpen and TEXT.worthNone() or TEXT.noPricesShort())
             else
                 container.emptyText = anyOpen and TEXT.dockNothingWorth() or TEXT.dockNoPrices()
             end
@@ -4778,9 +5016,10 @@ local function buildDock(owner, container)
         -- words, so the heading steps aside rather than say them twice.
         container.headWanted = #list > 0
         call(container.headRow, container.headWanted and "Show" or "Hide")
-        call(container.list, container.poolless and "Hide" or "Show")
+        call(container.list, container.listHidden and "Hide" or "Show")
         container.provider:Fill(list)
         if container.list then container.list:SetProvider(container.provider) end
+        variantRule.holdAloneHover(container)
         container.provider:HoldWords()
         -- A row picked that this fill no longer lists is let go.
         if container.selectedId ~= nil and not container.provider:HasId(container.selectedId)

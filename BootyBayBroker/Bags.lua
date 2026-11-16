@@ -297,9 +297,11 @@ local walkMetUnread = false
 -- be listed, a source prices it and that is no less than a vendor pays; else at what a
 -- VENDOR pays; else nowhere. A stack the client says no vendor buys, and an unread vendor
 -- value, count as a vendor paying nothing. The oldest stamp is over the auction part only.
--- The vendor figure is the stack's own, so it is remembered by the slot's link.
+-- The vendor figure is the stack's own, so it is remembered by the slot's link. A WoW
+-- Forever version priced at its item's figure (`fallback`) that a vendor outbids has no
+-- price of its own here, and is counted with the stacks no source prices.
 local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
-                          unit, basis, quote, countKey)
+                          unit, basis, quote, countKey, fallback)
     local split = tally.split
     local priced = type(unit) == "number" and unit > 0
     local listable = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
@@ -324,7 +326,9 @@ local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noVal
     else
         counted = false
     end
-    if listable and not priced then split.lacking[countKey] = true end
+    if listable and (not priced or (fallback and unit < vendor)) then
+        split.lacking[countKey] = true
+    end
     if counted and not split.added[countKey] then
         split.added[countKey] = true
         split.addedItems = split.addedItems + 1
@@ -367,7 +371,7 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
     end
     if tally.split then
         return tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
-            unit, basis, quote, countKey)
+            unit, basis, quote, countKey, variant ~= nil and quote.variantExact ~= true)
     end
     -- A zero unit is no price either; counting it would add nothing yet take the item out
     -- of the unpriced count.

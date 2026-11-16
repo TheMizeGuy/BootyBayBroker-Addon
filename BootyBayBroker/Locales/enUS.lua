@@ -4409,6 +4409,8 @@ L["AUC_TITLE_CLOSED"] = "Auction house closed"
 L["AUC_TITLE_CHOOSE"] = "Nothing selected"
 L["AUC_ROW_CHECKING"] = "Checking"
 L["AUC_ROW_NEEDS_PRICE"] = "Needs price"
+-- A bag row whose undercut would post under what a vendor pays: where it is worth more.
+L["AUC_ROW_VENDOR"] = "Vendor it"
 -- A post queue row not searched at the house this visit while no run of searches is pricing the list. Shopping says "Not searched" (SHOP_STATUS_WAITING); keep this no wider than AUC_ROW_REPRICE so the State column takes no width from the item names.
 L["AUC_ROW_NOT_SEARCHED"] = "Unsearched"
 -- The bags list's state filter: every row, whatever its state word (AUC_ROW_*).
@@ -4430,6 +4432,7 @@ L["AUC_SOURCE_MARKET"] = "market value · %s"
 L["AUC_SOURCE_LAST"] = "last posted · %s"
 L["AUC_SOURCE_BELOW_FLOOR"] = "under your min price"
 L["AUC_SOURCE_OVER_MAX"] = "min price over your max"
+L["AUC_SOURCE_VENDOR_MORE"] = "vendor pays more"
 L["AUC_CHEAPER_WARNING"] = "a listing at %s each is cheaper"
 L["AUC_EDIT_PRICE"] = "Price"
 L["AUC_EDIT_PRICE_HINT"] = "type a price"
@@ -4502,6 +4505,11 @@ L["AUC_SKIP_FIGURES_AGED"] = "lowest listing %s · %s · your min price %s"
 -- the min price: that figure, its age ("6 m ago") and the min price.
 L["AUC_HELD_UNDER_MIN"] = "min buyout %s · %s · your min price %s"
 L["AUC_STATE_BELOW_FLOOR"] = "The listings are under your min price. Use it, or type a price to post anyway."
+-- The same lines where the min price is what a vendor pays, named as that; AUC_STATE_VENDOR_MORE follows the bar's title (AUC_ROW_VENDOR) and its colon.
+L["AUC_HELD_UNDER_VENDOR"] = "min buyout %s · %s · vendor price %s"
+L["AUC_SKIP_VENDOR"] = "lowest listing %s · vendor price %s"
+L["AUC_SKIP_VENDOR_AGED"] = "lowest listing %s · %s · vendor price %s"
+L["AUC_STATE_VENDOR_MORE"] = "type a price to post anyway."
 L["AUC_SKIP_OVER_MAX"] = "this house posts whole silver · your min price %s · your max price %s"
 L["AUC_STATE_OVER_MAX"] = "Whole silver puts your min price over your max price. Use it, or type a price."
 -- Beside the auctioning price box while its text is not an amount it can read ("1.5g"):
@@ -4964,6 +4972,24 @@ L["VENDOR_WARN_NEXT"] = "Buy it back on the merchant's Buyback tab."
 -- Retail and WoW Forever's sold-stack warning: its title per item and its next step.
 L["VENDOR_WARN_WORTH_AUCTION"] = "%s ×%d is worth %s at auction"
 L["VENDOR_WARN_NEXT_BUYBACK"] = "Buy it back on the Buyback tab."
+-- WoW Forever: a piece of gear whose variant ("of the Bear") has no price of its own, warned
+-- of on the min buyout that variant was last seen at. In the two chat lines the %s are, in
+-- order, the piece's name (VENDOR_DOCK_ITEM_COUNT, "%s ×%d", where more than one is
+-- carried), what a vendor pays (coin marks), that last-seen min buyout (coin marks, for one)
+-- and that sighting's age as UI_AGE_AGO writes it ("3 d ago", "just now"); the callout's
+-- title has the name, the count (%d), that min buyout and that age, and no vendor figure.
+-- "min buyout" is the term of the tooltip's rows. The two unpriced lines count the variants
+-- of gear the player carries that nothing here prices; "no price" is TOOLTIP_VARIANT_UNPRICED's
+-- meaning: none is held, and nothing is said about whether one is listed. Keep them one line.
+L["VENDOR_WARN_BEFORE_SEEN"] = "%s: a vendor pays %s; last-seen min buyout %s (%s)."
+L["VENDOR_WARN_SOLD_SEEN"] = "You sold %s for %s; its last-seen min buyout was %s (%s). Buy it back on the merchant's Buyback tab."
+L["VENDOR_WARN_SEEN_AUCTION"] = "%s ×%d: last-seen min buyout %s, %s"
+L["VENDOR_UNPRICED_VARIANTS_ONE"] = "No price for 1 variant you carry."
+L["VENDOR_UNPRICED_VARIANTS"] = "No price for %d variants you carry."
+-- The worth-more list's Auction cell for such a piece named on its last sighting: a muted
+-- label in place of a figure (the row's hover, the piece's own tooltip, says that min buyout
+-- and its age). It must fit the money column on one line: keep it two short words at most.
+L["VENDOR_DOCK_SEEN_CELL"] = "Last seen"
 L["VENDOR_SETTINGS_UNREADABLE"] = "Your vendor settings could not be read. Nothing was changed. Type /reload, then try again."
 L["VENDOR_DOCK_UNRECORDED_ONE"] = "Your vendor history is full, so this sale was not recorded; clear older sales in the Vendor section's History tab."
 L["VENDOR_DOCK_UNRECORDED"] = "Your vendor history is full, so %d sales at this visit were not recorded; clear older sales in the Vendor section's History tab."

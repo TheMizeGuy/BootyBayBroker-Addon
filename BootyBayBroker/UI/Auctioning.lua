@@ -370,6 +370,11 @@ local STATE_TEXT = {
         return label("AUC_STATE_BELOW_FLOOR",
             "The listings are under your min price. Use it, or type a price to post anyway.")
     end,
+    -- The same row where the min price is the vendor's: the row says a vendor pays more
+    -- and no price is offered against that, so the bar says only the way past it.
+    vendor_more = function()
+        return label("AUC_STATE_VENDOR_MORE", "type a price to post anyway.")
+    end,
     -- The same row where the house's whole silver put the min price over the max price,
     -- so nothing the rules allow can post.
     over_max = function()
@@ -439,6 +444,9 @@ local ROW_BADGE = {
     -- "Re-checking", so the State column takes no width from the item names.
     unpriced = { "info", function() return label("AUC_ROW_NOT_SEARCHED", "Unsearched") end },
     needs_price = { "warn", function() return label("AUC_ROW_NEEDS_PRICE", "Needs price") end },
+    -- A bag row whose undercut would post under what a vendor pays: the lane passes it
+    -- over and nothing is asked of the player here, so the quiet "skipped" mark.
+    vendor = { "muted", function() return label("AUC_ROW_VENDOR", "Vendor it") end, "skipped" },
     -- A task-list row that has listed all its task asked for: the word a settled post
     -- says, since that is what every one of its posts did.
     done = { "ok", function() return label("AH_POST_OUTCOME_CONFIRMED", "Listed") end },
@@ -455,6 +463,8 @@ end
 -- row says more than "queued". A bag row skipped under the player's min price wears
 -- "needs price": its way past is the player's own figure (the editor offers the min
 -- price beside a typed one), which the warn tone asks for and "skipped" does not say.
+-- Where that min price is the vendor's (AHPost.lua steps.vendorOver) the row says where
+-- it is worth more instead: "vendor it".
 local function rowBadgeKey(model, postingOff, running)
     if model.pricing then return "checking" end
     -- A task list's row shown away from the house waits for the visit, as a bag row does.
@@ -462,7 +472,8 @@ local function rowBadgeKey(model, postingOff, running)
     -- A waiting row the held min buyout prices under the player's min price asks for
     -- their own figure, as its search would (AHPost.lua steps.heldUnderMin).
     if model.state == "deferred" and type(model.held) == "table" then
-        return postingOff and (postingOff == "paused" and "paused" or "blocked") or "needs_price"
+        if postingOff then return postingOff == "paused" and "paused" or "blocked" end
+        return tonumber(model.held.vendorCopper) ~= nil and "vendor" or "needs_price"
     end
     -- A row not searched yet is "queued" only while a run of searches is under way.
     local why = model.reason
@@ -479,7 +490,9 @@ local function rowBadgeKey(model, postingOff, running)
         return "needs_price"
     end
     if model.state == "skipped" and model.source == "local" then
-        return postingOff and off or "needs_price"
+        if postingOff then return off end
+        local skip = type(model.skip) == "table" and model.skip or nil
+        return (skip ~= nil and tonumber(skip.vendorCopper) ~= nil) and "vendor" or "needs_price"
     end
     if model.state == "blocked" and model.reason == "adapter_disabled" then return off end
     if ROW_BADGE[model.state] then return model.state end
@@ -760,11 +773,17 @@ local function figureSource(model)
         if skip ~= nil and tonumber(skip.maxCopper) ~= nil then
             return label("AUC_SOURCE_OVER_MAX", "min price over your max"), tick
         end
+        if skip ~= nil and tonumber(skip.vendorCopper) ~= nil then
+            return label("AUC_SOURCE_VENDOR_MORE", "vendor pays more"), tick
+        end
         return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
     end
     if model.state == "deferred" and type(model.held) == "table" then
-        return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"),
-            select(2, quoteAge(model.held.quote))
+        local tick = select(2, quoteAge(model.held.quote))
+        if tonumber(model.held.vendorCopper) ~= nil then
+            return label("AUC_SOURCE_VENDOR_MORE", "vendor pays more"), tick
+        end
+        return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
     end
     local live = type(model.live) == "table" and model.live or nil
     if live ~= nil and live.unitCopper ~= nil then
@@ -2505,6 +2524,12 @@ local function rowStateText(model, full)
     if model.state == "deferred" and type(model.held) == "table" then
         local low, min = surface.coins(model.held.lowestCopper), surface.coins(model.held.minCopper)
         local age = quoteAge(model.held.quote)
+        local vendor = tonumber(model.held.vendorCopper) ~= nil
+            and surface.coins(model.held.vendorCopper) or nil
+        if low ~= nil and vendor ~= nil and type(age) == "string" and age ~= "" then
+            return BBB.FormatLabel("AUC_HELD_UNDER_VENDOR",
+                "min buyout %s · %s · vendor price %s", low, age, vendor)
+        end
         if low ~= nil and min ~= nil and type(age) == "string" and age ~= "" then
             return BBB.FormatLabel("AUC_HELD_UNDER_MIN",
                 "min buyout %s · %s · your min price %s", low, age, min)
@@ -2538,6 +2563,18 @@ local function rowStateText(model, full)
                 return BBB.FormatLabel("AUC_SKIP_OVER_MAX",
                     "this house posts whole silver · your min price %s · your max price %s",
                     min, max)
+            end
+            -- The min price is the vendor's: the line names it as that.
+            local vendor = tonumber(skip.vendorCopper) ~= nil and surface.coins(skip.vendorCopper)
+                or nil
+            if low ~= nil and vendor ~= nil then
+                if tonumber(skip.ageSeconds) ~= nil then
+                    return BBB.FormatLabel("AUC_SKIP_VENDOR_AGED",
+                        "lowest listing %s · %s · vendor price %s", low,
+                        (ageWords(skip.ageSeconds)), vendor)
+                end
+                return BBB.FormatLabel("AUC_SKIP_VENDOR",
+                    "lowest listing %s · vendor price %s", low, vendor)
             end
             if low ~= nil and min ~= nil then
                 -- The lowest listing is a figure and names its age where the lane says
@@ -5967,7 +6004,8 @@ local function paintEditor(view, row)
     -- The price box: the typed price, else the figure the next press posts (live, else
     -- the estimate), else the price on offer. Never rewritten under the player's cursor,
     -- and never a figure no press posts: a row skipped under the min price OFFERS the min
-    -- price, beside a press that takes it.
+    -- price, beside a press that takes it, save on a row that says a vendor pays more
+    -- (the offer would be a post against the row's own words).
     local live = type(row.live) == "table" and row.live or nil
     local belowFloor = row.state == "skipped" and row.reason == BBB.AH_SKIP_REASON_BELOW_MIN
     local estimate = (not belowFloor and type(row.estimate) == "table") and row.estimate
@@ -5976,7 +6014,7 @@ local function paintEditor(view, row)
         and row.suggest.unitCopper or nil
     local floorOffer = false
     if offered == nil and row.fixedCopper == nil and belowFloor and type(row.skip) == "table"
-        and tonumber(row.skip.minCopper) ~= nil then
+        and tonumber(row.skip.minCopper) ~= nil and tonumber(row.skip.vendorCopper) == nil then
         offered = tonumber(row.skip.minCopper)
         floorOffer = true
     end
@@ -6633,6 +6671,12 @@ local function sectionLine(bar, state, row)
         and row.reason == BBB.AH_SKIP_REASON_BELOW_MIN and state ~= "budget_spent"
         and not DISARMED_STATES[state] then
         local overMax = type(row.skip) == "table" and tonumber(row.skip.maxCopper) ~= nil
+        -- A row a vendor pays more for asks nothing: its own word, in the quiet register.
+        if not overMax and type(row.skip) == "table" and tonumber(row.skip.vendorCopper) ~= nil then
+            bar:SetState("disarmed", { titleResolver = ROW_BADGE.vendor[2],
+                becauseResolver = STATE_TEXT.vendor_more })
+            return true
+        end
         bar:SetState("guided", { becauseResolver = overMax and STATE_TEXT.over_max
             or STATE_TEXT.below_floor })
         return true
@@ -6693,6 +6737,11 @@ local function sectionLine(bar, state, row)
     -- A focused row the held min buyout prices under the min price: the detail line names
     -- the figures, and the bar the way past them; a held figure offers no price.
     if primary == nil and row ~= nil and row.state == "deferred" and type(row.held) == "table" then
+        if tonumber(row.held.vendorCopper) ~= nil then
+            bar:SetState("disarmed", { titleResolver = ROW_BADGE.vendor[2],
+                becauseResolver = STATE_TEXT.vendor_more })
+            return true
+        end
         bar:SetState("guided", { becauseResolver = STATE_TEXT.needs_price_typed })
         return true
     end

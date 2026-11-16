@@ -2555,7 +2555,8 @@ local function rowModel(row)
     -- whole-silver floor stands over it.
     if type(row.skipFigures) == "table" then
         model.skip = { lowestCopper = row.skipFigures.lowestCopper,
-            minCopper = row.skipFigures.minCopper, maxCopper = row.skipFigures.maxCopper }
+            minCopper = row.skipFigures.minCopper, maxCopper = row.skipFigures.maxCopper,
+            vendorCopper = row.skipFigures.vendorCopper }
     end
     -- The held post is the in-flight action itself.
     model.pending = heldFigures(row)
@@ -3595,7 +3596,7 @@ local function localBlock(self, row, quote)
         end
         return { copper = copper, source = index[name] }
     end
-    local basis
+    local basis, vendorMin
     local minLeaf, maxLeaf, normalLeaf, undercut
     local fixed = positiveInt(terms.unitCopper)
     if fixed and grain > 1 then fixed = math.floor(fixed / grain) * grain end
@@ -3618,7 +3619,7 @@ local function localBlock(self, row, quote)
             local facts = itemFacts(row.itemId)
             local vendor = facts and facts.sellPrice or nil
             if vendor and vendor > minimum then
-                minimum, minName = vendor, "vendor"
+                minimum, minName, vendorMin = vendor, "vendor", vendor
             end
         end
         if minimum < 1 then minimum = 1 end
@@ -3659,20 +3660,22 @@ local function localBlock(self, row, quote)
         undercutCopper = leaf(undercut, "yourRules", now),
         srcs = legend,
     }
-    return block, basis
+    return block, basis, vendorMin
 end
 
 -- The row's operation, NORMALIZED (money as numbers) the way a plan row's is, with
 -- the basis beside it and the wire block it came from. Nil and the word where nothing
 -- prices the row.
 local function localAction(self, row, quote)
-    local block, basis = localBlock(self, row, quote)
+    local block, basis, vendorMin = localBlock(self, row, quote)
     if not block then return nil, basis end
     local action = normalizeAction(block)
     if not action then return nil, "validation_failed" end
     action.itemKey.variant, action.itemKey.bagRow = row.variant, true
     action.fixed = basis == "fixed"
     action.basis = basis
+    -- What the vendor pays, where that and no figure of the player's is the min price.
+    action.vendorMinCopper = vendorMin
     -- A max price measured off one listing (a sweep's or a delivery's min buyout) or off
     -- the last post never cuts a live price short: the row asks (AHPostUnitPrice).
     action.maxAsks = basis ~= "fixed" and basis ~= "market"
@@ -3774,11 +3777,35 @@ estimateFor = function(self, row)
     return out
 end
 
+-- What the vendor pays, where that is the row's min price and `lowest` less the undercut
+-- is under it: the row is then worth more at a vendor, which its words say in place of a
+-- min price the player never set. Nil otherwise, and nil where the house's grain lifted
+-- the min price so far over the vendor's that a post at it still earns more than the
+-- vendor pays once the house takes its cut. Retail and WoW Forever only.
+function steps.vendorOver(self, action, lowest)
+    if not steps.retailOrForever(self) then return nil end
+    local vendor = type(action) == "table" and positiveInt(action.vendorMinCopper) or nil
+    local min = vendor and positiveInt(action.minUnitCopper) or nil
+    lowest = positiveInt(lowest)
+    if not min or not lowest then return nil end
+    if lowest - (tonumber(action.undercutCopper) or 0) >= vendor then return nil end
+    if min > vendor then
+        local bps = 500
+        if callable(self.CraftCutBps) then
+            local ok, cut = pcall(self.CraftCutBps, self)
+            if ok and tonumber(cut) then bps = tonumber(cut) end
+        end
+        if min * (10000 - bps) > vendor * 10000 then return nil end
+    end
+    return vendor
+end
+
 -- A bag row waiting for its search whose quoted min buyout, undercut, would price under
--- its min price: `{ lowestCopper, minCopper, quote }`, for display only, and only while
--- that figure is within HELD_VERDICT_MAX_AGE_SECONDS. Never where this visit's owned read
--- is missing or shows the item listed: the delivered min buyout may be the player's own
--- listing, which the live reading leaves out.
+-- its min price: `{ lowestCopper, minCopper, vendorCopper, quote }` (`vendorCopper` as
+-- steps.vendorOver answers it), for display only, and only while that figure is within
+-- HELD_VERDICT_MAX_AGE_SECONDS. Never where this visit's owned read is missing or shows
+-- the item listed: the delivered min buyout may be the player's own listing, which the
+-- live reading leaves out.
 function steps.heldUnderMin(self, row)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or not isLocalUid(row.taskUid) or not steps.retailOrForever(self)
@@ -3804,7 +3831,8 @@ function steps.heldUnderMin(self, row)
     if why ~= BBB.AH_SKIP_REASON_BELOW_MIN then return nil end
     local listed = listedQuantity(steps.ownedRead(self), row.itemId)
     if listed == nil or listed > 0 then return nil end
-    return { lowestCopper = lowest, minCopper = action.minUnitCopper, quote = quote }
+    return { lowestCopper = lowest, minCopper = action.minUnitCopper,
+        vendorCopper = steps.vendorOver(self, action, lowest), quote = quote }
 end
 
 -- ── The commodity verdict, per item, for the visit ─────────────────────────
@@ -4224,7 +4252,8 @@ applySnapshot = function(self, row, snap, fromSearch)
                 local over = type(max) == "number" and max < action.minUnitCopper
                 if positiveInt(lowest) or over then
                     row.skipFigures = { lowestCopper = positiveInt(lowest),
-                        minCopper = action.minUnitCopper, maxCopper = over and max or nil }
+                        minCopper = action.minUnitCopper, maxCopper = over and max or nil,
+                        vendorCopper = not over and steps.vendorOver(self, action, lowest) or nil }
                 end
             end
             if fromSearch then
