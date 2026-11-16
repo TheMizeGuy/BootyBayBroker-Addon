@@ -174,6 +174,16 @@ function W.steps(n)
     return BBB.FormatLabel("CRAFT_LEVEL_STEPS", "%s steps", count(n))
 end
 
+-- Seconds of casting as a span ("3 h 27 m"), a minute at least; nil for none.
+function W.casting(seconds)
+    seconds = tonumber(seconds)
+    if seconds == nil or seconds ~= seconds or seconds <= 0 or not callable(BBB.AgeSpanText) then
+        return nil
+    end
+    local ok, text = pcall(BBB.AgeSpanText, seconds < 60 and 60 or seconds, { units = 2 })
+    return ok and type(text) == "string" and text ~= "" and text or nil
+end
+
 function W.nCrafts(n)
     if whole(n) == 1 then return label("CRAFT_LEVEL_N_CRAFTS_ONE", "1 craft") end
     return BBB.FormatLabel("CRAFT_LEVEL_N_CRAFTS", "%s crafts", count(n))
@@ -637,6 +647,9 @@ local function hoverFor(vm, step, stamp)
         if vm.figures and type(runner.extra) == "number" and runner.extra > 0 then
             put("pair", next, inlineMoney(runner.extra))
             put("age", label("CRAFT_LEVEL_NEXT_BEST_MORE", "more for these points"))
+        elseif vm.figures and type(runner.extra) == "number" and runner.extra < 0 and runner.slower then
+            put("pair", next, inlineMoney(-runner.extra))
+            put("age", label("CRAFT_LEVEL_NEXT_BEST_LESS", "less for these points, but slower"))
         elseif vm.figures and runner.extra == 0 then
             put("text", next)
             put("age", label("CRAFT_LEVEL_NEXT_BEST_SAME", "costs the same for these points"))
@@ -946,7 +959,7 @@ local function buildNotice(host)
     if notice.switch ~= nil then
         notice.switch._hintFn = function()
             return label("CRAFT_LEVEL_SWITCH_HINT",
-                "Takes the cheaper route; your queue and lists stay as they are.")
+                "Takes that route; your queue and lists stay as they are.")
         end
     end
     notice.text = UI.TextBlock(notice, { font = "small", color = "text.mid", maxLines = 1,
@@ -1680,15 +1693,21 @@ local function paintNotice(vm)
     local held = vm.notice
     if vm.state == "route" and type(held) == "table" then
         if held.kind == "offer" and vm.figures and type(held.saves) == "number" then
-            local saves = inlineMoney(held.saves) or ""
-            if whole(held.changed) == 1 then
+            -- Cheaper, or quicker by a minute at least: an offer that is neither says nothing.
+            local casting = held.saves <= 0 and (tonumber(held.quicker) or 0) >= 60
+                and W.casting(held.quicker) or nil
+            if casting ~= nil then
+                said = BBB.FormatLabel("CRAFT_LEVEL_OFFER_QUICKER",
+                    "A quicker route saves %s of crafting for %s more.", casting,
+                    inlineMoney(-held.saves) or "")
+            elseif held.saves > 0 and whole(held.changed) == 1 then
                 said = BBB.FormatLabel("CRAFT_LEVEL_OFFER_ONE", "A cheaper route saves %s; 1 step changes.",
-                    saves)
-            else
-                said = BBB.FormatLabel("CRAFT_LEVEL_OFFER", "A cheaper route saves %s; %s steps change.", saves,
-                    count(held.changed))
+                    inlineMoney(held.saves) or "")
+            elseif held.saves > 0 then
+                said = BBB.FormatLabel("CRAFT_LEVEL_OFFER", "A cheaper route saves %s; %s steps change.",
+                    inlineMoney(held.saves) or "", count(held.changed))
             end
-            state, offer = "info", true
+            if said ~= nil then state, offer = "info", true end
             local hover = {}
             for index = 1, math.min(3, #(held.preview or {})) do
                 local step = held.preview[index]
@@ -1697,7 +1716,7 @@ local function paintNotice(vm)
                         W.span(step.from, step.to), safe(step.name, M.NAME_BYTES * 2) or "",
                         safe(step.was, M.NAME_BYTES * 2) or ""), false
             end
-            V.noticeHover = hover
+            if said ~= nil then V.noticeHover = hover end
         elseif held.kind == "replaced" then
             state = "warn"
             local name = held.item ~= nil and itemName(held.item)
@@ -1873,6 +1892,8 @@ local function detailLines(vm, step)
             safe(runner.name, M.NAME_BYTES * 2) or "")
         if figures and type(runner.extra) == "number" and runner.extra > 0 then
             add(text, runner.extra, label("CRAFT_LEVEL_NEXT_BEST_MORE", "more for these points"))
+        elseif figures and type(runner.extra) == "number" and runner.extra < 0 and runner.slower then
+            add(text, -runner.extra, label("CRAFT_LEVEL_NEXT_BEST_LESS", "less for these points, but slower"))
         elseif figures and runner.extra == 0 then
             add(text, nil, label("CRAFT_LEVEL_NEXT_BEST_SAME", "costs the same for these points"))
         else
@@ -2231,6 +2252,10 @@ local function paintShown(ctx)
             crafts = vm.totals.crafts
         end
         meta = W.steps(steps) .. " · " .. W.aboutCrafts(crafts)
+        local casting = type(vm.totals) == "table" and W.casting(vm.totals.seconds) or nil
+        if casting ~= nil then
+            meta = meta .. " · " .. BBB.FormatLabel("CRAFT_LEVEL_CASTING", "%s crafting", casting)
+        end
     else
         title, because = W.state(vm, state)
     end

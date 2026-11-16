@@ -6275,17 +6275,21 @@ L["CMD_WATCH_DATA_BUILD"] = "Gear data is from game build %s; this game is %s."
 
 -- WoW Forever's Leveling section, the sidebar row under Crafting (LevelingView.lua): the
 -- cheapest route found from a character's profession skill to the skill the player
--- chooses (the cap until they choose). "Route" is the one word for it. The row's word and
--- the section's heading, then the row's hover.
+-- chooses (the cap until they choose), with the time its crafts take counted against
+-- what they save. "Route" is the one word for it. The row's word and the section's
+-- heading, then the row's hover.
 L["UI_NAV_LEVELING"] = "Leveling"
-L["UI_NAV_HINT_LEVELING"] = "The cheapest route to the skill you choose, at your prices."
+L["UI_NAV_HINT_LEVELING"] = "The cheapest route to the skill you choose, counting your crafting time, at your prices."
 
--- The title row's counts ("9 steps · about 214 crafts") and the detail head's parts,
--- joined with " · "; the crafts are an expected count, so "about". Fragments.
+-- The title row's counts ("9 steps · about 214 crafts · 11 m crafting": _CASTING is the
+-- time the crafts take to cast, %s a span in the age's own units such as "11 m" or
+-- "3 h 4 m") and the detail head's parts, joined with " · "; the crafts are an expected
+-- count, so "about". Fragments.
 L["CRAFT_LEVEL_STEPS"] = "%s steps"
 L["CRAFT_LEVEL_STEPS_ONE"] = "1 step"
 L["CRAFT_LEVEL_CRAFTS"] = "about %s crafts"
 L["CRAFT_LEVEL_CRAFTS_ONE"] = "about 1 craft"
+L["CRAFT_LEVEL_CASTING"] = "%s crafting"
 
 -- The card at the top of the section: the skill beside its bar ("147 / 300" at the cap;
 -- "147 /" before the target's box, which the player types or steps, and its hover), the
@@ -6376,14 +6380,17 @@ L["CRAFT_LEVEL_GAP_ROW_VEINS"] = "Mining veins: nothing to craft"
 L["CRAFT_LEVEL_GAP_ROW"] = "No recipe gives these points"
 L["CRAFT_LEVEL_GAP_ROW_UNPRICED"] = "No recipe with a price gives these points"
 
--- The quiet row under the card: a cheaper route on offer (with Switch), or why the
--- route the player was following was replaced. OFFER_STEP is one changed step on the
--- row's hover: the points, the new recipe, the one it replaces.
+-- The quiet row under the card: a cheaper route on offer (with Switch), a quicker one
+-- that costs more (_QUICKER: the casting time it saves, as a span like "12 m", then what
+-- it costs more; its changed steps are on the hover alone), or why the route the player
+-- was following was replaced. OFFER_STEP is one changed step on the row's hover: the
+-- points, the new recipe, the one it replaces.
 L["CRAFT_LEVEL_OFFER"] = "A cheaper route saves %s; %s steps change."
 L["CRAFT_LEVEL_OFFER_ONE"] = "A cheaper route saves %s; 1 step changes."
+L["CRAFT_LEVEL_OFFER_QUICKER"] = "A quicker route saves %s of crafting for %s more."
 L["CRAFT_LEVEL_OFFER_STEP"] = "%s: %s instead of %s"
 L["CRAFT_LEVEL_SWITCH"] = "Switch"
-L["CRAFT_LEVEL_SWITCH_HINT"] = "Takes the cheaper route; your queue and lists stay as they are."
+L["CRAFT_LEVEL_SWITCH_HINT"] = "Takes that route; your queue and lists stay as they are."
 L["CRAFT_LEVEL_REPLACED_NO_PRICE"] = "Your route changed: %s has no price now."
 L["CRAFT_LEVEL_REPLACED_GREY"] = "Your route changed: %s no longer gives points."
 L["CRAFT_LEVEL_REPLACED_TRAINER"] = "Your route changed: a trainer teaches %s only from %d."
@@ -6413,6 +6420,7 @@ L["CRAFT_LEVEL_SOLD_BACK_USED"] = "a vendor pays this for %d; %d go into later s
 L["CRAFT_LEVEL_NEXT_BEST"] = "Next best: %s"
 L["CRAFT_LEVEL_NEXT_BEST_MORE"] = "more for these points"
 L["CRAFT_LEVEL_NEXT_BEST_SAME"] = "costs the same for these points"
+L["CRAFT_LEVEL_NEXT_BEST_LESS"] = "less for these points, but slower"
 
 -- A step's row hover: the Crafts figure (a fragment), and one sentence per thing the
 -- step needs; FEE labels a trainer's fee.

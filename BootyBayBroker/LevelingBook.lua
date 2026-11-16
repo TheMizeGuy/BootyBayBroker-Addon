@@ -6,11 +6,14 @@
 -- its profession's `skipped`, never raised. Without the data every reader answers nil and
 -- LevelingBookLines an empty list.
 --
--- A reagent or output is { item = id, qty = n }, also readable as { id, n }.
+-- A reagent or output is { item = id, qty = n }, also readable as { id, n }. Every recipe
+-- carries `cast`, its cast time in seconds.
 local _, BBB = ...
 
 local MAX_REAGENTS = 8
 local MIN_COOLDOWN = 60
+-- The cast time, in seconds, of a recipe line that writes none (compact.lua DEFAULT_CAST_MS).
+local DEFAULT_CAST = 3
 
 -- The memo, valid for one data table: a profession's decoded line (false where its
 -- header cannot be read), the items, the stations and the spell index.
@@ -35,6 +38,14 @@ end
 
 local function positive(text)
     local n = whole(text)
+    if n and n > 0 then return n end
+    return nil
+end
+
+-- Seconds above 0 as a decimal ("3", "5.125"), or nil.
+local function seconds(text)
+    if #text > 10 or not (text:find("^%d+$") or text:find("^%d+%.%d+$")) then return nil end
+    local n = tonumber(text)
     if n and n > 0 then return n end
     return nil
 end
@@ -135,9 +146,13 @@ local function recipeOf(text)
             value = positive(rest)
             if value and value < 2 then value = nil end
             r.minSkill = value
+        elseif tag == "k" and not r.cast then
+            value = seconds(rest)
+            r.cast = value
         end
         if value == nil then return nil end
     end
+    r.cast = r.cast or DEFAULT_CAST
     return r
 end
 

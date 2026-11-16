@@ -176,7 +176,7 @@ local NAV_HINT = {
     end,
     leveling = function()
         return label("UI_NAV_HINT_LEVELING",
-            "The cheapest route to the skill you choose, at your prices.")
+            "The cheapest route to the skill you choose, counting your crafting time, at your prices.")
     end,
     mail = function()
         return label("UI_NAV_HINT_MAIL",

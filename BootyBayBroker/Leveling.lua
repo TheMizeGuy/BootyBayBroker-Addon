@@ -25,9 +25,20 @@ local Z90 = 1.2815515655446004
 -- A step is a long shot when its last point takes four crafts or more (a chance of one in
 -- four or less).
 local LEVELING_LONG_SHOT = 0.25
--- A cheaper fresh route is offered only past both margins, so the held route's own
--- materials going into the bags never make one.
-local OFFER_SHARE, OFFER_FLOOR = 0.03, 5000
+-- What the route's choice charges a second of casting, in copper: a recipe's crafts take
+-- time, and time saved counts against the money it costs. Shown as time, never as money.
+local CAST_COPPER = 60
+-- The share of what a vendor pays beyond a product's own cost that still counts for the
+-- choice, at most: enough to tell two equally quick routes apart. It is lowered until no
+-- recipe's product could earn back more than KEEP_OF_EFFORT of that recipe's effort, so
+-- repeating a craft never pays.
+local KEEP, KEEP_OF_EFFORT = 0.01, 0.5
+-- A better fresh route is offered only past both margins of what the route minimises, so
+-- the held route's own materials going into the bags never make one; a route no cheaper
+-- is offered only where it saves at least this many seconds of casting.
+local OFFER_SHARE, OFFER_FLOOR, OFFER_SECONDS = 0.03, 5000, 60
+-- The mark a stored route carries: one stored under another rule of choice is not followed.
+local HELD_RULE = "2;"
 -- Where the route draws on held stock (a run that needs more than is held buys the rest,
 -- or cannot finish) and the simulated mean of the cost is this much over the
 -- expected-count net, the mean is the headline, so the expected cost never understates
@@ -98,6 +109,15 @@ local function ceilOf(x)
     local f = floor(x + EPS)
     if f < x - EPS then return f + 1 end
     return f
+end
+
+-- What a walk's totals say the route minimises, and its whole seconds of casting.
+local function objectiveOf(totals)
+    return tonumber(totals.objective) or tonumber(totals.net) or 0
+end
+
+local function secondsOf(totals)
+    return floor((tonumber(totals.effort) or 0) / CAST_COPPER + 0.5)
 end
 
 local function solver()
@@ -231,9 +251,9 @@ end
 -- ── The held route ──────────────────────────────────────────────────────────
 
 local function parseHeld(text)
-    if type(text) ~= "string" then return nil end
+    if type(text) ~= "string" or text:sub(1, #HELD_RULE) ~= HELD_RULE then return nil end
     local spans, last = {}, nil
-    for cell in text:gmatch("[^,]+") do
+    for cell in text:sub(#HELD_RULE + 1):gmatch("[^,]+") do
         local spell, from, to = cell:match("^(%d+):(%d+):(%d+)$")
         spell, from, to = tonumber(spell), tonumber(from), tonumber(to)
         if not (whole(spell, 1) and whole(from, 0, SKILL_MAX) and whole(to, 1, SKILL_MAX))
@@ -252,7 +272,7 @@ local function heldText(spans)
     for i, span in ipairs(spans) do
         parts[i] = span.recipe .. ":" .. span.from .. ":" .. span.to
     end
-    return concat(parts, ",")
+    return HELD_RULE .. concat(parts, ",")
 end
 
 local function copySpans(spans)
@@ -462,6 +482,7 @@ local function buildInstance(ctx)
         states[r.spell] = state
         if USABLE[state] then
             local rec = { id = r.spell, yellow = r.yellow, grey = r.grey, from = from, fee = fee,
+                effort = (tonumber(r.cast) or 0) * CAST_COPPER,
                 reagents = {}, state = state, tentative = state == "unseen" or nil }
             for i, g in ipairs(r.reagents) do rec.reagents[i] = pairCopy(g) end
             if r.output then rec.output = pairCopy(r.output) end
@@ -472,7 +493,7 @@ local function buildInstance(ctx)
             end
             recipes[#recipes + 1] = rec
             ctx.info[r.spell] = { state = state, from = from, fee = fee, learn = learn,
-                station = station, book = r }
+                station = station, book = r, effort = rec.effort }
         end
     end
     local cutBps = whole(tonumber((ask(BBB.CraftCutBps, BBB))), 0, BPS) or 0
@@ -501,8 +522,16 @@ local function buildInstance(ctx)
         end
     end
     sort(ctx.itemIds)
+    local keep = KEEP
+    for _, rec in ipairs(recipes) do
+        local out = rec.output
+        local vend = out and items[out.item] and out.qty * items[out.item].sell or 0
+        if vend > 0 and keep * vend > KEEP_OF_EFFORT * rec.effort then
+            keep = KEEP_OF_EFFORT * rec.effort / vend
+        end
+    end
     return { skill = ctx.skill, target = ctx.target, boost = 0, recipes = recipes, items = items,
-        oneOffs = oneOffs, states = states,
+        oneOffs = oneOffs, states = states, keep = keep,
         tidy = { step = TIDY.step, tentative = TIDY.tentative, total = TIDY.total } }
 end
 
@@ -1105,10 +1134,13 @@ local function routeModel(ctx, c, eval)
             if es and priced and es.runnerUp and type(es.marginal) == "number" then
                 local alt = es.runnerUp.recipe
                 local altBook = type(ctx.line.bySpell) == "table" and ctx.line.bySpell[alt] or nil
-                local extra = es.runnerUp.cost - es.marginal
+                -- Slower: its crafts over the walk step's span take longer than the step's own.
+                local altEffort = ctx.info[alt] and ctx.info[alt].effort or 0
+                local slower = (tonumber(es.runnerUp.crafts) or 0) * altEffort
+                    > (tonumber(es.crafts) or 0) * (info.effort or 0) + EPS
                 step.runnerUp = { recipe = alt, name = spellName(alt),
                     output = altBook and altBook.output and (altBook.output.item or altBook.output[1]) or nil,
-                    extra = extra > 0 and extra or 0 }
+                    extra = es.runnerUp.cost - es.marginal, slower = slower or nil }
                 -- Its difference is a derived figure: the stamp covers what it read.
                 for _, g in ipairs(altBook and altBook.reagents or {}) do
                     local figure = ctx.figures[g.item or g[1]]
@@ -1131,7 +1163,7 @@ local function routeModel(ctx, c, eval)
     for _ in pairs(unseenFees) do fees = fees + 1 end
     vm.feesUnseen = fees
     local t = eval.totals
-    vm.totals = { crafts = t.crafts, points = t.points }
+    vm.totals = { crafts = t.crafts, points = t.points, seconds = secondsOf(t) }
     if priced then
         vm.totals.net, vm.totals.p90, vm.totals.mean = t.net, t.p90, t.mean
         vm.totals.spend, vm.totals.fees, vm.totals.recoup = t.spend, t.fees, t.recoup
@@ -1228,12 +1260,21 @@ local function offerNotice(offer)
             end
         end
     end
-    return { kind = "offer", saves = offer.saving, changed = changed, preview = preview }
+    return { kind = "offer", saves = offer.saving, quicker = offer.quicker, changed = changed,
+        preview = preview }
 end
 
-local function pastMargin(heldNet, freshNet)
-    local saving = heldNet - freshNet
-    return saving >= OFFER_FLOOR and saving >= OFFER_SHARE * heldNet
+-- The offer a fresh walk makes against the held one, or nil: better past both margins by
+-- what the route minimises, and either cheaper or quicker by enough to say so. `saving`
+-- is the money (below zero where the fresh route is dearer), `quicker` the seconds of
+-- casting saved.
+local function offerOf(held, fresh)
+    local better = objectiveOf(held) - objectiveOf(fresh)
+    if better < OFFER_FLOOR or better < OFFER_SHARE * objectiveOf(held) then return nil end
+    local saving = held.net - fresh.net
+    local quicker = secondsOf(held) - secondsOf(fresh)
+    if saving <= 0 and quicker < OFFER_SECONDS then return nil end
+    return { saving = saving, quicker = quicker }
 end
 
 -- A finished fresh solve met at this paint, with the held route's walk (`eval`, nil when
@@ -1253,9 +1294,10 @@ local function meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
     c.offer = nil
     if eval ~= nil and eval.reached >= freshEval.reached
         and (tonumber(eval.totals.points) or 0) >= (tonumber(freshEval.totals.points) or 0) then
-        if pastMargin(eval.totals.net, freshEval.totals.net) then
-            c.offer = { saving = eval.totals.net - freshEval.totals.net, steps = spans,
-                fresh = freshEval, held = held }
+        local offer = offerOf(eval.totals, freshEval.totals)
+        if offer ~= nil then
+            offer.steps, offer.fresh, offer.held = spans, freshEval, held
+            c.offer = offer
         end
         return held, eval
     end
@@ -1319,12 +1361,11 @@ local function solveOrReprice(ctx, c, lib)
     if c.offer and not metNow then
         local spans = trimmed(c.offer.steps, ctx.skill)
         local freshEval = lib.evaluate(instance, trimmed(spans, ctx.skill, ctx.target), true)
-        if type(freshEval) == "table" and pastMargin(eval.totals.net, freshEval.totals.net) then
-            c.offer.saving, c.offer.steps, c.offer.fresh, c.offer.held =
-                eval.totals.net - freshEval.totals.net, spans, freshEval, held
-        else
-            c.offer = nil
+        local offer = type(freshEval) == "table" and offerOf(eval.totals, freshEval.totals) or nil
+        if offer ~= nil then
+            offer.steps, offer.fresh, offer.held = spans, freshEval, held
         end
+        c.offer = offer
     end
     if c.notice and c.notice.kind == "replaced" and c.notice.at ~= ctx.skill then c.notice = nil end
     c.walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held)
@@ -1406,7 +1447,8 @@ local function noticeOf(c)
         return nil
     end
     local parts = { notice.kind, tostring(notice.why), tostring(notice.item), tostring(notice.name),
-        tostring(notice.skill), tostring(notice.saves), tostring(notice.changed) }
+        tostring(notice.skill), tostring(notice.saves), tostring(notice.quicker),
+        tostring(notice.changed) }
     for _, step in ipairs(notice.preview or {}) do
         parts[#parts + 1] = step.from .. ":" .. step.to .. ":" .. tostring(step.name)
             .. ":" .. tostring(step.was)
