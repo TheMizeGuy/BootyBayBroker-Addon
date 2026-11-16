@@ -525,6 +525,17 @@ function P.newMemo()
     return { items = {}, stacks = {}, figures = {}, requested = {}, listable = {} }
 end
 
+-- On WoW Forever an item the shipped suffix table does not list comes in no variants, so
+-- the item's figures are its own whatever its link carries.
+function P.foreverPlain(id)
+    local rolls, getVersion = BBB.ItemRollsSuffixes, BBB.GetGameVersion
+    if id == nil or not callable(rolls) or not callable(getVersion) then return false end
+    local okVersion, version = pcall(getVersion, BBB)
+    if not okVersion or version ~= "forever" then return false end
+    local ok, listed = pcall(rolls, BBB, id)
+    return ok and listed == false
+end
+
 -- One slot as the ranking takes it, or nil for an empty slot. `light` reads identity and
 -- the stack size alone.
 function P.readStack(api, bag, slot, memo, light)
@@ -540,6 +551,7 @@ function P.readStack(api, bag, slot, memo, light)
     if r.link ~= nil then r.maxStack = P.maxStackOf(r.link, memo) end
     local id = P.whole(r.itemId, 1, P.MAX_ITEM_ID)
     r.itemId = id
+    if r.versioned and P.foreverPlain(id) then r.versioned = false end
     if light or id == nil then return r end
     local facts = P.itemFacts(id, memo)
     r.name, r.classId, r.subclassId = facts.name, facts.classId, facts.subclassId
@@ -642,6 +654,7 @@ function P.readLoot(memo)
             item.versioned = representable ~= true or variant ~= nil
             if id ~= nil then
                 item.itemId = id
+                if item.versioned and P.foreverPlain(id) then item.versioned = false end
                 item.classId = P.itemFacts(id, memo).classId
                 if callable(BBB.SlotNeverListable) then
                     local okListable, never = pcall(BBB.SlotNeverListable, BBB, nil, nil, id, nil,

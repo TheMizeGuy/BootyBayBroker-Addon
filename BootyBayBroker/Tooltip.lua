@@ -190,8 +190,9 @@ end
 -- no price is held for it above the item's figures, labelled any variant's
 -- (addUnpricedLead). Any other variant link draws its base item's figure, the cheapest of
 -- ANY variant, and the labels say so. A link names a variant when its own id is `itemId`
--- and it carries a nonzero suffix (field 7) or any bonus id (field 13's count), in the
--- link format every client shares:
+-- and it carries a nonzero suffix (field 7) or any bonus id (field 13's count), save on
+-- WoW Forever for an item the shipped suffix table does not list, which comes in no
+-- variants (foreverPlainItem). The link format every client shares:
 -- item:id:enchant:gem1:gem2:gem3:gem4:suffix:unique:level:spec:modifiers:context:numBonusIDs
 -- Field `n` (1-based) of a colon-separated body, as a number or nil, by position: no
 -- table and no substring per field.
@@ -216,10 +217,19 @@ local function linkNamesVariantOf(link, itemId)
     return bonusCount ~= nil and bonusCount > 0
 end
 
+local function foreverPlainItem(itemId)
+    local rolls, getVersion = BBB.ItemRollsSuffixes, BBB.GetGameVersion
+    if type(rolls) ~= "function" or type(getVersion) ~= "function" then return false end
+    local okVersion, version = pcall(getVersion, BBB)
+    if not okVersion or version ~= "forever" then return false end
+    local ok, listed = pcall(rolls, BBB, itemId)
+    return ok and listed == false
+end
+
 local function namesVariantOf(link, itemId)
     if not link then return false end
     local parsed, variant = pcall(linkNamesVariantOf, link, itemId)
-    return parsed and variant == true
+    return parsed and variant == true and not foreverPlainItem(itemId)
 end
 
 -- The link the tooltip shows, or nil.
@@ -1102,7 +1112,7 @@ end
 -- A figure the player's row switches hide is no figure here either: a variant left with
 -- none is not listed.
 local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyout, showMarket)
-    if not BBB:TooltipVariantsOffered() then return end
+    if not BBB:TooltipVariantsOffered() or foreverPlainItem(itemId) then return end
     local scratch = variantScratch
     local ids, quotes, order = scratch.ids, scratch.quotes, scratch.order
     local n = BBB:PriceVariantIds(itemId, ids)
@@ -1289,8 +1299,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     end
     if not (minBuyout or marketValue or sold or change) then return end
     -- Any other variant link priced at its base item (Retail's bonus ids, a Classic random
-    -- suffix, a WoW Forever link the variant reader cannot read) says so in its leading
-    -- row; an exact variant figure is that variant's, under the plain labels.
+    -- suffix, a WoW Forever green's link the variant reader cannot read) says so in its
+    -- leading row; an exact variant figure is that variant's, under the plain labels.
     local variant = unpriced or (not variantExact and namesVariantOf(link, itemId))
     -- The stack on show, or nil (see shownStack) — asked only now that a row draws, and
     -- only where the player shows the stack row.

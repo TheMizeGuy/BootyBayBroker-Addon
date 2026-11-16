@@ -275,6 +275,9 @@ end
 -- feed carries it as that list's one id. So the variant is the bonus id when the link
 -- carries exactly one, else a positive field 7 on a link with no bonus ids. Separate
 -- from ParseItemLink because a bonus id is not a key the stack lanes may move by.
+-- Only an item the shipped suffix table lists comes in variants: the auction house hands
+-- the tooltip a bonus id on a plain trade good's link too. Where the table is not loaded
+-- (BBB:ItemRollsSuffixes, from a file that loads after this one) every item may.
 local function PriceVariantOf(link)
     if type(link) ~= "string" or not onWowForever() then return nil end
     local payload = link:match("item:([^|%[%]]*)")
@@ -291,13 +294,19 @@ local function PriceVariantOf(link)
         variant = linkNumber(bonusIdField)
     end
     if not variant or variant < 1 or variant > MAX_ITEM_VARIANT then return nil end
+    local rolls = BBB.ItemRollsSuffixes
+    if type(rolls) == "function" then
+        local ok, listed = pcall(rolls, BBB, id)
+        if ok and listed == false then return nil end
+    end
     return variant, id
 end
 
 -- LinkVersionOf(link) -> id, bonus, why
 --
 -- Which one bonus list a link names, read as PriceVariantOf reads it but on every client
--- (its callers are gated): `id, 0` for a link with no bonus id and no field-7 suffix,
+-- and for every item (its callers are gated, and BBB:ItemVersionOfLink asks the suffix
+-- table): `id, 0` for a link with no bonus id and no field-7 suffix,
 -- `id, bonus` for exactly one bonus id, else nil, nil and why: "many" for two or more
 -- bonus ids, "suffix" for a non-zero field 7 (no WoW Forever link carries one), and
 -- "unreadable" for anything else.

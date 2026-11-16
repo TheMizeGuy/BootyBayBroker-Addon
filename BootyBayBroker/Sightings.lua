@@ -565,7 +565,8 @@ function S.readItem(rec, slot)
 end
 
 -- A link's item id, its variant (0 none) and whether a variant it carries is unreadable;
--- nil where it names no item.
+-- nil where it names no item. An item the shipped suffix table does not list has none to
+-- read, whatever its link carries.
 function S.linkItem(link)
     local containers = BBB.Containers
     if type(containers) ~= "table" or not S.callable(containers.ParseItemLink) then return nil end
@@ -577,7 +578,12 @@ function S.linkItem(link)
         local okVariant, value = pcall(containers.PriceVariantOf, link)
         if okVariant then variant = S.int(value, 1, S.MAX_VARIANT) end
     end
-    return id, variant or 0, variant == nil and representable == false
+    local unread = variant == nil and representable == false
+    if unread and S.callable(BBB.ItemRollsSuffixes) then
+        local okListed, listed = pcall(BBB.ItemRollsSuffixes, BBB, id)
+        if okListed and listed == false then unread = false end
+    end
+    return id, variant or 0, unread
 end
 
 -- A slot at the first event that shows it: its type and source pairs, kept; its item

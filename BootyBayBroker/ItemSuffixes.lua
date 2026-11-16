@@ -66,6 +66,13 @@ local function setOf(itemId)
     return built().itemSet[itemId]
 end
 
+-- Whether the item comes in variants, or nil where the file loaded with no table: then no
+-- item can be said to have none.
+local function listed(itemId)
+    if built().ids[1] == nil then return nil end
+    return setOf(itemId) ~= nil
+end
+
 local function fill(into, list)
     local n = #list
     for i = 1, n do into[i] = list[i] end
@@ -94,6 +101,12 @@ end
 function BBB:ItemSuffixItemIds(into)
     if type(into) ~= "table" then return 0 end
     return fill(into, built().ids)
+end
+
+-- Whether the item comes in variants at all. Reads no item class, unlike ItemVersionKind:
+-- the link readers ask it of every link that carries a bonus id.
+function BBB:ItemRollsSuffixes(itemId)
+    return listed(itemId)
 end
 
 local function gameLocale()
@@ -221,15 +234,16 @@ function BBB:ItemVersionOfLink(link)
     if type(C) ~= "table" or type(C.LinkVersionOf) ~= "function" then return nil, nil, "unreadable" end
     local ok, id, bonus, why = pcall(C.LinkVersionOf, link)
     if not ok then return nil, nil, "unreadable" end
-    if id == nil then
-        if why == "many" or why == "suffix" then
-            local parsed = type(C.ParseItemLink) == "function" and C.ParseItemLink(link) or nil
-            if parsed == nil then return nil, nil, "unreadable" end
-            return parsed, nil, why == "many" and "many" or "unknown"
-        end
-        return nil, nil, "unreadable"
+    -- An item the table does not list comes in no variants: whatever its link carries, it
+    -- is the plain item.
+    if id == nil and (why == "many" or why == "suffix") then
+        id = type(C.ParseItemLink) == "function" and C.ParseItemLink(link) or nil
+        if id == nil then return nil, nil, "unreadable" end
+        if listed(id) ~= false then return id, nil, why == "many" and "many" or "unknown" end
+        bonus = 0
     end
-    if bonus ~= 0 then
+    if id == nil then return nil, nil, "unreadable" end
+    if bonus ~= 0 and listed(id) ~= false then
         local suffix = BBB:ItemSuffixOfBonus(bonus)
         if suffix ~= nil and BBB:ItemSuffixBonus(id, suffix) == bonus then return id, suffix, nil end
         return id, nil, "unknown"
