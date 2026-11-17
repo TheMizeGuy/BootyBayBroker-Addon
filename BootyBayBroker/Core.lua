@@ -590,6 +590,13 @@ end
 -- number: the next press for that pass reloads, and a later pass is held again.
 local syncHeldPass
 
+-- Whether a sync press skips that hold: Retail and WoW Forever, the clients addon updates
+-- reach, where the reload's flush carries the same scan. An unreadable version holds.
+function BBB:SyncRetailOrForever()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
 -- The player asking for their collected data to be written now (`/bbb sync` and the
 -- auction-house tab's Sync now button). C_UI.Reload/ReloadUI are restricted: they need
 -- the hardware event of the caller's own keypress or click and fail SILENTLY outside
@@ -606,7 +613,7 @@ function BBB:RequestSync()
     -- A strip pass still drawing sends the sweep without a reload, and a reload now
     -- would cut it short: the first press for that pass says so and reloads nothing.
     -- The second press is the player's own answer, and its own hardware event.
-    if type(self.ScreenExportSending) == "function" then
+    if type(self.ScreenExportSending) == "function" and not self:SyncRetailOrForever() then
         local okPass, pass = pcall(self.ScreenExportSending, self)
         if okPass and type(pass) == "table" and pass.pass ~= nil
             and pass.pass ~= syncHeldPass then

@@ -4013,10 +4013,10 @@ F.APP_SCAN_PRESS = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.cl
 -- THE RELOAD PRESS: C_UI.Reload and ReloadUI are restricted to a hardware event, so it
 -- runs synchronously from the player's own click through BBB:RequestSync, as the Scan
 -- tab's Save now does (its announcement, the warning that a running scan loses what it has
--- not banked, the hold while a screen-export pass is sending), and a fight greys it with
--- the same words: the two combat edges repaint it (F.watchFight;
--- PLAYER_REGEN_DISABLED fires before InCombatLockdown answers true), and a click that meets
--- a fight repaints it greyed.
+-- not banked, the hold while a screen-export pass is sending off Retail and WoW Forever),
+-- and a fight greys it with the same words: the two combat edges repaint it
+-- (F.watchFight; PLAYER_REGEN_DISABLED fires before InCombatLockdown answers true), and a
+-- click that meets a fight repaints it greyed.
 F.fight = { fighting = false, watch = nil }
 
 function F.inFight()
