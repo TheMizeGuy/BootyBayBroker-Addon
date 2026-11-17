@@ -2726,6 +2726,15 @@ function M.tooltipDraws()
     return ok and on or false
 end
 
+-- Whether the item tooltip under the hover put this item's auction count on its age row
+-- (Tooltip.lua TooltipCountsAuctions).
+function M.tooltipCounts(id)
+    local read = BBB.TooltipCountsAuctions
+    if type(read) ~= "function" then return false end
+    local ok, counted = pcall(read, BBB, id)
+    return ok and counted == true
+end
+
 local HOVER_MEMO = 64
 
 -- One item's hover strings, made again when any figure or stamp its quote carries moved:
@@ -2784,7 +2793,8 @@ end
 -- The row's figures with each one's source and age, its last-seen line in the tooltip's
 -- words, and how many the player carries. Where the player's tooltip line is on, the item
 -- tooltip under the hover draws each figure the player's switches show and none they
--- hide, so only the auctions and the bags are added.
+-- hide, so only the auctions and the bags are added, and the auctions only where that
+-- tooltip did not count them.
 function P.hoverLines(self, id, index, write)
     local q = BBB:ItemPriceQuote(id, M.HOVER)
     if q ~= nil then
@@ -2798,7 +2808,7 @@ function P.hoverLines(self, id, index, write)
             write:Pair(label("SHOP_MARKET_VALUE", "Market value"), e.marketText)
             write:Age(e.marketAge or nil)
         end
-        if e.count then
+        if e.count and not M.tooltipCounts(id) then
             write:Pair(label("MARKET_COL_AUCTIONS", "Auctions"), e.count)
             write:Age(e.rowAge or nil)
         end

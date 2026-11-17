@@ -35,10 +35,21 @@ end
 
 function layout.labelColor() return ink("text.mid", 0.73, 0.71, 0.66) end
 function layout.ageColor() return ink("text.low", 0.58, 0.56, 0.52) end
+-- The bag ring's band (BagHighlight.lua), so "Auction it" and the ring read as one fact.
+function layout.markColor() return ink("mark.bag", 1, 1, 1) end
 
--- An age row: the block's indent, the dimmest grey.
-local function addAgeRow(tooltip, text)
+-- Whether the draw in progress put the auction count on an age row.
+local countDrawn = false
+
+-- An age row: the block's indent, the dimmest grey; `right`, where given, the auction count
+-- that row dates, on its right in the same ink.
+local function addAgeRow(tooltip, text, right)
     local r, g, b = layout.ageColor()
+    if right then
+        tooltip:AddDoubleLine(layout.block .. text, right, r, g, b, r, g, b)
+        countDrawn = true
+        return
+    end
     tooltip:AddLine(layout.block .. text, r, g, b)
 end
 
@@ -363,6 +374,17 @@ end
 
 local refreshItemAge
 
+-- How wide the age row's words draw: the font string's own measure of its whole text where
+-- it offers one, else their length.
+local function ageWidth(line, text)
+    local measure = methodOf(line, "GetUnboundedStringWidth") or methodOf(line, "GetStringWidth")
+    if measure then
+        local ok, width = pcall(measure, line)
+        if ok and type(width) == "number" and width == width then return width end
+    end
+    return #text
+end
+
 local function armItemAge(state)
     if not state.active or state.armed or activeItemAge[state.tooltip] ~= state then return end
     local after = BBB.ClientAfter
@@ -400,12 +422,22 @@ refreshItemAge = function(state)
         stopItemAge(state.tooltip)
         return
     end
+    -- The count on the row's right was placed against the words drawn with it: words wider
+    -- than any yet shown lay the tooltip out again, so they never run under the count.
+    if state.counted then
+        local width = ageWidth(state.line, text)
+        if width > state.widest then
+            state.widest = width
+            local show = methodOf(state.tooltip, "Show")
+            if show then pcall(show, state.tooltip) end
+        end
+    end
     armItemAge(state)
 end
 
-local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan, variant)
+local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan, variant, right)
     local text, tickable = itemAgeText(stamp, fromScan)
-    addAgeRow(tooltip, text)
+    addAgeRow(tooltip, text, right)
     if not tickable then return nil end
     local line = metadataFontString(tooltip)
     if not line then return nil end
@@ -426,6 +458,7 @@ local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan, v
             line = line,
         }
     end
+    state.counted, state.widest = right ~= nil, ageWidth(line, text)
     activeItemAge[tooltip] = state
     return state
 end
@@ -471,9 +504,10 @@ end
 -- The delivered market value's own age, when the leading figure came from the player's
 -- sweep: the two figures have different sources and ages. In the delivered forms' words,
 -- static (the tooltip's one ticker belongs to the leading row); unstateable draws nothing.
--- `dates` names the rows it dates: "market", "trend" (the sales and trend rows) or "both".
+-- `dates` names the rows it dates: "market", "trend" (the sales and trend rows) or "both";
+-- `right` is the delivered row's auction count, or nil.
 local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt,
-    deliveredContinuous, dates)
+    deliveredContinuous, dates, right)
     local age
     if deliveredContinuous then
         age = itemAgeText(itemObservedAt, false, true)
@@ -488,11 +522,13 @@ local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedA
     if type(age) ~= "string" then return end
     if dates == "both" then
         addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_TREND_AGED",
-            "market value, sales and trend · %s", age))
+            "market value, sales and trend · %s", age), right)
     elseif dates == "trend" then
-        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_TREND_AGED", "sales and trend · %s", age))
+        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_TREND_AGED", "sales and trend · %s", age),
+            right)
     else
-        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age))
+        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age),
+            right)
     end
 end
 
@@ -510,10 +546,11 @@ end
 -- inside it, and nothing where no age is stateable. The stamp is `deliveredAge`'s, and a
 -- fetch-only stamp is worded as the delivery's arrival. `observedAt` is a payload-level
 -- max, so for one item it can understate the age; the lanes sweep a realm uniformly, and
--- the verb stays "updated", never "priced".
+-- the verb stays "updated", never "priced". `right`, the delivered row's auction count,
+-- stands only on a delivered row's age.
 local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
     fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
-    fromPeer, peerAt, peerFrom, peerEndsAt, variant)
+    fromPeer, peerAt, peerFrom, peerEndsAt, variant, right)
     local now = BBB:ServerNow()
     if type(now) ~= "number" then return end
     if fromPeer then return addPeerMetadataLine(tooltip, peerAt, peerFrom, now) end
@@ -526,7 +563,8 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
         return addScanMetadataLine(tooltip, scanAt, now)
     end
     if deliveredContinuous then
-        return addContinuousItemMetadataLine(tooltip, itemId, itemObservedAt, false, variant)
+        return addContinuousItemMetadataLine(tooltip, itemId, itemObservedAt, false, variant,
+            right)
     end
     -- Unreachable from a draw (a non-scan leading figure implies an open window), but
     -- everything below does arithmetic on this stamp.
@@ -549,7 +587,7 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
             noteWordsChange(math.floor(expiresAt - WINDOW_SOON_SECONDS) + 1)
         end
         if not age then return end
-        addAgeRow(tooltip, deliveredAgeText(age, fetched))
+        addAgeRow(tooltip, deliveredAgeText(age, fetched), right)
         return
     end
     -- The phrasing comes from the subsystem that owns it, and this is also the guard for a
@@ -567,7 +605,8 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
     else
         text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON", "prices end in %s", left)
     end
-    addAgeRow(tooltip, text)
+    -- "prices end in" alone states no age, so the count it would leave undated goes too.
+    addAgeRow(tooltip, text, age and right or nil)
     -- Whole minutes rounded UP, so the words next change at the minute below.
     local minutesLeft = math.ceil(remaining / 60)
     if minutesLeft > 1 then noteWordsChange(expiresAt - 60 * (minutesLeft - 1)) end
@@ -643,11 +682,12 @@ end
 -- the price change row, which only hide within it, the change's span, whether both
 -- figure rows are plain switches (TooltipBuyoutOffered), the list of variants, the min
 -- buyout row and the sold per day row, which only hide within it too, that row's three
--- confidence switches (low, medium, high) and whether it draws the estimate's range, which
--- is off until asked for. All false for every way the preference
+-- confidence switches (low, medium, high), whether it draws the estimate's range, which
+-- is off until asked for, and the auction count with the sell advice (TooltipSellOffered).
+-- All false for every way the preference
 -- cannot be read: Bridge:ProfileTable contains AceDB's raising section read and the
 -- index, and the containment at the call covers the cell dereferences. An unset stack,
--- market, trend, buyout or confidence cell is on, an unset sold cell follows the trend
+-- market, trend, buyout, confidence or sell cell is on, an unset sold cell follows the trend
 -- cell, which once switched both rows, and an unset variants cell is off, as the Settings
 -- page reads them. A file-local function, so the containment allocates nothing on
 -- Retail's re-dispatch path.
@@ -662,7 +702,7 @@ local function tooltipSwitches(addon)
         trend, preference.change, plain,
         preference.variants == true, not plain or preference.buyout ~= false,
         sold == true, preference.soldLow ~= false, preference.soldMedium ~= false,
-        preference.soldHigh ~= false, preference.soldRange == true
+        preference.soldHigh ~= false, preference.soldRange == true, preference.sell ~= false
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -1261,6 +1301,63 @@ local function addUnpricedLead(tooltip, seenCopper, seenAt)
     tooltip:AddDoubleLine(" ", age, r, g, b, r, g, b)
 end
 
+-- ── The auction count and the sell advice (Retail and WoW Forever) ──────────
+--
+-- One switch for both. The delivered row's auction count (listings, not units) stands on
+-- the right of the age row that dates that row, so it adds no row, and only where the row
+-- is the hovered item's own. Over a stack in the carried bags one line under the ages says
+-- whether to auction it or vendor it (BagHighlight.lua StackSellAdvice), asked only once a
+-- figure row drew; nothing where neither holds.
+function BBB:TooltipSellOffered()
+    return retailOrForever(self) and type(self.StackSellAdvice) == "function"
+end
+
+-- The row's auction count in words, or nil where it holds none.
+local function auctionsText(fields, row)
+    if type(fields) ~= "table" or type(row) ~= "table" then return nil end
+    local n = cellOf(fields, row, "numAuctions")
+    if type(n) ~= "number" or n ~= n or n < 1 or n >= 2 ^ 31 or n ~= math.floor(n) then
+        return nil
+    end
+    if n == 1 then return label("TOOLTIP_AUCTIONS_ONE", "1 auction") end
+    return BBB.FormatLabel("TOOLTIP_AUCTIONS", "%s auctions", groupedWhole(n))
+end
+
+-- "auction", "vendor" or nil for the bag slot the tooltip was filled from; nil off one.
+local function sellAdvice(tooltip, itemId, slotOf)
+    if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") then return nil end
+    local containers = BBB.Containers
+    local okSlot, rawBag, rawSlot = pcall(slotOf, tooltip)
+    if not okSlot or type(containers) ~= "table" then return nil end
+    local bag = readableInteger(rawBag, tonumber(containers.MIN_CONTAINER_INDEX) or -1,
+        tonumber(containers.MAX_CONTAINER_INDEX) or 32)
+    local slot = readableInteger(rawSlot, 1, MAX_SLOT_INDEX)
+    if not (bag and slot) then return nil end
+    local ok, word = pcall(BBB.StackSellAdvice, BBB, itemId, bag, slot)
+    if ok and (word == "auction" or word == "vendor") then return word end
+    return nil
+end
+
+local function addSellLine(tooltip, word)
+    if word == "auction" then
+        local r, g, b = layout.markColor()
+        tooltip:AddLine(layout.block .. label("TOOLTIP_SELL_AUCTION", "Auction it"), r, g, b)
+        return
+    end
+    local r, g, b = layout.ageColor()
+    tooltip:AddLine(layout.block .. label("TOOLTIP_SELL_VENDOR", "Vendor it"), r, g, b)
+end
+
+-- The item each tooltip's last draw put the auction count of on an age row.
+local countShown = {}
+
+--- Whether GameTooltip's last draw put the auction count of `itemId`'s own row (no
+--- variant's) on it: the Market's row hover then leaves its own count out.
+function BBB:TooltipCountsAuctions(itemId)
+    local tooltip = rawget(_G, "GameTooltip")
+    return itemId ~= nil and tooltip ~= nil and countShown[tooltip] == itemId
+end
+
 local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be refilled with another item with no clear dispatch: stop any
@@ -1269,12 +1366,14 @@ local function addPriceLine(tooltip, itemId, slotOf)
     stopRefRetraction(tooltip)
     stopRefWords(tooltip)
     wordsChangeAt = nil
+    countDrawn = false
+    countShown[tooltip] = nil
     -- KILL SWITCH, read at call time. It grants nothing: the resolution below answers nil
     -- unless a source is open.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     -- The player's switches, resolved whole inside one containment; unreadable fails closed.
     local readable, enabled, showStack, showMarket, showTrend, span, plain, showVariants,
-        showBuyout, showSold, soldLow, soldMedium, soldHigh, soldRange =
+        showBuyout, showSold, soldLow, soldMedium, soldHigh, soldRange, showSell =
         pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
     -- The hovered link, and the WoW Forever price variant it names for this item.
@@ -1334,6 +1433,9 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- The stack on show, or nil (see shownStack) — asked only now that a row draws, and
     -- only where the player shows the stack row.
     local stack = showStack and not unpriced and shownStack(tooltip, itemId, slotOf) or nil
+    -- The count and the advice speak only of the hovered item's own figures.
+    showSell = showSell and not variant and BBB:TooltipSellOffered()
+    local count = showSell and auctionsText(fields, row) or nil
     -- Two provenances (the sweep leads, delivered rows under it): each age sits under the
     -- figures it dates. With one provenance the age row comes last for the block.
     local twoSources = (fromScan or fromPeer) and minBuyout and (marketValue or sold or change)
@@ -1395,15 +1497,22 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true
     if not twoSources then
+        -- The block's one age row dates the delivered row only where that row leads.
         itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
             fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
-            fromPeer, peerAt, peerFrom, peerEndsAt, priceVariant)
+            fromPeer, peerAt, peerFrom, peerEndsAt, priceVariant,
+            not (fromScan or fromPeer) and count or nil)
     end
     -- The delivered rows' own age, under them.
     if twoSources then
         local dates = not marketValue and "trend" or (sold or change) and "both" or "market"
         addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous,
-            dates)
+            dates, count)
+    end
+    if countDrawn and priceVariant == nil then countShown[tooltip] = itemId end
+    if showSell then
+        local word = sellAdvice(tooltip, itemId, slotOf)
+        if word then addSellLine(tooltip, word) end
     end
     -- The list's rows are the figures the two switches show, so it hangs only under one.
     if showVariants and (minBuyout or marketValue) then
@@ -1461,6 +1570,7 @@ local function onTooltipCleared(self)
     stopItemAge(self)
     stopRefRetraction(self)
     stopRefWords(self)
+    countShown[self] = nil
     self.bbbPricedItem = nil
 end
 
@@ -1468,6 +1578,7 @@ local function onTooltipHidden(self)
     stopItemAge(self)
     stopRefRetraction(self)
     stopRefWords(self)
+    countShown[self] = nil
 end
 
 local function hookTooltipLifecycle(tooltip)

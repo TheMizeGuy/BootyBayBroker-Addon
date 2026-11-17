@@ -528,6 +528,32 @@ declare({
     label = function() return label("PREF_TOOLTIP_CHANGE_LABEL", "Change over") end,
 })
 
+-- The tooltip's auction count and, over a stack in the bags, whether to auction or vendor
+-- it (Tooltip.lua TooltipSellOffered: Retail and WoW Forever), on until switched off. Drawn
+-- on the Prices line: the In game tab has no row to spare. The cell declares no AceDB
+-- default, so Restore defaults clears it rather than writing one.
+declare({
+    id = "tooltip.sell", page = "game", group = "tooltip", kind = "toggle", default = true,
+    needs = "tooltip", beside = "tooltip", apply = refillPinned,
+    offered = function(self)
+        return self:PreferenceOffered("tooltip") and answers(self, "TooltipSellOffered")
+    end,
+    reset = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        t.sell = nil
+        return true
+    end,
+    label = function() return label("PREF_TOOLTIP_SELL_LABEL", "Where to sell") end,
+    text = function() return label("PREF_TOOLTIP_SELL", "Show Auction it or Vendor it") end,
+    hint = function()
+        return label("PREF_TOOLTIP_SELL_HINT",
+            "On a stack in your bags: Auction it where your Bag highlight rule would mark"
+            .. " it, Vendor it where a vendor pays more than its auction figures bring after"
+            .. " the house's cut. Also shows how many auctions are up.")
+    end,
+}, cell("tooltip", "sell"))
+
 declare({
     id = "bags", page = "game", group = "bags", kind = "toggle", default = true,
     command = "/bbb bags",

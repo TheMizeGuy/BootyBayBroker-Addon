@@ -1462,15 +1462,16 @@ end
 
 -- The scan-fresh source's answer for one item: its figure (nil when the sweep did not
 -- list it), the sweep's stamp, and when the source stops answering; the stamps come back
--- whenever the source is open, whether or not it holds the item.
+-- whenever the source is open, whether or not it holds the item. Last, the sweep's own
+-- level for the item where it set that figure aside (ScanPrices.lua).
 local function scanSource(self, itemId)
     if not priceDeliveryEnabled(self) then return nil end
     if type(self.ScanPriceFor) ~= "function" then return nil end
-    local value, at, endsAt, open, continuous = self:ScanPriceFor(itemId)
+    local value, at, endsAt, open, continuous, level = self:ScanPriceFor(itemId)
     -- Backward compatibility for a co-resident/older Scanner implementation and
     -- for the narrow test seams that predate the explicit presence bit.
     if open == nil then open = endsAt ~= nil end
-    return value, at, endsAt, open, continuous
+    return value, at, endsAt, open, continuous, level
 end
 
 local function scanWindowEnd(self)
@@ -2078,7 +2079,9 @@ end
 --   fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom   the peer source's half;
 --   ownBuyout, ownFromScan       the min buyout arbitrated with the peer source left
 --                                out, and whether it is the player's own sweep;
---   variantExact                 the answer is the price variant `variant` names.
+--   variantExact                 the answer is the price variant `variant` names;
+--   scanLevel                    the sweep's own level for the item where it set its
+--                                min buyout aside (ScanPriceFor), nil for a variant's row.
 -- The window returns come back even when this item has no row ("no window" differs
 -- from "not in the data"). A scan- or peer-only draw has no delivered half. An item no
 -- figure can describe (UNPRICEABLE_ITEM_IDS) answers like an unlisted one.
@@ -2090,18 +2093,20 @@ end
 -- the answer is exactly the base item's.
 function BBB:GetPriceRow(itemId, variant)
     local bucket = currentBucket(self)
-    local scanBuyout, scanAt, scanEndsAt, scanOpen, scanContinuous = scanSource(self, itemId)
+    local scanBuyout, scanAt, scanEndsAt, scanOpen, scanContinuous, scanLevel =
+        scanSource(self, itemId)
     local peerBuyout, peerAt, peerEndsAt, peerOpen, peerFrom = peerSource(self, itemId)
     peerOpen = peerOpen == true
     local unpriceable = UNPRICEABLE_ITEM_IDS[itemId] == true
-    if unpriceable then scanBuyout, peerBuyout = nil, nil end
+    if unpriceable then scanBuyout, peerBuyout, scanLevel = nil, nil, nil end
     if not bucket then
         if not scanOpen and not peerOpen then return nil end
         local buyout, fromScan, fromPeer, ownBuyout, ownFromScan = arbitrateWithPeer(self, nil,
             itemId, scanBuyout, scanAt, peerBuyout, peerAt)
         return nil, nil, nil, nil, nil, buyout, fromScan, scanAt, scanEndsAt,
             false, scanOpen and true or false, nil, false, scanContinuous and true or false,
-            fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, ownBuyout, ownFromScan, false
+            fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom, ownBuyout, ownFromScan, false,
+            scanLevel
     end
     if not unpriceable and priceVariantId(variant) then
         local exact, exactBuyout, exactAt = variantReading(self, bucket, itemId, variant)
@@ -2109,7 +2114,7 @@ function BBB:GetPriceRow(itemId, variant)
             return exact, VARIANT_FIELDS, nil, bucket.downloadTime, bucket.observedAt,
                 exactBuyout, false, scanAt, scanEndsAt, true, scanOpen and true or false,
                 exactAt, true, scanContinuous and true or false, false, peerAt, peerEndsAt,
-                peerOpen, peerFrom, exactBuyout, false, true
+                peerOpen, peerFrom, exactBuyout, false, true, nil
         end
     end
     local buyout, fromScan, fromPeer, row = nil, false, false, nil
@@ -2128,7 +2133,7 @@ function BBB:GetPriceRow(itemId, variant)
         bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
-        ownBuyout, ownFromScan, false
+        ownBuyout, ownFromScan, false, scanLevel
 end
 
 -- A continuous WoW Forever chunk may also carry `variantsLastSeen = { [itemId] =
@@ -2418,6 +2423,61 @@ local function marketUnsupported(market, boundFloor, disagrees, notListed)
         or (boundFloor ~= nil and market > boundFloor)) or false
 end
 
+-- The delivery's highest confidence: a whole market, or a level the house's own days settle.
+local TOP_CONFIDENCE = 3
+
+-- May this item's min buyout be judged against a level at all: only on WoW Forever, and
+-- only an item ItemVersionKind reads as "item". A weapon or armor piece's cheapest
+-- listing can be its honest price under asking prices that are not, and an item whose
+-- class cannot be read is not judged.
+local function levelJudged(self, itemId)
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if not okVersion or version ~= "forever" or type(self.ItemVersionKind) ~= "function" then
+        return false
+    end
+    local okKind, kind = pcall(self.ItemVersionKind, self, itemId)
+    return okKind and kind == "item"
+end
+
+-- Is `buyout`, the delivered row's own min buyout, far under that row's market value: a
+-- listing to buy, not what the item is worth? Only on WoW Forever, in a row at the top
+-- confidence with none of the bits 4, 8 and 16 (under 4 the house's older level stands in
+-- for the market value; 8 and 16 are left out only to be safe, since a row of
+-- WHOLE_MARKET_LISTINGS or more auctions is served with them clear), whose market value is
+-- supported, over at least PRICE_LOW_OUTLIER_MIN_LISTINGS auctions, under
+-- PRICE_LOW_OUTLIER_PERCENT of it; never a variant's own row, and only an item levelJudged
+-- takes.
+local function farUnder(self, itemId, quote, buyout, confidence, flags)
+    local market, auctions = quote.market, quote.auctions
+    if not buyout or not market or quote.marketUnsupported or quote.variantExact
+        or confidence ~= TOP_CONFIDENCE or type(flags) ~= "number" or flags < 0
+        or flags >= 2 ^ 31 or flags ~= math.floor(flags) or math.floor(flags / 4) % 8 ~= 0 then
+        return false
+    end
+    local percent = BBB.StoredBound(BBB.PRICE_LOW_OUTLIER_PERCENT, 20)
+    if not auctions or auctions < BBB.StoredBound(BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS, 10)
+        or percent <= 0 or percent > 100 then
+        return false
+    end
+    local bound = math.floor(market * percent / 100)
+    if bound <= 0 or buyout >= bound then return false end
+    return levelJudged(self, itemId)
+end
+
+-- Is `buyout`, the player's sweep's min buyout, far under `level`, that sweep's own level
+-- for the item (ScanPriceFor), by the same share: `farUnder, level`. The level comes back
+-- only where the delivered row's own verdict would not refuse it as a min buyout, so a
+-- figure the row's bound or dispute leaves unsupported never values the item.
+local function sweepFarUnder(self, itemId, quote, buyout, level, boundFloor, disputed)
+    if not buyout or type(level) ~= "number" or quote.variantExact then return false, nil end
+    local percent = BBB.StoredBound(BBB.PRICE_LOW_OUTLIER_PERCENT, 20)
+    if percent <= 0 or percent > 100 then return false, nil end
+    local bound = math.floor(level * percent / 100)
+    if bound <= 0 or buyout >= bound or not levelJudged(self, itemId) then return false, nil end
+    if buyoutUnsupported(level, quote.market, boundFloor, disputed) then return true, nil end
+    return true, level
+end
+
 -- A stamp a quote may carry: `validExpiry`'s shape (a positive safe integer of epoch
 -- seconds), which is the class every price stamp in this file is held to.
 local function quoteStamp(stamp)
@@ -2489,6 +2549,17 @@ end
 ---   stay on the quote as what the house showed, which a tooltip draws and a post
 ---   undercuts; ItemUnitValue is what reads these, and a copy that leads with
 ---   `ownBuyout` values by `ownBuyoutUnsupported`;
+--- * `buyoutFarUnder` / `ownBuyoutFarUnder` — on WoW Forever, `buyout` (`ownBuyout`) is far
+---   under its own reading's level: the delivered row's min buyout under that row's
+---   supported market value (farUnder), or the player's sweep's under the sweep's own
+---   level for the item (sweepFarUnder). A listing to buy, which still undercuts and values
+---   the item only through `buyoutLevel`. A peer's figure is never judged against a level:
+---   on a peer-led quote `ownBuyout` is, and a peer's `buyout` at or under a far-under
+---   `ownBuyout` takes that verdict but no level, while one over it is left as it is;
+--- * `buyoutLevel` / `ownBuyoutLevel` — that sweep's level, where its min buyout is far
+---   under it and the delivered row's own verdict would not refuse the level as a min
+---   buyout: what the item is worth in the min buyout's place, dated as the sweep is. Never
+---   `buyoutLevel` on a peer-led quote, whose leading figure is dated as the peer's;
 --- * `soldPerDay`, `soldPerDayLow`, `soldPerDayHigh`, `trend1d`, `trend3d`, `trend7d` — the
 ---   delivered row's sales and trend cells where they are numbers, dated as `auctions` is;
 ---   display only, worded by SalesTrendRows (which holds what draws), and no total, mark,
@@ -2511,8 +2582,8 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     if type(self.GetPriceRow) ~= "function" then return nil end
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
-        fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan, variantExact =
-        self:GetPriceRow(itemId, variant)
+        fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan, variantExact,
+        scanLevel = self:GetPriceRow(itemId, variant)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     local quote = into
     if type(quote) == "table" then
@@ -2530,6 +2601,8 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.ownBuyout, quote.ownFromScan, quote.ownSource, quote.ownAsOf = nil, false, nil, nil
         quote.buyoutUnsupported, quote.ownBuyoutUnsupported = false, false
         quote.marketUnsupported = false
+        quote.buyoutFarUnder, quote.ownBuyoutFarUnder = false, false
+        quote.buyoutLevel, quote.ownBuyoutLevel = nil, nil
     else
         quote = {
             deliveredOpen = deliveredOpen and true or false,
@@ -2543,15 +2616,18 @@ function BBB:ItemPriceQuote(itemId, into, variant)
             buyoutUnsupported = false,
             ownBuyoutUnsupported = false,
             marketUnsupported = false,
+            buyoutFarUnder = false,
+            ownBuyoutFarUnder = false,
         }
     end
     if type(buyout) == "number" and buyout > 0 then quote.buyout = buyout end
-    local confidenceCol, seenCol
+    local seenCol, confidence, flags
     local boundFloor, disagrees = nil, false
     if type(row) == "table" and type(fields) == "table" then
-        local marketCol, auctionsCol, flagsCol
+        local marketCol, auctionsCol, confidenceCol, flagsCol
         for name in pairs(TREND_COLUMNS) do trendAt[name] = nil end
         marketCol, auctionsCol, confidenceCol, flagsCol, seenCol = quoteColumns(fields, trendAt)
+        confidence, flags = confidenceCol and row[confidenceCol], flagsCol and row[flagsCol]
         for name, column in pairs(trendAt) do
             local cell = row[column]
             if type(cell) == "number" then quote[name] = cell end
@@ -2561,11 +2637,9 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.rowAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
             observedAt)
         quote.auctions = auctionCount(auctionsCol and row[auctionsCol])
-        quote.notListed = deliveredContinuous and notListedFlags(flagsCol and row[flagsCol])
-            or false
+        quote.notListed = deliveredContinuous and notListedFlags(flags) or false
         if deliveredContinuous then
-            boundFloor, disagrees = rowVerdict(confidenceCol and row[confidenceCol],
-                flagsCol and row[flagsCol], quote.auctions)
+            boundFloor, disagrees = rowVerdict(confidence, flags, quote.auctions)
         end
     end
     if quote.market then
@@ -2604,23 +2678,47 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.ownBuyout, quote.ownFromScan = quote.buyout, quote.fromScan
         quote.ownSource, quote.ownAsOf = quote.source, quote.asOf
     end
+    -- A row nothing lists now judged listings that are gone: a buyout beside it is a
+    -- newer reading of the house, held to the bound alone.
+    local disputed = disagrees and not quote.notListed
     if boundFloor or disagrees then
         local market = quote.market
         quote.marketUnsupported = marketUnsupported(market, boundFloor, disagrees,
             quote.notListed)
-        -- A row nothing lists now judged listings that are gone: a buyout beside it is a
-        -- newer reading of the house, held to the bound alone.
-        local disputed = disagrees and not quote.notListed
         quote.buyoutUnsupported = buyoutUnsupported(quote.buyout, market, boundFloor, disputed)
         quote.ownBuyoutUnsupported = buyoutUnsupported(quote.ownBuyout, market, boundFloor,
             disputed)
+    end
+    -- Each reading's figure is judged against that reading's own level, never another's:
+    -- the delivered row's against its market value, the sweep's against its own listings.
+    -- A peer's figure is never judged against a level.
+    if quote.fromPeer then
+        if quote.ownFromScan then
+            quote.ownBuyoutFarUnder, quote.ownBuyoutLevel = sweepFarUnder(self, itemId, quote,
+                quote.ownBuyout, scanLevel, boundFloor, disputed)
+        elseif deliveredContinuous then
+            quote.ownBuyoutFarUnder = farUnder(self, itemId, quote, quote.ownBuyout, confidence,
+                flags)
+        end
+        -- A peer's figure at or under a far-under own one is that listing or a cheaper one,
+        -- read later: it values nothing. The own level stays on the own figures, since a
+        -- min-buyout value is named by the leading figure's source and age, the peer's.
+        if quote.ownBuyoutFarUnder and quote.buyout <= quote.ownBuyout then
+            quote.buyoutFarUnder = true
+        end
+    elseif quote.fromScan then
+        quote.buyoutFarUnder, quote.buyoutLevel = sweepFarUnder(self, itemId, quote,
+            quote.buyout, scanLevel, boundFloor, disputed)
+        quote.ownBuyoutFarUnder, quote.ownBuyoutLevel = quote.buyoutFarUnder, quote.buyoutLevel
+    elseif deliveredContinuous then
+        quote.buyoutFarUnder = farUnder(self, itemId, quote, quote.buyout, confidence, flags)
+        quote.ownBuyoutFarUnder = quote.buyoutFarUnder
     end
     -- Tooltip.lua's addLastSeenLine rule, arm for arm (a seeded case holds the two
     -- equal): only under a promoted market value, since a buyout that leads is itself
     -- the listing the figure would deny. itemObservedAt is the row's own stamp,
     -- validated at or before now, and present only on a continuous delivery.
     if quote.notListed and quote.buyout == nil and quote.market and itemObservedAt ~= nil then
-        local confidence = confidenceCol and row[confidenceCol]
         local seen = seenCol and drawableCopper(row[seenCol])
         if type(confidence) == "number" and confidence > 0 and seen and seen >= 1 then
             quote.lastSeen = seen
@@ -2716,15 +2814,20 @@ end
 --- What one of this item is WORTH in copper, and which figure said so: the arbitrated
 --- min buyout above zero, else the delivered market value above zero, each unless the
 --- delivered row's own verdict says nothing supports it (`buyoutUnsupported`,
---- `marketUnsupported`), else nil. Returns
---- `copper, basis, quote` (basis "buyout" or "market"); `nil, nil, quote` when an open
---- source prices neither. The one value rule: the bag total and every menu value read
---- it. `into` and `variant` are ItemPriceQuote's.
+--- `marketUnsupported`); a min buyout far under its own reading's level
+--- (`buyoutFarUnder`) gives way to that sweep's level (`buyoutLevel`), else to the market
+--- value; else nil. Returns
+--- `copper, basis, quote` (basis "buyout" or "market"; a level is "buyout", the sweep's
+--- own figure, sourced and dated as the quote's leading one); `nil, nil, quote` when an
+--- open source prices neither. The one value rule: the bag total and every menu value
+--- read it, by the copper it returns, never the quote's `buyout`. `into` and `variant`
+--- are ItemPriceQuote's.
 function BBB:ItemUnitValue(itemId, into, variant)
     local quote = self:ItemPriceQuote(itemId, into, variant)
     if not quote then return nil end
     if quote.buyout and not quote.buyoutUnsupported then
-        return quote.buyout, "buyout", quote
+        if not quote.buyoutFarUnder then return quote.buyout, "buyout", quote end
+        if quote.buyoutLevel then return quote.buyoutLevel, "buyout", quote end
     end
     if quote.market and not quote.marketUnsupported then return quote.market, "market", quote end
     return nil, nil, quote

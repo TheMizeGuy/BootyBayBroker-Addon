@@ -2501,6 +2501,7 @@ end
 -- copy whose min buyout, source and age are the ones the delivery and the player's own
 -- sweep give without it. A figure the delivered row's own verdict leaves unsupported is
 -- left out of the copy, as BBB:ItemUnitValue leaves it out of a value.
+-- The copy's far-under verdict and level are the player's own reading's.
 function steps.quoteFor(self, itemId, variant)
     if not callable(self.ItemPriceQuote) then return nil end
     local ok, quote = pcall(self.ItemPriceQuote, self, itemId, nil, variant)
@@ -2516,6 +2517,8 @@ function steps.quoteFor(self, itemId, variant)
         own.source, own.asOf = quote.ownSource, quote.ownAsOf
         own.fromPeer, own.peerFrom = false, nil
         own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
+        own.buyoutFarUnder = quote.ownBuyoutFarUnder == true
+        own.buyoutLevel = quote.ownBuyoutLevel
     end
     if own.marketUnsupported then
         own.market, own.marketSource, own.marketAsOf = nil, nil, nil
@@ -3709,8 +3712,15 @@ local function rememberedPrice(self, row)
     return steps.rememberedFor(self, row)
 end
 
+-- The min buyout a row's worth is measured off: the quote's own, save one far under its own
+-- reading's level (`buyoutFarUnder`), which gives way to that level or to none.
+function steps.worthBuyout(quote)
+    if not quote.buyoutFarUnder then return quote.buyout end
+    return quote.buyoutLevel
+end
+
 -- The figure a local row's operation is measured off, what it is, and when it was read:
--- the delivered market value, else the quote's min buyout, else the player's last posted
+-- the delivered market value, else the quote's worth buyout, else the player's last posted
 -- price; nil asks the player for a price. Never the listing the row undercuts (a floor
 -- measured off it would follow a mispriced listing down); with nothing else, that listing
 -- is only a suggestion (`suggestionFor`). `quote` is the row's own (steps.rowQuote): no
@@ -3718,8 +3728,9 @@ end
 -- version of the item only its own variant's row.
 local function localReference(quote, remembered)
     if quote and quote.market then return quote.market, "market", quote.marketAsOf end
-    if quote and quote.buyout then
-        return quote.buyout, quote.fromScan and "scan" or "buyout", quote.asOf
+    local buyout = quote and steps.worthBuyout(quote)
+    if buyout then
+        return buyout, quote.fromScan and "scan" or "buyout", quote.asOf
     end
     if remembered and remembered.unitCopper then
         return remembered.unitCopper, "last", remembered.at
@@ -3730,7 +3741,7 @@ end
 -- The rule's own min price for a local row, before the vendor's price and the house's
 -- grain, with the name and the instant of the figure that set it: the player's share of
 -- the row's value (localReference), and where the held min buyout counts
--- (steps.buyoutFloor) their share of that min buyout where it is the larger. A share that
+-- (steps.buyoutFloor), save a far-under one, their share of it where larger. A share that
 -- is a discount never forbids one undercut of the min buyout (on a whole-silver house a
 -- silver is more than a twentieth of a cheap item), and the share never stands over the
 -- highest price the house takes at or under `maximum`, the max price.
@@ -3738,7 +3749,7 @@ function steps.ruleFloor(self, quote, remembered, defaults, grain, maximum)
     local reference, kind, asOf = localReference(quote, remembered)
     if not reference then return nil end
     local minimum = math.floor(reference * defaults.floorPercent / 100)
-    local buyout = quote and positiveInt(quote.buyout) or nil
+    local buyout = quote and not quote.buyoutFarUnder and positiveInt(quote.buyout) or nil
     if buyout and steps.buyoutFloor(self) then
         local share = math.floor(buyout * defaults.buyoutPercent / 100)
         if defaults.buyoutPercent < 100 then
@@ -3758,7 +3769,7 @@ end
 
 -- What a row's reference is right now, as one comparable word: `fixed` for a price
 -- the player typed, `none` where nothing prices it, else the reference's kind and
--- figure, and the min buyout where it measures the min price. A row priced under one key
+-- figure, and the min buyout where steps.ruleFloor reads it. A row priced under one key
 -- and read under another is re-priced (settleRow).
 referenceKeyOf = function(self, row)
     local terms = localTerms[row.identity]
@@ -3767,8 +3778,9 @@ referenceKeyOf = function(self, row)
     local reference, kind = localReference(quote, remembered)
     if not reference then return "none" end
     local key = kind .. ":" .. tostring(reference)
-    if quote and quote.buyout and steps.buyoutFloor(self) then
-        key = key .. ":" .. tostring(quote.buyout)
+    local buyout = quote and not quote.buyoutFarUnder and quote.buyout
+    if buyout and steps.buyoutFloor(self) then
+        key = key .. ":" .. tostring(buyout)
     end
     return key
 end

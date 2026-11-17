@@ -953,8 +953,8 @@ end
 
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
 -- unless a fragment would replace a larger, still-fresh one. Returns false and the
--- refusal ("identity", "ruleset", "no-clock", "kept-better"), or true, nil and the key
--- written. `stats.house` "Neutral" names a neutral goblin house's own market.
+-- refusal ("identity", "ruleset", "no-clock", "kept-better"), or true, nil, the key
+-- written and the envelope. `stats.house` "Neutral" names a neutral goblin house's own market.
 -- `stats.complete` is the wire label, `stats.walked` retention-only (never written); a
 -- proven hole clears both. `stats.takenFrameOnly` selects the shorter keep-better window.
 -- `stats.scanType` and `stats.startedAt` are the producer's own: the mechanism and the
@@ -1102,7 +1102,7 @@ local function StoreExport(rows, region, stats)
             end)
             for i = 1, #held - (LOCAL_SCAN_KEEP - 1) do exports[held[i].key] = nil end
         end
-        return true, nil, key
+        return true, nil, key, envelope
     end
     -- Packed when this install's helper advertised the parser, flat otherwise. The flat
     -- envelope keeps the exact field set every helper since svSchema 2 reads.
@@ -1172,7 +1172,298 @@ local function StoreExport(rows, region, stats)
     if type(held) == "table" then held[key] = nil end
     self:PruneExports(key)
     for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], key, envelope) end
-    return true, nil, key
+    return true, nil, key, envelope
+end
+
+-- ── A WoW Forever sweep's own levels ────────────────────────────────────────
+--
+-- A sweep's min buyout far under the rest of its own listings is a listing to buy, not
+-- what the item is worth. After a WoW Forever sweep is stored, each item with at least
+-- PRICE_LOW_OUTLIER_MIN_LISTINGS priced listings whose min unit buyout is under
+-- PRICE_LOW_OUTLIER_PERCENT of the sweep's own lowest-slice level keeps that level, in the
+-- envelope's `lowLevelsPacked` (the summary's `id:unit` grammar), which ScanPrices.lua
+-- reads beside the summary. Only the sweep's own listings judge it, only an item
+-- ItemVersionKind reads as "item" is judged, and a goblin house's sweep never is.
+
+-- The website's lowest-slice market value of one item's listings, in copper or nil:
+-- export rows, read at cell 2 (the quantity) and cell 3 (the unit price) and never
+-- reordered. Sorted by unit price, then quantity, and read unit by unit: the cheapest 15
+-- percent of the units always taken, the slice extended to at most 30 percent while each
+-- listing's unit price is at most 1.2 times the last; the slice's units over 1.5 times its
+-- mean dropped; the mean of the rest, rounded half up, at least 1. Only a finite unit price
+-- above 0 and a whole quantity in [1, 2^53) count; nil where none does or the value passes
+-- 2^53. Published on the seam as `lowestSliceMarketValue`.
+local lowestSlice
+do
+    local SAFE = 2 ^ 53 - 1
+    local BASE_PERCENT, MAX_PERCENT, STEP, DROP = 15, 30, 1.2, 1.5
+    local sort = table.sort
+
+    -- The quantity-weighted mean of the slice's entries priced at or under `cut` (all
+    -- where nil), or the plain mean of their prices where a sum would pass 2^53.
+    local function sliceMean(prices, takes, n, cut)
+        local total, quantity, unitSum, count = 0, 0, 0, 0
+        for k = 1, n do
+            local price = prices[k]
+            if cut == nil or price <= cut then
+                total = total + price * takes[k]
+                quantity = quantity + takes[k]
+                unitSum = unitSum + price
+                count = count + 1
+            end
+        end
+        if count == 0 or quantity <= 0 then return nil end
+        if total <= SAFE and quantity <= SAFE then return total / quantity end
+        return unitSum / count
+    end
+
+    lowestSlice = function(listings)
+        -- Grouped by price, so a deep book sorts its distinct prices and each price's
+        -- quantities with the native comparison, in the website's order exactly.
+        local groups, distinct, d = {}, {}, 0
+        for i = 1, #listings do
+            local row = listings[i]
+            if type(row) == "table" then
+                local quantity, price = row[2], row[3]
+                if type(price) == "number" and price == price and price > 0
+                    and price < math.huge and type(quantity) == "number" and quantity >= 1
+                    and quantity <= SAFE and quantity == floor(quantity) then
+                    local held = groups[price]
+                    if held == nil then
+                        d = d + 1
+                        distinct[d] = price
+                        groups[price] = quantity
+                    elseif type(held) == "number" then
+                        groups[price] = { held, quantity }
+                    else
+                        held[#held + 1] = quantity
+                    end
+                end
+            end
+        end
+        if d == 0 then return nil end
+        sort(distinct)
+        local units = 0
+        for k = 1, d do
+            local held = groups[distinct[k]]
+            if type(held) == "number" then
+                units = units + held
+            else
+                sort(held)
+                for j = 1, #held do units = units + held[j] end
+            end
+        end
+        local base = floor(units * BASE_PERCENT / 100)
+        local limit = math.max(1, floor(units * MAX_PERCENT / 100))
+        local prices, takes, m, taken, previous = {}, {}, 0, 0, nil
+        for k = 1, d do
+            local price = distinct[k]
+            if taken >= limit then break end
+            if previous ~= nil and taken >= base and price > previous * STEP then break end
+            local held = groups[price]
+            local single = type(held) == "number"
+            for j = 1, single and 1 or #held do
+                if taken >= limit then break end
+                local take = math.min(single and held or held[j], limit - taken)
+                m = m + 1
+                prices[m], takes[m] = price, take
+                taken = taken + take
+            end
+            previous = price
+        end
+        local mean = sliceMean(prices, takes, m, nil)
+        if mean == nil then return nil end
+        local value = sliceMean(prices, takes, m, mean * DROP)
+        if value == nil then return nil end
+        -- Half up, as the website rounds; floor(value + 0.5) is off by one just under a half.
+        local rounded = floor(value)
+        if value - rounded >= 0.5 then rounded = rounded + 1 end
+        if rounded > SAFE then return nil end
+        return math.max(1, rounded)
+    end
+end
+
+-- The level pass over one stored sweep, in steps: `step(budget, overdue)` reads at most
+-- `budget` rows (a judged item counts its listings), stopping early once `overdue()`
+-- (asked every 64 rows and after each judged item) says the turn is spent, and answers
+-- whether the pass is done; `levels()` is then every item set aside, uncapped. `prices`
+-- is the sweep's published map: an item is judged only where its rows' min is that
+-- figure, so they hold its every listing, and only where `judged(id)` answers true.
+-- Neither table may change between steps.
+local newLevelPass
+do
+    -- The slice's widest share of an item's units (lowestSlice).
+    local SLICE_PERCENT = 30
+
+    newLevelPass = function(rows, prices, percent, minListings, judged)
+        local count, units, cheap, low = {}, {}, {}, {}
+        local verdicts, listings, order = {}, {}, {}
+        local levels = {}
+        local phase, index, total = 1, 0, #rows
+        local pass = {}
+
+        -- Whether `id` may be set aside, decided at its first row in the second walk. An
+        -- item whose units priced at most 100 / percent times its min fill the widest
+        -- slice is valued at most that, so its min cannot be under the bound.
+        local function candidate(id)
+            local n, min = count[id], prices[id]
+            if n == nil or n < minListings or low[id] ~= min then return false end
+            if (cheap[id] or 0) >= math.max(1, floor(units[id] * SLICE_PERCENT / 100)) then
+                return false
+            end
+            return judged(id) == true
+        end
+
+        function pass:step(budget, overdue)
+            local processed = 0
+            while phase < 3 do
+                if index >= total then
+                    phase, index = phase + 1, 0
+                else
+                    index = index + 1
+                    processed = processed + 1
+                    local row = rows[index]
+                    local id = type(row) == "table" and row[1] or nil
+                    local min = id ~= nil and prices[id] or nil
+                    local quantity, price = min and row[2], min and row[3]
+                    if type(price) == "number" and price > 0 and price < math.huge
+                        and type(quantity) == "number" and quantity >= 1
+                        and quantity < 2 ^ 53 and quantity == floor(quantity) then
+                        if phase == 1 then
+                            count[id] = (count[id] or 0) + 1
+                            units[id] = (units[id] or 0) + quantity
+                            if price * percent <= min * 100 then
+                                cheap[id] = (cheap[id] or 0) + quantity
+                            end
+                            if low[id] == nil or price < low[id] then low[id] = price end
+                        else
+                            local verdict = verdicts[id]
+                            if verdict == nil then
+                                verdict = candidate(id)
+                                verdicts[id] = verdict
+                                if verdict then
+                                    listings[id] = {}
+                                    order[#order + 1] = id
+                                end
+                            end
+                            if verdict then
+                                local held = listings[id]
+                                held[#held + 1] = row
+                            end
+                        end
+                    end
+                    if processed >= budget then return false end
+                    if overdue and processed % 64 == 0 and overdue() then return false end
+                end
+            end
+            while index < #order do
+                index = index + 1
+                local id = order[index]
+                local held = listings[id]
+                listings[id] = nil
+                processed = processed + #held
+                local level = lowestSlice(held)
+                local bound = level and floor(level * percent / 100) or 0
+                if bound > 0 and prices[id] < bound then levels[id] = level end
+                if processed >= budget or (overdue and overdue()) then
+                    return index >= #order
+                end
+            end
+            return true
+        end
+
+        function pass:levels() return levels end
+        return pass
+    end
+end
+
+-- At most this many items keep a level, the largest level-to-min ratios first.
+local LOW_LEVELS_MAX = 64
+
+-- `levels` cut to LOW_LEVELS_MAX by that order, ties to the lower item id.
+local function capLevels(levels, prices)
+    local ids = {}
+    for id in pairs(levels) do ids[#ids + 1] = id end
+    if #ids <= LOW_LEVELS_MAX then return levels end
+    table.sort(ids, function(a, b)
+        local ra, rb = levels[a] / prices[a], levels[b] / prices[b]
+        if ra ~= rb then return ra > rb end
+        return a < b
+    end)
+    local kept = {}
+    for i = 1, LOW_LEVELS_MAX do kept[ids[i]] = levels[ids[i]] end
+    return kept
+end
+
+-- The pass in flight's finish, nil once it settled: a newer store supersedes it, and a
+-- /reload or logout runs it (OnScanLevelPassLogout) before SavedVariables are written.
+local levelPassFinish = nil
+
+-- After the scan lanes' own logout finish (priority 0), whose store can start a pass, and
+-- before SavedVarsBudget.lua's net (90), which measures the field the pass writes.
+local LEVEL_PASS_LOGOUT_PRIORITY = 50
+
+-- Set aside what `rows` hold under `envelope`, just stored at `key`, in bounded turns after
+-- the store's own frame (the replicate lane's, SCAN_WORK_BUDGET_MS each), or at once
+-- where the client takes no timer. Writes only into the envelope the store still holds,
+-- and only one that carries the packed summary.
+local function setAsideLowListings(rows, prices, key, envelope)
+    levelPassFinish = nil
+    if type(rows) ~= "table" or type(prices) ~= "table" or next(prices) == nil
+        or type(envelope) ~= "table" or type(envelope.priceSummaryPacked) ~= "table"
+        or type(BBB.ItemVersionKind) ~= "function" then
+        return
+    end
+    local percent = BBB.StoredBound(BBB.PRICE_LOW_OUTLIER_PERCENT, 20)
+    if percent <= 0 or percent > 100 then return end
+    local function readsAsItem(id)
+        local ok, kind = pcall(BBB.ItemVersionKind, BBB, id)
+        return ok and kind == "item"
+    end
+    local pass = newLevelPass(rows, prices, percent,
+        BBB.StoredBound(BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS, 10), readsAsItem)
+    local finishNow
+    local function settle()
+        if levelPassFinish == finishNow then levelPassFinish = nil end
+        local levels = capLevels(pass:levels(), prices)
+        if next(levels) == nil then return end
+        if not (rawequal(currentEnvelope(key), envelope)
+            or rawequal(currentEnvelope(key, LOCAL_SCAN_STORE), envelope)) then
+            return
+        end
+        envelope.lowLevelsPacked = packSummaryPairs(levels)
+        shared.adoptScanLevels(key, envelope)
+    end
+    finishNow = function()
+        pass:step(math.huge)
+        settle()
+    end
+    local turn
+    turn = function()
+        if levelPassFinish ~= finishNow then return end
+        local clock = rawget(_G, "debugprofilestop")
+        if type(clock) ~= "function" then clock = nil end
+        local startedAt = clock and clock()
+        local budgetMs = BBB.StoredBound(BBB.SCAN_WORK_BUDGET_MS, 2)
+        local overdue = clock and function() return clock() - startedAt >= budgetMs end
+        local rowBudget = 4 * math.max(1, BBB.StoredBound(BBB.SCAN_ROWS_PER_TICK, 500))
+        if pass:step(rowBudget, overdue) then return settle() end
+        if not BBB.ClientAfter(0, turn) then finishNow() end
+    end
+    levelPassFinish = finishNow
+    if type(BBB.AddEventListener) == "function" then
+        pcall(BBB.AddEventListener, BBB, "PLAYER_LOGOUT", "OnScanLevelPassLogout",
+            LEVEL_PASS_LOGOUT_PRIORITY)
+    end
+    if not BBB.ClientAfter(0, turn) then finishNow() end
+end
+
+-- The PLAYER_LOGOUT listener, which /reload fires too: the pass in flight finishes now,
+-- so the envelope is written with its levels.
+function BBB:OnScanLevelPassLogout()
+    local finish = levelPassFinish
+    levelPassFinish = nil
+    if finish then finish() end
 end
 
 -- ── THE RECORD-WRITER SEAM (ReplicateScan.lua's only route to disk) ─────────
@@ -1273,11 +1564,15 @@ function records.store(rows, opts)
         stats.rowCount = stated
     end
     if type(opts.summaryPacked) == "table" then stats.priceSummaryPacked = opts.summaryPacked end
-    local stored, reason, key = StoreExport(rows, opts.region, stats)
+    local stored, reason, key, envelope = StoreExport(rows, opts.region, stats)
     -- Adopt prices only where the write landed, and only under the key it landed at: a
     -- refusal leaves the snapshot describing the incumbent.
     adoptScanPrices({ priceMap = opts.priceMap, owned = opts.ownedPrices and true or nil },
         stored, key)
+    -- A goblin house's sweep prices no surface of this client, so nothing in it is judged.
+    if stored and opts.house == nil and records.sweepIsFeed() then
+        setAsideLowListings(rows, opts.priceMap, key, envelope)
+    end
     reportStoreOutcome(stats.complete and true or false, stored, reason, count,
         opts.uniqueCount, manual, nil, nil, opts.house)
     -- The verdict GetLastScanOutcome serves, in the shape the legacy finishers write.
@@ -1335,3 +1630,6 @@ shared.itemClassReader = records.itemClassReader
 shared.ownScanPriceable = records.ownScanPriceable
 shared.StoreExport = StoreExport
 shared.records = records
+shared.lowestSliceMarketValue = lowestSlice
+shared.newLevelPass = newLevelPass
+shared.LOW_LEVELS_MAX = LOW_LEVELS_MAX

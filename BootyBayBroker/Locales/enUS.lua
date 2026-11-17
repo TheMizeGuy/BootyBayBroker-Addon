@@ -121,6 +121,18 @@ L["TOOLTIP_TREND_AGED"] = "sales and trend · %s"
 -- under the other source's figure: one age dates all of them, so the row names them all.
 -- Compose it from TOOLTIP_MARKET_AGED's and TOOLTIP_TREND_AGED's own words, in that order.
 L["TOOLTIP_MARKET_TREND_AGED"] = "market value, sales and trend · %s"
+-- Retail and WoW Forever: how many auctions list the item, never how many units, drawn on
+-- the right of the age row that dates the delivered prices it comes with. %s is the count,
+-- already digit-grouped ("1,240"); _ONE is a count of one. Lowercase like the age row it
+-- shares, and short.
+L["TOOLTIP_AUCTIONS_ONE"] = "1 auction"
+L["TOOLTIP_AUCTIONS"] = "%s auctions"
+-- One line under the age rows over a stack in the player's bags (Retail and WoW Forever):
+-- _AUCTION where the player's Bag highlight rule would mark it, _VENDOR where a vendor pays
+-- more than its auction figures bring after the house's cut. Short imperatives; _VENDOR is
+-- the Auctioning row's AUC_ROW_VENDOR, so use that translation.
+L["TOOLTIP_SELL_AUCTION"] = "Auction it"
+L["TOOLTIP_SELL_VENDOR"] = "Vendor it"
 -- WoW Forever: a weapon's or armor's tooltip lists each variant of the item ("of the Bear")
 -- the addon holds a price for, one muted row each, a label on the left and its figure on
 -- the right in a narrow tooltip: keep each as short as the English. A variant is the
@@ -2278,6 +2290,16 @@ L["PREF_TOOLTIP_CHANGE_LABEL"] = "Change over"
 L["PREF_TOOLTIP_CHANGE_1D"] = "24 hours"
 L["PREF_TOOLTIP_CHANGE_3D"] = "3 days"
 L["PREF_TOOLTIP_CHANGE_7D"] = "7 days"
+-- The switch for the tooltip's auction count and its line over a stack in the bags
+-- (TOOLTIP_AUCTIONS, TOOLTIP_SELL_*; Retail and WoW Forever). Its text is drawn on the
+-- Prices line after PREF_TOOLTIP: keep it as short as the English, the two quoted words as
+-- TOOLTIP_SELL_AUCTION and TOOLTIP_SELL_VENDOR are translated. _LABEL shows only where that
+-- line has no room for it, but is measured always: keep it no longer than the page's other
+-- labels, since the widest one sets the column for the whole tab. _HINT is its hover, where
+-- "Bag highlight" is UI_SETTINGS_HIGHLIGHT.
+L["PREF_TOOLTIP_SELL_LABEL"] = "Where to sell"
+L["PREF_TOOLTIP_SELL"] = "Show Auction it or Vendor it"
+L["PREF_TOOLTIP_SELL_HINT"] = "On a stack in your bags: Auction it where your Bag highlight rule would mark it, Vendor it where a vendor pays more than its auction figures bring after the house's cut. Also shows how many auctions are up."
 L["PREF_BAGS_LABEL"] = "Value"
 L["PREF_BAGS"] = "Show the bag value line"
 L["PREF_BAGS_HINT"] = "One line on the bag window: what the items in your bags would sell for."

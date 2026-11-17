@@ -11,6 +11,7 @@ local localStoreOnly = shared.localStoreOnly
 local itemClassReader, ownScanPriceable = shared.itemClassReader, shared.ownScanPriceable
 local scanMaxRows, scanPriceWindowMax = shared.scanMaxRows, shared.scanPriceWindowMax
 local exportStoredListeners = shared.exportStoredListeners
+local LOW_LEVELS_MAX = shared.LOW_LEVELS_MAX
 
 -- How long the player's own banked sweep may price this realm's in-game surfaces where a
 -- delivered window exists: the server's earned window (180 minutes), so the two agree.
@@ -30,6 +31,9 @@ local scanPriceAt = nil    -- the envelope's OWN scannedAt, never the adoption's
 -- The envelope table the map was built beside, compared with rawequal in the choke: the
 -- second-granular stamp alone would pass a same-second replacement.
 local scanPriceEnvelope = nil
+-- itemId -> the sweep's own level where its min buyout is far under it (the envelope's
+-- `lowLevelsPacked`, ScanStore.lua), or nil; installed and cleared with the map.
+local scanLevelMap = nil
 
 -- Cached only on success, like Bridge.currentBucket's pool check: an unresolved region
 -- may resolve later.
@@ -42,17 +46,69 @@ local scanKeyMemo = nil
 -- One item's lowest unit buyout into a caller-owned map: positive and at most
 -- SCAN_PRICE_MAX_COPPER, Bridge's MAX_COPPER render ceiling, or a snapshot could report an
 -- open source that renders nothing. Scoped in a block.
-local recordScanPrice
+local recordScanPrice, scanCopper
 do
     local SCAN_PRICE_MAX_COPPER = 10 ^ 12
 
+    scanCopper = function(copper)
+        return type(copper) == "number" and copper == copper and copper > 0
+            and copper <= SCAN_PRICE_MAX_COPPER
+    end
+
     recordScanPrice = function(prices, itemId, unitBuyout)
         if type(itemId) ~= "number" or itemId ~= itemId then return end
-        if type(unitBuyout) ~= "number" or unitBuyout ~= unitBuyout then return end
-        if unitBuyout <= 0 or unitBuyout > SCAN_PRICE_MAX_COPPER then return end
+        if not scanCopper(unitBuyout) then return end
         local held = prices[itemId]
         if held == nil or unitBuyout < held then prices[itemId] = unitBuyout end
     end
+end
+
+-- Every `id:unit` pair in a packed summary's chunks (ScanStore.lua's grammar), anchored
+-- like the row reader, so a corrupt pair costs only itself; `visit` answering true ends
+-- the walk.
+local function eachPackedPair(packed, visit)
+    for i = 1, #packed do
+        local chunk = packed[i]
+        if type(chunk) == "string" then
+            local pos, len = 1, #chunk
+            while pos <= len do
+                local _, _, id, unit, after = chunk:find("^(%d+):(%d+)()", pos)
+                if id and (after > len or chunk:sub(after, after) == ",") then
+                    if visit(tonumber(id), tonumber(unit)) then return end
+                    pos = after + 1
+                else
+                    local stop = chunk:find(",", pos, true)
+                    pos = stop and stop + 1 or len + 1
+                end
+            end
+        end
+    end
+end
+
+-- The levels a WoW Forever envelope keeps beside `prices`, the map installed from it, or
+-- nil: a pair stands where its item is in that map under the level, the level is a figure
+-- the map could hold, and ItemVersionKind reads the item as "item". At most LOW_LEVELS_MAX
+-- pairs are read.
+local function levelsOf(envelope, prices)
+    local packed = envelope.lowLevelsPacked
+    if type(packed) ~= "table" or envelope.gameVersion ~= "forever"
+        or type(BBB.ItemVersionKind) ~= "function" then
+        return nil
+    end
+    local levels, read = nil, 0
+    eachPackedPair(packed, function(id, level)
+        read = read + 1
+        local min = prices[id]
+        if min ~= nil and scanCopper(level) and level > min then
+            local ok, kind = pcall(BBB.ItemVersionKind, BBB, id)
+            if ok and kind == "item" then
+                levels = levels or {}
+                levels[id] = level
+            end
+        end
+        return read >= LOW_LEVELS_MAX
+    end)
+    return levels
 end
 
 -- Price bookkeeping for the sweep in flight, maintained incrementally on whichever table
@@ -115,6 +171,7 @@ end
 -- map is refused, since a snapshot that prices nothing must look like none.
 local function installScanPrices(map, key, envelope, owned)
     scanPriceMap, scanPriceKey, scanPriceAt, scanPriceEnvelope = nil, nil, nil, nil
+    scanLevelMap = nil
     if type(map) ~= "table" or next(map) == nil then return end
     if type(key) ~= "string" or type(envelope) ~= "table" then return end
     local held = map
@@ -124,6 +181,7 @@ local function installScanPrices(map, key, envelope, owned)
     end
     scanPriceMap, scanPriceKey, scanPriceAt = held, key, envelope.scannedAt
     scanPriceEnvelope = envelope
+    scanLevelMap = levelsOf(envelope, held)
 end
 
 -- Take the sweep's map as the live source only where StoreExport wrote, reading the
@@ -151,6 +209,7 @@ local scanRebuildPending = false
 -- scanExportKey answers.
 local function rebuildScanPrices(armRetry)
     scanPriceMap, scanPriceKey, scanPriceAt, scanPriceEnvelope = nil, nil, nil, nil
+    scanLevelMap = nil
     local key = scanExportKey()
     if not key then
         if armRetry then scanRebuildPending = true end
@@ -183,22 +242,7 @@ local function rebuildScanPrices(armRetry)
     if type(packedSummary) == "table" then
         if next(packedSummary) == nil then return end
         local fromSummary = {}
-        for i = 1, #packedSummary do
-            local chunk = packedSummary[i]
-            if type(chunk) == "string" then
-                local pos, len = 1, #chunk
-                while pos <= len do
-                    local _, _, id, unit, after = chunk:find("^(%d+):(%d+)()", pos)
-                    if id and (after > len or chunk:sub(after, after) == ",") then
-                        record(fromSummary, tonumber(id), tonumber(unit))
-                        pos = after + 1
-                    else
-                        local stop = chunk:find(",", pos, true)
-                        pos = stop and stop + 1 or len + 1
-                    end
-                end
-            end
-        end
+        eachPackedPair(packedSummary, function(id, unit) record(fromSummary, id, unit) end)
         installScanPrices(fromSummary, key, envelope)
         if scanPriceMap then return end
     end
@@ -298,13 +342,14 @@ local function openScanPrices()
 end
 
 -- This device's last banked sweep's lowest unit buyout for `itemId`, its stamp and the
--- source's end, or nil; the stamps return even for an absent item ("not listed").
+-- source's end, or nil; the stamps return even for an absent item ("not listed"). After
+-- them, the sweep's own level for the item where it set that min buyout aside, else nil.
 function BBB:ScanPriceFor(itemId)
     local prices, at, endsAt, open, continuous = openScanPrices()
     if not prices then return nil end
     local value = prices[itemId]
     if type(value) ~= "number" then return nil, at, endsAt, open, continuous end
-    return value, at, endsAt, open, continuous
+    return value, at, endsAt, open, continuous, scanLevelMap and scanLevelMap[itemId] or nil
 end
 
 -- When this source stops answering (epoch seconds), or nil when none is open; through
@@ -361,6 +406,16 @@ shared.notifyScanSnapshotChanged = notifyScanSnapshotChanged
 -- Close the snapshot priced under `key` (the Hardcore retraction withdrew that export).
 function shared.closeScanPricesFor(key)
     if scanPriceKey == key then installScanPrices(nil) end
+end
+
+-- The level pass wrote `lowLevelsPacked` into `envelope`, stored at `key`: read it where
+-- the snapshot still describes that envelope, and tell the surfaces.
+function shared.adoptScanLevels(key, envelope)
+    if not scanPriceMap or scanPriceKey ~= key or not rawequal(scanPriceEnvelope, envelope) then
+        return
+    end
+    scanLevelMap = levelsOf(envelope, scanPriceMap)
+    if scanLevelMap then notifyScanSnapshotChanged(key, envelope) end
 end
 
 -- The login rebuild InitScanner runs: the key memo is valid for one enable, so it is

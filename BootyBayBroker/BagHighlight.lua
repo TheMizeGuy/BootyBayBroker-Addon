@@ -831,3 +831,125 @@ function BBB:RequestBagMarks()
     marks.pending = BBB.ClientAfter(0, marks.run) and true or false
     if not marks.pending then marks.run() end
 end
+
+-- ── The item tooltip's word on a carried stack ──────────────────────────────
+--
+-- Tooltip.lua says "Auction it" over a stack exactly where the rule in force marks it,
+-- and "Vendor it" where a vendor pays more for it than every auction figure of the
+-- player's own brings after the house's cut (BBB:StackSaleFigures); else nothing. Both
+-- only on figures that are the stack's own, never on a stack that cannot be listed, and
+-- "Vendor it" never on a worn one, which a vendor pays less for. Retail re-dispatches the
+-- tooltip several times a second, so what the carried bags hold is walked once per bag
+-- change, and the last answer is kept for its slot until the bags, a price source or a
+-- setting moves, and a second at most: a source can also close by the clock.
+local advice = {
+    -- What the carried bags hold in stacks that can be listed (carriedCounts), and whether
+    -- that stands for the bags as they are.
+    counts = {}, slotKeys = {}, keyItems = {}, listable = {}, walked = false,
+    -- true once a bag change empties `walked`, false where nothing can say so.
+    listening = nil,
+    -- The last answer: its slot, key, count and when, by the frame clock.
+    bag = nil, slot = nil, key = nil, count = nil, at = nil, word = nil,
+    MEMO_SECONDS = 1,
+}
+
+function advice.forget() advice.at = nil end
+
+function advice.bagsMoved()
+    advice.walked = false
+    advice.at = nil
+end
+
+function advice.listen()
+    if advice.listening ~= nil then return end
+    advice.listening = false
+    local create = rawget(_G, "CreateFrame")
+    if callable(create) then
+        local ok, frame = pcall(create, "Frame")
+        if ok and type(frame) == "table" and callable(frame.RegisterEvent)
+            and callable(frame.SetScript)
+            and pcall(frame.RegisterEvent, frame, "BAG_UPDATE_DELAYED")
+            and pcall(frame.SetScript, frame, "OnEvent", advice.bagsMoved) then
+            advice.frame, advice.listening = frame, true
+        end
+    end
+    if callable(BBB.RegisterPriceSourcesListener) then
+        pcall(BBB.RegisterPriceSourcesListener, BBB, advice.forget)
+    end
+    if callable(BBB.RegisterScanSnapshotListener) then
+        pcall(BBB.RegisterScanSnapshotListener, BBB, advice.forget)
+    end
+    if callable(BBB.OnPreferenceChanged) then pcall(BBB.OnPreferenceChanged, BBB, advice.forget) end
+end
+
+function advice.clock()
+    local getTime = rawget(_G, "GetTime")
+    if not callable(getTime) then return nil end
+    local ok, now = pcall(getTime)
+    if ok and type(now) == "number" and now == now then return now end
+    return nil
+end
+
+-- An item the shipped suffix table says comes in no versions (WoW Forever), whatever its
+-- link carries.
+function advice.plain(id)
+    local rolls = BBB.ItemRollsSuffixes
+    if not callable(rolls) then return false end
+    local ok, listed = pcall(rolls, BBB, id)
+    return ok and listed == false
+end
+
+function advice.measure(self, id, bag, slot, key, count)
+    local link = type(key) == "string" and key or nil
+    local vendor, figures = self:StackSaleFigures(id, link, count)
+    if type(figures) ~= "table" then return nil end
+    if figures.exact ~= true and link ~= nil and not advice.plain(id) then return nil end
+    if self:BagHighlightVerdict(id, nil, bag, slot, advice.listable, link, count) then
+        return "auction"
+    end
+    if type(vendor) ~= "number" or vendor <= 0 then return nil end
+    local buyout, market = figures.buyoutNet, figures.marketNet
+    if (buyout ~= nil and buyout >= vendor) or (market ~= nil and market >= vendor) then
+        return nil
+    end
+    if not callable(self.VendorStackDamaged) or self:VendorStackDamaged(bag, slot) ~= false then
+        return nil
+    end
+    return "vendor"
+end
+
+function advice.judge(self, id, bag, slot)
+    advice.listen()
+    if not advice.walked then
+        carriedCounts(emptied(advice.counts), emptied(advice.listable),
+            emptied(advice.slotKeys), emptied(advice.keyItems))
+        advice.walked = advice.listening == true
+    end
+    local key = advice.slotKeys[slotIndex(bag, slot)]
+    if key == nil or (key ~= id and advice.keyItems[key] ~= id) then return nil end
+    local count = advice.counts[key]
+    local now, at = advice.clock(), advice.at
+    if at ~= nil and now ~= nil and now >= at and now - at < advice.MEMO_SECONDS
+        and advice.bag == bag and advice.slot == slot and advice.key == key
+        and advice.count == count then
+        return advice.word
+    end
+    local word = advice.measure(self, id, bag, slot, key, count)
+    advice.bag, advice.slot, advice.key, advice.count = bag, slot, key, count
+    advice.word, advice.at = word, now
+    return word
+end
+
+--- What the item tooltip says of the stack in (bag, slot) of the carried bags while it
+--- shows `itemId`: "auction", "vendor" or nil (above). A word and nothing else: the
+--- figures are BBB:StackSaleFigures' and BBB:AuctionOverVendor's to give.
+function BBB:StackSellAdvice(itemId, bag, slot)
+    local id = whole(tonumber(itemId), 1, 2 ^ 31 - 1)
+    if not id or type(bag) ~= "number" or type(slot) ~= "number"
+        or not callable(self.StackSaleFigures) then
+        return nil
+    end
+    local ok, word = pcall(advice.judge, self, id, bag, slot)
+    if ok then return word end
+    return nil
+end

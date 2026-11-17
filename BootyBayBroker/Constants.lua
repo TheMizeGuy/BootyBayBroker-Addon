@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.73.0"
+BBB.PACKAGE_VERSION = "0.73.2"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -457,6 +457,12 @@ BBB.PEER_PRICE_WINDOW_SECONDS = BBB.PEER_PRICE_WINDOW_SECONDS or 3 * 60 * 60
 -- longest delivery interval a lane has, eight hours, and two hours of slack, so a price
 -- still gives its verdict at the end of its own cycle.
 BBB.HELD_VERDICT_MAX_AGE_SECONDS = 10 * 3600
+
+-- On WoW Forever (Bridge.lua farUnder, ScanStore.lua's level pass): the share of its own
+-- reading's level under which a min buyout does not value an item, and the fewest listings
+-- a reading needs to be judged. Read through StoredBound at call time.
+BBB.PRICE_LOW_OUTLIER_PERCENT = BBB.PRICE_LOW_OUTLIER_PERCENT or 20
+BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS = BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS or 10
 
 -- The in-game SHELL kill switch, here so it is readable on a build where the shell
 -- failed to load. False severs the window, the auction-house dock and the minimap

@@ -1530,7 +1530,12 @@ local function ownUnitValue(self, itemId, variant)
     own.source, own.asOf = quote.ownSource, quote.ownAsOf
     own.fromPeer, own.peerFrom = false, nil
     own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
-    if own.buyout and not own.buyoutUnsupported then return own.buyout, "buyout", own end
+    own.buyoutFarUnder = quote.ownBuyoutFarUnder == true
+    own.buyoutLevel = quote.ownBuyoutLevel
+    if own.buyout and not own.buyoutUnsupported then
+        if not own.buyoutFarUnder then return own.buyout, "buyout", own end
+        if own.buyoutLevel then return own.buyoutLevel, "buyout", own end
+    end
     if own.market and not own.marketUnsupported then return own.market, "market", own end
     return nil, nil, own
 end
@@ -1773,7 +1778,9 @@ end
 --- `figures` is nil where no figure can be stated, else `{ buyoutNet, marketNet, quote,
 --- exact }` (`exact`: the figures are the price variant's the link names, not the item's):
 --- each net is that figure for the count after the house's cut taken once on the whole,
---- present only where the quote supports it and its source and age can be stated, and
+--- present only where the quote supports it as a value (a min buyout far under its own
+--- reading's level is not one: the sweep's level stands in where the quote holds one)
+--- and its source and age can be stated, and
 --- `quote` is the player's own sources' quote both are read from.
 function BBB:StackSaleFigures(itemId, link, count)
     local id = tonumber(itemId)
@@ -1788,6 +1795,7 @@ function BBB:StackSaleFigures(itemId, link, count)
     if type(quote) ~= "table" then return vendor, nil end
     local bps = cutBps(self)
     local buyout, market = tonumber(quote.buyout), tonumber(quote.market)
+    if quote.buyoutFarUnder == true then buyout = tonumber(quote.buyoutLevel) end
     local buyoutNet, marketNet
     if buyout and buyout > 0 and quote.buyoutUnsupported ~= true
         and figureAge(self, quote, nil) ~= nil then
@@ -1981,6 +1989,12 @@ function sell.damaged(bag, slot)
     if not ok then return true end
     now, most = tonumber(now), tonumber(most)
     return now ~= nil and most ~= nil and most > 0 and now < most
+end
+
+--- Whether the stack in (bag, slot) is worn, so a vendor pays less for it than its item
+--- says: the list to sell's own reading, true where the read raises.
+function BBB:VendorStackDamaged(bag, slot)
+    return sell.damaged(bag, slot)
 end
 
 -- Whether the player told the game to leave this bag's junk out of its junk sale, read once
