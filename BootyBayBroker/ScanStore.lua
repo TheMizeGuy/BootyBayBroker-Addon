@@ -155,7 +155,8 @@ end
 --   * PACKED (svSchema 3): `auctionsPacked`, chunk strings of EXPORT_PACK_ROWS rows (five
 --     decimal integers joined by `,`, rows by `;`) beside `rowCount`, `packRows` and
 --     `rowsDigest`. Written only when the helper advertises its reader: an older helper
---     skips a packed envelope whole.
+--     skips a packed envelope whole. svSchema 4 is the same shape whose rows may carry a
+--     sixth cell, the listing's variant id (1..99999, WoW Forever).
 --   * FLAT (svSchema 2): `auctionsFlat`, N*5 integers, cell k of listing i at 5*(i-1)+k.
 --   * NESTED: `auctions`, the 5-tuples an older addon wrote; read only.
 local EXPORT_ROW_STRIDE = 5
@@ -217,19 +218,24 @@ end
 -- chunk (it caps what one corrupt chunk costs) and EXPORT_PACK_PAIRS pairs a summary
 -- chunk. Cells are exact decimal integers: `%d` only when all five fit 32 bits (PUC 5.1's
 -- `%d` casts through a 32-bit long on Windows), else `%.0f`; never tostring (%.14g). A
--- non-number, NaN or negative cell is 0 and a fraction is floored.
+-- non-number, NaN or negative cell is 0 and a fraction is floored. A packer opened with
+-- variants writes a sixth cell on a row handed a whole variant id in 1..99999, and five
+-- on every other row, exactly as one opened without.
 -- `rowsDigest` (rule d1, docs/superpowers/specs/2026-09-25-scan-tamper-detection.md) is a
 -- dual-modulus fold of the chunks and identity header the helper recomputes: a tamper
 -- tripwire, not a signature. Both halves stay below 2^31, exact on PUC 5.1.
-local exportPackingOpen, newExportPacker, packExportEnvelope, packSummaryPairs
+local exportPackingOpen, variantsOpen, newExportPacker, packExportEnvelope, packSummaryPairs
 local newSummaryPacker
 do
     local EXPORT_PACK_ROWS = 1000
     local EXPORT_PACK_PAIRS = 2000
+    local VARIANT_MAX = 99999
     local format, concat, byte = string.format, table.concat, string.byte
     local valueType = type
     local ROW_FORMAT = "%.0f,%.0f,%.0f,%.0f,%.0f"
     local INTEGER_ROW_FORMAT = "%d,%d,%d,%d,%d"
+    local VARIANT_ROW_FORMAT = "%.0f,%.0f,%.0f,%.0f,%.0f,%.0f"
+    local INTEGER_VARIANT_ROW_FORMAT = "%d,%d,%d,%d,%d,%d"
     local PAIR_FORMAT = "%.0f:%.0f"
 
     local function cell(v)
@@ -283,12 +289,20 @@ do
         return BBB:HelperMaxSvSchema() >= packedSchema
     end
 
+    -- Does it also read the packed rows' variant cell? Asked when a visit opens, for
+    -- its packer, and again at the store, since a live slot can change APP_INFO.
+    variantsOpen = function()
+        local variantSchema = BBB.SCAN_SV_SCHEMA_VARIANTS
+        return exportPackingOpen() and type(variantSchema) == "number"
+            and BBB:HelperMaxSvSchema() >= variantSchema
+    end
+
     -- A packer formats each row as banked and closes a chunk every EXPORT_PACK_ROWS rows,
     -- folding it into rule d1 as it closes (`;` between chunks). `finish` closes the
     -- partial chunk into a copy, so a crawl stored at a close keeps banking into the same
     -- packer when it resumes; it answers the same table until another row is added.
-    newExportPacker = function()
-        local chunks, pending, n, count = {}, {}, 0, 0
+    newExportPacker = function(withVariants)
+        local chunks, pending, n, count, variants = {}, {}, 0, 0, 0
         local h1, h2 = 0, 0
         -- Rule d1's state over the chunks the last `finish` answered, and those chunks.
         local d1, d2, finished, finishedCount = 0, 0, nil, nil
@@ -303,22 +317,31 @@ do
             chunks[#chunks + 1] = chunk
             n = 0
         end
-        function packer:add(itemId, quantity, unitBuyout, minBid, timeLeft)
+        function packer:add(itemId, quantity, unitBuyout, minBid, timeLeft, variant)
             itemId, quantity, unitBuyout, minBid, timeLeft = cell(itemId), cell(quantity),
                 cell(unitBuyout), cell(minBid), cell(timeLeft)
-            local rowFormat = ROW_FORMAT
-            if itemId <= 2147483647 and quantity <= 2147483647 and unitBuyout <= 2147483647
-                and minBid <= 2147483647 and timeLeft <= 2147483647
-            then
-                rowFormat = INTEGER_ROW_FORMAT
-            end
+            local narrow = itemId <= 2147483647 and quantity <= 2147483647
+                and unitBuyout <= 2147483647 and minBid <= 2147483647 and timeLeft <= 2147483647
             n = n + 1
-            pending[n] = format(rowFormat, itemId, quantity, unitBuyout, minBid, timeLeft)
+            if withVariants and valueType(variant) == "number" and variant >= 1
+                and variant <= VARIANT_MAX and variant == floor(variant)
+            then
+                pending[n] = format(narrow and INTEGER_VARIANT_ROW_FORMAT or VARIANT_ROW_FORMAT,
+                    itemId, quantity, unitBuyout, minBid, timeLeft, variant)
+                variants = variants + 1
+            else
+                pending[n] = format(narrow and INTEGER_ROW_FORMAT or ROW_FORMAT,
+                    itemId, quantity, unitBuyout, minBid, timeLeft)
+            end
             count = count + 1
             if n == EXPORT_PACK_ROWS then close() end
         end
         function packer:count()
             return count
+        end
+        -- How many rows went with a sixth cell.
+        function packer:variantCount()
+            return variants
         end
         function packer:finish()
             if finished and finishedCount == count then return finished, count end
@@ -351,13 +374,13 @@ do
 
     -- The rows packed in one pass (the legacy lanes, or a packer that does not mirror
     -- its rows); a non-table row is five zeros. Answers the finished packer.
-    local function packRows(rows)
-        local packer = newExportPacker()
+    local function packRows(rows, withVariants)
+        local packer = newExportPacker(withVariants)
         if type(rows) == "table" then
             for i = 1, #rows do
                 local row = rows[i]
                 if type(row) == "table" then
-                    packer:add(row[1], row[2], row[3], row[4], row[5])
+                    packer:add(row[1], row[2], row[3], row[4], row[5], row[6])
                 else
                     packer:add(0, 0, 0, 0, 0)
                 end
@@ -428,22 +451,32 @@ do
         return packer
     end
 
+    local function variantRows(packer)
+        if type(packer.variantCount) ~= "function" then return 0 end
+        return packer:variantCount()
+    end
+
     -- Give `envelope` the packed shape: a lane's packer only when its count matches the
-    -- rows (the source of truth), else packed here. The digest is taken last, from the
-    -- packer whose chunks are stored.
+    -- rows (the source of truth) and it wrote no variant cell this helper cannot read,
+    -- else packed here. Stamped svSchema 4 only where a row carries a cell, so every
+    -- other envelope is the svSchema 3 one byte for byte. The digest is taken last, from
+    -- the packer whose chunks are stored.
     packExportEnvelope = function(envelope, rows, stats)
         local packer = stats and stats.packer
+        local withVariants = variantsOpen()
         local chunks, count
         if type(packer) == "table" and type(packer.finish) == "function"
             and type(packer.digest) == "function"
         then
             chunks, count = packer:finish()
+            if not withVariants and variantRows(packer) > 0 then chunks = nil end
         end
         if type(chunks) ~= "table" or count ~= #rows then
-            packer = packRows(rows)
+            packer = packRows(rows, withVariants)
             chunks, count = packer:finish()
         end
-        envelope.svSchema = BBB.SCAN_SV_SCHEMA_PACKED
+        envelope.svSchema = (withVariants and variantRows(packer) > 0)
+            and BBB.SCAN_SV_SCHEMA_VARIANTS or BBB.SCAN_SV_SCHEMA_PACKED
         envelope.rowCount = count
         envelope.packRows = EXPORT_PACK_ROWS
         envelope.auctionsPacked = chunks
@@ -460,12 +493,15 @@ end
 local exportRowCount, exportRowTuple, exportRows
 do
     local ceil, find, byte = math.ceil, string.find, string.byte
-    local SEMICOLON = byte(";")
+    local SEMICOLON, COMMA = byte(";"), byte(",")
     -- The widest chunk a reader accepts. The writer cuts EXPORT_PACK_ROWS; this bounds
     -- what a hand-edited `packRows` can make a positional read walk.
     local PACK_ROWS_READ_MAX = 100000
-    -- Five decimal cells from `pos`, anchored, and the position after them.
+    -- Five decimal cells from `pos`, anchored, and the position after them; then the
+    -- optional sixth, a variant id the helper also reads only in 1..99999.
     local ROW_PATTERN = "^(%d+),(%d+),(%d+),(%d+),(%d+)()"
+    local VARIANT_PATTERN = "^,(%d+)()"
+    local VARIANT_MAX = 99999
 
     -- The packed geometry, or nil when it cannot be trusted (packRows an integer in
     -- 1..PACK_ROWS_READ_MAX, rowCount an integer the chunks can hold).
@@ -482,12 +518,24 @@ do
         return chunks, count, per
     end
 
-    -- The packed row at `pos`: the position after it, then its five cells. A corrupt
-    -- row costs itself and the walk resumes at the next `;`.
+    -- The packed row at `pos`: the position after it, then its five cells and its
+    -- variant or nil. A corrupt row (a seventh cell among them) costs itself and the
+    -- walk resumes at the next `;`.
     local function packedRowAt(chunk, pos)
         local _, _, a, b, c, d, e, after = find(chunk, ROW_PATTERN, pos)
+        local variant
+        if a and byte(chunk, after) == COMMA then
+            local _, _, f, past = find(chunk, VARIANT_PATTERN, after)
+            variant = tonumber(f)
+            if variant and variant >= 1 and variant <= VARIANT_MAX then
+                after = past
+            else
+                a = nil
+            end
+        end
         if a and (after > #chunk or byte(chunk, after) == SEMICOLON) then
-            return after + 1, tonumber(a), tonumber(b), tonumber(c), tonumber(d), tonumber(e)
+            return after + 1, tonumber(a), tonumber(b), tonumber(c), tonumber(d), tonumber(e),
+                variant
         end
         local stop = find(chunk, ";", pos, true)
         return stop and stop + 1 or #chunk + 1
@@ -514,8 +562,9 @@ do
         return nil
     end
 
-    -- Listing i as five cells, or nil when out of range or unreadable; a packed envelope
-    -- scans its chunk (O(packRows)). No shipped reader takes packed rows by position.
+    -- Listing i as five cells and, on a packed row that carries one, its variant; nil
+    -- when out of range or unreadable. A packed envelope scans its chunk (O(packRows)).
+    -- No shipped reader takes packed rows by position.
     exportRowTuple = function(envelope, i)
         if type(envelope) ~= "table" then return nil end
         if type(envelope.auctionsPacked) == "table" then
@@ -532,8 +581,8 @@ do
                 pos = packedRowAt(chunk, pos)
             end
             if pos > #chunk then return nil end
-            local _, a, b, c, d, e = packedRowAt(chunk, pos)
-            return a, b, c, d, e
+            local _, a, b, c, d, e, f = packedRowAt(chunk, pos)
+            return a, b, c, d, e, f
         end
         local flat = envelope.auctionsFlat
         if type(flat) == "table" then
@@ -550,8 +599,9 @@ do
         return nil
     end
 
-    -- An iterator over every readable listing in order, walking at most `limit`
-    -- positions; an unreadable row spends its position. No table is allocated per row.
+    -- An iterator over every readable listing in order (exportRowTuple's returns),
+    -- walking at most `limit` positions; an unreadable row spends its position. No table
+    -- is allocated per row.
     exportRows = function(envelope, limit)
         local count = exportRowCount(envelope)
         if not count then return noRows end
@@ -573,9 +623,9 @@ do
                         pos = 1
                     else
                         walked = walked + 1
-                        local nextPos, a, b, c, d, e = packedRowAt(chunk, pos)
+                        local nextPos, a, b, c, d, e, f = packedRowAt(chunk, pos)
                         pos = nextPos
-                        if a then return a, b, c, d, e end
+                        if a then return a, b, c, d, e, f end
                     end
                 end
                 return nil
@@ -960,9 +1010,12 @@ local function StoreExport(rows, region, stats)
     local packed = exportPackingOpen()
     -- The incumbent may be packed, flat or legacy nested; exportRowCount counts all three.
     local priorRows = exportRowCount(prior) or 0
-    -- A packed incumbent protects nothing under a helper that cannot read it, so the
-    -- fragment that helper can upload replaces it.
-    if not packed and type(prior) == "table" and type(prior.auctionsPacked) == "table" then
+    -- A packed incumbent protects nothing under a helper that cannot read it (nor one
+    -- whose rows carry variants under a helper that skips that shape), so the fragment
+    -- that helper can upload replaces it.
+    if type(prior) == "table" and type(prior.auctionsPacked) == "table" and (not packed
+        or (prior.svSchema == BBB.SCAN_SV_SCHEMA_VARIANTS and not variantsOpen()))
+    then
         priorRows = 0
     end
     -- A local incumbent carries only its stamped rowCount, read as a whole,
@@ -1061,7 +1114,7 @@ local function StoreExport(rows, region, stats)
         addonVersion = BBB.version,
         collectionGeneration = BBB:CollectionGeneration(),
         -- On-disk shape version: the desktop's row parsers are exact-length. A packed
-        -- envelope is restamped BBB.SCAN_SV_SCHEMA_PACKED by packExportEnvelope.
+        -- envelope is restamped by packExportEnvelope.
         svSchema = BBB.SV_SCHEMA,
         -- The wire enum; a caller that names none writes a whole-market download.
         scanType = stats and stats.scanType or "getAll",
@@ -1139,6 +1192,9 @@ records.maxRows = scanMaxRows
 -- Whether this session writes the export packed (StoreExport's gate).
 records.packing = exportPackingOpen
 
+-- Whether the packed rows may carry each listing's variant (the helper reads svSchema 4).
+records.variantsOpen = variantsOpen
+
 -- Whether this edition's companion sweep is its price feed: WoW Forever, where the site
 -- publishes a large incomplete sweep item by item. Elsewhere a sweep is a quarantined
 -- observation. An unreadable version is not Forever.
@@ -1148,10 +1204,11 @@ function records.sweepIsFeed()
 end
 
 -- A packer for one visit's rows, or nil when the gate is closed; `store` takes its chunks
--- and digest instead of packing the market again.
+-- and digest instead of packing the market again. It writes a row's sixth cell only
+-- while variantsOpen answers.
 function records.newPacker()
     if not exportPackingOpen() then return nil end
-    return newExportPacker()
+    return newExportPacker(variantsOpen())
 end
 
 -- A summary packer a sweep that keeps no rows drives in its own bounded turns; its chunks

@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.72.1"
+BBB.PACKAGE_VERSION = "0.73.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -502,8 +502,12 @@ end
 -- SCAN_SV_SCHEMA_PACKED is the scan envelope's packed shape (`auctionsPacked`,
 -- Scanner.lua), written only when BBB:HelperMaxSvSchema() says the helper reads it;
 -- character and BMAH envelopes stay at SV_SCHEMA.
+-- SCAN_SV_SCHEMA_VARIANTS is the packed envelope whose rows may carry a sixth cell, the
+-- listing's variant id (WoW Forever), stamped only on an envelope that carries one and
+-- only when BBB:HelperMaxSvSchema() says the helper reads it.
 BBB.SV_SCHEMA = 2
 BBB.SCAN_SV_SCHEMA_PACKED = 3
+BBB.SCAN_SV_SCHEMA_VARIANTS = 4
 
 -- The modern tooltip data API is the modern engine's (Retail and WoW Forever).
 -- Classic clients from TBC up publish TooltipDataProcessor, but no Classic tooltip

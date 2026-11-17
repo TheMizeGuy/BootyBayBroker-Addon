@@ -238,8 +238,9 @@ end
 
 -- The durable visit record (scanner.lastVisit), as Scanner.lua writes it: shared fields
 -- are spelled the same so one reader serves both lanes; `lane`, `listingsSeen`,
--- `unresolved`, `unresolvedItemIds` and `loadRefusedItems` are this lane's. Not read by
--- the desktop.
+-- `unresolved`, `unresolvedItemIds`, `loadRefusedItems` and a variant visit's
+-- `variantRows`, `variantGaps` and `variantUnread` are this lane's. Not read by the
+-- desktop.
 local function beginVisitRecord()
     if type(BBB.GlobalTable) ~= "function" then return nil end
     local ok, scanner = pcall(BBB.GlobalTable, BBB, "scanner")
@@ -401,6 +402,70 @@ local function notifyScanState()
     end
 end
 
+-- ── A listing's variant (WoW Forever) ───────────────────────────────────────
+--
+-- Where the helper reads the packed rows' sixth cell, a row of an item the shipped suffix
+-- table lists (ItemSuffixes.lua: the items BBB:ItemVersionKind answers "versions" for)
+-- reads its link, and keeps the link's one bonus list id as the row's variant only where
+-- that table names the same bonus list for that item. Any other row exports its five
+-- cells, as before. Per row that is one table read; a listed item's row adds one link
+-- call and its parse, inside the read's own turn bound.
+local variantRead = {}
+
+-- The shipped table's item ids as a set, built at its first use, or nil where the client
+-- carries no table (every client but WoW Forever). The table is static for a session.
+function variantRead.items()
+    local items = variantRead.listed
+    if items ~= nil then return items or nil end
+    items = false
+    if type(BBB.ItemSuffixItemIds) == "function" then
+        local ids = {}
+        local ok, n = pcall(BBB.ItemSuffixItemIds, BBB, ids)
+        if ok and type(n) == "number" and n > 0 then
+            items = {}
+            for i = 1, n do items[ids[i]] = true end
+        end
+    end
+    variantRead.listed = items
+    return items or nil
+end
+
+-- The link reader a pass hands extractRow: only on a visit that reads variants, and only
+-- where the client has one (absent, every row exports its five cells).
+function variantRead.reader()
+    return visit.variants and houseCall("GetReplicateItemLink") or nil
+end
+
+-- The one bonus list `link` names for `itemID`, where the shipped table names the same
+-- one for that item, else nil.
+function variantRead.confirmed(itemID, link)
+    local id, bonus = BBB.Containers.LinkVersionOf(link)
+    if id ~= itemID or not bonus or bonus < 1 then return nil end
+    local suffix = BBB:ItemSuffixOfBonus(bonus)
+    if suffix and BBB:ItemSuffixBonus(itemID, suffix) == bonus then return bonus end
+    return nil
+end
+
+-- Row `index`'s variant, or nil. A link the client answers nil for (its item data not
+-- loaded although the row's was) is counted and never queued: the row is banked whole
+-- with five cells, so a variant never costs the export its completeness.
+function variantRead.of(index, itemID, linkAt)
+    if not visit.variants[itemID] then return nil end
+    local ok, link = pcall(linkAt, index)
+    if ok and link == nil then
+        visit.variantGaps = visit.variantGaps + 1
+        return nil
+    end
+    local read, bonus = false, nil
+    if ok then read, bonus = pcall(variantRead.confirmed, itemID, link) end
+    if read and bonus then
+        visit.variantRows = visit.variantRows + 1
+        return bonus
+    end
+    visit.variantUnread = visit.variantUnread + 1
+    return nil
+end
+
 -- ── The extract ─────────────────────────────────────────────────────────────
 
 -- One replicate row as the export tuple, or nil. GetReplicateItemInfo answers eighteen
@@ -418,8 +483,9 @@ end
 -- an id past the protocol's range still names an item no export carries. A fifth,
 -- `loading`, is true when the row waits on the client (no reader, a raise, or the item
 -- not loaded yet) rather than answering cells out of contract. The caller resolves
--- `info` and `timeLeftAt` once per pass.
-local function extractRow(index, info, timeLeftAt)
+-- `info`, `timeLeftAt` and, on a variant visit, `linkAt` once per pass; a banked row
+-- reads its link only once it resolves, so a queued row reads none.
+local function extractRow(index, info, timeLeftAt, linkAt)
     if not info then return nil, false, nil, true, true end
     local ok, _, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _,
         itemID, hasAllInfo = pcall(info, index)
@@ -448,13 +514,18 @@ local function extractRow(index, info, timeLeftAt)
     end
     -- The protocol's 1..4 band through ScanStore.lua's clamp: a 0 would fail the upload.
     local band = records.timeLeftBand
-    return {
+    local row = {
         itemID,
         count,
         unitBuyout,
         floor(minBid / count),
         band and band(timeLeft) or 1,
-    }, true, itemID
+    }
+    -- Written only when there is one: on the client's interpreter even a nil stored at a
+    -- sixth key grows the row's table, and every banked row is held until the store.
+    local variant = linkAt and variantRead.of(index, itemID, linkAt)
+    if variant then row[6] = variant end
+    return row, true, itemID
 end
 
 -- Bank one extracted row, keeping the per-item count and the price map in the same pass.
@@ -485,7 +556,7 @@ local function bankRow(row)
         -- Packed as banked when the helper reads packed, so an export of these rows takes
         -- finished chunks; any other export is packed when it is chosen. A read finished
         -- at the close banks unpacked, and packCatchUp packs those rows in bounded turns.
-        visit.packer:add(row[1], row[2], row[3], row[4], row[5])
+        visit.packer:add(row[1], row[2], row[3], row[4], row[5], row[6])
     end
     rows[#rows + 1] = row
     local count = visit.itemRows[itemID]
@@ -662,7 +733,7 @@ local function packCatchUp(unbounded)
         done = done + 1
         processed = processed + 1
         local row = rows[done]
-        packer:add(row[1], row[2], row[3], row[4], row[5])
+        packer:add(row[1], row[2], row[3], row[4], row[5], row[6])
     end
     return true
 end
@@ -736,6 +807,12 @@ settle = function(stopReason, complete)
         if (current.unresolved or 0) > 0 then
             record.unresolvedItemIds = unresolvedItemIds(current)
             record.loadRefusedItems = #current.refusedItems
+        end
+        -- Listings read with their variant, with a nil link, and with any other answer.
+        if current.variants then
+            record.variantRows = current.variantRows
+            record.variantGaps = current.variantGaps
+            record.variantUnread = current.variantUnread
         end
     end
     local region = current.region
@@ -1281,9 +1358,9 @@ end
 -- Re-read one queued entry and bank it if the client now answers; answers whether it left
 -- the queue and, if not, whether it still waits on the client (extractRow's `loading`).
 -- An unreadable row stays queued, and completeness is refused if it never resolves.
-local function retryEntry(entry, info, timeLeftAt)
+local function retryEntry(entry, info, timeLeftAt, linkAt)
     if entry.done then return true end
-    local row, _, itemID, _, loading = extractRow(entry.index, info, timeLeftAt)
+    local row, _, itemID, _, loading = extractRow(entry.index, info, timeLeftAt, linkAt)
     -- The entry holds a position, and the list under it can be replaced by a second
     -- answer. A position that now names another item is not the queued listing: the row
     -- is dropped unbanked and its item counted with the refused ones, so the visit ends
@@ -1310,10 +1387,13 @@ end
 local function retryList(list)
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
+    local linkAt = variantRead.reader()
     local remaining = {}
     for i = 1, #list do
         local entry = list[i]
-        if not retryEntry(entry, info, timeLeftAt) then remaining[#remaining + 1] = entry end
+        if not retryEntry(entry, info, timeLeftAt, linkAt) then
+            remaining[#remaining + 1] = entry
+        end
     end
     return remaining
 end
@@ -1326,12 +1406,13 @@ end
 local function sweepPending()
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
+    local linkAt = variantRead.reader()
     local list, remaining, waiting = visit.pending, {}, {}
     for i = 1, #list do
         local entry = list[i]
         local itemID = entry.itemID
         if not (itemID and waiting[itemID]) then
-            local left, loading = retryEntry(entry, info, timeLeftAt)
+            local left, loading = retryEntry(entry, info, timeLeftAt, linkAt)
             if not left and loading and itemID then waiting[itemID] = true end
         end
         if not entry.done then remaining[#remaining + 1] = entry end
@@ -1444,10 +1525,12 @@ end
 -- An unbounded read (completeReadNow, or a refused timer) reads up to the cap and then at
 -- most a quarter of the cap more; a market past that leaves its tail unread, and the
 -- visit then publishes no price (`tailUnread`) and, on WoW Forever, exports no item
--- (keepWholeItems).
+-- (keepWholeItems). A row's link read is part of that row's cost, so the same clock
+-- bounds it: a turn passes its budget by at most the two rows read between samples.
 local function readRows()
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
+    local linkAt = variantRead.reader()
     local rowBudget = math.max(1, BBB.StoredBound(BBB.SCAN_ROWS_PER_TICK, 500))
     local budgetMs = BBB.StoredBound(BBB.SCAN_WORK_BUDGET_MS, 2)
     local clock = rawget(_G, "debugprofilestop")
@@ -1484,7 +1567,7 @@ local function readRows()
         local index = visit.readCursor
         visit.readCursor = index + 1
         processed = processed + 1
-        local row, resolved, itemID, unnamed = extractRow(index, info, timeLeftAt)
+        local row, resolved, itemID, unnamed = extractRow(index, info, timeLeftAt, linkAt)
         if row then
             bankRow(row)
         elseif not resolved then
@@ -2027,6 +2110,13 @@ local function beginVisit(manual)
     local wholeItems = records.sweepIsFeed()
     -- A Retail market's visit keeps prices alone (the price-only read).
     local priceOnly = answersTrue("RetailOwnScanMarket", region)
+    -- Each listing's variant, read where the sweep is the feed (WoW Forever), is uploaded
+    -- rather than kept on this computer, and the helper reads the variant cell: the shipped
+    -- table's items, else nil.
+    local variants = not priceOnly and wholeItems
+        and not answersTrue("LocalSweepOnlyMarket", region)
+        and type(records.variantsOpen) == "function"
+        and records.variantsOpen() and variantRead.items() or nil
     visit = {
         generation = generation,
         region = region,
@@ -2071,6 +2161,10 @@ local function beginVisit(manual)
         -- The seam's packer when the helper reads the packed export, else nil; constant
         -- within a session. A price-only visit packs no row.
         packer = not priceOnly and records.newPacker() or nil,
+        variants = variants,
+        variantRows = 0,
+        variantGaps = 0,
+        variantUnread = 0,
         -- Held rows per item, the items in the order first held, and the items with a
         -- listing the export cannot carry: what keepWholeItems chooses from.
         itemRows = {},
@@ -2468,6 +2562,9 @@ function BBB:ReplicateLastVisit()
         unresolved = record.unresolved,
         unresolvedItemIds = copyIds(record.unresolvedItemIds),
         loadRefusedItems = record.loadRefusedItems,
+        variantRows = record.variantRows,
+        variantGaps = record.variantGaps,
+        variantUnread = record.variantUnread,
         stopReason = record.stopReason,
         addonVersion = record.addonVersion,
     }
