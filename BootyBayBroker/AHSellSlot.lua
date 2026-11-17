@@ -274,7 +274,9 @@ local function rowsReading(frame, version, heard, fresh)
     if key == nil then return nil end
     if version ~= nil and tonumber(key.itemID) ~= version.itemId then return nil end
     local identity = keyIdentity(key)
-    local print = ("%d:%d:%d:%d:%d"):format(reading.count, ids, sum, first, last)
+    -- `%.0f`, never `%d`: the client refuses an integer conversion at or past 2^31, and
+    -- a few dozen auction ids add up past it.
+    local print = ("%.0f:%.0f:%.0f:%.0f:%.0f"):format(reading.count, ids, sum, first, last)
     reading.at = dateRows(identity, print, heard, fresh)
     reading.identity = identity
     reading.full = fullSet(key)
