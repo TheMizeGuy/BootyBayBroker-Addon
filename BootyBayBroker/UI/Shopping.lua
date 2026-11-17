@@ -404,6 +404,8 @@ end
 function TEXT.qtyLabel() return label("SHOP_EDIT_QTY", "Quantity") end
 function TEXT.capEditLabel() return label("SHOP_EDIT_CAP", "Max price each") end
 function TEXT.noCapPlaceholder() return label("SHOP_EDIT_CAP_NONE", "None yet") end
+-- A Watch item's empty max price box: none is needed.
+function TEXT.anyPrice() return label("SHOP_WATCH_ANY_PRICE", "Any price") end
 -- The example is written in the client's own coin marks, which the box reads.
 function TEXT.capInvalid()
     local example = ask("FormatMoney", 124000) or "12g 40s"
@@ -764,10 +766,18 @@ end
 -- the item's own figure, named as the player's in-game one with its source and age. The
 -- first line holds no figure, so a long max price never pushes it past the bar's two
 -- lines, and the figure is a line of its own, so no line end splits its coins.
-function TEXT.capOverHeld(multiple, basis, held, ageText)
+-- `offer`: the bound is a listing's own price (a Watch item with no max price), and the
+-- question is about the listing.
+function TEXT.capOverHeld(multiple, basis, held, ageText, offer)
     local age = ageText or BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "age unknown")
     local why
-    if basis == "buyout" then
+    if offer and basis == "buyout" then
+        why = BBB.FormatLabel("SHOP_ACK_OFFER_OVER_BUYOUT_WHY",
+            "this listing is over %d times your in-game min buyout:", multiple)
+    elseif offer then
+        why = BBB.FormatLabel("SHOP_ACK_OFFER_OVER_MARKET_WHY",
+            "this listing is over %d times your in-game market value:", multiple)
+    elseif basis == "buyout" then
         why = BBB.FormatLabel("SHOP_ACK_CAP_OVER_BUYOUT_WHY",
             "your max price is over %d times your in-game min buyout:", multiple)
     else
@@ -1060,6 +1070,11 @@ end
 function own.isWatchUid(uid)
     local task = taskByUid(uid)
     return task ~= nil and task.scope == "watch"
+end
+
+-- A Watch item with no max price: watched, searched and bought at any price.
+function own.anyPrice(task)
+    return type(task) == "table" and task.scope == "watch" and task.capCopper == nil
 end
 
 -- The item id a task addresses, read through the plan choke ONCE per task per plan:
@@ -1450,8 +1465,11 @@ end
 -- names its source and age. nil where nothing open prices the item.
 function own.heldFigure(itemId)
     local id = tonumber(itemId)
-    local quote = id and own.quote(id) or nil
-    if quote == nil then return nil end
+    return own.heldOf(id and own.quote(id) or nil)
+end
+
+function own.heldOf(quote)
+    if type(quote) ~= "table" then return nil end
     if quote.market then
         return { copper = quote.market, basis = "market", source = quote.marketSource,
             asOf = quote.marketAsOf, fetchedAt = quote.fetchedAt }
@@ -1461,6 +1479,16 @@ function own.heldFigure(itemId)
             asOf = quote.asOf, fromScan = quote.fromScan, fetchedAt = quote.fetchedAt }
     end
     return nil
+end
+
+-- The figure a press on the line `uid` is held against: a Watch variant's own delivered
+-- figure, never the item's any-variant one, else the item's.
+function own.heldFigureFor(uid, itemId)
+    local task = taskByUid(uid)
+    if type(task) == "table" and task.scope == "watch" and (tonumber(task.suffix) or 0) > 0 then
+        return own.heldOf((own.lineQuote(task)))
+    end
+    return own.heldFigure(itemId)
 end
 
 -- A held figure's source and age, in the tooltip's words, from what the press read.
@@ -1515,6 +1543,7 @@ function own.lineEdited(key)
     if #eligible == 0 and #copy.overCap > 0 then
         copy.skipReason = result.whole and "over_cap_only" or "over_cap_in_sample"
     end
+    copy.capped = row.capCopper ~= nil
     copy.coverageText = ask("AHSearchCoverageText", copy)
     copy.outcomeText = ask("AHSearchOutcomeText", copy)
     -- Re-ranked, a reading Watch found is still Watch's.
@@ -3541,7 +3570,6 @@ own.WATCH_STATUS = {
     bought = COLS.status.bought,
     unconfirmed = COLS.status.unconfirmed,
     paused = COLS.status.paused,
-    needs_cap = COLS.status.needs_cap,
     watch_ready = function() return label("SHOP_STATUS_WATCH_READY", "Ready") end,
     watching = function() return label("SHOP_STATUS_WATCHING", "Watching") end,
     watch_found = function() return label("SHOP_STATUS_WATCH_FOUND", "Found") end,
@@ -3558,7 +3586,6 @@ own.WATCH_BADGE = {
     bought = COLS.badge.bought,
     unconfirmed = COLS.badge.unconfirmed,
     paused = COLS.badge.paused,
-    needs_cap = COLS.badge.needs_cap,
     watch_ready = { "info", "SHOP_STATUS_WATCH_READY", "Ready" },
     watching = { "info", "SHOP_STATUS_WATCHING", "Watching" },
     watch_found = { "ok", "SHOP_STATUS_WATCH_FOUND", "Found" },
@@ -3639,11 +3666,12 @@ function own.watchStatusToken(task)
         if word == "done" then return "bought" end
         if word == "unconfirmed" then return "unconfirmed" end
         if word == "watching" then return "watching" end
+        -- Its latest search found a listing the final check refused.
+        if word == "blocked" then return "blocked" end
         -- Out of the session, or never in it: an item Start would have taken says so,
         -- any other says why it was not.
         if word ~= nil or verdict == nil or verdict == false then return "watch_out" end
     end
-    if verdict == "needs_cap" then return "needs_cap" end
     if verdict == "needs_typed" or verdict == "ambiguous" or verdict == "duplicate"
         or verdict == "needs_version" or verdict == "version_unknown" then
         return "watch_cannot"
@@ -3660,7 +3688,10 @@ own.WATCH_SEARCHED = { under_cap = "watch_found", none_at_cap = "none_at_cap",
 function own.watchSearchedToken(task)
     local entry = runCache[task.taskUid]
     if type(entry) ~= "table" or entry.revision ~= task.revision then return nil end
-    if entry.status == "none_at_cap" and entry.noneListed then return "none_listed" end
+    -- With no max price, nothing to buy is nothing listed.
+    if entry.status == "none_at_cap" and (entry.noneListed or task.capCopper == nil) then
+        return "none_listed"
+    end
     return own.WATCH_SEARCHED[entry.status]
 end
 
@@ -3779,6 +3810,7 @@ local function noteAckPrompt(taskUid, row, kind, refusal)
         capCopper = tonumber(refusal and refusal.capCopper),
         heldCopper = tonumber(refusal and refusal.heldCopper),
         multiple = tonumber(refusal and refusal.multiple),
+        offer = type(refusal) == "table" and refusal.offer == true or nil,
     }
     if kind == ACK.capOverHeld and type(refusal) == "table" then
         ackPrompt.held = { basis = refusal.basis, source = refusal.source,
@@ -3862,7 +3894,7 @@ end
 function own.heldStands(taskUid)
     local prompt = ackPromptLive()
     if prompt == nil then return false end
-    local held = own.heldFigure(prompt.itemId)
+    local held = own.heldFigureFor(prompt.taskUid, prompt.itemId)
     if prompt.kind == ACK.capOverHeld then
         if held ~= nil and held.copper == prompt.heldCopper then return true end
     elseif prompt.kind == ACK.capUnheld then
@@ -4171,13 +4203,16 @@ function own.withoutBoughtRow(reading, row)
 end
 
 dropBoughtRow = function(uid, row)
+    -- With no max price the listing bought was the reading's whole offer: the rows left
+    -- are dearer ones nothing has offered, so the reading goes with it.
+    local whole = own.anyPrice(taskByUid(uid))
     local held = own.heldReading
     if type(held) == "table" and held.taskUid == uid
-        and not own.withoutBoughtRow(held, row) then
+        and (whole or not own.withoutBoughtRow(held, row)) then
         own.heldReading = nil
     end
     if type(snapshot) ~= "table" or snapshot.taskUid ~= uid then return end
-    if not own.withoutBoughtRow(snapshot, row) then dropSnapshot() end
+    if whole or not own.withoutBoughtRow(snapshot, row) then dropSnapshot() end
 end
 
 -- ── One view ────────────────────────────────────────────────────────────────
@@ -4271,8 +4306,8 @@ mountBuyConfirm = function(view)
         -- The item's own figure, read now, inside the click: what the lane holds a max
         -- price nobody typed against (AHBuy.lua check 8c).
         if type(request) == "table" then
-            request.held = own.heldFigure(type(request.row) == "table" and request.row.itemId)
-                or false
+            request.held = own.heldFigureFor(request.taskUid,
+                type(request.row) == "table" and request.row.itemId) or false
             -- A figure held now ends the yes given while nothing priced the item.
             local unheld = own.unheldYes
             if request.held and type(unheld) == "table" and unheld.taskUid == request.taskUid then
@@ -4898,7 +4933,8 @@ function own.paintEditor(detail, task)
         -- example amount a player could read as a price — in full: the box grows to
         -- hold the words in this client's language ("aucun pour l'instant" needs 107
         -- of the 96 a 104-wide box leaves them).
-        setResolver(box.placeholder, TEXT.noCapPlaceholder)
+        setResolver(box.placeholder, detail._kind == "watch" and TEXT.anyPrice
+            or TEXT.noCapPlaceholder)
         own.fitCapBox(box, editRow[own.FIELD.cap])
         -- The saved figure goes in the box unless the player is typing in it, and
         -- only where the box does not already say it (a write to a box that holds
@@ -5273,6 +5309,9 @@ function own.bandTitle()
         age = BBB.AgeAgoText(seconds)
     end
     if type(age) ~= "string" then return nil end
+    if own.anyPrice(taskByUid(selected)) then
+        return BBB.FormatLabel("SHOP_BAND_TITLE_ANY", "Listings · read %s", age)
+    end
     return BBB.FormatLabel("SHOP_BAND_TITLE",
         "Listings at or under your max price · read %s", age)
 end
@@ -5281,10 +5320,10 @@ end
 -- nothing is listed, one with rows only over the max price the list's own word for that;
 -- any other reading its adapter's sentence. Retail and WoW Forever only (BBB.FIRST_OPEN):
 -- the Classic manifests keep the adapter's sentence and no age.
-function own.readingWords(result)
+function own.readingWords(result, task)
     if BBB.FIRST_OPEN == true and type(result) == "table" and result.soldOut == true
         and (tonumber(result.bidOnlyCount) or 0) == 0 then
-        if (tonumber(result.matched) or 0) == 0 then
+        if (tonumber(result.matched) or 0) == 0 or own.anyPrice(task) then
             return label("AUC_CANCEL_TITLE_NO_LISTINGS", "Nothing listed")
         end
         return COLS.status.none_at_cap()
@@ -5870,7 +5909,8 @@ local function paintView(view)
     call(detail.searchAgain, "Refresh")
     -- A local line with an unsaved edit, no max price, or bought in full arms
     -- nothing: the greyed press says which. The draft comes first — the numbers in
-    -- the boxes are not yet the numbers a purchase would be bounded by.
+    -- the boxes are not yet the numbers a purchase would be bounded by. A Watch item
+    -- needs no max price: its purchase is bounded by the listing's own.
     local block = nil
     if localLine then
         -- What this paint drew the press from, so a keystroke repaints only when it
@@ -5883,9 +5923,8 @@ local function paintView(view)
             block = { "SHOP_BUY_CAP_REFUSED", "Fix the max price in the box first." }
         elseif own.draftPending(task.taskUid) then
             block = { "SHOP_BUY_DRAFT", "Press Enter to save your changes first." }
-        elseif task.capCopper == nil then
-            block = watching and own.WATCH_REASONS.needs_cap
-                or { "SHOP_BUY_CAP_MISSING", "Set a max price for this line first." }
+        elseif task.capCopper == nil and not watching then
+            block = { "SHOP_BUY_CAP_MISSING", "Set a max price for this line first." }
         elseif (tonumber(task.remaining) or 0) <= 0 then
             block = watching and own.WATCH_REASONS.done
                 or { "SHOP_BUY_LINE_DONE", "Everything on this line is bought. Raise the"
@@ -5965,7 +6004,7 @@ local function paintView(view)
             -- A search that read the listing and found nothing to arm: the reading's
             -- own sentence, and the purchase press greyed rather than hidden.
             local result = snapshot and snapshot.result
-            local said = own.withReadAge(own.readingWords(result))
+            local said = own.withReadAge(own.readingWords(result, task))
             local ceiling = own.ceilingOf(action)
             local overCeiling = nil
             if ceiling ~= nil and type(result) == "table" then
@@ -6017,12 +6056,12 @@ local function paintView(view)
             elseif type(result) == "table" and result.soldOut == true then
                 -- Nothing at the max price is the ordinary state of a watched item: on
                 -- the Watch tab the try press stays live, since Watch is what it enables.
-                local primary = paintIdlePress(detail, bar, "SHOP_BUY_NONE_AT_MAX",
-                    "Nothing is listed at your max price.")
-                if not watching then
-                    own.standDownTry(primary, "SHOP_BUY_NONE_AT_MAX",
-                        "Nothing is listed at your max price.")
+                local key, fallback = "SHOP_BUY_NONE_AT_MAX", "Nothing is listed at your max price."
+                if own.anyPrice(task) then
+                    key, fallback = "SHOP_STATUS_NONE_LISTED", "Nothing listed"
                 end
+                local primary = paintIdlePress(detail, bar, key, fallback)
+                if not watching then own.standDownTry(primary, key, fallback) end
             else
                 local primary = paintIdlePress(detail, bar, "SHOP_BUY_PARTIAL",
                     "Only part of the listings was checked.")
@@ -6609,7 +6648,8 @@ function own.watchFill(task, ctx)
     end
     local request = {}
     for key, value in pairs(ctx.request) do request[key] = value end
-    request.readOnly = true
+    -- The quantity alone is asked: no figure a press left on the request is held here.
+    request.readOnly, request.held = true, nil
     local prepared = ask("AHBuyRevalidate", request)
     return type(prepared) == "table" and tonumber(prepared.quantity) or nil
 end
@@ -6686,12 +6726,10 @@ own.WATCH_REASONS = {
     ah_closed = { "SHOP_WATCH_NEEDS_HOUSE", "Open the auction house to start Watch." },
     run_running = { "SHOP_WATCH_AFTER_RUN", "Watch can start once Run the list on the Shopping"
         .. " tab ends." },
-    none_marked = { "SHOP_WATCH_NONE_MARKED", "Add an item above and type its max price to"
-        .. " start Watch." },
+    none_marked = { "SHOP_WATCH_NONE_MARKED", "Add an item above to start Watch." },
     none_watchable = { "SHOP_WATCH_NONE_WATCHABLE", "No item can be watched yet: select one to"
         .. " see why." },
     barred = { "SHOP_WATCH_BARRED", "Watch stays off until you type /reload or log in again." },
-    needs_cap = { "SHOP_WATCH_MARK_NEEDS_CAP", "Type a max price to watch this item." },
     needs_typed = { "SHOP_WATCH_MARK_NEEDS_TYPED", "Type your own max price to watch this item." },
     done = { "SHOP_WATCH_MARK_DONE", "Nothing left to buy: raise its quantity or press Reset"
         .. " bought." },
@@ -6732,9 +6770,9 @@ function own.watchReason(press, word)
 end
 
 -- The engine's sentence for a word, resolved at paint time.
-function own.watchSaying(name, word)
+function own.watchSaying(name, word, detail)
     return function()
-        local text = ask(name, word)
+        local text = ask(name, word, detail)
         return type(text) == "string" and text or ""
     end
 end
@@ -6796,7 +6834,9 @@ function own.watchModel()
         model.titleResolver, model.becauseResolver = nil, TEXT.watchNoneWatchable
         model.nextResolver = said
     end
-    if lines > 0 and spend ~= nil then
+    -- The bound is every watched item's max price: with one that has none there is no
+    -- total to state, and the list's Max price column shows which.
+    if lines > 0 and spend ~= nil and (tonumber(preview.openLines) or 0) == 0 then
         model.nextResolver = function() return TEXT.watchSpend(spend) end
         model.spendSaid = true
     end
@@ -6896,14 +6936,22 @@ function own.paintWatchLine(detail, task)
     local state = ask("WatchState")
     local said = nil
     if type(state) == "table" and state.running == true then
-        local word = ask("WatchLineStatus", key)
+        local word, refused, why = ask("WatchLineStatus", key)
         if word == "changed" or word == "unconfirmed" then
             said = own.watchSaying("WatchRefusalText", word)
+        elseif word == "blocked" then
+            -- Why the listing its latest search found was not offered: the lane's clause,
+            -- standing alone here, so as a sentence (ASCII only).
+            local clause = own.watchSaying("AHBuyRefusalText", refused, why)
+            said = function()
+                local text = clause():gsub("^%l", string.upper)
+                if text ~= "" and not text:find("[%.!?]$") then text = text .. "." end
+                return text
+            end
         end
     else
         local verdict = ask("WatchLineVerdict", key)
-        if verdict ~= nil and verdict ~= "needs_cap" and verdict ~= "done"
-            and verdict ~= "changed" then
+        if verdict ~= nil and verdict ~= "done" and verdict ~= "changed" then
             said = own.watchSaying("WatchRefusalText", verdict)
         end
     end

@@ -1,7 +1,7 @@
 -- AHWatch.lua — Watch, WoW Forever only: after the player's Start press at an open auction
 -- house, the items on Watch's own list are searched one at a time, and a listing at or
--- under an item's max price opens on the Watch tab, where only their own Buy next press
--- acts on it. Four invariants:
+-- under an item's max price (any listing, for an item with none) opens on the Watch tab,
+-- where only their own Buy next press acts on it. Four invariants:
 --   (1) it searches, and never buys, posts, cancels or asks the house for more results;
 --   (2) a frame paces a search and nothing else, and no timer or event reaches a press;
 --   (3) never a scan: no result is banked, exported, uploaded, shared, drawn on the strip
@@ -111,6 +111,7 @@ local W = {
     lastOut = nil,         -- the lines the last session lost, for /bbb watch
     sessionBarred = nil,   -- a stop word that holds Watch off until /reload
     visitMemory = {},      -- [listingKey] = "dismissed" | "ignored" | "alerted"
+    visitFloor = {},       -- [line key] = the unit price an item with no max price was let go at
     frame = nil,           -- the driver and the event frame, one frame
     hooked = setmetatable({}, { __mode = "k" }),
     issuing = false,       -- true only around our own search call
@@ -328,15 +329,11 @@ local REFUSAL_TEXT = {
         return label("SHOP_WATCH_NEEDS_HOUSE", "Open the auction house to start Watch.")
     end,
     none_marked = function()
-        return label("SHOP_WATCH_NONE_MARKED",
-            "Add an item above and type its max price to start Watch.")
+        return label("SHOP_WATCH_NONE_MARKED", "Add an item above to start Watch.")
     end,
     run_running = function()
         return label("SHOP_WATCH_AFTER_RUN",
             "Watch can start once Run the list on the Shopping tab ends.")
-    end,
-    needs_cap = function()
-        return label("SHOP_WATCH_MARK_NEEDS_CAP", "Type a max price to watch this item.")
     end,
     needs_typed = function()
         return label("SHOP_WATCH_MARK_NEEDS_TYPED", "Type your own max price to watch this item.")
@@ -439,11 +436,13 @@ end
 
 -- Whether a line of Watch's list may be watched: nil and true where it may, else the
 -- word and whether a Start still takes it (`unconfirmed`: the line is skipped while its
--- last purchase is unconfirmed).
+-- last purchase is unconfirmed). A max price is the player's own or none at all: a line
+-- with none is watched at any price.
 local function lineVerdict(self, line)
     if type(line) ~= "table" then return "changed", false end
-    if tonumber(line.capCopper) == nil then return "needs_cap", false end
-    if line.capBasis ~= "manual" then return "needs_typed", false end
+    if tonumber(line.capCopper) ~= nil and line.capBasis ~= "manual" then
+        return "needs_typed", false
+    end
     if (tonumber(line.remaining) or 0) <= 0 then return "done", false end
     -- A newer build's saved phrase is set aside: this build neither searches nor buys one.
     if line.phrase ~= nil or line.itemId == nil then return "version_unknown", false end
@@ -473,10 +472,11 @@ local function pendingUnits(self)
     return out
 end
 
--- The lines a Start would watch, the spend bound over them, whether it overflowed, and
--- what each may still buy, by line key.
+-- The lines a Start would watch, the spend bound over those with a max price, whether it
+-- overflowed, what each may still buy, by line key, and how many have no max price (the
+-- bound says nothing of them).
 local function eligibleLines(self)
-    local lines, spend, overflow, wanted = {}, 0, false, {}
+    local lines, spend, overflow, wanted, open = {}, 0, false, {}, 0
     local pending = pendingUnits(self)
     -- One line an item and variant: the first is the one watched.
     local seen = {}
@@ -487,10 +487,12 @@ local function eligibleLines(self)
         seen[id] = true
         if first and markable and (word == nil or word == "unconfirmed") then
             lines[#lines + 1] = line
-            local cap = tonumber(line.capCopper) or 0
+            local cap = tonumber(line.capCopper)
             local left = math.max(0, (tonumber(line.remaining) or 0) - (pending[line.key] or 0))
             wanted[line.key] = left
-            if not productSafe(cap, left) then
+            if cap == nil then
+                open = open + 1
+            elseif not productSafe(cap, left) then
                 overflow = true
             else
                 spend = spend + cap * left
@@ -498,7 +500,7 @@ local function eligibleLines(self)
             end
         end
     end
-    return lines, spend, overflow, wanted
+    return lines, spend, overflow, wanted, open
 end
 
 local function forever(self)
@@ -894,11 +896,29 @@ local function send(self, s, now)
     if s.pending == record then record.requestId = requestId end
 end
 
+-- What one unit of a ranked row costs: one auction of an item row, one unit of a tier.
+local function unitOf(row)
+    local each = tonumber(row.perAuctionCopper)
+    if each ~= nil then return each end
+    local count = tonumber(row.count) or 0
+    if count <= 0 then return nil end
+    return math.floor((tonumber(row.buyoutCopper) or 0) / count)
+end
+
+-- A listing of an item with no max price that the player let go says what is too dear
+-- for them: for the visit, only a cheaper one is offered again.
+local function letGo(hit)
+    if hit.open ~= true or hit.unit == nil then return end
+    local floor = W.visitFloor[hit.line.key]
+    if floor == nil or hit.unit < floor then W.visitFloor[hit.line.key] = hit.unit end
+end
+
 local function endHit(self, s, how, deselect)
     local hit = s.hit
     if hit == nil then return end
     s.hit = nil
     if how ~= nil then W.visitMemory[hit.listingKey] = how end
+    if how == "dismissed" then letGo(hit) end
     ask(self, "ShoppingWatchEnd", hit.line.key, not deselect)
 end
 
@@ -922,6 +942,7 @@ local function watchHit(self, s, now)
     local since = math.max(hit.shownAt, hit.answeredAt or hit.shownAt)
     if now - since >= number(BBB.AHW_HIT_UNANSWERED_STOP, 60) then
         W.visitMemory[hit.listingKey] = "ignored"
+        letGo(hit)
         return stop(self, "unanswered")
     end
 end
@@ -1004,39 +1025,58 @@ local function alert(self, line)
     if callable(_G.FlashClientIcon) then pcall(_G.FlashClientIcon) end
     local chat = ask(self, "ProfileTable", "chat")
     if not (type(chat) == "table" and chat.watch == false) and callable(self.Print) then
-        pcall(self.Print, self, BBB.FormatLabel("SHOP_WATCH_CHAT_HIT",
-            "Watch found %s at or under your max price.", itemName(self, line.itemId, line.suffix)))
+        pcall(self.Print, self, BBB.FormatLabel("SHOP_WATCH_CHAT_HIT", "Watch found %s.",
+            itemName(self, line.itemId, line.suffix)))
     end
 end
 
 -- An answer with rows: the buy lane's own read-only test decides a hit, Shopping takes it
--- as the selected task, and only then is the player told.
+-- as the selected task, and only then is the player told. A cheapest listing that test
+-- refuses is the line's `refusal` until an answer says otherwise, so the list can say why
+-- nothing was offered.
 onAnswer = function(self, s, record, result, firstRound, now)
     local line = record.line
     local view = ask(self, "ShoppingWatchView")
     -- The list run owns the pane while it runs; the line is searched again later.
     if type(view) ~= "table" or view.shown ~= true or view.running == true then return end
+    local had = line.refusal
+    line.refusal, line.refusalDetail = nil, nil
     local rows = ask(self, "AHSearchBuyRows", result.rows)
     local winner = type(rows) == "table" and rows[1] or nil
-    if type(winner) ~= "table" then return end
     local listingKey
-    if winner.commodity == true then
-        local count = tonumber(winner.count) or 0
-        if count <= 0 then return end
-        listingKey = line.key .. "|c" .. tostring(math.floor((tonumber(winner.buyoutCopper) or 0) / count))
-    else
-        listingKey = line.key .. "|a" .. tostring(winner.auctionId)
+    if type(winner) == "table" then
+        if winner.commodity == true then
+            local count = tonumber(winner.count) or 0
+            if count > 0 then
+                listingKey = line.key .. "|c"
+                    .. tostring(math.floor((tonumber(winner.buyoutCopper) or 0) / count))
+            end
+        else
+            listingKey = line.key .. "|a" .. tostring(winner.auctionId)
+        end
     end
-    local memory = W.visitMemory[listingKey]
-    if memory == "dismissed" or memory == "ignored" then return end
-    local okTest, prepared, why = pcall(self.AHBuyRevalidate, self, {
+    local memory = listingKey and W.visitMemory[listingKey] or nil
+    local passed = listingKey == nil or memory == "dismissed" or memory == "ignored"
+    local unit = not passed and unitOf(winner) or nil
+    if not passed and line.capCopper == nil then
+        local floor = W.visitFloor[line.key]
+        passed = floor ~= nil and unit ~= nil and unit >= floor
+    end
+    if passed then
+        if had ~= nil then refresh(self) end
+        return
+    end
+    local okTest, prepared, why, detail = pcall(self.AHBuyRevalidate, self, {
         lane = "local", taskUid = line.key, row = winner, taskRevision = line.rev,
         lineCap = line.capCopper, lineQty = line.qty, readOnly = true,
     })
     if not okTest or type(prepared) ~= "table" then
         line.refusal = okTest and why or "client_error"
+        line.refusalDetail = okTest and type(detail) == "table" and detail or nil
+        if had ~= line.refusal then refresh(self) end
         return
     end
+    if had ~= nil then refresh(self) end
     local left = line.wanted - line.committed
     if (tonumber(prepared.count) or 0) > left then return end
     -- The press solves a commodity fill over the line's own remainder, so a line Watch
@@ -1052,6 +1092,7 @@ onAnswer = function(self, s, record, result, firstRound, now)
     })
     if not okHit or taken ~= true then return end
     s.hit = { line = line, listingKey = listingKey, shownAt = now, quiet = quiet,
+        unit = unit, open = line.capCopper == nil,
         dwell = type(dwell) == "table" and dwell or nil,
         pressSeen = type(dwell) == "table" and dwell.pressedAt or nil }
     s.deadPresses = 0
@@ -1122,13 +1163,13 @@ local function onEvent(self, event, first)
         return
     end
     if event == "AUCTION_HOUSE_SHOW" then
-        W.visitMemory = {}
+        W.visitMemory, W.visitFloor = {}, {}
         if W.session == nil and W.sessionBarred == nil then W.lastStop, W.lastOut = nil, nil end
         listenToVisit(self, true)
         return
     end
     if event == "AUCTION_HOUSE_CLOSED" then
-        W.visitMemory = {}
+        W.visitMemory, W.visitFloor = {}, {}
         if not stop(self, "closed") and W.sessionBarred == nil then
             W.lastStop, W.lastOut = nil, nil
         end
@@ -1311,7 +1352,9 @@ function BBB:WatchItemVerdict(itemId, suffix)
     return nil
 end
 
---- The session's word for a line, or nil outside a session.
+--- The session's word for a line, or nil outside a session. `blocked` says its latest
+--- search found a listing the buy lane's check refused, and comes with that refusal's word
+--- and detail (BBB:AHBuyRefusalText's arguments).
 function BBB:WatchLineStatus(key)
     local s = W.session
     if s == nil then return nil end
@@ -1319,17 +1362,22 @@ function BBB:WatchLineStatus(key)
         if line.key == key then
             if line.out ~= nil then return line.out end
             if line.committed >= line.wanted then return "done" end
+            if line.status ~= "unconfirmed" and line.refusal ~= nil then
+                return "blocked", line.refusal, line.refusalDetail
+            end
             return line.status or "watching"
         end
     end
     return nil
 end
 
---- What Start would watch, the spend bound over it, and the first refusal Start would give.
+--- What Start would watch, the spend bound over the items with a max price, how many
+--- have none (`openLines`), and the first refusal Start would give.
 function BBB:WatchPreview()
-    local lines, spend = eligibleLines(self)
+    local lines, spend, _, _, open = eligibleLines(self)
     local refusal = startChecks(self)
-    return { listed = #watchLines(self), lines = #lines, spendCopper = spend, refusal = refusal }
+    return { listed = #watchLines(self), lines = #lines, spendCopper = spend,
+        openLines = open, refusal = refusal }
 end
 
 --- The listing on the pane is not wanted: remembered for the visit, and the pane let go.
@@ -1368,6 +1416,8 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
     local kind = outcome.outcome
     local count = math.max(0, tonumber(outcome.count) or 0)
     if kind == "confirmed" or kind == "unknown" then
+        -- Bought: the next cheapest is wanted again, whatever was let go before.
+        W.visitFloor[uid] = nil
         -- An unknown purchase is counted in full and never given back: the spend bound
         -- Start stated holds even over a purchase that really went through.
         if line ~= nil then

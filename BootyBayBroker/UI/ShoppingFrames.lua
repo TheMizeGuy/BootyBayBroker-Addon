@@ -91,6 +91,9 @@ local CAPTION = {
     ACK_CAP_UNHELD = function()
         return label("SHOP_ACK_CAP_UNHELD", "Use this max price anyway")
     end,
+    ACK_OFFER_OVER_HELD = function()
+        return label("SHOP_ACK_OFFER_OVER_HELD", "Buy at this price anyway")
+    end,
     -- The player's own lists: the header's presses and the line editor's.
     NEW_LIST = function() return label("SHOP_LIST_NEW", "New list") end,
     RENAME = function() return label("SHOP_LIST_RENAME", "Rename") end,
@@ -391,9 +394,10 @@ local function ackQuestion(prompt)
     if prompt.kind == ACK.capOverHeld then
         local held, figure = prompt.heldCopper, prompt.held
         local multiple = prompt.multiple or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
+        local offer = prompt.offer == true
         return function()
             return TEXT.capOverHeld(multiple, figure and figure.basis, held,
-                own.heldAgeText(figure))
+                own.heldAgeText(figure), offer)
         end
     end
     if prompt.kind == ACK.capUnheld then
@@ -1383,6 +1387,7 @@ local function buildDetail(view, root)
         { "SHOP_ACK_CAP_STALE", "Use this older max price anyway" },
         { "SHOP_ACK_CAP_OVER_HELD", "Use this high max price anyway" },
         { "SHOP_ACK_CAP_UNHELD", "Use this max price anyway" },
+        { "SHOP_ACK_OFFER_OVER_HELD", "Buy at this price anyway" },
     })
 
     -- Skip, the one tertiary, in the shared caption vocabulary.
@@ -3637,9 +3642,7 @@ function own.watchStopWords(reason, detail)
         end
     end
     local pair = nil
-    if reason == "cap_missing" then
-        pair = own.WATCH_REASONS.needs_cap
-    elseif reason == "nothing_remaining" and type(detail) == "table" and detail.lane == "local" then
+    if reason == "nothing_remaining" and type(detail) == "table" and detail.lane == "local" then
         pair = own.WATCH_REASONS.done
     end
     if pair == nil then return nil end
@@ -3669,7 +3672,13 @@ local function paintStopOn(view, task)
         if current.ack == ACK.overDelivery then
             call(detail.ack, "SetKey", "SHOP_ACK_OVER_DELIVERY", "Buy the whole stack anyway")
         elseif current.ack == ACK.capOverHeld then
-            call(detail.ack, "SetKey", "SHOP_ACK_CAP_OVER_HELD", "Use this high max price anyway")
+            local prompt = ackPromptLive()
+            if prompt ~= nil and prompt.offer == true then
+                call(detail.ack, "SetKey", "SHOP_ACK_OFFER_OVER_HELD", "Buy at this price anyway")
+            else
+                call(detail.ack, "SetKey", "SHOP_ACK_CAP_OVER_HELD",
+                    "Use this high max price anyway")
+            end
         elseif current.ack == ACK.capUnheld then
             call(detail.ack, "SetKey", "SHOP_ACK_CAP_UNHELD", "Use this max price anyway")
         else

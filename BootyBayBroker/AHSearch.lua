@@ -678,6 +678,20 @@ function BBB:AHSearchOutcomeText(result)
     end
     if not result.soldOut then return nil end
     local bidOnly = tonumber(result.bidOnlyCount) or 0
+    -- A search that carried no max price says nothing of one (Retail and WoW Forever).
+    if result.capped == false and BBB.FIRST_OPEN == true then
+        if bidOnly == 1 then
+            return BBB.FormatLabel("AH_SEARCH_NONE_BID_ONLY_ONE",
+                "nothing to buy (%d bid-only listing not shown; guided buying buys at"
+                .. " buyout)", bidOnly)
+        end
+        if bidOnly > 0 then
+            return BBB.FormatLabel("AH_SEARCH_NONE_BID_ONLY",
+                "nothing to buy (%d bid-only listings not shown; guided buying buys at"
+                .. " buyout)", bidOnly)
+        end
+        return BBB.LocaleLabel("AH_SEARCH_NONE", "nothing to buy right now")
+    end
     if bidOnly == 1 then
         return BBB.FormatLabel("AH_SEARCH_SOLD_OUT_BID_ONLY_ONE",
             "nothing at or below your max price (%d bid-only"
@@ -918,6 +932,7 @@ local function completeSearch(self, search)
         sortConfirmed = sorted and true or false,
         shapeProven = search.shapeProven and true or false,
         soldOut = soldOut and true or false,
+        capped = search.capCopper ~= nil,
         ownCount = search.ownCount,
         bidOnlyCount = search.bidOnlyCount,
         droppedRows = search.droppedRows,

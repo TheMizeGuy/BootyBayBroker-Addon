@@ -195,6 +195,13 @@ BBB.AH_BUY_IDENTITY_FIELDS = IDENTITY_FIELDS
 -- one but the price the player typed (ShoppingLists.lua's BASES).
 local HELD_CAP_BASES = { market = true, buyout = true, synced = true }
 
+-- Where the bound is an offer (a Watch item with no max price), a purchase past it is the
+-- listing no longer being the one the pane showed, and is said so.
+local OFFER_MOVED = { cap_exceeded = true, over_cap_only = true }
+local function offerMoved()
+    return "listing_moved", { field = "offer" }
+end
+
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
 local ActionKit = BBB.ActionKit
@@ -629,6 +636,8 @@ end
 -- the ladder has to ask it whether N is already frozen, so the reader is declared
 -- here and filled in there.
 local standingFrozenQuantity
+-- Likewise the offer a standing purchase of a Watch item with no max price was begun at.
+local standingOffer
 
 -- The cap leaf, read once and read the same way by both callers. A leaf carrying
 -- `{reason = ...}` is the compiler saying it could not resolve a cap: nothing
@@ -979,6 +988,11 @@ function BBB:AHBuyRefusalText(reason, detail)
         end
         local multiple = type(detail) == "table" and tonumber(detail.multiple)
             or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
+        if type(detail) == "table" and detail.offer == true then
+            return BBB.FormatLabel("AH_BUY_OFFER_OVER_HELD",
+                "this listing is over %d times your in-game market value or min buyout for"
+                .. " this item; check it before you buy", multiple)
+        end
         return BBB.FormatLabel("AH_BUY_CAP_OVER_HELD",
             "your max price is over %d times your in-game market value or min buyout for"
             .. " this item; check it before you buy", multiple)
@@ -1283,7 +1297,11 @@ function BBB:AHBuyRevalidate(request)
     local resolve = request.lane == "local" and localInputs or planInputs
     local inputs, laneReason, laneDetail = resolve(self, request, uid)
     if not inputs then return nil, laneReason, laneDetail end
-    return sharedChecks(self, request, uid, row, inputs)
+    local prepared, reason, detail = sharedChecks(self, request, uid, row, inputs)
+    if prepared == nil and inputs.offerCopper ~= nil and OFFER_MOVED[reason] then
+        return nil, offerMoved()
+    end
+    return prepared, reason, detail
 end
 
 -- ── The PLAN lane's checks 1-4 ──────────────────────────────────────────────
@@ -1410,11 +1428,14 @@ end
 -- A line on the player's own shopping list (ShoppingLists.lua). No plan is read: this
 -- lane buys with the website unreachable and task sync off. Checks 1-4 become:
 --   L1  the line still exists at the revision shown (else `list_changed`, naming the field);
---   L3  it carries the player's own max price (else `cap_missing`) and still wants some;
+--   L3  it carries the player's own max price and still wants some. A Watch item may
+--       carry none: its purchase is then bounded by the offer, the unit price of the
+--       listing the press was shown. Any other line with none is `cap_missing`;
 --   L2  every plan-choke gate not about the plan, through `BBB:LocalActionTask`.
--- The cap handed on is the fixed copper figure the player saved on the line, never a
--- market read: this file reads no price (tests/support/price_fence.lua).
-local function localBuyBlock(self, line, listName)
+-- The cap handed on is the fixed copper figure the player saved on the line, or that
+-- listing's own price, never a market read: this file reads no price
+-- (tests/support/price_fence.lua).
+local function localBuyBlock(self, line, listName, offerCopper)
     local stamp = tonumber(line.capSetAt)
     if not stamp or stamp <= 0 then
         local okNow, now = guarded(self.ServerNow, self)
@@ -1427,9 +1448,24 @@ local function localBuyBlock(self, line, listName)
         mode = "buyout",
         sourcing = "ah",
         listName = name,
-        maxUnitCopper = { copper = line.capCopper, source = 0 },
-        srcs = { { name = "your max price", asOf = stamp } },
+        maxUnitCopper = { copper = offerCopper or line.capCopper, source = 0 },
+        srcs = { { name = offerCopper and "the listing's price" or "your max price",
+            asOf = stamp } },
     }
+end
+
+-- What one unit of `row` costs as the search stated it, exactly: one auction of a modern
+-- item row, one unit of a commodity tier. Nil for any other row, a legacy stack included.
+local function rowUnitCopper(row)
+    local perAuction = tonumber(row.perAuctionCopper)
+    if perAuction ~= nil then
+        if perAuction >= 1 and perAuction == math.floor(perAuction) then return perAuction end
+        return nil
+    end
+    if row.commodity ~= true then return nil end
+    local count, total = tonumber(row.count), tonumber(row.buyoutCopper)
+    if not count or not total or count < 1 or total < 1 or total % count ~= 0 then return nil end
+    return total / count
 end
 
 localInputs = function(self, request, uid)
@@ -1459,9 +1495,19 @@ localInputs = function(self, request, uid)
             { field = "revision", was = shown, now = line.rev, lane = "local" }
     end
 
-    -- L3.
+    -- L3. The offer of a standing purchase is the one its first press was held to: the
+    -- rows under a commodity fill move, and the bound does not move with them.
+    local offerCopper = nil
     if tonumber(line.capCopper) == nil then
-        return nil, "cap_missing", { field = "cap", lane = "local" }
+        if line.watch == true then
+            offerCopper = standingOffer(uid)
+            if offerCopper == nil and type(request.row) == "table" then
+                offerCopper = rowUnitCopper(request.row)
+            end
+        end
+        if offerCopper == nil then
+            return nil, "cap_missing", { field = "cap", lane = "local" }
+        end
     end
     if (tonumber(line.remaining) or 0) <= 0 then
         return nil, "nothing_remaining", { remaining = 0, lane = "local" }
@@ -1470,7 +1516,7 @@ localInputs = function(self, request, uid)
     -- L2.
     if not callable(self.LocalActionTask) then return nil, "adapter_unsupported" end
     local action, blocked, family =
-        self:LocalActionTask("buy", localBuyBlock(self, line, line.listName))
+        self:LocalActionTask("buy", localBuyBlock(self, line, line.listName, offerCopper))
     if not action then
         return nil, CHOKE_REFUSALS[blocked] or "client_error",
             { blocked = blocked, lane = "local" }
@@ -1488,6 +1534,7 @@ localInputs = function(self, request, uid)
         -- The one version a Watch line names, from the stored line alone: the row the
         -- surface hands back is compared against it, never trusted.
         version = line.suffix ~= nil and { suffix = line.suffix } or nil,
+        offerCopper = offerCopper,
     }
 end
 
@@ -1810,9 +1857,12 @@ sharedChecks = function(self, request, uid, row, inputs)
     -- and nothing prices the item). Past the multiple the press asks, and only a yes
     -- naming that figure and that max price answers it. With nothing held it asks too,
     -- answered only by a yes naming that max price. A comparison, never a cap: the
-    -- purchase is still bounded by the max price alone.
+    -- purchase is still bounded by the max price alone. An offer (a Watch item with no
+    -- max price) is held the same way against a figure, and asks nothing where none is
+    -- held: the listing's price is on the pane, and nobody chose a bound to question.
     local line = inputs.line
-    if isPlan or (type(line) == "table" and HELD_CAP_BASES[line.capBasis]) then
+    local offered = inputs.offerCopper ~= nil
+    if isPlan or offered or (type(line) == "table" and HELD_CAP_BASES[line.capBasis]) then
         local held = type(request.held) == "table" and request.held or nil
         local heldCopper = held and tonumber(held.copper) or nil
         if heldCopper and (heldCopper < 1 or heldCopper ~= math.floor(heldCopper)) then
@@ -1826,9 +1876,11 @@ sharedChecks = function(self, request, uid, row, inputs)
                 capCopper = capCopper, heldCopper = heldCopper, multiple = multiple,
                 basis = held.basis, source = held.source, asOf = held.asOf,
                 fromScan = held.fromScan, fetchedAt = held.fetchedAt,
+                offer = offered or nil,
             }
         end
-        if heldCopper == nil and request.held ~= nil and request.capUnheldAck ~= capCopper then
+        if not offered and heldCopper == nil and request.held ~= nil
+            and request.capUnheldAck ~= capCopper then
             return nil, "cap_over_held", { capCopper = capCopper, unheld = true }
         end
     end
@@ -1893,6 +1945,8 @@ sharedChecks = function(self, request, uid, row, inputs)
         totalCopper = total,
         unitCopper = math.ceil(total / count),
         capCopper = capCopper,
+        -- Set where the cap is a Watch item's offer and no max price of the player's.
+        offerCopper = inputs.offerCopper,
         maxTotalCopper = ceiling,
         capAsOf = asOf,
         remaining = remaining,
@@ -2723,6 +2777,11 @@ standingFrozenQuantity = function(taskUid)
     return purchase.quantity
 end
 
+standingOffer = function(taskUid)
+    if not purchase or purchase.taskUid ~= taskUid then return nil end
+    return tonumber(purchase.offerCopper)
+end
+
 local function disarmQuoteWatch()
     if not quoteArmed or not quoteFrame then return end
     if callable(quoteFrame.UnregisterEvent) then
@@ -3131,6 +3190,7 @@ local function startCommodityPurchase(self, prepared)
         itemName = prepared.itemName,
         quantity = prepared.quantity or prepared.count,
         capCopper = prepared.capCopper,
+        offerCopper = prepared.offerCopper,
         maxTotalCopper = prepared.maxTotalCopper,
         estimateCopper = prepared.totalCopper,
         -- What the player agreed to: the total the button showed when they pressed
@@ -3218,12 +3278,16 @@ function BBB:AHBuyQuote()
             armed, reason = false, "client_error"
         elseif breach then
             armed, reason, reasonDetail = false, "cap_exceeded", breach
+            if purchase.offerCopper ~= nil then reason, reasonDetail = offerMoved() end
         elseif unproven and recheckPending(purchase) then
             -- The rows are being read again; the figure behind the refusal is only
             -- what the old rows show.
             armed, reason, reasonDetail = false, "listing_rechecking", unproven
         elseif unproven then
             armed, reason, reasonDetail = false, unprovenReason, unproven
+            if purchase.offerCopper ~= nil and OFFER_MOVED[unprovenReason] then
+                reason, reasonDetail = offerMoved()
+            end
         elseif riseUnshown(purchase) then
             armed, reason = false, "quote_changed"
             reasonDetail = { was = purchase.agreedCopper, now = purchase.quote.totalCopper }
@@ -3351,15 +3415,19 @@ function BBB:AHBuyConfirm(request)
     end
     local allowed = prepared.capCopper * prepared.quantity
     if quoteTotal > allowed then
-        cancelPurchase(self, "cap_exceeded")
-        return false, "cap_exceeded",
+        local word, diff = "cap_exceeded",
             { field = "quoteTotal", was = allowed, now = quoteTotal }
+        if prepared.offerCopper ~= nil then word, diff = offerMoved() end
+        cancelPurchase(self, word)
+        return false, word, diff
     end
     local marginal = tonumber(prepared.marginalUnitCopper)
     if marginal and marginal > prepared.capCopper then
-        cancelPurchase(self, "cap_exceeded")
-        return false, "cap_exceeded",
+        local word, diff = "cap_exceeded",
             { field = "unit", was = prepared.capCopper, now = marginal }
+        if prepared.offerCopper ~= nil then word, diff = offerMoved() end
+        cancelPurchase(self, word)
+        return false, word, diff
     end
     -- The ladder held the ceiling to our estimate at click 1; this is the figure the
     -- call charges. Refused and handed back here, before the rise rule below could

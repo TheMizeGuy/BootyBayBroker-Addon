@@ -454,14 +454,15 @@ local function nameTaken(lists, name, exceptId)
 end
 
 -- A line as the API hands it out: a fresh copy with its key, its list and what is
--- left to buy.
-local function publicLine(listId, listName, line)
+-- left to buy. `watch` true marks a line of Watch's list, and is absent elsewhere.
+local function publicLine(listId, listName, line, watch)
     local remaining = line.qty - line.bought
     if remaining < 0 then remaining = 0 end
     return {
         key = lineKey(listId, line.id),
         listId = listId,
         listName = listName,
+        watch = watch or nil,
         id = line.id,
         itemId = line.itemId,
         qty = line.qty,
@@ -496,7 +497,7 @@ local function listEntry(id, record, versions)
         lines = {},
     }
     for _, line in ipairs(readableLines(record, versions)) do
-        entry.lines[#entry.lines + 1] = publicLine(id, record.name, line)
+        entry.lines[#entry.lines + 1] = publicLine(id, record.name, line, versions)
     end
     return entry
 end
@@ -504,8 +505,9 @@ end
 --- Every readable list of the player's own, in the player's order, as fresh copies:
 --- `{ id, name, createdAt, updatedAt, lines = { line, ... } }`, each line
 --- `{ key, listId, listName, id, itemId, qty, bought, remaining, capCopper,
---- capBasis, capSetAt, rev, suffix }`. An empty array when there are none. Watch's list
---- is never in it (ShoppingLocalWatchList reads that one), and no line here has a suffix.
+--- capBasis, capSetAt, rev, suffix, watch }`. An empty array when there are none. Watch's
+--- list is never in it (ShoppingLocalWatchList reads that one), and no line here has a
+--- suffix or `watch`.
 function BBB:ShoppingLocalLists()
     local ok, result = pcall(function()
         local out = {}
@@ -521,8 +523,8 @@ function BBB:ShoppingLocalLists()
 end
 
 --- Watch's list in the shape one entry of ShoppingLocalLists has, or nil when none
---- was made yet. Its lines resolve by key through every line call below; a line of gear
---- carries `suffix`.
+--- was made yet. Its lines resolve by key through every line call below, each carries
+--- `watch` true, and a line of gear carries `suffix`.
 function BBB:ShoppingLocalWatchList()
     local ok, result = pcall(function()
         local lists = storedLists(self)
@@ -544,8 +546,9 @@ function BBB:ShoppingLocalLine(key)
         if not lists or lists.v ~= STORE_VERSION then return nil end
         local record = readableList(lists.byId and lists.byId[listId])
         if not record then return nil end
-        for _, line in ipairs(readableLines(record, listId == watchListId(lists))) do
-            if line.id == lineId then return publicLine(listId, record.name, line) end
+        local watch = listId == watchListId(lists)
+        for _, line in ipairs(readableLines(record, watch)) do
+            if line.id == lineId then return publicLine(listId, record.name, line, watch) end
         end
         return nil
     end)
@@ -834,7 +837,7 @@ local function addWatchLine(lists, listId, record, itemId, suffix)
 end
 
 --- Put an item on Watch's list, making the list on the first add: one line at quantity
---- one with no max price, which the player then types. `suffix` names one version of a
+--- one with no max price, which the player may type. `suffix` names one version of a
 --- piece of gear (the auction house's suffix, 0 for plain gear), or nil for the item
 --- alone; each (item, suffix) is one entry, and 0 is another entry than nil. An entry
 --- already on the list writes nothing and answers its key and true. Answers the new

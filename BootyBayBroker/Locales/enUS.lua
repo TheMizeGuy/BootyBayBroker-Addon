@@ -2783,6 +2783,13 @@ L["AH_SEARCH_SOLD_OUT_BID_ONLY"] =
 L["AH_SEARCH_SOLD_OUT_BID_ONLY_ONE"] =
     "nothing at or below your max price (%d bid-only listing not shown; guided buying buys at"
     .. " buyout)"
+-- The same three clauses for a search that carried no max price: nothing the player can
+-- buy out is listed.
+L["AH_SEARCH_NONE"] = "nothing to buy right now"
+L["AH_SEARCH_NONE_BID_ONLY"] =
+    "nothing to buy (%d bid-only listings not shown; guided buying buys at buyout)"
+L["AH_SEARCH_NONE_BID_ONLY_ONE"] =
+    "nothing to buy (%d bid-only listing not shown; guided buying buys at buyout)"
 -- WoW Forever, a search for one variant of an item ("of the Bear"): it found listings but
 -- could not read any of them as that variant, so it does not claim the item is sold out.
 -- %d is how many listings; _ONE is the same clause for one.
@@ -2997,6 +3004,10 @@ L["AH_BUY_CAP_EXCEEDED"] = "that costs more than your max price allows"
 L["AH_BUY_CAP_EXCEEDED_TOTAL"] = "this costs %s, more than the %s you set for the whole purchase"
 L["AH_BUY_CAP_STALE"] = "your max price has not been refreshed lately; check it before you buy"
 L["AH_BUY_CAP_OVER_HELD"] = "your max price is over %d times your in-game market value or min buyout for this item; check it before you buy"
+-- The same refusal where the bound is a listing's own price (a Watch item with no max
+-- price): the listing, not a max price, is what is far over the figure.
+L["AH_BUY_OFFER_OVER_HELD"] = "this listing is over %d times your in-game market value or min"
+    .. " buyout for this item; check it before you buy"
 L["AH_BUY_CAP_UNHELD"] = "the addon has no price for this item, so your max price cannot be compared; check it before you buy"
 L["AH_BUY_INSUFFICIENT_FUNDS"] = "you do not have enough gold for this"
 L["AH_BUY_INSUFFICIENT_FUNDS_NAMED"] = "this costs %s and you have %s"
@@ -3212,6 +3223,8 @@ L["SHOP_COL_TOTAL"] = "Total"
 -- Over the listing band Buy next commits from: what its rows are, and %s the reading's
 -- age in the one age form ("just now", "3 m ago").
 L["SHOP_BAND_TITLE"] = "Listings at or under your max price · read %s"
+-- The same caption over the listings of a Watch item with no max price.
+L["SHOP_BAND_TITLE_ANY"] = "Listings · read %s"
 L["SHOP_CAP_LABEL"] = "Max price each"
 L["SHOP_NOT_SEARCHED"] = "Not searched yet."
 L["SHOP_QTY_PROGRESS"] = "%d of %d"
@@ -3280,6 +3293,13 @@ L["SHOP_ACK_CAP_UNHELD"] = "Use this max price anyway"
 L["SHOP_ACK_CAP_UNHELD_WHY"] = "the addon has no price for this item to"
     .. " compare your max price with:"
 L["SHOP_ACK_CAP_UNHELD_FIGURE"] = "%s each."
+-- The same question about a Watch item with no max price, where the listing's own price
+-- is what the purchase is held to: the listing is far over the item's own figure, which
+-- SHOP_ACK_CAP_HELD_FIGURE carries on the next line. The caption's press is not the
+-- purchase; Buy next after it is.
+L["SHOP_ACK_OFFER_OVER_HELD"] = "Buy at this price anyway"
+L["SHOP_ACK_OFFER_OVER_MARKET_WHY"] = "this listing is over %d times your in-game market value:"
+L["SHOP_ACK_OFFER_OVER_BUYOUT_WHY"] = "this listing is over %d times your in-game min buyout:"
 -- The commodity two-stage's own line: the modern house charges for a QUOTE the server
 -- returns, so the player reads this line and its money before the second press.
 -- "quoted" rather than "buying": nothing has been bought yet. Between the two presses the
@@ -6029,10 +6049,10 @@ L["MARKET_COL_PRICE_HINT"] = "The min buyout for one, or the market value where 
 -- ── Watch (AHWatch.lua and the Watch tab; WoW Forever only) ─────────────────
 --
 -- Watch is a mode with its own tab in the auction house dock (UI_DOCK_TAB_WATCH). The
--- player adds up to 10 items to Watch's own list, each with a max price they typed, and
--- presses Start watching at an open auction house; the addon then searches those items
--- one at a time by itself and opens a listing at or under the max price on the Watch tab
--- (a "hit"). It never buys: every purchase is the player's own press on Buy next
+-- player adds up to 10 items to Watch's own list, each with a max price they typed or with
+-- none, and presses Start watching at an open auction house; the addon then searches
+-- those items one at a time by itself and opens a listing at or under the max price (any
+-- listing, for an item with none) on the Watch tab (a "hit"). It never buys: every purchase is the player's own press on Buy next
 -- (UI_CONFIRM_BUY_NEXT, named by its caption). No sentence here may say or suggest that
 -- the addon buys on its own. Watch's list is its own, apart from the shopping lists:
 -- each entry on it is one "item", never a "line".
@@ -6081,14 +6101,15 @@ L["SHOP_WATCH_EMPTY"] = "Add an item with the box above."
 -- and the reasons Watch gives when it refuses an item, a change or a press, each one short
 -- clause. Before Start the hint says why the item is not watched (_NEEDS_TYPED,
 -- _AMBIGUOUS, _DUPLICATE, SHOP_WATCH_LINE_UNCONFIRMED) and nothing when it would be;
--- while Watch runs it says one of the two SHOP_WATCH_LINE_ sentences. _NEEDS_CAP and
--- _DONE stand in the bar under the editor. _FULL answers an item added past the tenth,
+-- while Watch runs it says one of the two SHOP_WATCH_LINE_ sentences. _DONE stands in
+-- the bar under the editor. SHOP_WATCH_ANY_PRICE is what the empty max price box shows:
+-- no max price is needed, and an item with none is watched at any price. _FULL answers an item added past the tenth,
 -- and _FIXED a change while Watch runs. _AMBIGUOUS states a rule about a kind of item
 -- (pets), not a fault of this one. On WoW Forever a piece of gear is watched as one
 -- variant ("of the Bear"; the word the tooltip's "any variant" rows use): _NEEDS_VARIANT
 -- is the hint of a gear item added with no variant ("it" is that item), _VARIANT_UNKNOWN
 -- a variant this addon's data does not have, _VARIANTS_MANY a link that names several.
-L["SHOP_WATCH_MARK_NEEDS_CAP"] = "Type a max price to watch this item."
+L["SHOP_WATCH_ANY_PRICE"] = "Any price"
 L["SHOP_WATCH_MARK_NEEDS_TYPED"] = "Type your own max price to watch this item."
 L["SHOP_WATCH_MARK_DONE"] = "Nothing left to buy: raise its quantity or press Reset bought."
 L["SHOP_WATCH_MARK_AMBIGUOUS"] = "Watch cannot tell pets apart."
@@ -6122,7 +6143,8 @@ L["SHOP_STATUS_WATCH_OUT"] = "Not watched"
 L["SHOP_STATUS_NONE_LISTED"] = "Nothing listed"
 -- Ready: the idle pane before Start. The title names how many items (%d; _ONE for one).
 -- SHOP_WATCH_SPEND's %s is an amount of gold, silver and copper ("4g 20s 00c"): the most
--- the items could cost in all. It is a bound the player set, not a price the addon found.
+-- the items could cost in all. It is a bound the player set, not a price the addon found,
+-- and it is drawn only while every watched item has a max price.
 -- _SPEND_HINT, on that line's hover, says what that total is: everything still to buy,
 -- each at its own max price.
 L["SHOP_WATCH_READY_TITLE"] = "Watch %d items"
@@ -6135,7 +6157,7 @@ L["SHOP_WATCH_STOP"] = "Stop watching"
 -- searches Run the list (SHOP_RUN_START) starts. _BARRED holds until a /reload or the
 -- next login, never a game start.
 L["SHOP_WATCH_NEEDS_HOUSE"] = "Open the auction house to start Watch."
-L["SHOP_WATCH_NONE_MARKED"] = "Add an item above and type its max price to start Watch."
+L["SHOP_WATCH_NONE_MARKED"] = "Add an item above to start Watch."
 L["SHOP_WATCH_AFTER_RUN"] = "Watch can start once Run the list on the Shopping tab ends."
 -- The ready pane's one line, and Start watching's reason, when Watch's list holds items
 -- but each is refused for its own reason; selecting an item shows that reason under its
@@ -6176,7 +6198,7 @@ L["SHOP_WATCH_FAR_BELOW"] = "Far below the market price the addon holds for this
     .. " listing before you buy."
 L["SHOP_WATCH_HIT_NO_MARKET"] = "No market value held to compare."
 L["SHOP_WATCH_DISMISS"] = "Not this one"
-L["SHOP_WATCH_CHAT_HIT"] = "Watch found %s at or under your max price."
+L["SHOP_WATCH_CHAT_HIT"] = "Watch found %s."
 -- One chat line, said once for a listing, when the key bound to the auction bar's press
 -- buys nothing because the mouse wheel is bound to the same press (any of its keys).
 -- "Press the auction bar's button" is the key binding's name (BINDING_NAME_
