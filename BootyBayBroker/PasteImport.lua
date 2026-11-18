@@ -62,10 +62,15 @@ local function chunkFromRecord(rec)
     }
 end
 
+-- The window's result label says it where the window is on screen; chat only where not.
 local function show(self, text)
-    if type(self.Print) == "function" then pcall(self.Print, self, text) end
     local frame = paste.frame
     if frame and frame.result then frame.result:SetResolver(function() return text end) end
+    if frame and frame.result and type(frame.IsVisible) == "function" then
+        local ok, visible = pcall(frame.IsVisible, frame)
+        if ok and visible then return end
+    end
+    if type(self.Print) == "function" then pcall(self.Print, self, text) end
 end
 
 local function refuse(self, reason)
@@ -91,8 +96,8 @@ end
 -- kill_switch, empty, size, codec, Pack's own reason (prefix, base64, checksum, ...),
 -- wrong_kind, wrong_install, this realm's chunk's admission refusal (game_version,
 -- window, shape) or `older` when the delivery already resident is newer, other_realm when
--- every chunk was for another realm, or else the first chunk's refusal. Prints one
--- sentence either way.
+-- every chunk was for another realm, or else the first chunk's refusal. Says one
+-- sentence either way (show).
 function BBB:ImportPastedText(text)
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return refuse(self, "kill_switch") end
     if type(text) ~= "string" or not text:find("%S") then return refuse(self, "empty") end
@@ -273,8 +278,8 @@ local function build()
         point = { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, pad },
         onClick = function() call(frame, "Hide") end,
     })
-    -- The outcome sentence, above the presses: the chat line can scroll away behind
-    -- the window that asked for it.
+    -- The outcome sentence, above the presses: while the window is up it is said here
+    -- alone.
     frame.result = UI.Label(frame, {
         font = "small", color = "text.mid", wrap = true, maxLines = 2,
         point = { { "BOTTOMLEFT", frame, "BOTTOMLEFT", pad, pad + press + gap },

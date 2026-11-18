@@ -259,6 +259,8 @@ local function frameVisible()
         local frame = _G[name]
         if type(frame) == "table" and callable(frame.IsShown) then
             local ok, shown = pcall(frame.IsShown, frame)
+            -- A secret answer cannot tell; a plain nil is Classic's hidden frame.
+            if ok and shown ~= nil and BBB.PlainValue(shown) == nil then return nil end
             if ok then return shown and true or false end
         end
     end

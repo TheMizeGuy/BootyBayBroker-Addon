@@ -44,9 +44,12 @@ local RESOLVE_TICK_SECONDS = 1
 
 -- How long the lane waits for the server's answer (the park on the throttle, or the sent
 -- request) before giving the visit up: neither has an exit if the server says nothing.
--- Two minutes is an order of magnitude over an observed answer and inside one visit; it
--- is not the fifteen-minute allowance, which is a different wait.
+-- Two minutes on MoP Classic, an order of magnitude over an observed answer there. Five on
+-- Retail and WoW Forever (answerDeadline), where the answer takes longer the larger the
+-- house: one that lands after the visit gave up spends the allowance with nothing read.
+-- Neither is the fifteen-minute allowance, which is a different wait.
 local ANSWER_DEADLINE_SECONDS = 120
+local MODERN_ANSWER_DEADLINE_SECONDS = 300
 
 -- How long a dropped-message report waits for our own answer before the request is sent
 -- again: the report names no message, and a second request while ours is in flight
@@ -170,6 +173,11 @@ local function retailOrForever()
     return ok and (version == "retail" or version == "forever")
 end
 
+-- This client's answer deadline, in seconds.
+local function answerDeadline()
+    return retailOrForever() and MODERN_ANSWER_DEADLINE_SECONDS or ANSWER_DEADLINE_SECONDS
+end
+
 -- Is the throttled message system open? true, false, or nil ("will not say"), which the
 -- caller treats as open: an unreadable gate is not a busy server, and refusing on it would
 -- close this client's only scan lane.
@@ -282,7 +290,7 @@ local function houseFrameShown()
     local read, isShown = pcall(function() return frame.IsShown end)
     if not read or type(isShown) ~= "function" then return false end
     local ok, shown = pcall(isShown, frame)
-    return ok and shown and true or false
+    return ok and BBB.PlainValue(shown) and true or false
 end
 
 -- Whether the client says the player is at an auctioneer, whatever draws the house: the
@@ -606,6 +614,28 @@ local function maxRows()
     return records.maxRows()
 end
 
+-- Rows a visit holds past its cap for the whole-item choice: they are memory the client
+-- holds on top of the cap, so they stay at what a 200,000-row cap held, whatever the cap.
+local HOLD_PAST_CAP_ROWS_MAX = 200000
+-- The most rows an unbounded read (completeReadNow, or a refused timer) takes in its one
+-- frame: what it could take at a 200,000-row cap, the cap and a quarter more. The client
+-- is frozen for that frame, so a larger cap buys no longer freeze; the rest stays unread.
+local UNBOUNDED_READ_ROWS_MAX = 250000
+
+-- The rows a visit at `rowCap` holds for the whole-item choice (bankRow).
+local function holdCapFor(rowCap, wholeItems)
+    return wholeItems and rowCap + math.min(rowCap, HOLD_PAST_CAP_ROWS_MAX) or rowCap
+end
+
+-- The bounds a visit opened now reads under (BBB._introspect.ReplicateRowBounds).
+if type(BBB._seams) == "table" then
+    BBB._seams.ReplicateRowBounds = function()
+        local rowCap = maxRows()
+        return { rowCap = rowCap, holdCap = holdCapFor(rowCap, records.sweepIsFeed()),
+            tailRows = math.floor(rowCap / 4), unboundedReadRows = UNBOUNDED_READ_ROWS_MAX }
+    end
+end
+
 -- An incomplete visit's export where the sweep is the edition's feed (WoW Forever),
 -- chosen in place: only items whose every listing the visit holds, since the site
 -- publishes each item a large incomplete sweep carries from the rows it carries and
@@ -691,7 +721,7 @@ end
 --                           last price for the rest; elsewhere it is the prefix the cap
 --                           admits, a quarantined observation
 --   "replicate-unresolved"  the retry bound was spent with rows still unreadable
---   "replicate-timeout"     the server said nothing inside ANSWER_DEADLINE_SECONDS
+--   "replicate-timeout"     the server said nothing inside the answer deadline
 --   "throttle-dropped"      the same deadline, after a dropped throttled message was
 --                           reported while our request was outstanding
 --   "replicate-refused"     the client raised on the request itself
@@ -831,14 +861,11 @@ settle = function(stopReason, complete)
         if record then record.stopReason = "ruleset" end
         -- An answered visit a player asked for hears the store's refusal sentence; an
         -- unanswered one is settleAnswerTimeout's to word, or a stale visit's to drop.
-        if current.manual and current.read then
-            local captured = type(BBB.ListingPhrase) == "function"
-                and BBB:ListingPhrase(current.listingsSeen or 0)
-            if captured then
-                BBB:Print(BBB.FormatLabel("SCANMSG_RULESET",
-                    "Scan finished: %s captured, but this character's WoW Forever ruleset"
-                        .. " could not be confirmed, so nothing was saved.", captured))
-            end
+        if current.manual and current.read and shared.rulesetRefusalText then
+            local seen = tonumber(current.listingsSeen) or 0
+            local read = seen >= 1 and type(BBB.ListingPhrase) == "function"
+                and BBB:ListingPhrase(seen) or nil
+            BBB:Print(shared.rulesetRefusalText(read))
         end
         records.settleEmpty(current.manual, "ruleset")
         return "ruleset"
@@ -848,12 +875,11 @@ settle = function(stopReason, complete)
         -- and a player who asked hears why nothing was saved.
         if chosen and current.manual then
             BBB:Print(BBB.LocaleLabel("SCANMSG_NO_WHOLE_ITEM",
-                "Scan finished, but no item was read in full, so nothing new was saved. Your"
-                .. " last saved scan is kept."))
+                "No item was read in full; your last saved scan is kept."))
         elseif stopReason == "replicate-empty" and current.manual then
             -- The legacy lane's sentence for the same ending (Scanner.lua).
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
-                "Scan finished: no listings captured (auction house empty or not ready)."))
+                "Scan finished: no listings (the auction house is empty or not ready)."))
         end
         records.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
             current.listingsSeen)
@@ -1050,12 +1076,15 @@ settlePrices = function(stopReason, complete)
         record.stopReason = stopReason
     end
     if stopReason == "replicate-list-gone" then
-        BBB:Print(BBB.LocaleLabel("SCANMSG_LIST_GONE",
-            "The auction house stopped answering before the scan finished, so nothing was"
-            .. " priced. Keep the auction house open until a scan finishes."))
+        -- An automatic visit's line answers to the player's scan chat switch.
+        if current.manual
+            or not (shared.scanChatSwitchedOff and shared.scanChatSwitchedOff()) then
+            BBB:Print(BBB.LocaleLabel("SCANMSG_LIST_GONE",
+                "The auction house stopped answering, so the scan priced nothing."))
+        end
     elseif current.manual and stopReason == "replicate-empty" then
         BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
-            "Scan finished: no listings captured (auction house empty or not ready)."))
+            "Scan finished: no listings (the auction house is empty or not ready)."))
     elseif current.manual and current.read then
         BBB:Print(BBB.LocaleLabel("UI_DOCK_SCAN_NOTHING_PRICED",
             "The scan could not read every listing, so nothing was priced."))
@@ -1243,7 +1272,7 @@ end
 local function answerOverdue()
     if not visit or visit.read then return false end
     local waited = answerWaited()
-    return waited ~= nil and waited >= ANSWER_DEADLINE_SECONDS
+    return waited ~= nil and waited >= answerDeadline()
 end
 
 -- Give up on a visit the server never answered. `announce` is the timer's: `/bbb scan`
@@ -1261,19 +1290,16 @@ local function settleAnswerTimeout(announce)
     if ended == "ruleset" then
         -- The store's refusal sentence (ScanStore.lua reportStoreOutcome), so a ruleset
         -- ending reads the same whichever site found it.
-        local captured = type(BBB.ListingPhrase) == "function" and BBB:ListingPhrase(0)
-        if captured then
-            BBB:Print(BBB.FormatLabel("SCANMSG_RULESET",
-                "Scan finished: %s captured, but this character's WoW Forever ruleset"
-                    .. " could not be confirmed, so nothing was saved.", captured))
-        end
+        if shared.rulesetRefusalText then BBB:Print(shared.rulesetRefusalText(nil)) end
     elseif not seen then
         BBB:Print(BBB.LocaleLabel("SCANMSG_NEEDS_AUCTION_HOUSE",
             "Open the auction house first. A scan reads the auctioneer's listing."))
+    elseif retailOrForever() then
+        BBB:Print(BBB.LocaleLabel("SCANMSG_ANSWER_TIMEOUT_LONG",
+            "No listings arrived in five minutes, so the scan was cancelled."))
     else
         BBB:Print(BBB.LocaleLabel("SCANMSG_ANSWER_TIMEOUT",
-            "The auction house sent no listing within two minutes, so the"
-            .. " scan was cancelled. Try again in a few minutes."))
+            "No listings arrived in two minutes, so the scan was cancelled."))
     end
 end
 
@@ -1293,11 +1319,12 @@ local function answerDeadlineReached(forGeneration, forArm)
     -- Once a list update has landed the resolve retry's bounds carry the visit.
     if visit.read then return end
     local waited = answerWaited()
-    if waited == nil or waited >= ANSWER_DEADLINE_SECONDS then
+    local deadline = answerDeadline()
+    if waited == nil or waited >= deadline then
         settleAnswerTimeout(true)
         return
     end
-    armAnswerDeadline(math.max(1, ANSWER_DEADLINE_SECONDS - waited), true)
+    armAnswerDeadline(math.max(1, deadline - waited), true)
 end
 
 armAnswerDeadline = function(seconds, rearm)
@@ -1309,7 +1336,7 @@ armAnswerDeadline = function(seconds, rearm)
     end
     local forGeneration, forArm = visit.generation, visit.answerArm
     local armed = BBB.ClientAfter
-        and BBB.ClientAfter(tonumber(seconds) or ANSWER_DEADLINE_SECONDS, function()
+        and BBB.ClientAfter(tonumber(seconds) or answerDeadline(), function()
             answerDeadlineReached(forGeneration, forArm)
         end)
     return armed and true or false
@@ -1531,10 +1558,11 @@ end
 -- turn runs in the event itself; the rest follow a frame apart. Answers true once the read
 -- is over, false when the turn's budget ran out.
 -- An unbounded read (completeReadNow, or a refused timer) reads up to the cap and then at
--- most a quarter of the cap more; a market past that leaves its tail unread, and the
--- visit then publishes no price (`tailUnread`) and, on WoW Forever, exports no item
--- (keepWholeItems). A row's link read is part of that row's cost, so the same clock
--- bounds it: a turn passes its budget by at most the two rows read between samples.
+-- most a quarter of the cap more, and at most UNBOUNDED_READ_ROWS_MAX rows in all; a market
+-- past that leaves its tail unread, and the visit then publishes no price (`tailUnread`)
+-- and, on WoW Forever, exports no item (keepWholeItems). A row's link read is part of that
+-- row's cost, so the same clock bounds it: a turn passes its budget by at most the two rows
+-- read between samples.
 local function readRows()
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
@@ -1556,6 +1584,10 @@ local function readRows()
         local pastCap = #visit.rows >= visit.rowCap
         if pastCap then visit.truncated = true end
         if unbounded then
+            if processed >= UNBOUNDED_READ_ROWS_MAX then
+                visit.tailUnread = true
+                return true
+            end
             if pastCap then
                 if tailRead >= tailAllowance then
                     visit.tailUnread = true
@@ -1772,15 +1804,13 @@ end
 -- StartScan's sentence at a goblin house this lane does not key.
 local function sayNeutralHouse()
     BBB:Print(BBB.LocaleLabel("SCANMSG_NEUTRAL_HOUSE",
-        "This is a neutral auction house, a market of its own that this"
-            .. " addon does not scan. Use your faction's auction house."))
+        "Neutral auction houses are not scanned: use your faction's."))
 end
 
 -- The allowance's sentence, with the minutes left of `wait` (allowanceWait).
 local function sayAllowanceWait(wait)
     BBB:Print(BBB.FormatLabel("SCANMSG_REPLICATE_WAIT",
-        "The auction house allows one whole-market scan every"
-            .. " 15 min. The next is available in %d min.",
+        "One whole-market scan every 15 min: the next in %d min.",
         math.max(1, math.ceil(wait / 60))))
 end
 
@@ -2029,7 +2059,7 @@ local function requestMarket(announce)
     end
     setOwnAsked(noteAsked(visit.region, visit.house))
     -- The request is on the wire and the server owes an answer: re-armed over the
-    -- park's deadline, so the visit gets its own two minutes.
+    -- park's deadline, so the visit gets its own whole deadline.
     armAnswerDeadline()
     if announce then
         BBB:Print(BBB.LocaleLabel("SCANMSG_START_FULL", "Reading the whole auction house…"))
@@ -2152,7 +2182,7 @@ local function beginVisit(manual)
         rowCap = rowCap,
         wholeItems = wholeItems,
         -- How many rows a truncated visit holds for the whole-item choice (bankRow).
-        holdCap = wholeItems and rowCap * 2 or rowCap,
+        holdCap = holdCapFor(rowCap, wholeItems),
         -- Raised by either cap site, read by settleRead and settle.
         truncated = false,
         -- Raised by readRows when an unbounded read left the tail unread: prices are a slice.
@@ -2396,7 +2426,7 @@ function BBB:OnReplicateListUpdate()
         local now, own = BBB:ServerNow(), ownAsked
         local age = foreignAsked and stampAge(foreignAsked.at, now)
         local ownAge = own and stampAge(own.at, now)
-        if age and age <= ANSWER_DEADLINE_SECONDS then
+        if age and age <= answerDeadline() then
             setForeignAsked(nil)
             setOwnAsked(nil)
             stampAllowance(true)

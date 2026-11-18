@@ -342,8 +342,7 @@ function BBB:OnAuctionHouseModernCue()
     local state = (self.NotScannableText and self:NotScannableText())
         or BBB.LocaleLabel("STATUS_NOT_SCANNABLE",
             "This realm's auction house is not scannable by this addon version")
-    self:Print(state .. BBB.LocaleLabel("CMD_AH_MODERN_CUE",
-        ". /bbb status shows what is still collected here."))
+    self:Print(state .. BBB.LocaleLabel("CMD_AH_MODERN_CUE", ". See /bbb status."))
 end
 
 -- ── /bbb subcommand status printers ─────────────────────────────────────────

@@ -4030,7 +4030,7 @@ function F.reloadAction(view)
     local action = view.reloadAction
     if action == nil then
         action = { captionResolver = TEXT.reload,
-            reasonFallback = "Not while you're in combat. Try again after the fight." }
+            reasonFallback = "Not while you're in combat." }
         action.onClick = function()
             if F.inFight() then
                 F.repaintPresses(view)

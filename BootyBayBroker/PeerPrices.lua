@@ -134,8 +134,8 @@ local function say(self, text)
     if type(self.Print) == "function" then pcall(self.Print, self, text) end
 end
 
--- A line nobody typed for (a scan shared, or one arriving or dropped from a round the
--- player did not ask for) is said only while the player's Settings switch lets it
+-- A line nobody typed for (a scan shared, or one arriving from a round the player did
+-- not ask for) is said only while the player's Settings switch lets it
 -- (Core.lua's `chat` profile cell); off only on a stored `false`. What `/bbb peers` says
 -- in answer always is.
 local function unaskedSaid(self, text)
@@ -782,12 +782,6 @@ stepSend = function(self)
         job.throttled = job.throttled + 1
         if job.throttled >= PEER_MAX_THROTTLES then
             lane.sending = nil
-            -- Never the first word about sharing: only after the first send's line.
-            if lane.sendSaid then
-                unaskedSaid(self, BBB.FormatLabel("PEER_SEND_STOPPED",
-                    "Stopped sending your scan to %s: the game kept holding the messages back.",
-                    displayName(job.to)))
-            end
             return
         end
         job.slow = PEER_SLOW_PARTS
@@ -832,12 +826,11 @@ local function onTake(self, text, channel, sender)
         deadline = frameNow() + #ready.parts / PEER_PARTS_PER_SECOND
             + PEER_DEADLINE_SLACK_SECONDS }
     -- The lane is on unless the player said off, so the first send of a session says
-    -- so, and how to stop it, rather than leaving a throttle failure to be the first word.
-    -- Held back by the chat switch, it is still owed: the next send says it.
+    -- so, and how to stop it. Held back by the chat switch, it is still owed: the next
+    -- send says it.
     if not lane.sendSaid then
         lane.sendSaid = unaskedSaid(self, BBB.FormatLabel("PEER_SENDING",
-            "Sharing your scan of this auction house with %s. /bbb peers off stops sharing.",
-            displayName(sender)))
+            "Sharing your scan with %s. /bbb peers off stops it.", displayName(sender)))
     end
     stepSend(self)
 end
@@ -849,16 +842,15 @@ local takeFrom
 local function abandon(self, job, reason)
     if lane.receiving ~= job then return end
     lane.receiving = nil
-    local tell = job.round and job.round.manual and say or unaskedSaid
+    -- Only the player who typed the ask hears why nothing came of it.
+    if not (job.round and job.round.manual) then return end
     if reason == "timeout" then
-        tell(self, BBB.FormatLabel("PEER_TIMED_OUT",
-            "The scan %s was sending stopped arriving, so it was dropped.", job.from))
+        say(self, BBB.FormatLabel("PEER_TIMED_OUT", "%s's scan stopped arriving.", job.from))
     elseif reason == "slow" then
-        tell(self, BBB.FormatLabel("PEER_TOO_SLOW",
-            "The scan %s was sending took too long, so it was dropped.", job.from))
+        say(self, BBB.FormatLabel("PEER_TOO_SLOW", "%s's scan took too long.", job.from))
     else
-        tell(self, BBB.FormatLabel("PEER_REFUSED",
-            "The scan %s sent was not used: it did not check out.", job.from))
+        say(self, BBB.FormatLabel("PEER_REFUSED", "%s's scan was not used: it did not check out.",
+            job.from))
     end
 end
 
@@ -936,8 +928,7 @@ takeFrom = function(self, round, offers, from, quiet)
         end
     end
     if round.manual and not quiet then
-        say(self, BBB.LocaleLabel("PEER_NO_OFFERS",
-            "Nobody in your guild or group has a newer scan of this auction house right now."))
+        say(self, BBB.LocaleLabel("PEER_NO_OFFERS", "No newer scan in your guild or group."))
     end
 end
 
@@ -1027,12 +1018,10 @@ local function finish(self, job)
     lane.takenFrom[job.sender] = now
     local tell = job.round and job.round.manual and say or unaskedSaid
     if count == 1 then
-        tell(self, BBB.FormatLabel("PEER_RECEIVED_ONE",
-            "Prices for this auction house arrived from %s's scan (1 item).", job.from))
+        tell(self, BBB.FormatLabel("PEER_RECEIVED_ONE", "Got %s's scan: 1 item.", job.from))
     else
-        tell(self, BBB.FormatLabel("PEER_RECEIVED",
-            "Prices for this auction house arrived from %s's scan (%s items).",
-            job.from, BBB.GroupDigits(("%d"):format(count))))
+        tell(self, BBB.FormatLabel("PEER_RECEIVED", "Got %s's scan: %s items.", job.from,
+            BBB.GroupDigits(("%d"):format(count))))
     end
     notifySurfaces(self)
 end
@@ -1070,8 +1059,8 @@ local function onData(self, text, channel, sender)
         if job.round and job.round.manual and seconds >= PEER_GETTING_MIN_SECONDS then
             local span = seconds < 60 and BBB.DurationUnitText("second", seconds)
                 or BBB.DurationUnitText("minute", math.ceil(seconds / 60))
-            say(self, BBB.FormatLabel("PEER_GETTING",
-                "Getting %s's scan of this auction house, about %s.", job.from, span))
+            say(self, BBB.FormatLabel("PEER_GETTING", "Getting %s's scan, about %s.", job.from,
+                span))
         end
     elseif job.n ~= n or job.id ~= id then
         return giveUp(self, job, "refused")

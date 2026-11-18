@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.73.8"
+BBB.PACKAGE_VERSION = "0.73.10"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -511,9 +511,15 @@ end
 -- SCAN_SV_SCHEMA_VARIANTS is the packed envelope whose rows may carry a sixth cell, the
 -- listing's variant id (WoW Forever), stamped only on an envelope that carries one and
 -- only when BBB:HelperMaxSvSchema() says the helper reads it.
+-- SCAN_SV_SCHEMA_LARGE is the same packed shape stamped on every scan envelope of more than
+-- SCAN_WHOLE_READ_ROWS rows, the most every desktop app reads whole: an older one cuts a
+-- larger file at that many rows in file order, and skips this stamp whole instead. A sweep
+-- grows past those rows only while BBB:HelperMaxSvSchema() reads the stamp (ScanStore.lua).
 BBB.SV_SCHEMA = 2
 BBB.SCAN_SV_SCHEMA_PACKED = 3
 BBB.SCAN_SV_SCHEMA_VARIANTS = 4
+BBB.SCAN_SV_SCHEMA_LARGE = 5
+BBB.SCAN_WHOLE_READ_ROWS = 200000
 
 -- The modern tooltip data API is the modern engine's (Retail and WoW Forever).
 -- Classic clients from TBC up publish TooltipDataProcessor, but no Classic tooltip
@@ -844,6 +850,18 @@ end
 
 BBB.ClientCall = clientCall
 BBB.ClientCallAll = clientCallAll
+
+-- `value`, or nil where the client handed it back as a secret: `type` answers a secret's
+-- real type, and a comparison, arithmetic, truth test or setter call on one raises. The
+-- predicate is asked inside a pcall, and one that raises cannot vouch for the value.
+function BBB.PlainValue(value)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret then return nil end
+    end
+    return value
+end
 
 -- The player's name, normalized across the two Forever shapes: FrameXML reads
 -- `name, surname = UnitName(unit)` and joins them, while a live beta SavedVariables

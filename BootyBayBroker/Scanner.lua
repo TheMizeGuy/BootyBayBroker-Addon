@@ -1505,11 +1505,10 @@ local function runGuarded(fn)
     -- The sweep died: salvage before abandonScan drops the rows.
     local salvaged = wasRunning and salvageFailedSweep()
     abandonScan()
-    -- The chat line needs a sweep that was running, manual, and saved nothing:
-    -- scanIsManual outlives its sweep, and a salvaged sweep already announced its capture.
+    -- The chat line needs a sweep that was running, manual, and not yet reported:
+    -- scanIsManual outlives its sweep, and the salvage may have said how it ended.
     if wasRunning and wasManual and not salvaged then
-        BBB:Print(BBB.LocaleLabel("SCANMSG_SCAN_FAILED",
-            "Scan failed, so nothing was saved. /bbb scan to retry."))
+        BBB:Print(BBB.LocaleLabel("SCANMSG_SCAN_FAILED", "Scan failed, so nothing was saved."))
     end
 end
 
@@ -2003,8 +2002,10 @@ salvageFailedSweep = function()
     setLastOutcome(record)
     -- The durable twin of `reason`, written last.
     noteVisit("stopReason", "sweep-failed")
-    -- Whether anything reached disk: the guard may say "nothing was saved" only then.
-    return record.stored
+    -- Whether chat already said how it ended: a capture reached disk, or the finisher's
+    -- store refused it and said why (reportStoreOutcome). Otherwise the guard says it.
+    return record.stored or (settled ~= nil and settled.reason ~= nil
+        and settled.reason ~= "sweep-failed")
 end
 
 function BBB:OnAuctionHouseClosed()
@@ -2210,7 +2211,7 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
     if not handled then recordEmptyOutcome("list-changed") end
     if scanIsManual and not announced then
         self:Print(BBB.LocaleLabel("SCANMSG_LIST_CHANGED",
-            "Auction list changed, so nothing was saved. /bbb scan to retry."))
+            "The auction list changed, so nothing was saved."))
     end
     notifyScanState()
 end
@@ -2279,8 +2280,7 @@ function BBB:StartScan(manual)
     if visitState.houseKind == "neutral" then
         if isManual then
             self:Print(BBB.LocaleLabel("SCANMSG_NEUTRAL_HOUSE",
-                "This is a neutral auction house, a market of its own that this"
-                    .. " addon does not scan. Use your faction's auction house."))
+                "Neutral auction houses are not scanned: use your faction's."))
         end
         return
     end
@@ -2560,7 +2560,7 @@ finishGetAllScan = function(work)
         retired, announced = settleOnRetiredCrawl(stopReason)
         if scanIsManual and not announced then
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
-                "Scan finished: no listings captured (auction house empty or not ready)."))
+                "Scan finished: no listings (the auction house is empty or not ready)."))
         end
     end
     -- The visit record; pagesSeen is 1 exactly when the download landed.
@@ -2913,17 +2913,17 @@ finishPagedSweep = function(stopReason)
         reportStoreOutcome(complete, stored, reason, #crawl.rows, crawl.uniqueCount,
             scanIsManual, crawl.seen, crawl.listingsTotal)
         -- No checkpoint to drop here: restoreResumePoint took it at the crawl's entry.
-    elseif #crawl.rows == 0 and scanIsManual then
+    elseif #crawl.rows == 0 and scanIsManual and stopReason ~= "sweep-failed" then
         -- An empty house and an unanswered query (the contention endings included:
-        -- nobody handed us a page) have different remedies, so they read differently.
+        -- nobody handed us a page) have different remedies, so they read differently. A
+        -- sweep that died is runGuarded's to report.
         if stopReason == "response-timeout" or stopReason == "page-unanswered"
                 or stopReason == "gate-refused" or stopReason == "listing-contended"
                 or stopReason == "query-refused" then
-            BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER",
-                "Scan finished: the auction house never answered; /bbb scan to retry."))
+            BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER", "The auction house never answered."))
         else
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
-                "Scan finished: no listings captured (auction house empty or not ready)."))
+                "Scan finished: no listings (the auction house is empty or not ready)."))
         end
     end
     -- A resumed crawl that banked no page of its own stays silent (its rows were reported
@@ -3029,8 +3029,7 @@ scheduleResponseTimeout = function(generation, page, attempt, since)
         recordEmptyOutcome("response-timeout")
         -- The query was never answered, which is not an empty house.
         if scanIsManual then
-            BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER",
-                "Scan finished: the auction house never answered; /bbb scan to retry."))
+            BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER", "The auction house never answered."))
         end
         notifyScanState()
     end)
@@ -3766,8 +3765,7 @@ local function settleRefusedDownload(stopReason)
     if not handled then recordEmptyOutcome(stopReason) end
     -- Our query was never answered (the response watchdog's twin).
     if scanIsManual and not announced then
-        BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER",
-            "Scan finished: the auction house never answered; /bbb scan to retry."))
+        BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER", "The auction house never answered."))
     end
     notifyScanState()
 end
@@ -3792,10 +3790,10 @@ function BBB:OnAuctionListUpdate()
             -- The retirement's capture where there was one, else the zero-read verdict.
             local handled, announced = settleOnRetiredCrawl("list-changed-late")
             if not handled then recordEmptyOutcome("list-changed-late") end
-            -- Automatic scans give up silently; only /bbb scan gets the retry hint.
+            -- Automatic scans give up silently.
             if scanIsManual and not announced then
-                self:Print(BBB.LocaleLabel("SCANMSG_LIST_CHANGED_LATE",
-                    "Auction list changed while finalizing, so nothing was saved. /bbb scan to retry."))
+                self:Print(BBB.LocaleLabel("SCANMSG_LIST_CHANGED",
+                    "The auction list changed, so nothing was saved."))
             end
             notifyScanState()
             return

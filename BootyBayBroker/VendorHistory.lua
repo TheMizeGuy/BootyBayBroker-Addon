@@ -659,18 +659,17 @@ end
 -- on screen: in either list.
 local function calloutOnScreen() return dockOnScreen(false) end
 
--- Whether the dock lists the carried stacks worth more: on screen and showing that list.
--- The list to sell does not, so chat names them beside it.
-local function dockListsWorthMore(opening)
-    local ok, worth = pcall(BBB.VendorDockListsWorthMore, BBB)
-    return (not ok or worth ~= false) and dockOnScreen(opening)
-end
-
 -- The player's Settings switch for the warnings in chat (Core.lua's `chat` profile cell).
 -- Off only on a stored `false`: an unreadable section is not "off".
 local function vendorChatSwitchedOff(self)
     local ok, chat = pcall(self.ProfileTable, self, "chat")
     return ok and type(chat) == "table" and chat.vendor == false
+end
+
+-- A warning's stack as a chat line names it.
+local function warningName(warning)
+    return warning.name or itemFacts(warning.itemId)
+        or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
 end
 
 -- One proved sale. The visit's bookkeeping, the warning and the ledger row never hang on
@@ -703,15 +702,31 @@ local function recordSale(self, sale)
             warning.sale = made
             visit.warnings[#visit.warnings + 1] = warning
             -- In chat only where the merchant dock, whose callout says it with the same
-            -- Buyback pointer, is not on screen, and the player's chat switch lets it.
+            -- Buyback pointer, is not on screen, and the player's chat switch lets it:
+            -- in one line for every sale a settle proves (`sayUnsaid`).
             if callable(self.Print) and not calloutOnScreen()
                 and not vendorChatSwitchedOff(self) then
-                local text = self:VendorWarningText(warning, true)
-                if text then pcall(self.Print, self, text) end
+                visit.unsaid[#visit.unsaid + 1] = warning
             end
         end
     end
     return index
+end
+
+-- The sales warned of since the last line, said in one: the first by name, the rest counted.
+local function sayUnsaid(self)
+    local unsaid = visit ~= nil and visit.unsaid or nil
+    if unsaid == nil or #unsaid == 0 then return end
+    visit.unsaid = {}
+    visit.saidSale = true
+    local name = warningName(unsaid[1])
+    if #unsaid == 1 then
+        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_SOLD",
+            "Buy back %s: worth more at auction.", name))
+    else
+        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_SOLD_MANY",
+            "Buy back %s and %d more: worth more at auction.", name, #unsaid - 1))
+    end
 end
 
 -- Whether a buyback entry and a recorded sale are the same sale: quantity and price,
@@ -1078,6 +1093,7 @@ local function settle(self, final, bagsMoved)
     else
         reconcile(self, final)
     end
+    sayUnsaid(self)
     announce()
 end
 
@@ -1102,8 +1118,8 @@ local function openVisit(self)
         merchant = merchantText(), openMoney = money(), bags = bags, seen = seen, byName = byName,
         buyback = readBuyback(), pending = {}, expected = {}, proved = {}, candidates = {},
         left = {},
-        sales = {}, warnings = {}, proceeds = 0, recorded = 0, buybackCost = 0, boughtBack = 0,
-        unconfirmed = 0, unrecorded = 0,
+        sales = {}, warnings = {}, unsaid = {}, proceeds = 0, recorded = 0, buybackCost = 0,
+        boughtBack = 0, unconfirmed = 0, unrecorded = 0,
     }
     -- The first reading this session: whatever it holds was sold before a /reload.
     if inherited == nil then
@@ -1146,13 +1162,11 @@ local function closeVisit(self)
 end
 
 -- ── The warning before a sale ───────────────────────────────────────────────
--- Said in chat where the merchant dock is not on screen listing the same stacks (the list
--- to sell does not list them): at the merchant's opening, one line per carried stack the warning fires for (largest
--- profit first, at most BEFORE_LINES), then only for items arriving while it is open.
--- Each item, a WoW Forever version apart from its item, is valued once per visit and named
--- in chat once per session; the history's switch does not silence it, the player's chat
--- switch (`vendorChatSwitchedOff`) does.
-local BEFORE_LINES = 3
+-- Said in chat only where the merchant dock is not on screen: its Worth more tab counts the
+-- same stacks in either list. One line at the merchant's opening for the carried stacks no
+-- line has named this session, then one for items arriving while it is open. Each item, a
+-- WoW Forever version apart from its item, is valued once per visit; the history's switch
+-- does not silence it, the player's chat switch (`vendorChatSwitchedOff`) does.
 local looked = nil      -- the stackKeys valued at the merchant open now, or nil
 local toldInChat = {}   -- the stackKeys this session's chat has already warned about
 local worthMore         -- assigned with the reads below
@@ -1160,65 +1174,41 @@ local worthMore         -- assigned with the reads below
 -- below, beside the reads and the dock that use them.
 local variantRule = {}
 
--- Whether a panel beside the merchant is there to list what chat leaves out: this install
--- has one (UI/AHDock.lua) and the player has not switched it off. Showing the list to sell,
--- it lists them one press away.
-local function panelListsTheRest()
-    if not callable(UI.DockOffered) or not callable(UI.DockSwitchedOff) then return false end
-    local okOffered, offered = pcall(UI.DockOffered, "merchant")
-    local okOff, off = pcall(UI.DockSwitchedOff, "merchant")
-    return okOffered and offered == true and okOff and off == false
-end
-
 local function chatKey(warning)
     return stackKey(warning.itemId, warning.variant)
 end
 
+-- `list` is ordered largest gain first, so the stack named is the one most worth keeping.
 local function tellInChat(self, list)
     if vendorChatSwitchedOff(self) then return end
     local fresh = {}
     for _, warning in ipairs(list) do
         if not toldInChat[chatKey(warning)] then fresh[#fresh + 1] = warning end
     end
-    local named = math.min(#fresh, BEFORE_LINES)
-    for i = 1, named do
-        local text = self:VendorWarningText(fresh[i], false)
-        if text then pcall(self.Print, self, text) end
-    end
-    -- With no panel to list the rest, only the items named count as told, so the rest are
-    -- named at a later visit.
-    local panel = panelListsTheRest()
-    for i = 1, panel and #fresh or named do toldInChat[chatKey(fresh[i])] = true end
-    local more = #fresh - BEFORE_LINES
-    if more > 0 and not panel then
-        if more == 1 then
-            pcall(self.Print, self, label("VENDOR_WARN_BEFORE_MORE_ONE_NO_PANEL",
-                "1 more item in your bags would bring far more on the auction house."))
-        else
-            pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_BEFORE_MORE_NO_PANEL",
-                "%d more items in your bags would bring far more on the auction house.", more))
-        end
-    elseif more == 1 then
-        pcall(self.Print, self, label("VENDOR_WARN_BEFORE_MORE_ONE",
-            "1 more item in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see it."))
-    elseif more > 1 then
-        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_BEFORE_MORE",
-            "%d more items in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see them all.",
-            more))
+    if #fresh == 0 then return end
+    for _, warning in ipairs(fresh) do toldInChat[chatKey(warning)] = true end
+    local name = warningName(fresh[1])
+    if #fresh == 1 then
+        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_CHAT_ONE",
+            "%s is worth more at auction.", name))
+    else
+        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_CHAT_MANY",
+            "%s and %d more are worth more at auction.", name, #fresh - 1))
     end
 end
 
--- The stacks still untold, said in chat where the dock that was to list them is not on
--- screen after all: one that never mounted, or one a merchant-replacement addon took
--- down with the merchant's window. A frame later, so a plain close (whose
--- MERCHANT_CLOSED can follow the window's hide) ends the visit first and says nothing.
+-- The stacks still untold, said in chat where the dock that was to show them is not on
+-- screen after all: one that never mounted, or one taken down mid-visit (by the player, or
+-- by a merchant-replacement addon with the merchant's window). A frame later, so a plain
+-- close (whose MERCHANT_CLOSED can follow the window's hide) ends the visit first and says
+-- nothing.
 local function warnUnlessDocked(self)
     -- Keyed on the visit's own `looked`, which the history's switch leaves standing.
     local at = looked
     if at == nil or not callable(BBB.ClientAfter) then return end
     BBB.ClientAfter(0, function()
         if looked ~= at or worthMore == nil or not callable(self.Print)
-            or dockListsWorthMore(false) then
+            or dockOnScreen(false) then
             return
         end
         pcall(function() tellInChat(self, worthMore(self, nil)) end)
@@ -1229,7 +1219,7 @@ local function warnBefore(self, opening)
     if looked == nil or not callable(self.Print) or worthMore == nil then return end
     local list = worthMore(self, nil, looked)
     if #list == 0 then return end
-    if dockListsWorthMore(opening) then
+    if dockOnScreen(opening) then
         -- At the opening that is a prediction: the dock mounts after this file hears it.
         if opening then warnUnlessDocked(self) end
         return
@@ -1259,11 +1249,18 @@ local function onCaptureEvent(event)
         looked = nil
         closeVisit(BBB)
     else
+        local saidSale = false
         if visit ~= nil and visit.open then
             if event == "MERCHANT_UPDATE" then pcall(recordMerchantPrices, BBB) end
+            visit.saidSale = nil
             settle(BBB, false, event == "BAG_UPDATE_DELAYED")
+            saidSale = visit ~= nil and visit.saidSale == true
         end
-        if event == "BAG_UPDATE_DELAYED" and looked ~= nil then pcall(warnBefore, BBB) end
+        -- One line a turn: where this update's sale was just said, a stack that arrived
+        -- with it waits for the next bag update or the next merchant.
+        if event == "BAG_UPDATE_DELAYED" and looked ~= nil and not saidSale then
+            pcall(warnBefore, BBB)
+        end
     end
 end
 
@@ -1495,6 +1492,7 @@ function BBB:VendorVisitSettle()
         settle(self, false, true)
         if visit.buyback ~= nil and #visit.buyback >= BUYBACK_WINDOW then
             reconcile(self, false)
+            sayUnsaid(self)
         end
     end)
     if not fine then visit = nil end
@@ -2239,52 +2237,6 @@ function BBB:VendorDockShouldShow()
         end
     end
     return false
-end
-
---- The warning as a sentence. `after` says it about a sale already made, with the
---- Buyback pointer; otherwise it is the warning before the sale. The auction figure
---- carries its source and age beside it; nil where the age cannot be stated, since a
---- figure that cannot name its age is not shown. A warning on a last sighting (`seenUnit`)
---- says that min buyout as last seen, with the sighting's age, beside what a vendor pays.
-function BBB:VendorWarningText(warning, after, icons)
-    if type(warning) ~= "table" then return nil end
-    local name = warning.name or itemFacts(warning.itemId)
-        or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
-    -- Coin textures where a frame draws the sentence, the coin letters in chat.
-    local worth, paid
-    local figure = warning.seenUnit or warning.auctionTotal
-    if icons and callable(self.FormatMoneyIcons) then
-        worth = self:FormatMoneyIcons(figure)
-        paid = self:FormatMoneyIcons(warning.vendorTotal)
-    elseif callable(self.FormatChatMoney) then
-        worth = self:FormatChatMoney(figure)
-        paid = self:FormatChatMoney(warning.vendorTotal)
-    end
-    if warning.seenUnit ~= nil then
-        local ago = variantRule.ago(self, warning.seenAt)
-        if worth == nil or paid == nil or ago == nil then return nil end
-        -- A unit figure beside a stack's vendor total: the stack is named with its count.
-        if (tonumber(warning.qty) or 1) > 1 then
-            name = BBB.FormatLabel("VENDOR_DOCK_ITEM_COUNT", "%s ×%d", name, warning.qty)
-        end
-        if after then
-            return BBB.FormatLabel("VENDOR_WARN_SOLD_SEEN",
-                "You sold %s for %s; its last-seen min buyout was %s (%s). Buy it back on the merchant's Buyback tab.",
-                name, paid, worth, ago)
-        end
-        return BBB.FormatLabel("VENDOR_WARN_BEFORE_SEEN",
-            "%s: a vendor pays %s; last-seen min buyout %s (%s).", name, paid, worth, ago)
-    end
-    local age = figureAge(self, warning.quote, warning.basis)
-    if worth == nil or paid == nil or age == nil then return nil end
-    if after then
-        return BBB.FormatLabel("VENDOR_WARN_SOLD",
-            "You sold %s for %s; it is worth %s on the auction house (%s). Buy it back on the merchant's Buyback tab.",
-            name, paid, worth, age)
-    end
-    return BBB.FormatLabel("VENDOR_WARN_BEFORE",
-        "%s: a vendor pays %s, the auction house %s (%s). Sell it there instead.",
-        name, paid, worth, age)
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -5119,14 +5071,9 @@ local function buildDock(owner, container)
 end
 
 -- A change of the tab the dock opens on, from Settings: every dock built turns to it at once
--- (a hidden one when it next shows), and at an open merchant chat names the stacks worth
--- more that the opening list no longer shows.
+-- (a hidden one when it next shows).
 sell.docks = setmetatable({}, { __mode = "k" })
-function sell.modeChanged(self)
-    if looked ~= nil and worthMore ~= nil and callable(self.Print)
-        and not self:VendorDockListsWorthMore() then
-        pcall(function() tellInChat(self, worthMore(self, nil)) end)
-    end
+function sell.modeChanged()
     for container in pairs(sell.docks) do
         container.view = nil
         pcall(container.Repaint, container)
@@ -5134,7 +5081,7 @@ function sell.modeChanged(self)
 end
 if callable(BBB.OnPreferenceChanged) then
     BBB:OnPreferenceChanged(function(id)
-        if id == MODE_PREF then sell.modeChanged(BBB) end
+        if id == MODE_PREF then sell.modeChanged() end
     end)
 end
 -- A price source that opens or closes mid-visit (a live slot, a paste) changes which

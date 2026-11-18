@@ -144,11 +144,25 @@ end
 local function step(self, name, fn, ...)
     if not fn then return end
     local ok, err = pcall(fn, self, ...)
-    if not ok and self.Print then
-        -- A startup failure is not actionable in game; the report pointer is.
-        self:Print(("startup step %s failed: %s"):format(name, tostring(err))
-            .. BBB.LocaleLabel("CMD_FAULT_REPORT",
-                " — please report it at bootybaybroker.com."))
+    if ok then return end
+    -- What failed and why is /bbb status's to say and the client's error handler's to
+    -- keep. Chat names the first failure of a load in one line: one cause usually fails
+    -- several steps, and none is actionable in game.
+    local faults = rawget(self, "_startupFaults")
+    if type(faults) ~= "table" then
+        faults = {}
+        self._startupFaults = faults
+    end
+    local fault = ("startup step %s failed: %s"):format(name, tostring(err))
+    if #faults < 20 then faults[#faults + 1] = fault end
+    local get = rawget(_G, "geterrorhandler")
+    if type(get) == "function" then
+        local okGet, handler = pcall(get)
+        if okGet and type(handler) == "function" then pcall(handler, fault) end
+    end
+    if #faults == 1 and self.Print then
+        self:Print(BBB.FormatLabel("CMD_FAULT_STARTUP", "Startup step %s failed. See /bbb status.",
+            name))
     end
 end
 
@@ -606,8 +620,7 @@ function BBB:RequestSync()
     -- Not in combat. An unreadable answer proceeds ("open"), since the refusal names
     -- combat as its reason. Actions.lua loads after this file, so the kit is read here.
     if BBB.ActionKit.inCombat("open") then
-        self:Print(BBB.LocaleLabel("CMD_SYNC_COMBAT",
-            "Not while you're in combat. Try again after the fight."))
+        self:Print(BBB.LocaleLabel("CMD_SYNC_COMBAT", "Not while you're in combat."))
         return
     end
     -- A strip pass still drawing sends the sweep without a reload, and a reload now
@@ -619,9 +632,7 @@ function BBB:RequestSync()
             and pass.pass ~= syncHeldPass then
             syncHeldPass = pass.pass
             self:Print(BBB.FormatLabel("CMD_SYNC_SCREEN_SENDING",
-                "Still sending this scan to the desktop app from the game window, about %d s"
-                    .. " left. Repeat the same press or command to reload now; the reload"
-                    .. " sends it instead.",
+                "Still sending this scan, about %d s left. Press or type it again to reload now.",
                 tonumber(pass.secondsLeft) or 1))
             return
         end
@@ -635,13 +646,13 @@ function BBB:RequestSync()
         local ok, progress = pcall(self.GetScanProgress, self)
         if ok and type(progress) == "table" and progress.running then
             announcement = announcement .. BBB.LocaleLabel("CMD_SYNC_MID_SCAN",
-                " The running scan stops, and anything it has not saved yet is lost.")
+                " The running scan stops unsaved.")
         end
     end
     self:Print(announcement)
     if not reloadUi() then
         self:Print(BBB.LocaleLabel("CMD_SYNC_NO_RELOAD",
-            "The game could not reload the UI. Type /reload, or log out, to save."))
+            "The game could not reload the UI. Type /reload to save."))
     end
 end
 
@@ -942,16 +953,13 @@ local function loginNoteText(self)
     if not (okAlone and alone == true) then return loginNote.appText(self) end
     local scan = loginNoteScan(self)
     if scan == "opens" then
-        return BBB.LocaleLabel("LOGIN_NOTE_SCAN_OPENS", "Open the auction house once: when its"
-            .. " scan finishes, your item tooltips show prices from your own scan. Type /bbb to"
-            .. " open the window.")
+        return BBB.LocaleLabel("LOGIN_NOTE_SCAN_OPENS", "Open the auction house once to price"
+            .. " your tooltips; /bbb opens the window.")
     elseif scan == "press" then
-        return BBB.LocaleLabel("LOGIN_NOTE_SCAN_PRESS", "Open the auction house and press Scan"
-            .. " now: when the scan finishes, your item tooltips show prices from your own scan."
-            .. " Type /bbb to open the window.")
+        return BBB.LocaleLabel("LOGIN_NOTE_SCAN_PRESS", "Press Scan now at the auction house to"
+            .. " price your tooltips; /bbb opens the window.")
     end
-    return BBB.LocaleLabel("LOGIN_NOTE_WINDOW",
-        "Type /bbb to open your ledger, shopping lists and crafting queue.")
+    return BBB.LocaleLabel("LOGIN_NOTE_WINDOW", "Type /bbb to open the window.")
 end
 
 -- On the PLAYER_ENTERING_WORLD fan-out (OnEnable): armed once a session, said once an
@@ -1147,12 +1155,18 @@ function BBB:ScanSharePercent(progress)
     local total = shareCount(progress.total)
     -- An empty auction house is nothing to measure.
     if not total or total <= 0 then return nil end
-    -- Where SCAN_MAX_ROWS binds (40,000; 200,000 on Forever) the share is of THIS
-    -- SWEEP'S SLICE, and the numerator is retained rows (`progress.rows`) over the
-    -- retained cap: `seen` counts raw listings, which the export filter thins, so raw
-    -- over the cap read 100% half way. Smaller realms stay raw over raw.
-    local defaultCap = BBB:GetGameVersion() == "forever" and 200000 or 40000
-    local cap = shareCount(BBB.StoredBound(BBB.SCAN_MAX_ROWS, defaultCap))
+    -- Where the per-sweep cap binds (40,000; on Forever 200,000 unless the desktop app
+    -- reads more, BBB:ScanRowCap) the share is of THIS SWEEP'S SLICE, and the numerator is
+    -- retained rows (`progress.rows`) over the retained cap: `seen` counts raw listings,
+    -- which the export filter thins, so raw over the cap read 100% half way. Smaller
+    -- realms stay raw over raw.
+    local cap
+    if type(BBB.ScanRowCap) == "function" then
+        cap = shareCount(BBB:ScanRowCap())
+    else
+        cap = shareCount(BBB.StoredBound(BBB.SCAN_MAX_ROWS,
+            BBB:GetGameVersion() == "forever" and 200000 or 40000))
+    end
     local capped = cap and cap > 0 and cap < total
     if capped then total = cap end
     -- An explicit branch, not `capped and progress.rows or progress.seen`: with `rows`
@@ -1486,8 +1500,11 @@ local function savedDataSegments(self)
                     groupDigits(safe))
             end
             if record.fault ~= nil then
+                -- The fault's own text: the login line leaves it to this row.
+                local fault = tostring(record.fault)
                 logout[#logout + 1] = BBB.LocaleLabel("CMD_STATUS_SV_FAULT",
-                    "the saved-data check failed at last logout")
+                    "the saved-data check failed at last logout") .. ": "
+                    .. (BBB.SafeEcho and BBB.SafeEcho(fault, 120) or fault)
             end
             -- The reading only where it means something: near the line, or beside what
             -- the last logout had to do about it.
@@ -1516,56 +1533,38 @@ local function savedDataSegments(self)
     return file, logout, retention
 end
 
--- What the net did at the last logout, said ONCE at the login after it: the record is
--- stamped as reported, and the next logout replaces the record. Nothing is said about
--- a logout that dropped nothing and ended in no breach — the reading is /bbb status's.
+-- What the net did at the last logout, said ONCE at the login after it, in one line that
+-- leaves the detail to /bbb status: the record is stamped as reported, and the next
+-- logout replaces the record. Nothing is said about a logout that dropped nothing and
+-- ended in no breach — the reading is /bbb status's.
 function BBB:ReportSavedVarsBudget()
     if not self.SavedVarsBudgetRecord then return end
     local record = self:SavedVarsBudgetRecord()
     if type(record) ~= "table" or record.reportedAt ~= nil then return end
-    local lines = {}
+    local line
     if record.fault ~= nil then
-        lines[#lines + 1] = BBB.FormatLabel("SV_BUDGET_LOGIN_FAULT",
-            "The saved-data check failed at your last logout: %s",
-            BBB.SafeEcho and BBB.SafeEcho(tostring(record.fault), 120) or tostring(record.fault))
-            .. BBB.LocaleLabel("CMD_FAULT_REPORT", " — please report it at bootybaybroker.com.")
-    end
-    local dropped, scanWent = droppedPhrase(self, record)
-    if dropped then
-        local line = BBB.FormatLabel("SV_BUDGET_LOGIN_EVICTED",
-            "At your last logout your saved data was too large for the game to load safely, so the"
-                .. " addon removed %s to keep the rest", dropped)
-        if scanWent then
-            line = line .. BBB.LocaleLabel("SV_BUDGET_LOGIN_RESCAN",
-                " — scan again to bring its prices back.")
-        else
-            line = line .. BBB.LocaleLabel("SV_BUDGET_LOGIN_END", ".")
+        -- /bbb status names the failure but not its text, so the client's error handler
+        -- hears the text, as it hears a command's fault.
+        local get = rawget(_G, "geterrorhandler")
+        if type(get) == "function" then
+            local okGet, handler = pcall(get)
+            if okGet and type(handler) == "function" then
+                pcall(handler, "saved-data check failed at last logout: "
+                    .. tostring(record.fault))
+            end
         end
-        lines[#lines + 1] = line
+        line = BBB.LocaleLabel("SV_BUDGET_LOGIN_FAULT",
+            "The saved-data check failed at your last logout. See /bbb status.")
+    elseif record.breach and shareCount(record.literals) and shareCount(record.safe) then
+        line = BBB.LocaleLabel("SV_BUDGET_LOGIN_BREACH",
+            "Saved data is still too large after trimming. See /bbb status.")
+    elseif droppedPhrase(self, record) then
+        line = BBB.LocaleLabel("SV_BUDGET_LOGIN_EVICTED",
+            "Saved data was trimmed at your last logout. See /bbb status.")
     end
-    if record.breach then
-        local literals, safe = shareCount(record.literals), shareCount(record.safe)
-        if literals and safe then
-            lines[#lines + 1] = BBB.FormatLabel("SV_BUDGET_LOGIN_BREACH",
-                "At your last logout your saved data was still over the size the game can"
-                    .. " safely load after dropping what it could (%s of %s). See /bbb status.",
-                groupDigits(literals), groupDigits(safe))
-        end
-    end
-    if #lines == 0 then return end
-    for _, line in ipairs(lines) do self:Print(line) end
+    if line == nil then return end
+    self:Print(line)
     if self.MarkSavedVarsBudgetReported then self:MarkSavedVarsBudgetReported() end
-end
-
--- The unique-item count in the chat capture sentence, pluralized by the same rule. Not
--- published: nothing outside this file renders it.
-local function itemPhrase(n)
-    local count = shareCount(n) or 0
-    local grouped = groupDigits(count)
-    if count == 1 then
-        return BBB.FormatLabel("SCANMSG_ITEM_ONE", "%s item", grouped)
-    end
-    return BBB.FormatLabel("SCANMSG_ITEM_MANY", "%s items", grouped)
 end
 
 -- The one sentence for a realm whose auction house this addon cannot read (Scanner.lua's
@@ -1670,8 +1669,8 @@ end
 
 -- The one save-now instruction: WoW flushes SavedVariables only on /reload, logout and
 -- quit. A whole chat sentence (callers embedding it add their own separator). Where
--- nothing syncs (keptLocally) it says the reading is kept instead. Contained: the
--- scanner's capture line calls this from a bare C_Timer closure.
+-- nothing syncs (keptLocally) it says the reading is kept instead. Contained: a raising
+-- accessor is not standalone.
 function BBB:SyncHintText()
     if keptLocally(self) then
         return BBB.LocaleLabel("SCANMSG_SAVE_HINT_STANDALONE",
@@ -1680,54 +1679,31 @@ function BBB:SyncHintText()
     return BBB.LocaleLabel("SCANMSG_SYNC_HINT", "/reload or log out to sync.")
 end
 
--- The longest a strip pass draws (ScreenExport.lua MAX_PASS_SECONDS) in the client's own
--- unit, rounded up so "up to" stays true; nil when the bound cannot be read.
-local function screenPassSpan()
-    local export = BBB.ScreenExport
-    local seconds = type(export) == "table" and tonumber(export.MAX_PASS_SECONDS) or nil
-    if not seconds or seconds ~= seconds or seconds <= 0 or seconds >= 86400 then return nil end
-    if seconds < 60 then return BBB.DurationUnitText("second", math.ceil(seconds)) end
-    return BBB.DurationUnitText("minute", math.ceil(seconds / 60))
-end
-
 -- The capture line's save instruction, and true when it is the screen lane's. Where the
 -- strip carries a sweep out (ScreenExport.lua), a reload while it draws only cuts its
--- pass short, so the line says the scan is on its way; elsewhere SyncHintText. A Retail
--- scan is kept on every install, the desktop app's included, so it never names a sync.
+-- pass short, so the line says the scan is on its way. A Retail scan is kept on every
+-- install, the desktop app's included, so it never goes by the strip.
 function BBB:ScanSyncHintText()
+    local okRetail, retail = false, nil
     if type(self.RetailOwnScanMarket) == "function" then
-        local okRetail, retail = pcall(self.RetailOwnScanMarket, self)
-        if okRetail and retail == true then
-            return BBB.LocaleLabel("SCANMSG_SAVE_HINT_STANDALONE",
-                "/reload or log out to keep it."), false
-        end
+        okRetail, retail = pcall(self.RetailOwnScanMarket, self)
     end
-    if not keptLocally(self) and type(self.ScreenExportCarriesScans) == "function" then
+    if not (okRetail and retail == true) and not keptLocally(self)
+        and type(self.ScreenExportCarriesScans) == "function" then
         local ok, carries = pcall(self.ScreenExportCarriesScans, self)
-        local span = ok and carries == true and screenPassSpan() or nil
-        if span then
-            return BBB.FormatLabel("SCANMSG_SCREEN_SEND_HINT",
-                "Sending it to the desktop app from the game window; keep the game in front"
-                    .. " for up to %s. /reload sends it at once.", span), true
+        if ok and carries == true then
+            return BBB.LocaleLabel("SCANMSG_CHAT_SENDING",
+                "Sending to the desktop app: keep the game in front."), true
         end
     end
-    return self:SyncHintText(), false
-end
-
--- Whether the player's `tooltip` or `bags` price line is switched on, read as the line
--- itself reads it (Tooltip.lua, Bags.lua); false for any preference that cannot be read
--- (a truthy non-table survives AceDB's copyDefaults).
-local function displayLineOn(self, name)
-    if type(self.ProfileTable) ~= "function" then return false end
-    local ok, pref = pcall(self.ProfileTable, self, name)
-    return ok and type(pref) == "table" and pref.enabled and true or false
+    return BBB.LocaleLabel("SCANMSG_CHAT_SAVE", "/reload to save."), false
 end
 
 -- What the sweep that just ended CAPTURED, as the chat line read while the auction
--- house is still open, with the sync instruction chat owes (it has no Sync now button).
--- Same completeness verdict as ScanOutcomeText. Only a capture: a refused write, an
--- unusable count and an empty house answer nil (ScanStore.lua and Scanner.lua have
--- their own sentences).
+-- house is still open: the count and the one thing still owed. What it priced is the
+-- Scan tab's to say. Same completeness verdict as ScanOutcomeText. Only a capture: a
+-- refused write, an unusable count and an empty house answer nil (ScanStore.lua and
+-- Scanner.lua have their own sentences).
 function BBB:ScanCaptureText(outcome)
     -- The caller's record; a raise here would come out of a bare C_Timer closure.
     if type(outcome) ~= "table" then return nil end
@@ -1735,59 +1711,24 @@ function BBB:ScanCaptureText(outcome)
     local rows = shareCount(outcome.rows)
     if not rows or rows == 0 then return nil end
     local captured = self:ListingPhrase(rows)
-    local items = itemPhrase(outcome.uniqueCount)
+    local hint, sending = self:ScanSyncHintText()
     if capturedEverything(outcome) then
-        -- What the player got, only where this sweep opened the scan-fresh source (not a
-        -- neutral house's own market or a refused write), naming only the
-        -- lines that draw it: the kill switch and the two display switches are enforced
-        -- only at draw time, so a line switched off is never named.
-        local hint = (self:ScanSyncHintText())
-        local okOpen, open = pcall(self.ScanPriceSourceOpen, self)
-        if okOpen and open == true and outcome.house == nil
-            and BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
-            local tooltips, bags = displayLineOn(self, "tooltip"), displayLineOn(self, "bags")
-            local priced
-            if tooltips and bags then
-                priced = BBB.LocaleLabel("SCANMSG_CAPTURE_PRICED",
-                    "Your item tooltips and bags now use its prices.")
-            elseif tooltips then
-                priced = BBB.LocaleLabel("SCANMSG_CAPTURE_PRICED_TOOLTIPS",
-                    "Your item tooltips now use its prices.")
-            elseif bags then
-                priced = BBB.LocaleLabel("SCANMSG_CAPTURE_PRICED_BAGS",
-                    "Your bags now use its prices.")
-            end
-            -- A Retail scan keeps one figure per item, which the store's truth rule
-            -- (ScanRecords.ownScanPriceable) withholds from gear and battle pets.
-            local okRetail, retail = pcall(self.RetailOwnScanMarket, self)
-            if okRetail and retail == true then
-                local variants = BBB.LocaleLabel("SCANMSG_CAPTURE_VARIANTS_UNPRICED",
-                    "Gear and battle pets are not priced from a scan: their price depends"
-                    .. " on the exact item.")
-                priced = priced and (priced .. " " .. variants) or variants
-            end
-            if priced then hint = priced .. " " .. hint end
-        end
-        return BBB.FormatLabel("SCANMSG_CAPTURE_COMPLETE",
-            "Scan complete: %s across %s captured. %s", captured, items, hint)
+        return BBB.FormatLabel("SCANMSG_CAPTURE_COMPLETE", "Scan complete: %s. %s", captured, hint)
     end
     -- How much of the house a stopped sweep read, by the shared percentage rule, where
-    -- the house's total is known.
-    local percent = outcome.total and self:ScanSharePercent({
+    -- the house's total is known; beside the strip's longer instruction it is left out, so
+    -- the line keeps to two chat rows.
+    local percent = not sending and outcome.total and self:ScanSharePercent({
         total = outcome.total, seen = outcome.seen, rows = rows })
     if percent and percent >= 100 then percent = nil end
     if percent and percent >= 1 then
         return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED_SHARE",
-            "Scan stopped early: %s across %s captured, %d%% of this house. %s",
-            captured, items, percent, (self:ScanSyncHintText()))
+            "Scan stopped early: %s, %d%% of this house. %s", captured, percent, hint)
     elseif percent then
         return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED_SHARE_SMALL",
-            "Scan stopped early: %s across %s captured, under 1%% of this house. %s",
-            captured, items, (self:ScanSyncHintText()))
+            "Scan stopped early: %s, under 1%% of this house. %s", captured, hint)
     end
-    return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED",
-        "Scan stopped early: %s across %s captured. %s",
-        captured, items, (self:ScanSyncHintText()))
+    return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED", "Scan stopped early: %s. %s", captured, hint)
 end
 
 -- The token the player typed, safe to echo back (BBB.SafeEcho strips escapes and caps
@@ -2124,27 +2065,24 @@ function loginNote.appText(self)
         local age, words = loginNote.newestAge(self)
         if words == "newest" then
             return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED",
-                "Prices for %s are loaded, newest %s. Hover any item, or type /bbb.",
-                loginNote.realm(self), age)
+                "Prices for %s are loaded, newest %s.", loginNote.realm(self), age)
         elseif words == "delivered" then
             return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED_DELIVERED",
-                "Prices for %s are loaded, %s. Hover any item, or type /bbb.",
-                loginNote.realm(self), age)
+                "Prices for %s are loaded, %s.", loginNote.realm(self), age)
         end
-        return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED_NO_AGE",
-            "Prices for %s are loaded. Hover any item, or type /bbb.", loginNote.realm(self))
+        return BBB.FormatLabel("LOGIN_NOTE_APP_PRICED_NO_AGE", "Prices for %s are loaded.",
+            loginNote.realm(self))
     end
     local okLane, lane = pcall(self.CanReceivePriceDelivery, self)
     if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and okLane and lane == true) then
-        return BBB.LocaleLabel("LOGIN_NOTE_WINDOW",
-            "Type /bbb to open your ledger, shopping lists and crafting queue.")
+        return BBB.LocaleLabel("LOGIN_NOTE_WINDOW", "Type /bbb to open the window.")
     end
     if liveSlotsLoad(self) then
-        return BBB.LocaleLabel("LOGIN_NOTE_APP_LIVE", "No prices yet. They load on their own"
-            .. " within minutes while the desktop app is running.")
+        return BBB.LocaleLabel("LOGIN_NOTE_APP_LIVE", "No prices yet; they load within minutes"
+            .. " while the desktop app runs.")
     end
-    return BBB.LocaleLabel("LOGIN_NOTE_APP_RELOAD", "No prices yet. They load at your next"
-        .. " /reload once the desktop app has written them.")
+    return BBB.LocaleLabel("LOGIN_NOTE_APP_RELOAD", "No prices yet; they load at your next"
+        .. " /reload.")
 end
 
 -- WoW Forever's continuous delivery has no window to count down, so its price row names
@@ -3410,6 +3348,16 @@ function slash.statusReport(self)
         report(fileRow)
         report(logoutRow)
         report(retentionRow)
+    end
+    -- The startup steps that failed this load, each with its error (chat named the first).
+    local startupFaults = rawget(self, "_startupFaults")
+    if type(startupFaults) == "table" then
+        for i = 1, math.min(#startupFaults, 5) do
+            local fault = tostring(startupFaults[i])
+            fault = BBB.SafeEcho and BBB.SafeEcho(fault, 200) or fault
+            report({ i == 1 and (fault .. BBB.LocaleLabel("CMD_FAULT_REPORT",
+                " — please report it at bootybaybroker.com.")) or fault })
+        end
     end
     -- The price row, above the scan row.
     local priceRow = #prices > 0 and #said + 1 or nil

@@ -57,10 +57,13 @@ local function resolveItem(itemId)
     local getItemInfo = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
     if type(getItemInfo) ~= "function" then return nil end
     local ok, name, _, _, _, _, _, _, _, _, _, sellPrice = pcall(getItemInfo, itemId)
-    if not (ok and type(name) == "string" and name ~= "") then return nil end
+    -- A secret name or price is one this file cannot compare or store.
+    if not (ok and type(name) == "string" and BBB.PlainValue(name) ~= nil and name ~= "") then
+        return nil
+    end
     -- 0 is real ("cannot be sold"); only a MISSING entry means unknown. Anything not a
     -- finite non-negative integer is dropped (math.floor(math.huge) is math.huge).
-    sellPrice = tonumber(sellPrice)
+    sellPrice = tonumber(BBB.PlainValue(sellPrice))
     if sellPrice and (sellPrice < 0 or sellPrice >= 2 ^ 53 or sellPrice ~= math.floor(sellPrice)) then
         sellPrice = nil
     end
@@ -153,9 +156,8 @@ local function localeSlotAvailable(self, byLocale, locale)
         self._nameLocaleCapWarned = true
         -- Localized: the only signal that a whole locale stopped filling.
         self:Print(BBB.FormatLabel("CMD_NAMES_LOCALE_CAP",
-            "Item names are already indexed for %d languages, the most the"
-            .. " desktop app reads. Names for %s are not being recorded.",
-            cap, tostring(locale)))
+            "Item names for %s are not recorded: %d languages is the most.",
+            tostring(locale), cap))
     end
     return false
 end

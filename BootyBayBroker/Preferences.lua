@@ -283,21 +283,15 @@ declare({
 
 declare({
     id = "chat.vendor", page = "general", group = "chat", kind = "toggle", default = true,
-    offered = function(self) return callable(self.VendorWarningText) end,
+    offered = function(self) return callable(self.VendorSaleWarning) end,
     label = function() return label("PREF_CHAT_VENDOR_LABEL", "Vendor") end,
     text = function()
         return label("PREF_CHAT_VENDOR",
             "Warn in chat at a vendor about items the auction house pays more for")
     end,
     hint = function()
-        -- Where the panel can show the list to sell instead, chat speaks beside it then.
-        if sellListClient() then
-            return label("PREF_CHAT_VENDOR_HINT_SHOWN",
-                "Chat names the item unless the panel beside the vendor lists it.")
-        end
         return label("PREF_CHAT_VENDOR_HINT",
-            "Chat carries the warning only while the panel beside the vendor is not on"
-            .. " screen.")
+            "Only while the panel beside the vendor is not on screen.")
     end,
 }, cell("chat", "vendor"))
 

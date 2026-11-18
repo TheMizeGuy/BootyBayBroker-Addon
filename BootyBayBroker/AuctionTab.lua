@@ -517,8 +517,7 @@ local function neutralHouse()
 end
 
 local function neutralText()
-    return label("SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own that this"
-        .. " addon does not scan. Use your faction's auction house.")
+    return label("SCANMSG_NEUTRAL_HOUSE", "Neutral auction houses are not scanned: use your faction's.")
 end
 
 -- Would Sync now be refused right now? Only in combat (RequestSync prints the refusal
@@ -2138,8 +2137,7 @@ local function buildPanel(af)
                 -- (a sentence explaining an unpressed button, translated apart from
                 -- CMD_SYNC_COMBAT; the enUS values stay byte-identical).
                 if syncBlocked() then
-                    return label("AH_TAB_SYNC_TIP_COMBAT",
-                        "Not while you're in combat. Try again after the fight.")
+                    return label("AH_TAB_SYNC_TIP_COMBAT", "Not while you're in combat.")
                 end
                 -- RequestSync deliberately does not refuse mid-sweep (the player's save
                 -- outranks a partial one, and a crawl's unbanked rows are lost to a

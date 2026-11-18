@@ -447,7 +447,8 @@ local function onCastEvent(frame, event, unit, castGUID, spellId)
         castArmed = false
         return
     end
-    if unit ~= "player" or type(spellId) ~= "number" then return end
+    -- A secret unit or spell id is one this file cannot compare or key a table with.
+    if BBB.PlainValue(unit) ~= "player" or type(BBB.PlainValue(spellId)) ~= "number" then return end
     local key = queuedSpell(spellId)
     if key == nil then return end
     if planLaneCast(spellId, castGUID) then return end

@@ -3929,13 +3929,13 @@ local function blizzardConfirmVisible()
         local popup = _G["StaticPopup" .. i]
         if type(popup) == "table" and type(popup.IsShown) == "function" then
             local ok, shown = pcall(popup.IsShown, popup)
-            if ok and shown then return true end
+            if ok and BBB.PlainValue(shown) then return true end
         end
     end
     local any = _G.StaticPopup_IsAnyDialogShown
     if type(any) == "function" then
         local ok, shown = pcall(any)
-        if ok and shown then return true end
+        if ok and BBB.PlainValue(shown) then return true end
     end
     return false
 end
@@ -5549,9 +5549,8 @@ function UI.PressAuctionBar(watchOnly)
     if dwell ~= nil and confirmKit.wheelBound() then
         if type(dwell) == "table" and not dwell.wheelSaid and type(BBB.Print) == "function" then
             dwell.wheelSaid = true
-            pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY", "Your \"Press the"
-                .. " auction bar's button\" key cannot buy while the mouse wheel is"
-                .. " bound to it too: click Buy next."))
+            pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY",
+                "The mouse wheel shares your auction bar key: click Buy next."))
         end
         return false
     end

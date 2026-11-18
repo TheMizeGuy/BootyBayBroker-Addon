@@ -301,13 +301,7 @@ function BBB:OnBlackMarketItemUpdate()
         local phrase = n == 1
             and BBB.FormatLabel("CMD_BMAH_LISTINGS_ONE", "%d listing", n)
             or BBB.FormatLabel("CMD_BMAH_LISTINGS_MANY", "%d listings", n)
-        -- The sync tail, feature-detected (SavedVariables reach disk only on /reload,
-        -- logout and quit).
-        local hint = (self.SyncHintText and self:SyncHintText()) or ""
-        -- Trimmed after formatting, so an absent hint leaves no trailing space and a
-        -- translation keeps its "%s" placement.
-        local text = BBB.FormatLabel("CMD_BMAH_CAPTURED",
-            "Black Market: %s recorded for %s. %s", phrase, key, hint)
-        self:Print((text:gsub("%s+$", "")))
+        self:Print(BBB.FormatLabel("CMD_BMAH_CAPTURED", "Black Market: %s recorded for %s.",
+            phrase, key))
     end
 end

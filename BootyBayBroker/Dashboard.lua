@@ -418,7 +418,8 @@ local function auctionHouseVisible()
         local frame = _G[name]
         if type(frame) == "table" and type(frame.IsShown) == "function" then
             local ok, shown = pcall(frame.IsShown, frame)
-            if ok then return shown and true or false end
+            -- A secret answer reads as shut, so an empty reading is refused, not kept.
+            if ok then return BBB.PlainValue(shown) and true or false end
         end
     end
     return nil

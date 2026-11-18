@@ -168,6 +168,12 @@ end
 -- Is this stack positively never listable? `memo` holds the item-level answer (bind type,
 -- then the conjured line) for the walk in progress.
 local function neverListable(isBound, itemId, memo, bag, slot)
+    -- A bind flag or id the client answers as a secret reads as bound: nothing is offered
+    -- for auction on a value nobody could read.
+    if (isBound ~= nil and BBB.PlainValue(isBound) == nil)
+        or (itemId ~= nil and BBB.PlainValue(itemId) == nil) then
+        return true
+    end
     if isBound == true then return true end
     local known = memo[itemId]
     if known == nil then
@@ -478,8 +484,9 @@ local function carriedValue(addon)
         if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
         for slot = 1, math.floor(slots) do
             local rawId, rawCount, isBound, noValue, link = slotItem(bag, slot)
-            local itemId = tonumber(rawId)
-            local stack = itemId and stackOf(rawCount)
+            -- A slot whose id or count the client answers as a secret adds to no figure.
+            local itemId = tonumber(BBB.PlainValue(rawId))
+            local stack = itemId and stackOf(BBB.PlainValue(rawCount))
             if itemId and stack then
                 if not tallyRow(addon, tally, itemId, stack, isBound, bag, slot, noValue,
                     type(link) == "string" and link or nil) then
@@ -956,7 +963,7 @@ end
 local function isShown(frame)
     if type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return false end
     local ok, shown = pcall(frame.IsShown, frame)
-    return ok and shown and true or false
+    return ok and BBB.PlainValue(shown) and true or false
 end
 
 -- Every frame this file will hook, in precedence order: retail's merged bag frame
@@ -1058,12 +1065,17 @@ local FALLBACK_TEXT_HEIGHT = 12
 local BOTTOM_EDGE = { BOTTOM = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
 local MAX_POINTS = 8
 
+-- Whether the client answered `value` as a secret: a nil is no answer, not a secret.
+local function secretAnswer(value)
+    return value ~= nil and BBB.PlainValue(value) == nil
+end
+
 -- One measurement, or nil for anything not a usable size (missing method, raise, NaN,
--- infinity, non-positive).
+-- infinity, non-positive, a secret).
 local function measure(region, method)
     if type(region) ~= "table" or type(region[method]) ~= "function" then return nil end
     local ok, value = pcall(region[method], region)
-    value = ok and tonumber(value) or nil
+    value = ok and tonumber(BBB.PlainValue(value)) or nil
     if not value or value ~= value or value <= 0 or value == math.huge then return nil end
     return value
 end
@@ -1098,12 +1110,18 @@ local function readPoints(region)
         return nil
     end
     local okCount, count = pcall(region.GetNumPoints, region)
-    count = okCount and tonumber(count) or 0
+    count = okCount and tonumber(BBB.PlainValue(count)) or 0
     if count < 1 or count > MAX_POINTS then return nil end
     local points = {}
     for i = 1, count do
         local ok, point, relativeTo, relativePoint, x, y = pcall(region.GetPoint, region, i)
         if not ok or type(point) ~= "string" then return nil end
+        -- An anchor the client hands back in secrets is one this file can neither read nor
+        -- set again.
+        if secretAnswer(point) or secretAnswer(relativeTo) or secretAnswer(relativePoint)
+            or secretAnswer(x) or secretAnswer(y) then
+            return nil
+        end
         points[i] = { point = point, relativeTo = relativeTo,
             relativePoint = relativePoint or point, x = tonumber(x) or 0, y = tonumber(y) or 0 }
     end
@@ -1744,7 +1762,7 @@ local function isVisible(frame)
     if type(frame) ~= "table" then return false end
     if type(frame.IsVisible) ~= "function" then return isShown(frame) end
     local ok, visible = pcall(frame.IsVisible, frame)
-    return ok and visible and true or false
+    return ok and BBB.PlainValue(visible) and true or false
 end
 
 -- Could the client open a bag window now? A hidden interface opens none, nor does an

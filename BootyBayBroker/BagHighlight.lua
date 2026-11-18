@@ -353,8 +353,9 @@ local function carriedCounts(counts, memo, slotKeys, keyItems)
         if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
         for slot = 1, math.floor(slots) do
             local ok, itemId, stack, isBound, _, link = pcall(containers.slotItem, bag, slot)
-            itemId = ok and whole(tonumber(itemId), 1, 2 ^ 31 - 1) or nil
-            stack = itemId and tonumber(stack) or nil
+            -- A slot whose id or count the client answers as a secret counts for nothing.
+            itemId = ok and whole(tonumber(BBB.PlainValue(itemId)), 1, 2 ^ 31 - 1) or nil
+            stack = itemId and tonumber(BBB.PlainValue(stack)) or nil
             stack = stack and stack == stack and whole(math.floor(stack), 1, MAX_STACK) or nil
             if itemId and stack and not BBB:SlotNeverListable(bag, slot, itemId, isBound, memo) then
                 local key = countKey(itemId, link)
@@ -501,7 +502,7 @@ local function shown(frame)
     if not callable(read) then read = frame.IsShown end
     if not callable(read) then return false end
     local ok, answer = pcall(read, frame)
-    return ok and answer and true or false
+    return ok and BBB.PlainValue(answer) and true or false
 end
 
 -- Blizzard's bag windows on screen that enumerate their item buttons, into
@@ -598,6 +599,10 @@ end
 local function rectOf(button)
     if type(button) ~= "table" or not callable(button.GetRect) then return nil end
     local ok, left, bottom, width, height = pcall(button.GetRect, button)
+    if ok then
+        local plain = BBB.PlainValue
+        left, bottom, width, height = plain(left), plain(bottom), plain(width), plain(height)
+    end
     if not ok or type(left) ~= "number" or type(bottom) ~= "number"
         or type(width) ~= "number" or type(height) ~= "number" then
         return nil
@@ -696,7 +701,7 @@ local function dimmed(button)
         local overlay = button[key]
         if type(overlay) == "table" and callable(overlay.IsShown) then
             local ok, on = pcall(overlay.IsShown, overlay)
-            if ok and on then return true end
+            if ok and BBB.PlainValue(on) then return true end
         end
     end
     return false

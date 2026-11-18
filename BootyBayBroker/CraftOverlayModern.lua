@@ -26,22 +26,27 @@ local function call(object, method, ...)
     return pcall(fn, object, ...)
 end
 
--- A method's numeric answer, or nil for anything that is not a real number.
+-- A method's numeric answer, or nil for anything that is not a real number or that the
+-- client answered as a secret.
 local function number(object, method, ...)
     local ok, value = call(object, method, ...)
-    value = ok and tonumber(value) or nil
+    value = ok and tonumber(BBB.PlainValue(value)) or nil
     if value == nil or value ~= value then return nil end
     return value
 end
 
 local function isShown(object)
     local ok, shown = call(object, "IsShown")
+    shown = ok and BBB.PlainValue(shown)
     return ok and (shown == true or shown == 1)
 end
 
 local function isVisible(object)
     local ok, visible = call(object, "IsVisible")
-    if ok then return visible == true or visible == 1 end
+    if ok then
+        visible = BBB.PlainValue(visible)
+        return visible == true or visible == 1
+    end
     return isShown(object)
 end
 

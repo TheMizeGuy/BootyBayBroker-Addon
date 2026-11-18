@@ -287,7 +287,7 @@ local function refillPinned(tooltip, itemId, variant)
     local shown = tooltip and tooltip.IsShown
     local okShown, isShown = false, false
     if type(shown) == "function" then okShown, isShown = pcall(shown, tooltip) end
-    if not okShown or not isShown then return nil end
+    if not okShown or not plainValue(isShown) then return nil end
     local displayed = displayedItemId(tooltip)
     if displayed == nil or (itemId ~= nil and displayed ~= itemId) then return nil end
     local link = shownLink(tooltip)
@@ -314,7 +314,7 @@ function BBB:RefreshPinnedItemWindow()
     local tooltip = rawget(_G, "ItemRefTooltip")
     if type(tooltip) ~= "table" or type(tooltip.IsShown) ~= "function" then return end
     local okShown, isShown = pcall(tooltip.IsShown, tooltip)
-    if not okShown or not isShown or displayedItemId(tooltip) == nil then return end
+    if not okShown or not plainValue(isShown) or displayedItemId(tooltip) == nil then return end
     pinnedRefillPending = BBB.ClientAfter(0, function()
         pinnedRefillPending = false
         refillPinned(tooltip, nil)
@@ -393,16 +393,16 @@ end
 
 local refreshItemAge
 
--- How wide the age row's words draw: the font string's own measure of its whole text where
--- it offers a readable one, else their length.
+-- How wide the age row's words draw, and whether the font string measured them: its own
+-- measure of its whole text where it offers a readable one, else their length.
 local function ageWidth(line, text)
     local measure = methodOf(line, "GetUnboundedStringWidth") or methodOf(line, "GetStringWidth")
     if measure then
         local ok, width = pcall(measure, line)
         width = ok and readableNumber(width) or nil
-        if width then return width end
+        if width then return width, true end
     end
-    return #text
+    return #text, false
 end
 
 local function armItemAge(state)
@@ -445,9 +445,10 @@ refreshItemAge = function(state)
     -- The count on the row's right was placed against the words drawn with it: words wider
     -- than any yet shown lay the tooltip out again, so they never run under the count.
     if state.counted then
-        local width = ageWidth(state.line, text)
-        if width > state.widest then
-            state.widest = width
+        local width, measured = ageWidth(state.line, text)
+        -- A width in the other unit says nothing against the widest: it starts again.
+        if measured ~= state.measured or width > state.widest then
+            state.widest, state.measured = width, measured
             local show = methodOf(state.tooltip, "Show")
             if show then pcall(show, state.tooltip) end
         end
@@ -478,7 +479,8 @@ local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan, v
             line = line,
         }
     end
-    state.counted, state.widest = right ~= nil, ageWidth(line, text)
+    state.counted = right ~= nil
+    state.widest, state.measured = ageWidth(line, text)
     activeItemAge[tooltip] = state
     return state
 end
@@ -668,16 +670,15 @@ local function noteWindowClosed()
     local spelled = BBB.GetDisplayRealmName and BBB:GetDisplayRealmName() or realm
     if renewable then
         BBB:Print(BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_RENEWABLE",
-            "Your in-game prices for %s have ended. Scan its auction house again to bring"
-            .. " them back.", spelled))
+            "Your in-game prices for %s have ended; scan again to bring them back.", spelled))
         return
     end
     -- A delivered window returns only with the desktop app's next delivery, which it
     -- makes only while running; a standalone install has no app to name.
     if connected then
         BBB:Print(BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_DELIVERED",
-            "Your in-game prices for %s have ended. They come back with the desktop app's"
-            .. " next delivery while it is running.", spelled))
+            "Your in-game prices for %s have ended until the desktop app's next delivery.",
+            spelled))
         return
     end
     BBB:Print(BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED",
@@ -1236,7 +1237,7 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
     local whole = tooltip == rawget(_G, "ItemRefTooltip")
     if not whole and type(shift) == "function" then
         local okShift, down = pcall(shift)
-        whole = okShift and down and true or false
+        whole = okShift and plainValue(down) and true or false
     end
     if not whole and rows - BBB.TOOLTIP_VARIANT_ROWS >= BBB.TOOLTIP_VARIANT_MIN_HIDDEN then
         shown = BBB.TOOLTIP_VARIANT_ROWS
@@ -1570,12 +1571,14 @@ local function onTooltipItem_Modern(tooltip, data)
     -- TooltipUtil.GetDisplayedItem reads the primary info and costs two item calls per
     -- dispatch. It is documented nilable, so the fallback stays. A secret id is no id: it
     -- would raise wherever it is compared, here or in the name index.
-    local itemId = nil
+    local itemId, secretId = nil, false
     if type(data) == "table" then
         local okId, id = pcall(fieldOf, data, "id")
         itemId = okId and plainValue(id) or nil
+        secretId = okId and id ~= nil and itemId == nil
     end
-    if not itemId and TooltipUtil and TooltipUtil.GetDisplayedItem then
+    -- The primary info's item is not the one a secret id stood for.
+    if not itemId and not secretId and TooltipUtil and TooltipUtil.GetDisplayedItem then
         local okShown, _, _, id = pcall(TooltipUtil.GetDisplayedItem, tooltip)
         itemId = okShown and plainValue(id) or nil
     end

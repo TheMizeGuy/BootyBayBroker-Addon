@@ -292,6 +292,13 @@ local function foreverClient()
     return ok and version == "forever"
 end
 
+-- Retail or WoW Forever, where the scan lane waits five minutes for an answer.
+local function retailOrForeverClient()
+    if type(BBB.GetGameVersion) ~= "function" then return false end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
 -- Whether this client's scan lane is the modern house's whole-market replicate: Forever
 -- by edition (so a Forever client whose house is unread keeps its tab), else the lane's
 -- own predicate.
@@ -410,9 +417,8 @@ local SCAN_TEXT = {
     wait = function()
         local wait = replicateWait()
         if wait == nil then return nil end
-        return BBB.FormatLabel("SCANMSG_REPLICATE_WAIT", "The auction house allows one whole-market scan every"
-            .. " 15 min. The next is available in %d min.",
-            waitMinutes(wait))
+        return BBB.FormatLabel("SCANMSG_REPLICATE_WAIT",
+            "One whole-market scan every 15 min: the next in %d min.", waitMinutes(wait))
     end,
     -- The same promise off Forever, in the legacy panel's own words (`AuctionTab.lua`'s
     -- idle hint), because it is the same scan-fresh source on the same lanes.
@@ -563,8 +569,7 @@ local function neutralPair()
         return "UI_DOCK_SCAN_NEUTRAL_UPDATE", "Update the BootyBayBroker desktop app to scan"
             .. " this house; until then, use your faction's auction house."
     end
-    return "SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own"
-        .. " that this addon does not scan. Use your faction's auction house."
+    return "SCANMSG_NEUTRAL_HOUSE", "Neutral auction houses are not scanned: use your faction's."
 end
 
 local function neutralText()
@@ -572,8 +577,7 @@ local function neutralText()
         return label("UI_DOCK_SCAN_NEUTRAL_UPDATE", "Update the BootyBayBroker desktop app"
             .. " to scan this house; until then, use your faction's auction house.")
     end
-    return label("SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own that this"
-        .. " addon does not scan. Use your faction's auction house.")
+    return label("SCANMSG_NEUTRAL_HOUSE", "Neutral auction houses are not scanned: use your faction's.")
 end
 
 -- And where that house is scanned as its own market.
@@ -662,9 +666,8 @@ end
 -- Did the sweep that just settled become what this realm's tooltips and bag line read?
 -- The store took it (a refusal keeps the older export), and the scan-fresh source is
 -- open on it; never with in-game prices switched off. Answers the sentence naming the
--- lines the player has switched on (chat's SCANMSG_CAPTURE_PRICED family), or nil. A
--- Retail scan keeps one figure per item, so there the sentence chat adds about gear and
--- battle pets follows it.
+-- lines the player has switched on, or nil. A Retail scan keeps one figure per item, so
+-- there the sentence about gear and battle pets follows it.
 local function scanPricedText()
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     local outcome = ask("GetLastScanOutcome")
@@ -731,7 +734,12 @@ local function scanVerdict()
                 "The auction house has not allowed a scan yet."), "warn", SCAN_STATE.waiting
         end
         -- The request is out and nothing has come back: the bound the lane gives up at
-        -- (ReplicateScan.lua's answer deadline), so a long silence reads as expected.
+        -- (ReplicateScan.lua's answerDeadline, five minutes on Retail and WoW Forever), so a
+        -- long silence reads as expected.
+        if retailOrForeverClient() then
+            return label("UI_DOCK_SCAN_ASKED_BOUND_LONG", "Waiting for the auction house to"
+                .. " answer. It can take up to five minutes."), "info", SCAN_STATE.running
+        end
         return label("UI_DOCK_SCAN_ASKED_BOUND", "Waiting for the auction house to"
             .. " answer. It can take up to two minutes."), "info", SCAN_STATE.running
     end
@@ -762,20 +770,24 @@ local function scanVerdict()
             "muted", SCAN_STATE.unavailable
     elseif reason == "replicate-timeout" then
         -- The sentence ReplicateScan.lua prints for the same timeout, so the two never
-        -- give two accounts of one visit; the only verdict with an instruction, since its
-        -- retry waits for the allowance.
-        return label("SCANMSG_ANSWER_TIMEOUT", "The auction house sent no listing within"
-            .. " two minutes, so the scan was"
-            .. " cancelled. Try again in a few minutes."), "danger", SCAN_STATE.stopped
+        -- give two accounts of one visit.
+        if retailOrForeverClient() then
+            return label("SCANMSG_ANSWER_TIMEOUT_LONG",
+                "No listings arrived in five minutes, so the scan was cancelled."),
+                "danger", SCAN_STATE.stopped
+        end
+        return label("SCANMSG_ANSWER_TIMEOUT",
+            "No listings arrived in two minutes, so the scan was cancelled."),
+            "danger", SCAN_STATE.stopped
     elseif reason == "throttle-dropped" then
         return label("UI_DOCK_SCAN_DROPPED",
             "The auction house dropped the request. Try again in a few minutes."),
             "warn", SCAN_STATE.stopped
     elseif reason == "replicate-list-gone" then
         -- The lane's own chat sentence for the same ending.
-        return label("SCANMSG_LIST_GONE", "The auction house stopped answering before the scan"
-            .. " finished, so nothing was priced. Keep the auction house open until a scan"
-            .. " finishes."), "warn", SCAN_STATE.stopped
+        return label("SCANMSG_LIST_GONE",
+            "The auction house stopped answering, so the scan priced nothing."),
+            "warn", SCAN_STATE.stopped
     elseif reason == "replicate-cut-short"
         or (reason == "replicate-unresolved" and ask("RetailOwnScanMarket") == true) then
         -- A Retail read that is not whole prices nothing.
@@ -786,8 +798,9 @@ local function scanVerdict()
             "warn", SCAN_STATE.partial
     elseif reason == "replicate-row-cap" then
         -- A different partial: the client answered every listing and the addon's own
-        -- export ceiling refused the rest (40,000 rows off Forever, 200,000 on it). Said
-        -- plainly under the "incomplete" title, never read as a whole scan.
+        -- export ceiling refused the rest (40,000 rows off Forever; on it 200,000, or the
+        -- desktop app's larger figure, BBB:ScanRowCap). Said plainly under the
+        -- "incomplete" title, never read as a whole scan.
         return label("UI_DOCK_SCAN_CAPPED",
             "Stopped at this addon's listing limit. The auction house holds more than"
             .. " one scan can save."), "warn", SCAN_STATE.partial
@@ -1062,7 +1075,7 @@ local function paintScan(view)
         if type(view.save.SetReason) == "function" then
             if captured and inCombat() then
                 pcall(view.save.SetReason, view.save, "AH_TAB_SYNC_TIP_COMBAT",
-                    "Not while you're in combat. Try again after the fight.")
+                    "Not while you're in combat.")
             else
                 pcall(view.save.SetReason, view.save, nil)
             end
@@ -1076,7 +1089,7 @@ local function paintScan(view)
         if type(view.reload.Refresh) == "function" then pcall(view.reload.Refresh, view.reload) end
         if reloadable and inCombat() then
             pcall(view.reload.SetReason, view.reload, "AH_TAB_SYNC_TIP_COMBAT",
-                "Not while you're in combat. Try again after the fight.")
+                "Not while you're in combat.")
         else
             pcall(view.reload.SetReason, view.reload, nil)
         end

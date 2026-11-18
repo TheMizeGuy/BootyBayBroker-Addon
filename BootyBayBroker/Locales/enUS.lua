@@ -185,11 +185,11 @@ L["UI_SOURCE_CRAFTING"] = "crafting cost"
 -- renewable clause OUT of the bare form, and imply neither that prices are purchasable
 -- nor that a window is permanent.
 L["TOOLTIP_WINDOW_CLOSED"] = "Your in-game prices for %s have ended."
-L["TOOLTIP_WINDOW_CLOSED_RENEWABLE"] = "Your in-game prices for %s have ended. Scan its auction house again to bring them back."
+L["TOOLTIP_WINDOW_CLOSED_RENEWABLE"] = "Your in-game prices for %s have ended; scan again to bring them back."
 -- The bare form's fact on an install the desktop app writes, on every edition: delivered
 -- prices return only with the app's next delivery, which it makes only while it is
 -- running. It names no scan (delivery needs none) and implies no purchase.
-L["TOOLTIP_WINDOW_CLOSED_DELIVERED"] = "Your in-game prices for %s have ended. They come back with the desktop app's next delivery while it is running."
+L["TOOLTIP_WINDOW_CLOSED_DELIVERED"] = "Your in-game prices for %s have ended until the desktop app's next delivery."
 -- The age row when a delivered chunk carries no instant the market was read at (the
 -- server leaves it out when no clock dates its rows): %s is how long ago the desktop app
 -- FETCHED the chunk ("2 h ago", "just now"), which says when it arrived, never how old
@@ -476,41 +476,33 @@ L["STATUS_POLICY_UNWRITTEN"] = "The desktop app has not written its settings to 
 L["STATUS_LISTING_ONE"] = "%s listing"
 L["STATUS_LISTING_MANY"] = "%s listings"
 
--- The unique-item count that rides beside the listings in the chat capture
--- sentence, pluralized by the same rule so one sentence cannot say "1 listings
--- across 1 items".
-L["SCANMSG_ITEM_ONE"] = "%s item"
-L["SCANMSG_ITEM_MANY"] = "%s items"
-
 -- The one instruction every save-now surface gives: WoW writes saved data only on
 -- /reload, logout and quit. A whole sentence including its period; surfaces that want it
 -- inside a longer line join it with their own separator.
 L["SCANMSG_SYNC_HINT"] = "/reload or log out to sync."
 
--- What the sweep just captured, in chat, while the auction house is still open. The two
--- arms are completeness only. The trailing "%s" is the sync sentence above, a conversion
--- so a translation can put the instruction first.
-L["SCANMSG_CAPTURE_COMPLETE"] = "Scan complete: %s across %s captured. %s"
-L["SCANMSG_CAPTURE_STOPPED"] = "Scan stopped early: %s across %s captured. %s"
--- The stopped line where the house's own listing total is known: how much of the house
--- this sweep read, as a whole percentage (%d%% is the number and the percent sign), or
--- "under 1%" below one. "this house" is the auction house just scanned.
-L["SCANMSG_CAPTURE_STOPPED_SHARE"] = "Scan stopped early: %s across %s captured, %d%% of this"
-    .. " house. %s"
-L["SCANMSG_CAPTURE_STOPPED_SHARE_SMALL"] = "Scan stopped early: %s across %s captured, under"
-    .. " 1%% of this house. %s"
--- Put before the save instruction on the complete line, only where the sweep just opened
--- the player's own scan prices: what the player got. "its" is the scan's. The dock says
--- the same thing as UI_DOCK_SCAN_PRICED. With one of the two lines switched off
--- (/bbb tooltip off, /bbb bags off) the line names only the one that draws.
-L["SCANMSG_CAPTURE_PRICED"] = "Your item tooltips and bags now use its prices."
-L["SCANMSG_CAPTURE_PRICED_TOOLTIPS"] = "Your item tooltips now use its prices."
-L["SCANMSG_CAPTURE_PRICED_BAGS"] = "Your bags now use its prices."
--- Put after that sentence on the complete line of a Retail scan only, and after
--- UI_DOCK_SCAN_PRICED under the dock's "Scan complete" title there, where one price per
--- item cannot describe an item whose listings differ: weapons, armor, profession gear,
--- battle pets and caged pets get no price from the scan. "Battle pets" is the game's own
--- term for them.
+-- What the sweep just captured, in chat, while the auction house is still open: the
+-- listing count (STATUS_LISTING_*) and the one thing still owed. The two arms are
+-- completeness only; what the scan priced is the Scan tab's to say. The trailing "%s" is
+-- SCANMSG_CHAT_SAVE or SCANMSG_CHAT_SENDING, a conversion so a translation can put the
+-- instruction first.
+L["SCANMSG_CAPTURE_COMPLETE"] = "Scan complete: %s. %s"
+L["SCANMSG_CAPTURE_STOPPED"] = "Scan stopped early: %s. %s"
+-- The stopped line where the house's own listing total is known and the save instruction
+-- ends it: how much of the house this sweep read, as a whole percentage (%d%% is the number
+-- and the percent sign), or "under 1%" below one. "this house" is the auction house just
+-- scanned.
+L["SCANMSG_CAPTURE_STOPPED_SHARE"] = "Scan stopped early: %s, %d%% of this house. %s"
+L["SCANMSG_CAPTURE_STOPPED_SHARE_SMALL"] = "Scan stopped early: %s, under 1%% of this house. %s"
+-- The capture line's instruction, synced or kept alike. Where the desktop app reads the
+-- scan from the game window the SENDING line stands instead, since a reload then cuts the
+-- send short.
+L["SCANMSG_CHAT_SAVE"] = "/reload to save."
+L["SCANMSG_CHAT_SENDING"] = "Sending to the desktop app: keep the game in front."
+-- After UI_DOCK_SCAN_PRICED under the dock's "Scan complete" title on a Retail scan, where
+-- one price per item cannot describe an item whose listings differ: weapons, armor,
+-- profession gear, battle pets and caged pets get no price from the scan. "Battle pets" is
+-- the game's own term for them.
 L["SCANMSG_CAPTURE_VARIANTS_UNPRICED"] = "Gear and battle pets are not priced from a scan:"
     .. " their price depends on the exact item."
 
@@ -598,8 +590,7 @@ L["SCANMSG_NEEDS_AUCTION_HOUSE"] = "Open the auction house first. A scan reads t
 -- separate from both faction houses, and the export can only be keyed to the player's
 -- faction market — so the scan lane stands down there (Scanner.lua's
 -- readAuctionHouseKind) and names where it does run.
-L["SCANMSG_NEUTRAL_HOUSE"] = "This is a neutral auction house, a market of its own that this addon does not scan. Use"
-    .. " your faction's auction house."
+L["SCANMSG_NEUTRAL_HOUSE"] = "Neutral auction houses are not scanned: use your faction's."
 -- The same house where the WoW Forever scan lane keys it as a market of its own
 -- (ReplicateScan.lua's NeutralHouseKeyed): its sweep is saved apart from the faction
 -- market and prices none of this client's tooltips, so it must not read as the faction's.
@@ -613,20 +604,19 @@ L["SCANMSG_QUERY_REFUSED"] = "The game refused the auction-house query. Try /rel
 -- NEVER-ANSWERED line are deliberately different sentences: a player at a busy
 -- auction house told it is empty reasonably concludes the addon is broken, and only
 -- one of the two states is worth retrying.
-L["SCANMSG_EMPTY"] = "Scan finished: no listings captured (auction house empty or not ready)."
-L["SCANMSG_NO_ANSWER"] = "Scan finished: the auction house never answered; /bbb scan to retry."
--- WoW Forever's whole-market request got no answer before the deadline, so the scan was
--- cancelled without reading anything (unlike SCANMSG_NO_ANSWER, which says the sweep
--- finished). The wait is named because it is what the player saw; the retry is a few
--- minutes out because the whole-market allowance needs the time.
-L["SCANMSG_ANSWER_TIMEOUT"] = "The auction house sent no listing within two minutes, so the scan was cancelled. Try again"
-    .. " in a few minutes."
+L["SCANMSG_EMPTY"] = "Scan finished: no listings (the auction house is empty or not ready)."
+L["SCANMSG_NO_ANSWER"] = "The auction house never answered."
+-- The modern house's whole-market request got no answer before the deadline, so the scan
+-- was cancelled without reading anything. The wait is named because it is what the
+-- player saw.
+L["SCANMSG_ANSWER_TIMEOUT"] = "No listings arrived in two minutes, so the scan was cancelled."
+-- The same on Retail and WoW Forever, whose scan waits five minutes for the answer.
+L["SCANMSG_ANSWER_TIMEOUT_LONG"] = "No listings arrived in five minutes, so the scan was cancelled."
 -- A Retail scan whose listings stopped being readable before the last was read, as when
 -- the auction house is closed mid-scan: a Retail scan is kept only whole, so it priced
 -- nothing. Chat prints it and the dock's Scan tab shows it under "Scan stopped". It names
 -- no retry command: the next whole-market scan waits for the allowance.
-L["SCANMSG_LIST_GONE"] = "The auction house stopped answering before the scan finished, so"
-    .. " nothing was priced. Keep the auction house open until a scan finishes."
+L["SCANMSG_LIST_GONE"] = "The auction house stopped answering, so the scan priced nothing."
 -- /bbb scan on Retail where the desktop app has this install's scan switched off (it is
 -- signed out, or holding its one-time screen). A Retail scan is never collected or
 -- shared, so this does not borrow STATUS_SCAN_SHARING_OFF's "not collected". A whole
@@ -637,8 +627,7 @@ L["SCANMSG_SCAN_OFF"] = "Scans are off on this install: open the BootyBayBroker 
 -- allowance window (ReplicateScan.lua's allowanceWait): a request there is ignored by
 -- the server rather than refused, so the lane does not send one and says when it can.
 -- Both times take the same short minute form, so one sentence spells the unit one way.
-L["SCANMSG_REPLICATE_WAIT"] = "The auction house allows one whole-market scan every 15 min. The next is available in"
-    .. " %d min."
+L["SCANMSG_REPLICATE_WAIT"] = "One whole-market scan every 15 min: the next in %d min."
 -- Neither of those, because the scan has NOT finished: the whole-market download came
 -- back with nothing and the crawl is taking the listing from here. It is the same
 -- promise SCANMSG_START_PAGED makes, said at the point the sweep changes lane, so a
@@ -646,21 +635,23 @@ L["SCANMSG_REPLICATE_WAIT"] = "The auction house allows one whole-market scan ev
 L["SCANMSG_GETALL_FALLBACK"] = "The full download read nothing; reading the auction house page by page instead."
 
 -- A capture that was read and then refused. The listing count is the shared
--- ListingPhrase above, so these carry the phrase rather than a number.
-L["SCANMSG_KEPT_BETTER"] = "Scan finished: %s captured, keeping the larger recent scan already saved."
-L["SCANMSG_NO_CLOCK"] = "Scan finished: %s read, but not saved because the game did not report the server time."
-L["SCANMSG_UNRESOLVED_IDENTITY"] = "Scan finished: %s captured, but this character's realm or faction could not be resolved for upload."
-L["SCANMSG_RULESET"] = "Scan finished: %s captured, but this character's WoW Forever ruleset could not be confirmed, so nothing was saved."
+-- ListingPhrase above, so these carry the phrase rather than a number; the ruleset
+-- refusal of a visit that read nothing is the BARE line.
+L["SCANMSG_KEPT_BETTER"] = "Scan read %s; your larger recent scan is kept."
+L["SCANMSG_NO_CLOCK"] = "Not saved: the game gave no server time (%s read)."
+L["SCANMSG_UNRESOLVED_IDENTITY"] = "Not saved: this character's realm or faction could not be"
+    .. " read (%s read)."
+L["SCANMSG_RULESET"] = "Not saved: this character's WoW Forever ruleset is not confirmed"
+    .. " (%s read)."
+L["SCANMSG_RULESET_BARE"] = "Not saved: this character's WoW Forever ruleset is not confirmed."
 -- A WoW Forever scan that read the house but could keep no item with every one of its
 -- listings, so it saved nothing; manual scans only.
-L["SCANMSG_NO_WHOLE_ITEM"] = "Scan finished, but no item was read in full, so nothing new was saved. Your last saved scan is kept."
+L["SCANMSG_NO_WHOLE_ITEM"] = "No item was read in full; your last saved scan is kept."
 
--- The two ways a sweep dies mid-flight, and the one way a turn does; manual scans only.
--- One join each: the cause joins with a comma and the instruction stands as its own
--- sentence.
-L["SCANMSG_LIST_CHANGED"] = "Auction list changed, so nothing was saved. /bbb scan to retry."
-L["SCANMSG_LIST_CHANGED_LATE"] = "Auction list changed while finalizing, so nothing was saved. /bbb scan to retry."
-L["SCANMSG_SCAN_FAILED"] = "Scan failed, so nothing was saved. /bbb scan to retry."
+-- How a sweep dies mid-flight (the list changed under it, early or while finishing) and
+-- how a turn does; manual scans only.
+L["SCANMSG_LIST_CHANGED"] = "The auction list changed, so nothing was saved."
+L["SCANMSG_SCAN_FAILED"] = "Scan failed, so nothing was saved."
 
 -- The step-aside: AH_TAB_SCAN_YIELD replaces AH_TAB_SCAN_LINE's wrapper while another
 -- search holds the query slot, over the same segments. A translation must not name a
@@ -707,7 +698,7 @@ L["AH_TAB_SYNC_TIP_RUNNING"] = "A scan is running. Reloading now ends it."
 -- combat. Byte-identical to CMD_SYNC_COMBAT's words and a separate key: that one is a
 -- chat line read after pressing, this one explains a button not yet pressed. Keep the two
 -- describing the same refusal the same way.
-L["AH_TAB_SYNC_TIP_COMBAT"] = "Not while you're in combat. Try again after the fight."
+L["AH_TAB_SYNC_TIP_COMBAT"] = "Not while you're in combat."
 
 -- The progress band with nothing running. Two rungs here; the third is Core's shared
 -- ScanStatusText, rendered as-is when the lane is shut.
@@ -1032,15 +1023,11 @@ L["SV_DROPPED_NAME_LISTS"] = "%d item-name lists"
 L["SV_DROPPED_MAIL"] = "1 mailbox reading"
 L["SV_DROPPED_MAILS"] = "%d mailbox readings"
 L["SV_DROPPED_AND"] = " and "
--- The login print, once per logout record. The rescan tail only where a scan went: a
--- name list refills on its own as items are seen.
-L["SV_BUDGET_LOGIN_EVICTED"] = "At your last logout your saved data was too large for the game to"
-    .. " load safely, so the addon removed %s to keep the rest"
-L["SV_BUDGET_LOGIN_RESCAN"] = " — scan again to bring its prices back."
-L["SV_BUDGET_LOGIN_END"] = "."
-L["SV_BUDGET_LOGIN_BREACH"] = "At your last logout your saved data was still over the size the game can safely load after"
-    .. " dropping what it could (%s of %s). See /bbb status."
-L["SV_BUDGET_LOGIN_FAULT"] = "The saved-data check failed at your last logout: %s"
+-- The login print, once per logout record: one line, the first that applies (a failed
+-- check, a file still too large after trimming, a trim), the detail left to /bbb status.
+L["SV_BUDGET_LOGIN_EVICTED"] = "Saved data was trimmed at your last logout. See /bbb status."
+L["SV_BUDGET_LOGIN_BREACH"] = "Saved data is still too large after trimming. See /bbb status."
+L["SV_BUDGET_LOGIN_FAULT"] = "The saved-data check failed at your last logout. See /bbb status."
 -- The one chat line an install running without the desktop app prints at its first login,
 -- once per account: where opening the auction house scans it (_SCAN_OPENS), where the
 -- scan waits for the "Scan now" press (_SCAN_PRESS, AH_TAB_SCAN / UI_DOCK_SCAN_NOW, the
@@ -1048,12 +1035,11 @@ L["SV_BUDGET_LOGIN_FAULT"] = "The saved-data check failed at your last logout: %
 -- and where no scan prices a tooltip (_WINDOW: a realm with no market, prices or the
 -- tooltip line switched off), which promises no price. Names neither the website nor the
 -- desktop app.
-L["LOGIN_NOTE_SCAN_OPENS"] = "Open the auction house once: when its scan finishes, your item"
-    .. " tooltips show prices from your own scan. Type /bbb to open the window."
-L["LOGIN_NOTE_SCAN_PRESS"] = "Open the auction house and press Scan now: when the scan"
-    .. " finishes, your item tooltips show prices from your own scan. Type /bbb to open the"
+L["LOGIN_NOTE_SCAN_OPENS"] = "Open the auction house once to price your tooltips; /bbb opens the"
     .. " window."
-L["LOGIN_NOTE_WINDOW"] = "Type /bbb to open your ledger, shopping lists and crafting queue."
+L["LOGIN_NOTE_SCAN_PRESS"] = "Press Scan now at the auction house to price your tooltips; /bbb"
+    .. " opens the window."
+L["LOGIN_NOTE_WINDOW"] = "Type /bbb to open the window."
 -- The scan lane's own readings on the report: a neutral house the lane stands down at
 -- (Scanner.lua's readAuctionHouseKind), and the rows a replicate visit could not read,
 -- the first three by item id.
@@ -1204,10 +1190,10 @@ L["CMD_HELP_MEANING_TASKS_STANDALONE"] = "Shopping, Auctioning and Crafting hold
 --
 -- /bbb sync. It refuses in combat; mid-scan it goes ahead, and the clause says the
 -- unsaved rows of the sweep are lost.
-L["CMD_SYNC_COMBAT"] = "Not while you're in combat. Try again after the fight."
+L["CMD_SYNC_COMBAT"] = "Not while you're in combat."
 L["CMD_SYNC_SAVING"] = "Saving your collected data now. The UI will reload."
-L["CMD_SYNC_MID_SCAN"] = " The running scan stops, and anything it has not saved yet is lost."
-L["CMD_SYNC_NO_RELOAD"] = "The game could not reload the UI. Type /reload, or log out, to save."
+L["CMD_SYNC_MID_SCAN"] = " The running scan stops unsaved."
+L["CMD_SYNC_NO_RELOAD"] = "The game could not reload the UI. Type /reload to save."
 
 -- /bbb tooltip. Two whole sentences rather than a "%s" the caller fills with on/off,
 -- the same choice AH_TAB_AUTOSCAN_ON/OFF made and for the same reason.
@@ -1248,8 +1234,8 @@ L["CMD_TASKS_UNDISPLAYABLE_ONE"] = "%d row needs a newer addon version to displa
 -- The visit's targeted-search budget, spent. Said once per visit, with both numbers. The
 -- instruction is the point: no timer retries the search, so closing and reopening the
 -- auction house is what continues.
-L["CMD_TASKS_SEARCH_BUDGET_SPENT"] = "You have used all the auction house searches for this visit"
-    .. " (%d of %d). Close and reopen the auction house to search again."
+L["CMD_TASKS_SEARCH_BUDGET_SPENT"] = "No auction house searches left this visit (%d of %d); reopen it"
+    .. " to search again."
 -- /bbb tasks ack <number>, the acknowledge action (WorkflowReceipts.lua). %d is the
 -- display number /bbb tasks prints, echoed back. The two confirmations carry the /reload
 -- half in SCANMSG_SYNC_HINT's spelling: an acknowledgement reaches the website only after
@@ -1550,26 +1536,25 @@ L["CMD_BMAH_NOT_HERE"] = "Nothing stored for this realm's Black Market yet."
 L["CMD_BMAH_MORE_ONE"] = "… and %d more market"
 L["CMD_BMAH_MORE_MANY"] = "… and %d more markets"
 
--- The capture's own confirmation, once per market key per session. The trailing "%s" is
--- the shared sync sentence.
-L["CMD_BMAH_CAPTURED"] = "Black Market: %s recorded for %s. %s"
+-- The capture's own confirmation, once per market key per session: the listing count
+-- (CMD_BMAH_LISTINGS_ONE/_MANY), then the market key.
+L["CMD_BMAH_CAPTURED"] = "Black Market: %s recorded for %s."
 
 -- The two capture-side warnings, once per session each: the only signal a player gets
 -- that a whole lane has stopped filling. DECODE_FAILED: the client reports N listings and
 -- every row fails its first check (what a changed client API looks like from here).
--- LOCALE_CAP: the item-name index refusing another locale; %d is the cap and %s the
--- locale it will not record.
+-- LOCALE_CAP: the item-name index refusing another locale; %s is the locale it will not
+-- record and %d the cap, in that order.
 L["CMD_BMAH_DECODE_FAILED"] = "The Black Market reported %d listings but none could be read. Nothing was stored."
 -- The owner list's twin of the sentence above: the same failure and consequence on the
 -- other capture path. A separate key because the noun differs (listings, auctions).
 L["CMD_OWNED_DECODE_FAILED"] = "The owner list reported %d auctions but none could be read. Nothing was stored."
 L["CMD_OWNED_COUNT_UNREADABLE"] = "The owner-list count could not be read. Nothing was stored."
-L["CMD_NAMES_LOCALE_CAP"] = "Item names are already indexed for %d languages, the most the desktop app reads. Names for"
-    .. " %s are not being recorded."
+L["CMD_NAMES_LOCALE_CAP"] = "Item names for %s are not recorded: %d languages is the most."
 
 -- Appended to the shared "not scannable" sentence, once per session, when a Classic realm
 -- runs the MODERN auction house, where the panel stands down silently.
-L["CMD_AH_MODERN_CUE"] = ". /bbb status shows what is still collected here."
+L["CMD_AH_MODERN_CUE"] = ". See /bbb status."
 
 -- ── The addon's four player-facing fault lines ──────────────────────────────
 --
@@ -1578,6 +1563,9 @@ L["CMD_AH_MODERN_CUE"] = ". /bbb status shows what is still collected here."
 -- /bbb tasks ack failure). CMD_FAULT_APPDATA's second slot is a scrubbed Lua error:
 -- Bridge.lua drops the parser's `near '<token>'` tail, since that token can be a price.
 L["CMD_FAULT_REPORT"] = " — please report it at bootybaybroker.com."
+-- A startup step that raised, in chat: the first of a load, by its name, with the error
+-- itself left to /bbb status. %s is the step's name, which is not translated.
+L["CMD_FAULT_STARTUP"] = "Startup step %s failed. See /bbb status."
 -- What /bbb's fault boundary names when the fault has no text of its own.
 L["CMD_FAULT_UNNAMED"] = "An unnamed fault"
 L["CMD_FAULT_APPDATA"] = "AppData %s could not be read (reported once): %s"
@@ -2238,10 +2226,7 @@ L["PREF_CHAT_PEERS_LABEL"] = "Shared scans"
 L["PREF_CHAT_PEERS"] = "Say in chat when a scan is shared or arrives"
 L["PREF_CHAT_VENDOR_LABEL"] = "Vendor"
 L["PREF_CHAT_VENDOR"] = "Warn in chat at a vendor about items the auction house pays more for"
-L["PREF_CHAT_VENDOR_HINT"] = "Chat carries the warning only while the panel beside the vendor is not on screen."
--- PREF_CHAT_VENDOR_HINT's twin on Retail and WoW Forever, where the panel can list what to
--- sell instead of the items worth more, and chat speaks beside it then.
-L["PREF_CHAT_VENDOR_HINT_SHOWN"] = "Chat names the item unless the panel beside the vendor lists it."
+L["PREF_CHAT_VENDOR_HINT"] = "Only while the panel beside the vendor is not on screen."
 -- The item tooltip's rows. "min buyout" is the tooltip's "min buyout each" row and
 -- "market value" its "market value each" row: use the words those rows use.
 L["PREF_TOOLTIP_LABEL"] = "Prices"
@@ -2651,15 +2636,16 @@ L["UI_DOCK_SCAN_IDLE_DELIVERED"] = "Prices are loaded, last updated %s."
 L["UI_DOCK_SCAN_WAITING"] = "The auction house has not allowed a scan yet."
 L["UI_DOCK_SCAN_ASKED"] = "Waiting for the auction house to answer."
 -- The dock's scan line while the request is out and nothing has come back yet, with the
--- bound the scan gives up at (SCANMSG_ANSWER_TIMEOUT says the same two minutes).
+-- bound the scan gives up at (SCANMSG_ANSWER_TIMEOUT says the same two minutes; on Retail
+-- and WoW Forever the _LONG pair says five).
 L["UI_DOCK_SCAN_ASKED_BOUND"] = "Waiting for the auction house to answer. It can take up to two minutes."
+L["UI_DOCK_SCAN_ASKED_BOUND_LONG"] = "Waiting for the auction house to answer. It can take up to five minutes."
 -- Under the dock's "Scan complete" title, only where the sweep was kept and now prices
 -- this realm (never over a scan a larger recent one was kept over): what the player got.
 L["UI_DOCK_SCAN_PRICED"] = "Your item tooltips and bags now use this scan's prices."
 -- The same with one of the two lines switched off (/bbb tooltip off, /bbb bags off): it
--- names only the line that draws, as SCANMSG_CAPTURE_PRICED_TOOLTIPS and _BAGS do in
--- chat. With both off the dock says nothing about prices, but for a Retail scan's
--- SCANMSG_CAPTURE_VARIANTS_UNPRICED.
+-- names only the line that draws. With both off the dock says nothing about prices, but
+-- for a Retail scan's SCANMSG_CAPTURE_VARIANTS_UNPRICED.
 L["UI_DOCK_SCAN_PRICED_TOOLTIPS"] = "Your item tooltips now use this scan's prices."
 L["UI_DOCK_SCAN_PRICED_BAGS"] = "Your bags now use this scan's prices."
 L["UI_DOCK_SCAN_READING"] = "Read %s of %s."
@@ -4976,7 +4962,7 @@ L["CRAFT_BOM_STATUS_MAKES"] = "%s · %d"
 -- The vendor and warehouse menus' own strings (VendorHistory.lua, Warehouse.lua,
 -- MoveAdapter.lua's two local refusals, Logistics.lua's warehouse banners, and the
 -- merchant and bank docks in UI/AHDock.lua). VENDOR_* is the vendor History tab, its
--- merchant dock and the chat line after a sale worth far more at auction;
+-- merchant dock and the chat lines before and after a sale worth far more at auction;
 -- WAREHOUSE_* is the Rules tab, the one-press move list and the bank dock. In the
 -- money sentences a `%s` is an amount already written in the client's coin marks, the
 -- `%s` inside parentheses is a price's source and age (BBB:PriceAgeText), and an
@@ -4986,13 +4972,14 @@ L["CRAFT_BOM_STATUS_MAKES"] = "%s · %d"
 -- an item name and a colon, so they start lowercase and carry no final stop of their
 -- own where the English has none.
 L["VENDOR_ITEM_FALLBACK"] = "Item %d"
-L["VENDOR_WARN_SOLD"] = "You sold %s for %s; it is worth %s on the auction house (%s). Buy it back on the merchant's Buyback tab."
-L["VENDOR_WARN_BEFORE"] = "%s: a vendor pays %s, the auction house %s (%s). Sell it there instead."
-L["VENDOR_WARN_BEFORE_MORE_ONE"] = "1 more item in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see it."
-L["VENDOR_WARN_BEFORE_MORE"] = "%d more items in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see them all."
--- The same two lines where no panel stands beside the merchant to list the rest.
-L["VENDOR_WARN_BEFORE_MORE_ONE_NO_PANEL"] = "1 more item in your bags would bring far more on the auction house."
-L["VENDOR_WARN_BEFORE_MORE_NO_PANEL"] = "%d more items in your bags would bring far more on the auction house."
+-- The chat lines, said only while the panel beside the merchant is not on screen, and with
+-- no figure: before a sale the carried stacks worth far more at auction, after one the
+-- stacks just sold. `%s` is the first stack's name, `%d` how many others. Keep each to one
+-- chat row.
+L["VENDOR_WARN_CHAT_ONE"] = "%s is worth more at auction."
+L["VENDOR_WARN_CHAT_MANY"] = "%s and %d more are worth more at auction."
+L["VENDOR_WARN_SOLD"] = "Buy back %s: worth more at auction."
+L["VENDOR_WARN_SOLD_MANY"] = "Buy back %s and %d more: worth more at auction."
 L["VENDOR_TAB_HISTORY"] = "History"
 L["VENDOR_TAB_TASKS"] = "Task list"
 L["VENDOR_RANGE_1D"] = "1 day"
@@ -5094,16 +5081,12 @@ L["VENDOR_WARN_NEXT"] = "Buy it back on the merchant's Buyback tab."
 L["VENDOR_WARN_WORTH_AUCTION"] = "%s ×%d is worth %s at auction"
 L["VENDOR_WARN_NEXT_BUYBACK"] = "Buy it back on the Buyback tab."
 -- WoW Forever: a piece of gear whose variant ("of the Bear") has no price of its own, warned
--- of on the min buyout that variant was last seen at. In the two chat lines the %s are, in
--- order, the piece's name (VENDOR_DOCK_ITEM_COUNT, "%s ×%d", where more than one is
--- carried), what a vendor pays (coin marks), that last-seen min buyout (coin marks, for one)
--- and that sighting's age as UI_AGE_AGO writes it ("3 d ago", "just now"); the callout's
--- title has the name, the count (%d), that min buyout and that age, and no vendor figure.
+-- of on the min buyout that variant was last seen at. The callout's title has the piece's
+-- name, the count (%d), that min buyout (coin marks, for one) and that sighting's age as
+-- UI_AGE_AGO writes it ("3 d ago", "just now"), and no vendor figure.
 -- "min buyout" is the term of the tooltip's rows. The two unpriced lines count the variants
 -- of gear the player carries that nothing here prices; "no price" is TOOLTIP_VARIANT_UNPRICED's
 -- meaning: none is held, and nothing is said about whether one is listed. Keep them one line.
-L["VENDOR_WARN_BEFORE_SEEN"] = "%s: a vendor pays %s; last-seen min buyout %s (%s)."
-L["VENDOR_WARN_SOLD_SEEN"] = "You sold %s for %s; its last-seen min buyout was %s (%s). Buy it back on the merchant's Buyback tab."
 L["VENDOR_WARN_SEEN_AUCTION"] = "%s ×%d: last-seen min buyout %s, %s"
 L["VENDOR_UNPRICED_VARIANTS_ONE"] = "No price for 1 variant you carry."
 L["VENDOR_UNPRICED_VARIANTS"] = "No price for %d variants you carry."
@@ -5666,15 +5649,10 @@ L["CMD_BMAH_STANDALONE"] = "Black Market data is recorded only when the desktop 
 L["CMD_TASKS_NONE_STANDALONE_HERE"] = "No task list is on this computer. The desktop app"
     .. " delivers them; your own lists are in Shopping, Auctioning and Crafting."
 L["UI_STATE_ERROR_NEXT_STANDALONE"] = "Reload to read it again."
--- The scanner's chat after a sweep on an install without the desktop app.
--- SCANMSG_SAVE_HINT_STANDALONE replaces SCANMSG_SYNC_HINT wherever it stands, with the
--- same flush rule and no upload: "it" is what was just captured. A whole sentence with
--- its period, like its twin. SCANMSG_UNRESOLVED_IDENTITY_STANDALONE replaces
--- SCANMSG_UNRESOLVED_IDENTITY when a sweep's realm or faction cannot be read: the
--- sweep's own prices are not kept either.
+-- SCANMSG_SYNC_HINT's twin where nothing syncs (an install without the desktop app, or a
+-- market whose sweeps stay here): the same flush rule and no upload, "it" what was just
+-- read. A whole sentence with its period, like its twin.
 L["SCANMSG_SAVE_HINT_STANDALONE"] = "/reload or log out to keep it."
-L["SCANMSG_UNRESOLVED_IDENTITY_STANDALONE"] = "Scan finished: %s captured, but this character's realm or faction could not be resolved,"
-    .. " so nothing was saved."
 
 -- ── Screen export (lane D) ──────────────────────────────────────────────────
 --
@@ -5713,16 +5691,11 @@ L["CMD_SCREEN_SEND_DRAWING"] = "Drawing the last scan along the top edge for the
 L["CMD_SCREEN_SEND_DONE"] = "Drawn. If the desktop app read it, /bbb screen says so within a minute."
 -- Printed instead when the desktop app acknowledged the scan while it was drawing.
 L["CMD_SCREEN_SEND_READ"] = "The desktop app read the scan from the game window."
--- The scanner's chat after a sweep the strip will carry: it replaces SCANMSG_SYNC_HINT
--- there, a whole sentence with its stops like its twin, "it" the scan just captured. %s
--- is the longest a pass draws while the game window is in front, in the client's own
--- unit ("2 m"); a /reload writes the scan out at once instead.
-L["SCANMSG_SCREEN_SEND_HINT"] = "Sending it to the desktop app from the game window; keep the game in front for up to %s. /reload sends it at once."
 -- Printed instead of a reload by the first press of /bbb sync or of any press that
 -- reloads (Sync now, Reload to save, a section's Reload) while that scan is still
--- drawing, %d the seconds left; repeating that same press or command reloads. It names
--- no press, since any of them can print it.
-L["CMD_SYNC_SCREEN_SENDING"] = "Still sending this scan to the desktop app from the game window, about %d s left. Repeat the same press or command to reload now; the reload sends it instead."
+-- drawing, %d the seconds left; repeating that same press or command reloads, which
+-- "Press again" stands for whichever printed it.
+L["CMD_SYNC_SCREEN_SENDING"] = "Still sending this scan, about %d s left. Press or type it again to reload now."
 -- The hover of the auction house's save press while that scan is still drawing, %d the
 -- seconds left. The press stays live: its first press only prints the line above.
 L["AH_TAB_SYNC_TIP_SENDING"] = "Sending this scan from the game window, about %d s left. Reloading now cuts it short; press twice to reload anyway."
@@ -5735,12 +5708,12 @@ L["AH_TAB_SYNC_TIP_SENDING"] = "Sending this scan from the game window, about %d
 -- PEER_ASKED, PEER_ASK_WAIT (the minutes left), PEER_ASK_NOBODY or PEER_NO_OFFERS. A
 -- transfer the player took ends in PEER_RECEIVED (whose scan, how many items; its
 -- singular twin PEER_RECEIVED_ONE for one), PEER_REFUSED, PEER_TIMED_OUT (no new part for
--- a while) or PEER_TOO_SLOW (past the deadline its part count set); one the player was
--- sending ends early in PEER_SEND_STOPPED (whom to) when the game throttled it six times
--- in a row. `/bbb peers` where the lane cannot run says why: PEER_UNAVAILABLE_OFF under
--- the in-game price switch, PEER_UNAVAILABLE_NO_POOL on a game version or region with no
--- in-game prices (plain Classic Era, worded as STATUS_SCAN_UNSUPPORTED), else
--- PEER_UNAVAILABLE_HERE (a client that cannot take part).
+-- a while) or PEER_TOO_SLOW (past the deadline its part count set); the three failures
+-- are said only after `/bbb peers ask`, and a round the addon started by itself that
+-- comes to nothing says nothing. `/bbb peers` where the lane cannot run says why:
+-- PEER_UNAVAILABLE_OFF under the in-game price switch, PEER_UNAVAILABLE_NO_POOL on a game
+-- version or region with no in-game prices (plain Classic Era, worded as
+-- STATUS_SCAN_UNSUPPORTED), else PEER_UNAVAILABLE_HERE (a client that cannot take part).
 -- TOOLTIP_PEER_AGED is the tooltip's source-and-age row
 -- for a peer figure, "Name's scan · updated 12 m ago" (%s the name, then the age in
 -- /bbb status's own form), the shape of TOOLTIP_SCAN_AGED with the guildmate's name.
@@ -5751,13 +5724,12 @@ L["PEER_STATUS_HOLDING"] = "In use here: %s"
 L["PEER_ASKED"] = "Asked your guild and group for a newer scan of this auction house."
 L["PEER_ASK_WAIT"] = "You asked a moment ago; ask again in %s."
 L["PEER_ASK_NOBODY"] = "Join a guild or a group to ask for a scan."
-L["PEER_NO_OFFERS"] = "Nobody in your guild or group has a newer scan of this auction house right now."
-L["PEER_RECEIVED"] = "Prices for this auction house arrived from %s's scan (%s items)."
-L["PEER_RECEIVED_ONE"] = "Prices for this auction house arrived from %s's scan (1 item)."
-L["PEER_REFUSED"] = "The scan %s sent was not used: it did not check out."
-L["PEER_TIMED_OUT"] = "The scan %s was sending stopped arriving, so it was dropped."
-L["PEER_TOO_SLOW"] = "The scan %s was sending took too long, so it was dropped."
-L["PEER_SEND_STOPPED"] = "Stopped sending your scan to %s: the game kept holding the messages back."
+L["PEER_NO_OFFERS"] = "No newer scan in your guild or group."
+L["PEER_RECEIVED"] = "Got %s's scan: %s items."
+L["PEER_RECEIVED_ONE"] = "Got %s's scan: 1 item."
+L["PEER_REFUSED"] = "%s's scan was not used: it did not check out."
+L["PEER_TIMED_OUT"] = "%s's scan stopped arriving."
+L["PEER_TOO_SLOW"] = "%s's scan took too long."
 L["PEER_UNAVAILABLE_HERE"] = "Sharing auction scans is not available in this version of WoW."
 L["PEER_UNAVAILABLE_OFF"] = "No in-game prices are drawn, so auction scans are not shared."
 L["PEER_UNAVAILABLE_NO_POOL"] = "Sharing auction scans is not available for this game version or region."
@@ -5767,11 +5739,11 @@ L["CMD_HELP_MEANING_PEERS"] = "share auction scans with your guild and group; /b
 -- scan of this auction house to a guildmate or groupmate whose addon asked for it. %s
 -- is that player's name. Sharing is on unless the player turned it off, so the line
 -- names the command that stops it; keep "/bbb peers off" exactly as typed.
-L["PEER_SENDING"] = "Sharing your scan of this auction house with %s. /bbb peers off stops sharing."
+L["PEER_SENDING"] = "Sharing your scan with %s. /bbb peers off stops it."
 -- Chat, after `/bbb peers ask`, when a guildmate's or groupmate's scan starts arriving
 -- and will take a while: whose scan it is (%s, a name) and about how long it takes
 -- (%s, "40 s" or "3 m"). PEER_RECEIVED or a failure line follows when it ends.
-L["PEER_GETTING"] = "Getting %s's scan of this auction house, about %s."
+L["PEER_GETTING"] = "Getting %s's scan, about %s."
 -- ── Live slots and paste (lanes A and C) ────────────────────────────────────
 --
 -- LiveSlots.lua's two once-per-session chat lines, each a whole sentence, also the
@@ -5800,12 +5772,12 @@ L["LIVE_STATUS_WAITING_DUE"] = "live updates: none loaded yet, %d left this sess
 L["PASTE_TITLE"] = "Paste prices"
 L["PASTE_HELP"] = "Press Copy prices for /bbb paste in the desktop app, paste the text here, then press Import."
 L["PASTE_IMPORT"] = "Import"
--- The outcome, in chat and under the box: refused (any other reason), a scan pasted where
--- prices go, text another install of the desktop app copied (or any paste where no
--- desktop app writes this install), a paste holding only other realms' prices, one older
--- than the prices this realm already has (copying again would bring the same), and
--- imported (only this realm's prices can change here, so one realm, and the delivery's
--- age, a STATUS_AGE form).
+-- The outcome, under the box (in chat where the window is not on screen): refused (any
+-- other reason), a scan pasted where prices go, text another install of the desktop app
+-- copied (or any paste where no desktop app writes this install), a paste holding only
+-- other realms' prices, one older than the prices this realm already has (copying again
+-- would bring the same), and imported (only this realm's prices can change here, so one
+-- realm, and the delivery's age, a STATUS_AGE form).
 L["PASTE_REFUSED"] = "Those prices could not be imported; copy them again from the desktop app."
 L["PASTE_WRONG_KIND"] = "That text carries a scan rather than the desktop app's prices, so nothing was imported."
 L["PASTE_WRONG_INSTALL"] = "That text was copied for another install of the desktop app, so nothing was imported."
@@ -6014,15 +5986,13 @@ L["UI_DASH_STATUS_APP_CONNECTED"] = "Connected"
 -- price is ("3 m ago"). The second form where that age is unknown. The third where no
 -- instant dates the delivery: its second %s is TOOLTIP_DELIVERY_FETCHED_AGED as the
 -- tooltip says it ("delivered 3 m ago"), when the prices arrived.
-L["LOGIN_NOTE_APP_PRICED"] = "Prices for %s are loaded, newest %s. Hover any item, or type /bbb."
-L["LOGIN_NOTE_APP_PRICED_NO_AGE"] = "Prices for %s are loaded. Hover any item, or type /bbb."
-L["LOGIN_NOTE_APP_PRICED_DELIVERED"] = "Prices for %s are loaded, %s. Hover any item, or type /bbb."
+L["LOGIN_NOTE_APP_PRICED"] = "Prices for %s are loaded, newest %s."
+L["LOGIN_NOTE_APP_PRICED_NO_AGE"] = "Prices for %s are loaded."
+L["LOGIN_NOTE_APP_PRICED_DELIVERED"] = "Prices for %s are loaded, %s."
 -- The same line where no price has arrived yet: they load with no step of the player's while
 -- the desktop app runs, else at the next /reload.
-L["LOGIN_NOTE_APP_LIVE"] = "No prices yet. They load on their own within minutes while the"
-    .. " desktop app is running."
-L["LOGIN_NOTE_APP_RELOAD"] = "No prices yet. They load at your next /reload once the desktop"
-    .. " app has written them."
+L["LOGIN_NOTE_APP_LIVE"] = "No prices yet; they load within minutes while the desktop app runs."
+L["LOGIN_NOTE_APP_RELOAD"] = "No prices yet; they load at your next /reload."
 -- /bbb status's first line, the answer to "is it working", in the voice of the login line:
 -- the realm (%s) and how old its newest price is (%s, "3 m ago"); the second form where that
 -- age is unknown; the third with TOOLTIP_DELIVERY_FETCHED_AGED's words, as the login line's.
@@ -6228,10 +6198,8 @@ L["SHOP_WATCH_DISMISS"] = "Not this one"
 L["SHOP_WATCH_CHAT_HIT"] = "Watch found %s."
 -- One chat line, said once for a listing, when the key bound to the auction bar's press
 -- buys nothing because the mouse wheel is bound to the same press (any of its keys).
--- "Press the auction bar's button" is the key binding's name (BINDING_NAME_
--- BBB_PRESS_AUCTION_BAR below): use this language's name for it.
-L["SHOP_WATCH_WHEEL_KEY"] = "Your \"Press the auction bar's button\" key cannot buy while the mouse"
-    .. " wheel is bound to it too: click Buy next."
+-- "Buy next" is the press's own caption.
+L["SHOP_WATCH_WHEEL_KEY"] = "The mouse wheel shares your auction bar key: click Buy next."
 -- Stopped: the pane's title, then why Watch stopped: the REASON ALONE, one short sentence
 -- that never says "Watch stopped" again, since it stands under that title (and after
 -- "Last stop:" in /bbb watch). "It" is Watch. _PLAYER is the one whole sentence: it is

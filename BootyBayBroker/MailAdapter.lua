@@ -381,7 +381,7 @@ local function mailFrameOpen()
     local frame = _G.MailFrame
     if type(frame) ~= "table" or not callable(frame.IsShown) then return false end
     local ok, shown = pcall(frame.IsShown, frame)
-    return ok and shown and true or false
+    return ok and BBB.PlainValue(shown) and true or false
 end
 
 -- The client's own "a mail command is with the server": true, false, or nil where

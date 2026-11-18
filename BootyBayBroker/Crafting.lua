@@ -46,7 +46,7 @@ function view.overviewShown()
     local frame = rawget(_G, "ProfessionsFrame")
     if type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return false end
     local ok, shown = pcall(frame.IsShown, frame)
-    return ok and shown == true
+    return ok and BBB.PlainValue(shown) == true
 end
 
 -- ── The kill switch ─────────────────────────────────────────────────────────

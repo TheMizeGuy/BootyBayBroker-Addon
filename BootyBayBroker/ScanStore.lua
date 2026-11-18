@@ -26,22 +26,54 @@ local floor = math.floor
 -- and past it the file fails to compile and AceDB resets every export. A flat row spends
 -- a slot per distinct number, a packed chunk one slot, so StoreExport writes packed
 -- whenever the helper reads it (docs/addon-design.md decision 19). Per-sweep caps: 40,000
--- rows on the loading clients, and on Forever the protocol's per-scan maximum
--- (`Scan.auctions`), never more; the aggregate is four packed sweeps there and two on
--- Forever (the desktop reads the file under one 64 MiB parse budget).
+-- rows on the loading clients, and on Forever 200,000 unless the desktop app says it reads
+-- more (foreverFigure), read at call time; the aggregate is four packed sweeps on the
+-- loading clients and two 200,000-row sweeps of weight on Forever, whatever the cap: the
+-- sweep just written is kept whole past it (PruneExports), so the file holds two such
+-- sweeps or one larger one (decision 19).
 -- defaultScanMaxRows() answers the per-sweep cap, defaultScanMaxRows(true) the aggregate.
 local defaultScanMaxRows
 do
     local SCAN_LOADING_MAX_ROWS = 40000
+    -- What every desktop app reads whole, and the unit of Forever's aggregate.
     local SCAN_FOREVER_MAX_ROWS = 200000
     -- Whole packed sweeps the aggregate holds by default.
     local SCAN_LOADING_AGGREGATE_SWEEPS = 4
     local SCAN_FOREVER_AGGREGATE_SWEEPS = 2
+    -- A Forever sweep goes past SCAN_FOREVER_MAX_ROWS only under the desktop app's own
+    -- figure (BBB:HelperMaxScanRows) where it also reads the stamp such a sweep carries
+    -- (BBB.SCAN_SV_SCHEMA_LARGE): an older desktop app cuts a larger file at 200,000 rows
+    -- in file order, and skips that stamp whole even under a figure a newer one left
+    -- behind. A sweep no desktop app uploads (a standalone install, a market only the
+    -- player's own sweep prices) gains nothing from a figure, so it never takes one.
+    local function foreverFigure()
+        local ok, figure = pcall(function()
+            local large = BBB.SCAN_SV_SCHEMA_LARGE
+            if type(large) ~= "number" or type(BBB.HelperMaxSvSchema) ~= "function"
+                or type(BBB.HelperMaxScanRows) ~= "function"
+                or BBB:HelperMaxSvSchema() < large
+            then
+                return nil
+            end
+            local figure = BBB:HelperMaxScanRows()
+            if type(figure) ~= "number" or figure <= SCAN_FOREVER_MAX_ROWS
+                or (type(BBB.IsStandalone) == "function" and BBB:IsStandalone())
+                or (type(BBB.LocalSweepOnlyMarket) == "function" and BBB:LocalSweepOnlyMarket())
+            then
+                return nil
+            end
+            return figure
+        end)
+        if ok and type(figure) == "number" then return figure end
+        return SCAN_FOREVER_MAX_ROWS
+    end
     defaultScanMaxRows = function(aggregate)
         local forever = BBB:GetGameVersion() == "forever"
-        local rows = forever and SCAN_FOREVER_MAX_ROWS or SCAN_LOADING_MAX_ROWS
-        if not aggregate then return rows end
-        return rows * (forever and SCAN_FOREVER_AGGREGATE_SWEEPS or SCAN_LOADING_AGGREGATE_SWEEPS)
+        if aggregate then
+            return forever and SCAN_FOREVER_MAX_ROWS * SCAN_FOREVER_AGGREGATE_SWEEPS
+                or SCAN_LOADING_MAX_ROWS * SCAN_LOADING_AGGREGATE_SWEEPS
+        end
+        return forever and foreverFigure() or SCAN_LOADING_MAX_ROWS
     end
 end
 -- What one flat (or nested) row costs the aggregate, in packed rows (the byte ratio):
@@ -50,9 +82,12 @@ local EXPORT_FLAT_ROW_WEIGHT = 4
 -- An unresolved interface is not an Era answer: publish the defaults only for a known
 -- client; readers resolve them after identity settles. The aggregate is a weight in
 -- packed rows, so an override of 40,000 holds 10,000 flat rows. Retail writes no export,
--- so it publishes neither.
+-- so it publishes neither, and Forever's per-sweep cap follows APP_INFO, which loads after
+-- this file, so it stays unset there and every reader takes the call-time default.
 if BBB.INTERFACE and BBB:GetGameVersion() ~= "retail" then
-    BBB.SCAN_MAX_ROWS = BBB.SCAN_MAX_ROWS or defaultScanMaxRows()
+    if BBB:GetGameVersion() ~= "forever" then
+        BBB.SCAN_MAX_ROWS = BBB.SCAN_MAX_ROWS or defaultScanMaxRows()
+    end
     BBB.SCAN_EXPORT_MAX_TOTAL_ROWS = BBB.SCAN_EXPORT_MAX_TOTAL_ROWS or defaultScanMaxRows(true)
 end
 
@@ -90,7 +125,25 @@ end
 -- AppData.lua runs last and any addon can assign into BBB. Prefixed `scan`: the crawl's
 -- processScanWork holds a local `maxRows` (the per-turn row budget).
 local function scanMaxRows()
-    return BBB.StoredBound(BBB.SCAN_MAX_ROWS, defaultScanMaxRows())
+    local default = defaultScanMaxRows()
+    local cap = BBB.StoredBound(BBB.SCAN_MAX_ROWS, default)
+    -- On Forever the default is what the desktop app reads, so nothing assigned into BBB
+    -- lifts a sweep past it.
+    if cap > default and BBB:GetGameVersion() == "forever" then return default end
+    return cap
+end
+
+--- The per-sweep row cap in force on this client, as every scan lane reads it.
+function BBB:ScanRowCap()
+    return scanMaxRows()
+end
+
+-- The per-sweep cap and the aggregate in force, as every reader here resolves them.
+if type(BBB._seams) == "table" then
+    BBB._seams.ScanRowCaps = function()
+        return scanMaxRows(),
+            BBB.StoredBound(BBB.SCAN_EXPORT_MAX_TOTAL_ROWS, defaultScanMaxRows(true))
+    end
 end
 
 -- The widest window this source honours, whatever the tunable says: it follows
@@ -701,6 +754,17 @@ local function scanChatSwitchedOff()
     return ok and type(chat) == "table" and chat.scan == false
 end
 
+-- The ruleset refusal, with the listings read where there were any; ReplicateScan.lua's
+-- endings say the same.
+function shared.rulesetRefusalText(read)
+    if read then
+        return BBB.FormatLabel("SCANMSG_RULESET",
+            "Not saved: this character's WoW Forever ruleset is not confirmed (%s read).", read)
+    end
+    return BBB.LocaleLabel("SCANMSG_RULESET_BARE",
+        "Not saved: this character's WoW Forever ruleset is not confirmed.")
+end
+
 -- Both finishers report through here, so "captured but not stored" is never announced as
 -- complete. A stored result is announced on both triggers (automatic only with rows, and
 -- only while the player's switch lets it); every refusal stays manual-only. The
@@ -711,17 +775,14 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
     if stored then
         if not (manual or (count and count > 0)) then return end
         if not manual and scanChatSwitchedOff() then return end
-        -- Chat names the action the player still owes; the panel names a status. `seen`
-        -- and `listingsTotal` (raw listings walked, the house's advertised total) let a
-        -- stopped sweep say how much of the house it read; `house` the market it went to.
+        -- `seen` and `listingsTotal` (raw listings walked, the house's advertised total)
+        -- let a stopped sweep say how much of the house it read.
         local captured = BBB.ScanCaptureText and BBB:ScanCaptureText({
             complete = complete and true or false,
             stored = true,
             rows = count,
-            uniqueCount = uniqueCount,
             seen = seen,
             total = listingsTotal,
-            house = house,
         })
         -- Only a capture is announced; an unmeasurable count answers nil.
         if captured then BBB:Print(captured) end
@@ -733,25 +794,15 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
     if not captured then return end
     if reason == "kept-better" then
         BBB:Print(BBB.FormatLabel("SCANMSG_KEPT_BETTER",
-            "Scan finished: %s captured, keeping the larger recent scan already saved.",
-            captured))
+            "Scan read %s; your larger recent scan is kept.", captured))
     elseif reason == "ruleset" then
-        BBB:Print(BBB.FormatLabel("SCANMSG_RULESET",
-            "Scan finished: %s captured, but this character's WoW Forever ruleset could not be confirmed, so nothing was saved.",
-            captured))
+        BBB:Print(shared.rulesetRefusalText((tonumber(count) or 0) >= 1 and captured or nil))
     elseif reason == "no-clock" then
         BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
-            "Scan finished: %s read, but not saved because the game did not"
-            .. " report the server time.",
-            captured))
-    elseif localStoreOnly() then
-        -- A sweep kept only locally uploads nothing, so the sentence names no upload.
-        BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY_STANDALONE",
-            "Scan finished: %s captured, but this character's realm or faction could not be resolved, so nothing was saved.",
-            captured))
+            "Not saved: the game gave no server time (%s read).", captured))
     else
         BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY",
-            "Scan finished: %s captured, but this character's realm or faction could not be resolved for upload.",
+            "Not saved: this character's realm or faction could not be read (%s read).",
             captured))
     end
 end
@@ -1018,6 +1069,12 @@ local function StoreExport(rows, region, stats)
     then
         priorRows = 0
     end
+    -- Nor one stamped for a larger sweep than this session's helper reads.
+    if type(prior) == "table" and prior.svSchema == BBB.SCAN_SV_SCHEMA_LARGE
+        and BBB:HelperMaxSvSchema() < BBB.SCAN_SV_SCHEMA_LARGE
+    then
+        priorRows = 0
+    end
     -- A local incumbent carries only its stamped rowCount, read as a whole,
     -- non-negative, finite number or 0.
     if localOnly then
@@ -1164,6 +1221,11 @@ local function StoreExport(rows, region, stats)
     envelope.clientInterface = clientInterface
     -- Packed from the lane's own packer when it mirrors these rows, else packed here.
     if packed then packExportEnvelope(envelope, rows, stats) end
+    -- Past the rows every desktop app reads whole, the stamp only one that reads such a
+    -- sweep accepts: any other skips it whole rather than uploading its first 200,000 rows.
+    if (envelope.rowCount or #rows) > BBB.SCAN_WHOLE_READ_ROWS then
+        envelope.svSchema = BBB.SCAN_SV_SCHEMA_LARGE
+    end
     exports[key] = envelope
     -- Not on disk until the next flush, which is what the prune's order reads.
     sessionWrites[key] = envelope
@@ -1626,6 +1688,7 @@ shared.exportRows = exportRows
 shared.exportStoredListeners = exportStoredListeners
 shared.notifyScanState = notifyScanState
 shared.reportStoreOutcome = reportStoreOutcome
+shared.scanChatSwitchedOff = scanChatSwitchedOff
 shared.itemClassReader = records.itemClassReader
 shared.ownScanPriceable = records.ownScanPriceable
 shared.StoreExport = StoreExport

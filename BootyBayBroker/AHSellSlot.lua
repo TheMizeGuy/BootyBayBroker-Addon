@@ -62,7 +62,13 @@ local function amountOf(input)
     return value
 end
 
-local function shown(object) return answer(object, "IsShown") == true end
+-- True or false, or nil where the client answered a secret: a slot that cannot be read is
+-- never written.
+local function shown(object)
+    local value = answer(object, "IsShown")
+    if value ~= nil and BBB.PlainValue(value) == nil then return nil end
+    return value == true
+end
 
 local function ns(name)
     local value = rawget(_G, name)
@@ -470,7 +476,8 @@ end
 -- the rule decides which, and the box is set to it where they differ.
 local function evaluate(frame, pass)
     local input = field(frame, "PriceInput")
-    local version = answer(frame, "IsVisible") == true and slotVersion(frame) or nil
+    local version = BBB.PlainValue(answer(frame, "IsVisible")) == true and slotVersion(frame)
+        or nil
     if version == nil or type(input) ~= "table" then
         if itemLocation() == nil then state.slot = nil end
         hideLine()
@@ -497,7 +504,8 @@ local function evaluate(frame, pass)
         slot.box, slot.prior, slot.priorPick = amount, amount, amount ~= default
         slot.kind, slot.quote = nil, nil
     end
-    if not enabled() or not autoPopulates() or shown(field(frame, "SecondaryPriceInput")) then
+    if not enabled() or not autoPopulates()
+        or shown(field(frame, "SecondaryPriceInput")) ~= false then
         hideLine()
         return
     end
