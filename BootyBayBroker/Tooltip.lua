@@ -141,6 +141,25 @@ local function readableString(value)
     return value
 end
 
+-- `value`, or nil where the client handed it back as a secret: `type` answers a secret's
+-- real type, and any comparison, arithmetic or truth test of one raises, so the
+-- predicate is asked before anything else reads a client value.
+local function plainValue(value)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret then return nil end
+    end
+    return value
+end
+
+-- A number that is not NaN, or nil.
+local function readableNumber(value)
+    value = plainValue(value)
+    if type(value) ~= "number" or value ~= value then return nil end
+    return value
+end
+
 -- File-local readers rather than a closure per call: the hooks run five times a second.
 local function fieldOf(object, key) return object[key] end
 
@@ -362,7 +381,7 @@ local function metadataFontString(tooltip)
     local okName, name = pcall(getName, tooltip)
     local okLines, lines = pcall(numLines, tooltip)
     name = okName and readableString(name) or nil
-    lines = okLines and tonumber(lines) or nil
+    lines = okLines and tonumber(plainValue(lines)) or nil
     if not name or not lines or lines ~= math.floor(lines) or lines < 1 then
         return nil
     end
@@ -375,12 +394,13 @@ end
 local refreshItemAge
 
 -- How wide the age row's words draw: the font string's own measure of its whole text where
--- it offers one, else their length.
+-- it offers a readable one, else their length.
 local function ageWidth(line, text)
     local measure = methodOf(line, "GetUnboundedStringWidth") or methodOf(line, "GetStringWidth")
     if measure then
         local ok, width = pcall(measure, line)
-        if ok and type(width) == "number" and width == width then return width end
+        width = ok and readableNumber(width) or nil
+        if width then return width end
     end
     return #text
 end
@@ -407,7 +427,7 @@ refreshItemAge = function(state)
     local shown = state.tooltip and state.tooltip.IsShown
     local okShown, isShown = false, false
     if type(shown) == "function" then okShown, isShown = pcall(shown, state.tooltip) end
-    if not okShown or not isShown or displayedItemId(state.tooltip) ~= state.itemId
+    if not okShown or not plainValue(isShown) or displayedItemId(state.tooltip) ~= state.itemId
         or priceVariantOf(shownLink(state.tooltip), state.itemId) ~= state.variant then
         stopItemAge(state.tooltip)
         return
@@ -1540,11 +1560,16 @@ end
 local function onTooltipItem_Modern(tooltip, data)
     -- data.id is the id this post-call is about (the info being PROCESSED), where
     -- TooltipUtil.GetDisplayedItem reads the primary info and costs two item calls per
-    -- dispatch. It is documented nilable, so the fallback stays.
-    local itemId = data and data.id
+    -- dispatch. It is documented nilable, so the fallback stays. A secret id is no id: it
+    -- would raise wherever it is compared, here or in the name index.
+    local itemId = nil
+    if type(data) == "table" then
+        local okId, id = pcall(fieldOf, data, "id")
+        itemId = okId and plainValue(id) or nil
+    end
     if not itemId and TooltipUtil and TooltipUtil.GetDisplayedItem then
-        local _, _, id = TooltipUtil.GetDisplayedItem(tooltip)
-        itemId = id
+        local okShown, _, _, id = pcall(TooltipUtil.GetDisplayedItem, tooltip)
+        itemId = okShown and plainValue(id) or nil
     end
     -- The name index wants every frame that shows an item; only the PRICE line is
     -- restricted to the frames the player is reading.
