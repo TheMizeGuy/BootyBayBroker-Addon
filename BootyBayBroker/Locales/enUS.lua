@@ -127,7 +127,8 @@ L["TOOLTIP_MARKET_TREND_AGED"] = "market value, sales and trend · %s"
 -- shares, and short.
 L["TOOLTIP_AUCTIONS_ONE"] = "1 auction"
 L["TOOLTIP_AUCTIONS"] = "%s auctions"
--- One line under the age rows over a stack in the player's bags (Retail and WoW Forever):
+-- One line over a stack in the player's bags, above the age row that ends the block (Retail
+-- and WoW Forever):
 -- _AUCTION where the player's Bag highlight rule would mark it, _VENDOR where a vendor pays
 -- more than its auction figures bring after the house's cut. Short imperatives; _VENDOR is
 -- the Auctioning row's AUC_ROW_VENDOR, so use that translation.
@@ -2155,6 +2156,9 @@ L["UI_SETTINGS_HIGHLIGHT_GAIN_NOTE"] = "Items are marked only if selling the one
 -- Under the rule while the highlight's switch (PREF_BAGS_HIGHLIGHT) is off. "Bags" is
 -- PREF_GROUP_BAGS and "In game" is UI_SETTINGS_TAB_GAME: use those translations.
 L["UI_SETTINGS_HIGHLIGHT_OFF"] = "The highlight is off, so nothing is marked. Its switch is under Bags, on the In game tab."
+-- The same line while the item tooltip's word shows (PREF_TOOLTIP_SELL): the rule is still
+-- at work there. The quoted word is TOOLTIP_SELL_AUCTION, as translated.
+L["UI_SETTINGS_HIGHLIGHT_OFF_WORD"] = "The highlight is off, so only the tooltip's \"Auction it\" follows this rule. The highlight's switch is under Bags, on the In game tab."
 L["UI_SETTINGS_KEYBINDING_LABEL"] = "Key bindings"
 -- The two key bindings by the names the game's Key Bindings menu shows for them
 -- (BINDING_NAME_BBB_TOGGLE_WINDOW, BINDING_NAME_BBB_PRESS_AUCTION_BAR: use those
@@ -2292,14 +2296,15 @@ L["PREF_TOOLTIP_CHANGE_3D"] = "3 days"
 L["PREF_TOOLTIP_CHANGE_7D"] = "7 days"
 -- The switch for the tooltip's auction count and its line over a stack in the bags
 -- (TOOLTIP_AUCTIONS, TOOLTIP_SELL_*; Retail and WoW Forever). Its text is drawn on the
--- Prices line after PREF_TOOLTIP: keep it as short as the English, the two quoted words as
--- TOOLTIP_SELL_AUCTION and TOOLTIP_SELL_VENDOR are translated. _LABEL shows only where that
--- line has no room for it, but is measured always: keep it no longer than the page's other
--- labels, since the widest one sets the column for the whole tab. _HINT is its hover, where
--- "Bag highlight" is UI_SETTINGS_HIGHLIGHT.
+-- Prices line after PREF_TOOLTIP: keep it as short as the English. _LABEL shows only where
+-- that line has no room for it, but is measured always: keep it no longer than the page's
+-- other labels, since the widest one sets the column for the whole tab, and not the same
+-- words as the text. _HINT is its hover: it quotes the two words as TOOLTIP_SELL_AUCTION and
+-- TOOLTIP_SELL_VENDOR are translated, "Bag highlight" is UI_SETTINGS_HIGHLIGHT and "Auction
+-- house" is UI_SETTINGS_TAB_AUCTION.
 L["PREF_TOOLTIP_SELL_LABEL"] = "Where to sell"
-L["PREF_TOOLTIP_SELL"] = "Show Auction it or Vendor it"
-L["PREF_TOOLTIP_SELL_HINT"] = "On a stack in your bags: Auction it where your Bag highlight rule would mark it, Vendor it where a vendor pays more than its auction figures bring after the house's cut. Also shows how many auctions are up."
+L["PREF_TOOLTIP_SELL"] = "Show where to sell"
+L["PREF_TOOLTIP_SELL_HINT"] = "On a stack in your bags: \"Auction it\" when your Bag highlight rule would mark it; \"Vendor it\" when a vendor pays more than its auction figures bring after the house's cut. Also shows how many auctions are up. Change the rule under Bag highlight, on the Auction house tab."
 L["PREF_BAGS_LABEL"] = "Value"
 L["PREF_BAGS"] = "Show the bag value line"
 L["PREF_BAGS_HINT"] = "One line on the bag window: what the items in your bags would sell for."

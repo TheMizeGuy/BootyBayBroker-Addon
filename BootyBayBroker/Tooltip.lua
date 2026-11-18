@@ -35,8 +35,8 @@ end
 
 function layout.labelColor() return ink("text.mid", 0.73, 0.71, 0.66) end
 function layout.ageColor() return ink("text.low", 0.58, 0.56, 0.52) end
--- The bag ring's band (BagHighlight.lua), so "Auction it" and the ring read as one fact.
-function layout.markColor() return ink("mark.bag", 1, 1, 1) end
+-- The sell word ranks with the figures it sums up: their white, whichever word it is.
+function layout.wordColor() return 1, 1, 1 end
 
 -- Whether the draw in progress put the auction count on an age row.
 local countDrawn = false
@@ -1325,11 +1325,19 @@ end
 --
 -- One switch for both. The delivered row's auction count (listings, not units) stands on
 -- the right of the age row that dates that row, so it adds no row, and only where the row
--- is the hovered item's own. Over a stack in the carried bags one line under the ages says
--- whether to auction it or vendor it (BagHighlight.lua StackSellAdvice), asked only once a
--- figure row drew; nothing where neither holds.
+-- is the hovered item's own. Over a stack in the carried bags one line, over the age row
+-- that ends the block, says whether to auction it or vendor it (BagHighlight.lua
+-- StackSellAdvice), asked only once a figure row drew; nothing where neither holds.
 function BBB:TooltipSellOffered()
     return retailOrForever(self) and type(self.StackSellAdvice) == "function"
+end
+
+--- Whether the sell word and the auction count draw: the client offers them, the kill
+--- switch leaves prices on, and the player's price line and sell switch are on.
+function BBB:TooltipSellShown()
+    if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and self:TooltipSellOffered()) then return false end
+    local ok, on = pcall(function() return (select(14, tooltipSwitches(self))) end)
+    return ok and on == true
 end
 
 -- The row's auction count in words, or nil where it holds none.
@@ -1359,13 +1367,10 @@ local function sellAdvice(tooltip, itemId, slotOf)
 end
 
 local function addSellLine(tooltip, word)
-    if word == "auction" then
-        local r, g, b = layout.markColor()
-        tooltip:AddLine(layout.block .. label("TOOLTIP_SELL_AUCTION", "Auction it"), r, g, b)
-        return
-    end
-    local r, g, b = layout.ageColor()
-    tooltip:AddLine(layout.block .. label("TOOLTIP_SELL_VENDOR", "Vendor it"), r, g, b)
+    local text = word == "auction" and label("TOOLTIP_SELL_AUCTION", "Auction it")
+        or label("TOOLTIP_SELL_VENDOR", "Vendor it")
+    local r, g, b = layout.wordColor()
+    tooltip:AddLine(layout.block .. text, r, g, b)
 end
 
 -- The item each tooltip's last draw put the auction count of on an age row.
@@ -1457,7 +1462,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     showSell = showSell and not variant and BBB:TooltipSellOffered()
     local count = showSell and auctionsText(fields, row) or nil
     -- Two provenances (the sweep leads, delivered rows under it): each age sits under the
-    -- figures it dates. With one provenance the age row comes last for the block.
+    -- figures it dates, with only the sell word between the delivered rows and theirs.
+    -- With one provenance the age row comes last for the block.
     local twoSources = (fromScan or fromPeer) and minBuyout and (marketValue or sold or change)
     local itemAge
     if unpriced then
@@ -1516,6 +1522,12 @@ local function addPriceLine(tooltip, itemId, slotOf)
     addTrendRows(tooltip, soldLabel, sold, changeLabel, change, not (minBuyout or marketValue))
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true
+    -- The word closes the figures: over the age row that ends the block, so the block
+    -- still ends on its date and the word never trails it.
+    if showSell then
+        local word = sellAdvice(tooltip, itemId, slotOf)
+        if word then addSellLine(tooltip, word) end
+    end
     if not twoSources then
         -- The block's one age row dates the delivered row only where that row leads.
         itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
@@ -1530,10 +1542,6 @@ local function addPriceLine(tooltip, itemId, slotOf)
             dates, count)
     end
     if countDrawn and priceVariant == nil then countShown[tooltip] = itemId end
-    if showSell then
-        local word = sellAdvice(tooltip, itemId, slotOf)
-        if word then addSellLine(tooltip, word) end
-    end
     -- The list's rows are the figures the two switches show, so it hangs only under one.
     if showVariants and (minBuyout or marketValue) then
         local leadStamp = deliveredContinuous and not fromScan and not fromPeer and itemObservedAt

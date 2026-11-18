@@ -52,11 +52,12 @@ local function cleanName(value)
     return name
 end
 
--- The shipped rule's amounts: silver decides on WoW Forever, gold on Retail.
+-- The shipped rule's amounts: silver decides on WoW Forever, gold on Retail. The least
+-- price is the least profit, so until the player raises it only the profit decides.
 local function shippedAmounts()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
-    if ok and version == "retail" then return 100000, 30000 end
-    return 1000, 300
+    if ok and version == "retail" then return 30000, 30000 end
+    return 300, 300
 end
 
 local function settings()

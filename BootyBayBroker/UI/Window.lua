@@ -390,7 +390,17 @@ local TEXT = {
             .. " in your bags at auction earns at least this much more than selling them to a"
             .. " vendor, after the auction house's cut.")
     end,
+    -- The item tooltip's word follows the rule whatever the tickbox says, so while that
+    -- word shows the line says the rule is still at work.
     highlightOff = function()
+        if type(BBB.TooltipSellShown) == "function" then
+            local ok, shown = pcall(BBB.TooltipSellShown, BBB)
+            if ok and shown == true then
+                return label("UI_SETTINGS_HIGHLIGHT_OFF_WORD", "The highlight is off, so only"
+                    .. " the tooltip's \"Auction it\" follows this rule. The highlight's"
+                    .. " switch is under Bags, on the In game tab.")
+            end
+        end
         return label("UI_SETTINGS_HIGHLIGHT_OFF", "The highlight is off, so nothing is"
             .. " marked. Its switch is under Bags, on the In game tab.")
     end,
@@ -4133,11 +4143,15 @@ function grid.highlight.paint(panel)
         panel._sig[kind] = sig
     end
     if panel.sentence ~= nil then panel.sentence:Refresh() end
-    -- While the switch is off nothing is marked, whatever the rule: the group says so.
+    -- While the switch is off no ring is drawn: the group says so, and that the tooltip's
+    -- word still follows the rule where that word shows.
     local on = grid.prefs.ask("BagHighlightEnabled") == true
     if panel.off ~= nil and panel._on ~= on then
         panel._on = on
         if on then panel.off:Clear() else panel.off:SetResolver(TEXT.highlightOff) end
+    elseif panel.off ~= nil and not on then
+        -- Its words turn on the tooltip's switch too.
+        panel.off:Refresh()
     end
     return true
 end
@@ -4181,8 +4195,8 @@ function grid.highlight.layout(section, width)
         y = layoutRow(panel, panel[kind .. "Label"], panel[kind], column, y + gapY)
         y = H.placeSaid(panel, kind, column, y, width)
     end
-    -- The rule, and that nothing is marked while the switch is off, in the control
-    -- column under the amounts they are about.
+    -- The rule, and the line for the switch being off, in the control column under the
+    -- amounts they are about.
     y = grid.placeUnder(panel.sentence, panel, column, y, width)
     return grid.placeUnder(panel.off, panel, column, y, width)
 end
@@ -4251,7 +4265,7 @@ function grid.highlight.build(section, canvas)
         UI.ChainFocus({ panel.name, panel.price, panel.gain })
     end
     panel.sentence = UI.TextBlock(panel, { maxLines = 4, font = "small", color = "text.mid" })
-    panel.off = UI.TextBlock(panel, { maxLines = 3, font = "small", color = "text.low" })
+    panel.off = UI.TextBlock(panel, { maxLines = 5, font = "small", color = "text.low" })
     -- What the last change could not do, in the refusal's register: the kit's danger
     -- mark, then the sentence at full strength.
     panel.status = sentence(panel, nil, "text.hi")

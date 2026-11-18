@@ -545,12 +545,13 @@ declare({
         return true
     end,
     label = function() return label("PREF_TOOLTIP_SELL_LABEL", "Where to sell") end,
-    text = function() return label("PREF_TOOLTIP_SELL", "Show Auction it or Vendor it") end,
+    text = function() return label("PREF_TOOLTIP_SELL", "Show where to sell") end,
     hint = function()
         return label("PREF_TOOLTIP_SELL_HINT",
-            "On a stack in your bags: Auction it where your Bag highlight rule would mark"
-            .. " it, Vendor it where a vendor pays more than its auction figures bring after"
-            .. " the house's cut. Also shows how many auctions are up.")
+            "On a stack in your bags: \"Auction it\" when your Bag highlight rule would mark"
+            .. " it; \"Vendor it\" when a vendor pays more than its auction figures bring"
+            .. " after the house's cut. Also shows how many auctions are up. Change the rule"
+            .. " under Bag highlight, on the Auction house tab.")
     end,
 }, cell("tooltip", "sell"))
 
