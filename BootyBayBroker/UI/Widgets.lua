@@ -94,6 +94,15 @@ local ctl = {}
 -- region answers GetStringWidth with its cut width on a modern client).
 ctl.WIDTH_READS = { "GetUnboundedStringWidth", "GetStringWidth" }
 
+-- Whether the client keeps `value` secret: a secret raises on any comparison, so it is
+-- asked about before it is looked at. A predicate that raises cannot vouch for it.
+function ctl.secret(value)
+    local predicate = rawget(_G, "issecretvalue")
+    if type(predicate) ~= "function" then return false end
+    local ok, flagged = pcall(predicate, value)
+    return not ok or flagged == true
+end
+
 -- Re-tint the edge applyThemeBorder drew, through the theme's own repaint (no new
 -- texture). A frame that never took a border, or a build without the repaint, keeps
 -- the edge it had.
@@ -668,14 +677,15 @@ function UI.TextWidth(region, minimum)
     local text
     if type(region.GetText) == "function" then
         local ok, value = pcall(region.GetText, region)
-        if ok then text = value end
+        if ok and not ctl.secret(value) then text = value end
     end
     if type(text) ~= "string" or text == "" then return 0 end
     local measured
     for _, method in ipairs(ctl.WIDTH_READS) do
         if measured == nil and type(region[method]) == "function" then
             local ok, value = pcall(region[method], region)
-            if ok and type(value) == "number" and value == value and value >= 0 then
+            if ok and not ctl.secret(value) and type(value) == "number" and value == value
+                and value >= 0 then
                 measured = value
             end
         end
@@ -10263,7 +10273,8 @@ end
 --
 -- ONE SEGMENTED CONTROL ON ONE PLATE (the secondary plate): the minus end, the value,
 -- the plus end. The value is ALWAYS inside [min, max]: a typed value is clamped when
--- committed (Enter, or leaving the box), and an end that cannot step is NOT OFFERED (it
+-- committed (Enter, or leaving the box for another control; Escape, or the box hidden,
+-- puts the committed value back), and an end that cannot step is NOT OFFERED (it
 -- steps down to the greyed ground and says why on hover). An end lights under the
 -- pointer and darkens held in the plate's own shape on its side. The minus and plus are
 -- the atlas's glyphs in the caption's ink (ctl.glyphMark; the palette's bars where the
@@ -10279,10 +10290,21 @@ end
 -- onChange(value), format(value) -> string (the read-out's words, for a value that is
 -- not a bare count, such as "100%"; an editable box always shows the bare number it
 -- parses back), editable (true; false shows the read-out as a label between the
--- ends, for a value the player only steps).
+-- ends, for a value the player only steps), snap (each end moves to the next multiple
+-- of the step that way, so a value off the grid, typed or clamped at a bound, steps back
+-- onto it), fit (the stepper widens until its largest value shows whole in the box: an
+-- edit box scrolls a text wider than itself and shows only its tail, and the face that
+-- loaded may be wider than the one the width was drawn for).
 ctl.STEPPER_MARK_LONG, ctl.STEPPER_MARK_THICK = 8, 2
 ctl.STEPPER_GLYPH = 12
 ctl.STEPPER_HOLD = { delay = 0.5, floor = 0.075, ramp = 3 }
+-- Room for the box's caret beside its last digit.
+ctl.STEPPER_CARET = 4
+
+-- Escape and a hidden box put the committed value back only on the clients updates reach.
+function ctl.stepperRestores()
+    return BBB.FIRST_OPEN == true
+end
 
 -- An end for its state: its side of the plate lit, darkened or greyed, and its mark.
 function ctl.paintStepEnd(button)
@@ -10431,6 +10453,7 @@ function ctl.stepperFit(frame)
             call(rule, "SetPoint", "BOTTOM", frame, "BOTTOM" .. side, x, inset)
         end
     end
+    if type(frame.Fit) == "function" then frame:Fit() end
 end
 
 function UI.Stepper(parent, opts)
@@ -10552,13 +10575,45 @@ function UI.Stepper(parent, opts)
     end
 
     function frame:Nudge(delta)
-        return self:SetValue((self._value or low) + delta)
+        local value = self._value or low
+        local size = delta < 0 and -delta or delta
+        if opts.snap and size >= 1 then
+            if delta > 0 then
+                return self:SetValue(math.floor(value / size) * size + size)
+            end
+            return self:SetValue(math.ceil(value / size) * size - size)
+        end
+        return self:SetValue(value + delta)
     end
 
     function frame:SetRange(newLow, newHigh)
         low = tonumber(newLow) or low
         high = tonumber(newHigh)
+        self:Fit()
         return self:SetValue(self._value, false)
+    end
+
+    -- With `fit`, never narrower than the largest value needs in the box's own face, and
+    -- never narrower than built. Answers the stepper's width.
+    function frame:Fit()
+        local built = tonumber(opts.width) or 96
+        if not (opts.fit and self.box and high) then return built end
+        if self._fitProbe == nil then
+            self._fitProbe = UI.Label(self, { font = "body", hideOnRefusal = false }) or false
+            if self._fitProbe then call(self._fitProbe, "Hide") end
+        end
+        local probe = self._fitProbe
+        if not probe then return built end
+        applyText(probe, tostring(math.floor(high)))
+        local need = math.ceil(UI.TextWidth(probe, 0)) + 2 * ctl.fieldInset() + ctl.STEPPER_CARET
+        -- Measured, it holds nothing: a hidden figure is still a figure on the frame tree.
+        applyText(probe, nil)
+        local width = math.max(built, 2 * (self._press or press) + need)
+        if width ~= self._fitWidth then
+            self._fitWidth = width
+            call(self, "SetWidth", width)
+        end
+        return width
     end
 
     -- The read-out's words again, for a format that reads a translation, and each end's
@@ -10591,18 +10646,32 @@ function UI.Stepper(parent, opts)
     function frame:IsLocked() return self._locked == true end
 
     if frame.box then
+        -- A box hidden with the keyboard lets go of it too: a half-typed figure is not kept.
+        local function restore()
+            frame:SetValue(frame._value, true)
+        end
         local function commit(self)
+            local _, visible = call(self, "IsVisible")
+            if visible == false and ctl.stepperRestores() then return restore() end
             frame:SetValue(self:GetContents())
         end
         call(frame.box, "SetScript", "OnEnterPressed", function(self)
             commit(self)
             call(self, "ClearFocus")
         end)
+        -- Elsewhere the box's own Escape stands: it lets go, and letting go commits.
+        if ctl.stepperRestores() then
+            call(frame.box, "SetScript", "OnEscapePressed", function(self)
+                restore()
+                call(self, "ClearFocus")
+            end)
+        end
         -- Hooked, so the box's own focus edge still goes out when it lets go.
         ctl.hookScript(frame.box, "OnEditFocusLost", commit)
     end
 
     ctl.hookScript(frame, "OnSizeChanged", ctl.stepperFit)
+    frame:Fit()
     frame:SetValue(opts.value or low, true)
     return frame
 end

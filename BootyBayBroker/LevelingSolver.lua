@@ -32,7 +32,9 @@
 -- which on short routes takes turns with the open search, and a final local search judged
 -- by the walk itself (boundaries, span recipes, single points, a maker opened for one
 -- point; on short routes also relocations of held-stock points and compound steps over the
--- open state). An instance with few enough assignments has every one walked instead.
+-- open state). A second search, inside a share of the first's work, starts again from routes
+-- that bring a maker and a recipe using its product in together, which no single change does.
+-- An instance with few enough assignments has every one walked instead.
 -- Given `instance.tidy` (shares of the objective per change, per change removing a tentative
 -- recipe, and in all), a last phase trades those few copper for fewer steps: it merges a
 -- step into a neighbour, splits it between both, or rejoins two uses of one recipe, each
@@ -99,6 +101,12 @@ local TICK_WORK = 500
 local WORK_CAP = 2500000
 -- Points between the saved states of a walk that the search's candidates resume from.
 local CHECKPOINT = 16
+-- The second search's work: this share of what the first search spent and the answer's spread
+-- runs will, at most SECOND_WORK; half of it at most on the price probes and three quarters on
+-- them and the pairs. Prices a probe tries for each item.
+local SECOND_SHARE = 0.85
+local SECOND_WORK = 150000
+local PROBE_STEPS = 5
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -313,7 +321,7 @@ local function prepare(instance)
         skill = skill, target = target, boost = boost, keep = keep, lose = 1 - keep,
         N = target - skill, work = 0, skipped = 0, lost = 0, extra = 0,
         items = {}, oneOffs = {}, recipes = {}, byId = {}, makersOf = {}, dropped = {},
-        consumers = {}, producers = {}, cap = cap, nextTick = TICK_WORK,
+        consumers = {}, producers = {}, cap = cap, nextTick = TICK_WORK, searchEnd = huge,
         tick = type(instance.tick) == "function" and instance.tick or nil,
     }
     if type(instance.items) == "table" then
@@ -939,11 +947,6 @@ local function walk(P, assign, detail, draws, base, x0, saves, sameOpen)
     W.obj = W.net + W.effort + P.lose * surplus
     pace(P)
     return W
-end
-
-local function walkObj(P, assign, base, x0, sameOpen)
-    local W = walk(P, assign, false, nil, base, x0, nil, sameOpen)
-    return W and W.obj or nil
 end
 
 -- An assignment walked with its states saved, for the candidates near it to resume from.
@@ -1616,10 +1619,11 @@ local function chargedOf(P, item, price)
     return price
 end
 
-local function setItemPrice(P, st, item, price)
-    P.price[item] = price
-    P.credit[item] = price
-    P.charged[item] = chargedOf(P, item, price)
+-- An item's internal price, its credit and the share of it charged set (nil: the
+-- acquisition's), and the costs of the recipes using or making it and each point's best
+-- worked out again.
+local function priceItem(P, st, item, price, credit, charged)
+    P.price[item], P.credit[item], P.charged[item] = price, credit, charged
     local changed, old = {}, {}
     local function redo(list)
         if not list then return end
@@ -1639,6 +1643,10 @@ local function setItemPrice(P, st, item, price)
     redo(P.consumers[item])
     redo(P.producers[item])
     if #changed > 0 then updateBest(P, st, changed, old) end
+end
+
+local function setItemPrice(P, st, item, price)
+    priceItem(P, st, item, price, price, chargedOf(P, item, price))
 end
 
 -- ── 2.8 Spread and 2.9 runner-up ───────────────────────────────────────────
@@ -1724,10 +1732,12 @@ local function spreadOf(P, assign, net, variance, k3, quick)
         end
     end
     sort(totals)
+    local mean = short < runs and sum / (runs - short) or net
+    -- A tenth of the runs or more cannot finish: no figure is one nine runs in ten stay under.
+    if short * 10 >= runs then return nil, mean, short / runs end
     local p90 = totals[ceilOf(0.9 * runs)]
     if p90 == huge then p90 = top end
     if p90 < net then p90 = net end
-    local mean = short < runs and sum / (runs - short) or net
     return p90, mean, short / runs
 end
 
@@ -1904,7 +1914,7 @@ local function finish(P, assign, W, quick)
         spend = spend, fees = fees, recoup = spend + fees - netC, net = netC,
         effort = roundCopper(W.effort), surplus = roundCopper(W.left), objective = roundCopper(W.obj),
         crafts = W.pointCrafts + W.sideCrafts, points = W.points, variance = variance,
-        p90 = roundCopper(p90), mean = roundCopper(mean), shortfall = shortfall,
+        p90 = p90 and roundCopper(p90), mean = roundCopper(mean), shortfall = shortfall,
     }
     route.work = P.work
     return route
@@ -2094,6 +2104,11 @@ local function screenDelta(sc, changes)
     return d
 end
 
+local function walkBetter(pool, W)
+    if not W then return false end
+    return W.points > pool.bestPoints or (W.points == pool.bestPoints and lessThan(W.obj, pool.bestObj))
+end
+
 -- First-improvement local search judged by the walk, over the moves a person checking the
 -- route by hand would try: close one fee recipe (its points go to their cheapest recipe
 -- already paid for), open one (it takes the points where it is cheaper), open a maker the
@@ -2105,7 +2120,7 @@ local function descend(P, pool)
     local startWork = searchWork(P)
     local function budgetLeft()
         pace(P)
-        return searchWork(P) - startWork < POLISH_WORK and not stopped(P)
+        return searchWork(P) - startWork < POLISH_WORK and searchWork(P) < P.searchEnd and not stopped(P)
     end
     local function costAt(rec, x)
         return rec.cost[x - rec.klo + 1]
@@ -2116,11 +2131,12 @@ local function descend(P, pool)
     -- The walk judges a move unless the order-free estimate rules it out: a move touching
     -- only bought reagents and sold outputs (which the estimate states exactly) that gains
     -- nothing, or one touching held, made or maker-sourced items that the estimate puts
-    -- clearly above no gain. `force` sends it to the walk regardless.
+    -- clearly above no gain. `force` sends it to the walk regardless, and so does the second
+    -- search (`P.deep`).
     local function try(changes, force)
         pace(P)
         if #changes == 0 then return false end
-        if not force then
+        if not force and not P.deep then
             local nonlinear = false
             for i = 1, #changes do
                 local c = changes[i]
@@ -2143,9 +2159,9 @@ local function descend(P, pool)
             if x < x0 then x0 = x end
         end
         if not base or base.assign ~= best then base = resumable(P, best) end
-        local obj = walkObj(P, cand, base, x0, base and sameUse(base, changes))
-        if obj and lessThan(obj, pool.bestObj) then
-            pool.best, pool.bestObj = cand, obj
+        local W = walk(P, cand, false, nil, base, x0, nil, base and sameUse(base, changes))
+        if W and isNum(W.obj) and walkBetter(pool, W) then
+            pool.best, pool.bestObj, pool.bestPoints = cand, W.obj, W.points
             sc = newScreen(P, cand)
             base = resumable(P, cand, base, x0)
             return true
@@ -2330,7 +2346,16 @@ local function descend(P, pool)
             if not budgetLeft() then return end
             local cur = pool.best[x]
             local opts = P.options[x]
-            if cur and #opts > 1 then
+            if not cur then
+                -- A gap where no whole route was feasible: what held stock is left may still
+                -- serve it, one more point.
+                for o = 1, #opts do
+                    if serves(opts[o], x) and try({ { x, false, opts[o] } }, true) then
+                        improved = true
+                        break
+                    end
+                end
+            elseif #opts > 1 then
                 local change = { x, cur, cur }
                 local changes = { change }
                 local alt, d = nil, gain
@@ -2539,11 +2564,6 @@ local function paired(P, base, m, c)
     return cand
 end
 
-local function walkBetter(pool, W)
-    if not W then return false end
-    return W.points > pool.bestPoints or (W.points == pool.bestPoints and lessThan(W.obj, pool.bestObj))
-end
-
 -- After a compound step, every point takes the single recipe change the walk prefers; then
 -- each point on a recipe sharing a held, made or maker-sourced item may move to another
 -- point, the point it leaves taking its best other recipe (stock that runs out at one
@@ -2622,6 +2642,7 @@ local function polish(P, pool)
     descend(P, pool)
     if not pool.best or P.N > FINE_POINTS or stopped(P) then return end
     P.kickEnd = searchWork(P) + KICK_WORK
+    if P.kickEnd > P.searchEnd then P.kickEnd = P.searchEnd end
     settleKick(P, pool)
     local keys = oneOffKeys(P)
     local usable = P.usable
@@ -2854,6 +2875,270 @@ local function reprice(P, st)
     refreshSourcing(P)
     computeAllCosts(P)
     refreshBest(P, st)
+end
+
+-- ── The second search ──────────────────────────────────────────────────────
+-- The first search ends where no change of one point or one span (on short routes, no compound
+-- step either) lowers the objective. A maker and a recipe using its product can be worth using
+-- only together, each over many points, and no such change reaches that. The second starts
+-- again from routes that take them together, of two kinds: for each item the route can both
+-- make and use, the surrogate's routes at prices between its vendor price and its acquisition,
+-- bisected towards where its makers and users balance, with every fee recipe that makes or uses
+-- it counted paid for (`probe`); and for each maker and each recipe using its product, the two
+-- brought in at once (`windowPair`). The best route of each kind is polished as the first
+-- search's was, then the best route found is searched again with every move the first screened
+-- out walked. The first search's route stands unless one of these is better.
+
+-- The points from lo to hi, and what working out their bests again costs (bestAt's work).
+local function bestWork(P, lo, hi)
+    local w = 0
+    for k = lo, hi do w = w + #P.options[k] end
+    P.lost = P.lost + (hi - lo + 1)
+    return w
+end
+
+-- An item is probed only when opening and closing its fee recipes and one price, set back
+-- after, fit in what is left of the probes' share, and each further price only while it and the
+-- closing still fit.
+local function probe(P, st, pool, coupled)
+    for i = 1, #coupled do
+        local item = coupled[i]
+        if P.madeHere[item] and searchWork(P) < P.probeEnd and not stopped(P) then
+            -- The fee recipes making or using the item, and the one-offs they need, not yet
+            -- paid for; the points whose bests that changes; and those one price changes.
+            local opened, keys, olo, ohi, clo, chi, step = {}, {}, P.N + 1, 0, P.N + 1, 0, 0
+            local function gather(list)
+                if not list then return end
+                for j = 1, #list do
+                    local rec = list[j]
+                    if rec.usable then
+                        if rec.fee ~= 0 and not st.open[rec] then
+                            st.open[rec] = true
+                            opened[#opened + 1] = rec
+                            if rec.klo < olo then olo = rec.klo end
+                            if rec.khi > ohi then ohi = rec.khi end
+                        end
+                        for n = 1, #rec.needs do
+                            local key = rec.needs[n]
+                            if not st.paid[key] and P.oneOffs[key].fee ~= 0 then
+                                st.paid[key] = true
+                                keys[#keys + 1] = key
+                            end
+                        end
+                        step = step + 2 * (rec.hi - rec.lo)
+                        if rec.klo < clo then clo = rec.klo end
+                        if rec.khi > chi then chi = rec.khi end
+                    end
+                end
+            end
+            gather(P.consumers[item])
+            gather(P.producers[item])
+            for j = 1, #opened do st.open[opened[j]] = nil end
+            for j = 1, #keys do st.paid[keys[j]] = nil end
+            if #keys > 0 then olo, ohi = 1, P.N end
+            local refresh = olo <= ohi and bestWork(P, olo, ohi) or 0
+            if clo <= chi then step = step + bestWork(P, clo, chi) end
+            pace(P)
+            if searchWork(P) + 2 * refresh + 2 * step <= P.probeEnd then
+                for j = 1, #opened do st.open[opened[j]] = true end
+                for j = 1, #keys do st.paid[keys[j]] = true end
+                if olo <= ohi then refreshBest(P, st, olo, ohi) end
+                local it = P.items[item]
+                local kind, unit = P.decide(item, P.target - 1, {})
+                local lo, hi = it and it.sell or 0, kind and unit or P.bigPrice
+                local price, credit, charged = P.price[item], P.credit[item], P.charged[item]
+                local last, repeats = nil, 0
+                for _ = 1, PROBE_STEPS do
+                    if hi - lo < 1 or searchWork(P) + 2 * step + refresh > P.probeEnd or stopped(P) then break end
+                    local mid = (lo + hi) / 2
+                    setItemPrice(P, st, item, mid)
+                    local assign = stateAssign(P, st)
+                    local key = assignKey(assign, P.N)
+                    repeats = key == last and repeats + 1 or 0
+                    if repeats >= 2 then break end
+                    last = key
+                    offer(pool, assign)
+                    if demandOf(P, assign, item) > 0 then lo = mid else hi = mid end
+                end
+                priceItem(P, st, item, price, credit, charged)
+                for j = 1, #opened do st.open[opened[j]] = nil end
+                for j = 1, #keys do st.paid[keys[j]] = nil end
+                if olo <= ohi then refreshBest(P, st, olo, ohi) end
+            end
+        end
+    end
+end
+
+-- rec's cost at each point of its window with `item` at `price`; the surrogate's prices and
+-- rec's own costs are left as they were.
+local function costsAt(P, rec, item, price)
+    local was, credit, charged = P.price[item], P.credit[item], P.charged[item]
+    local cost, over = rec.cost, rec.over
+    P.price[item], P.credit[item], P.charged[item] = price, price, chargedOf(P, item, price)
+    rec.cost, rec.over = nil, nil
+    computeCosts(P, rec)
+    local out = rec.cost
+    rec.cost, rec.over = cost, over
+    P.price[item], P.credit[item], P.charged[item] = was, credit, charged
+    return out
+end
+
+-- A maker m and a recipe c using its product brought into the route `base` at once, the
+-- product at what m pays for its reagents: c given the points where it saves the most (the
+-- best 1, 2, 4, ... of them, whichever comes cheapest with its maker), and m the points before
+-- the first of those where it costs least extra a unit, as many as make what those points use
+-- and what the route buys of the product already. Without c, m alone for what the route buys.
+-- Nil when no such points exist.
+local function windowPair(P, base, m, c)
+    local item, q, N = m.output.item, m.output.qty, P.N
+    local u = 0
+    for j = 1, #m.reagents do
+        local pr = priceFor(P, m.reagents[j].item, m.lo, m)
+        if not pr then return nil end
+        u = u + m.reagents[j].qty * pr
+    end
+    u = u / q
+    local need = 0
+    if c then
+        for j = 1, #c.reagents do
+            if c.reagents[j].item == item then need = need + c.reagents[j].qty end
+        end
+        if need == 0 then return nil end
+    end
+    -- What the route buys of the product, and the last point using it.
+    local bought, lastUse = 0, 0
+    for k = 1, N do
+        local rec = base[k]
+        if rec then
+            local inv = rec.inv[k - rec.klo + 1]
+            for j = 1, #rec.reagents do
+                if rec.reagents[j].item == item then
+                    bought = bought + rec.reagents[j].qty * inv
+                    lastUse = k
+                end
+            end
+            if rec.output and rec.output.item == item then bought = bought - rec.output.qty * inv end
+        end
+    end
+    P.work = P.work + N
+    if bought < 0 then bought = 0 end
+    local kind, unit = P.decide(item, P.target - 1, {})
+    local paying = P.price[item] or (kind and unit) or P.bigPrice
+    local mCost = costsAt(P, m, item, u)
+    local cCost = c and costsAt(P, c, item, u)
+    local function extra(cost, rec, x)
+        local cur = base[x]
+        if not cur or cur == m or cur == c then return nil end
+        local a, b = cost[x - rec.klo + 1], cur.cost[x - cur.klo + 1]
+        if a == huge or b == huge then return nil end
+        return a - b
+    end
+    local ys, xs = {}, {}
+    if c then
+        for y = c.klo, c.khi do
+            local e = extra(cCost, c, y)
+            if e then ys[#ys + 1] = { y, e } end
+        end
+        sort(ys, function(a, b)
+            if a[2] ~= b[2] then return a[2] < b[2] end
+            return a[1] < b[1]
+        end)
+    end
+    for x = m.klo, m.khi do
+        local e = extra(mCost, m, x)
+        if e then xs[#xs + 1] = { x, e, q * m.inv[x - m.klo + 1] } end
+    end
+    sort(xs, function(a, b)
+        local pa, pb = a[2] / a[3], b[2] / b[3]
+        if pa ~= pb then return pa < pb end
+        return a[1] < b[1]
+    end)
+    P.work = P.work + #xs + #ys
+    local best, bestL, bestPick = huge, nil, nil
+    local L = 0
+    while L <= #ys do
+        local units, total, before = bought, -bought * (paying - u), L == 0 and lastUse + 1 or N + 1
+        local taken = {}
+        for i = 1, L do
+            local y = ys[i][1]
+            units = units + need * c.inv[y - c.klo + 1]
+            total = total + ys[i][2]
+            if y < before then before = y end
+            taken[y] = true
+        end
+        if units > 0 then
+            local made, pick = 0, {}
+            for i = 1, #xs do
+                if made >= units - REL * units then break end
+                local x = xs[i][1]
+                if x < before and not taken[x] then
+                    made = made + xs[i][3]
+                    total = total + xs[i][2]
+                    pick[#pick + 1] = x
+                end
+            end
+            if made >= units - REL * units and total < best then best, bestL, bestPick = total, L, pick end
+        end
+        -- The best 1, 2, 4, ... points, and all of them.
+        if L == 0 then L = 1 elseif L < #ys and 2 * L > #ys then L = #ys else L = 2 * L end
+        pace(P)
+    end
+    if not bestL then return nil end
+    local cand = {}
+    for x = 1, N do cand[x] = base[x] end
+    for i = 1, bestL do cand[ys[i][1]] = c end
+    for i = 1, #bestPick do cand[bestPick[i]] = m end
+    return cand
+end
+
+-- The work the answer's spread will take on an assignment, as spreadOf counts its runs.
+local function spreadWork(P, assign)
+    local runs = SPREAD_RUNS
+    if P.N > 0 and runs * P.N > SPREAD_WORK then runs = floor(SPREAD_WORK / P.N) end
+    if runs < 64 then return 0 end
+    for k = 1, P.N do
+        local rec = assign[k]
+        if rec and rec.inv[k - rec.klo + 1] > 1 then return runs * P.N end
+    end
+    return 0
+end
+
+local function widen(P, st, pool, coupled)
+    local spent = searchWork(P)
+    local budget = SECOND_SHARE * (spent + spreadWork(P, pool.best))
+    if budget > SECOND_WORK then budget = SECOND_WORK end
+    P.searchEnd, P.probeEnd, P.deep = spent + budget, spent + budget / 2, true
+    local pairsEnd = spent + budget * 3 / 4
+    local probed, joined = newPool(P), newPool(P)
+    probe(P, st, probed, coupled)
+    for i = 1, #P.makerList do
+        local m = P.makerList[i]
+        if m.usable and searchWork(P) < pairsEnd and not stopped(P) then
+            local cand = windowPair(P, pool.best, m, nil)
+            if cand then offer(joined, cand) end
+            local users = P.consumers[m.output.item]
+            for j = 1, #users do
+                local c = users[j]
+                if c ~= m and c.usable and searchWork(P) < pairsEnd and not stopped(P) then
+                    cand = windowPair(P, pool.best, m, c)
+                    if cand then offer(joined, cand) end
+                end
+            end
+        end
+    end
+    for _, start in ipairs({ probed, joined }) do
+        if start.best and searchWork(P) < P.searchEnd and not stopped(P) then
+            polish(P, start)
+            if start.bestPoints > pool.bestPoints
+                or (start.bestPoints == pool.bestPoints and lessThan(start.bestObj, pool.bestObj)) then
+                pool.best, pool.bestObj, pool.bestPoints = start.best, start.bestObj, start.bestPoints
+            end
+        end
+    end
+    if searchWork(P) < P.searchEnd and not stopped(P) then descend(P, pool) end
+    P.searchEnd, P.probeEnd, P.deep = huge, nil, nil
+    -- Each check above stops at its share before asking about the cap: the cap is asked here.
+    stopped(P)
 end
 
 -- ── The tidy pass ──────────────────────────────────────────────────────────
@@ -3127,6 +3412,7 @@ local function search(P, pool, coupled)
     end
     if stopped(P) then return end
     polish(P, pool)
+    if pool.best and not stopped(P) then widen(P, st, pool, coupled) end
 end
 
 local function solve(instance)

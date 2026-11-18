@@ -8,13 +8,15 @@
 -- It reads no price itself: every figure comes from CraftQueue.lua's quote through the
 -- paint's own memo, and the bags from the paint's own walk. Its listeners and events only
 -- mark the routes dirty and tell the watchers; a route is priced only inside
--- LevelingViewModel, which the tab calls while it is on screen, and a fresh solve runs in
--- turns one frame apart while that tab shows its profession. A skill point or a bag change
--- only trims and re-prices the held route; prices, known recipes, trainer facts and the
--- colour check solve afresh, as does a held route that can no longer be followed. It moves
--- no money and writes the player's queue and lists only inside LevelingShopMissing and
--- LevelingQueueNext. The view model holds numbers, codes, ids, figures and the client's
--- own names, never a sentence: the view words it.
+-- LevelingViewModel, which the tab calls while it is on screen, and a fresh solve, like the
+-- full walk a route's spread waits for, runs in turns one frame apart while that tab shows
+-- its profession. A skill point or a bag change only trims and re-prices the held route;
+-- prices, known recipes, trainer facts and the colour check solve afresh, as does a held
+-- route that can no longer be followed, and a route's end moved solves for the new end
+-- before any route is shown for it. It moves no money and writes the player's queue and
+-- lists only inside LevelingShopMissing and LevelingQueueNext. The view model holds
+-- numbers, codes, ids, figures and the client's own names, never a sentence: the view
+-- words it.
 local _, BBB = ...
 
 local floor, sqrt = math.floor, math.sqrt
@@ -37,8 +39,9 @@ local KEEP, KEEP_OF_EFFORT = 0.01, 0.5
 -- the held route's own materials going into the bags never make one; a route no cheaper
 -- is offered only where it saves at least this many seconds of casting.
 local OFFER_SHARE, OFFER_FLOOR, OFFER_SECONDS = 0.03, 5000, 60
--- The mark a stored route carries: one stored under another rule of choice is not followed.
-local HELD_RULE = "2;"
+-- The mark a stored route carries: one stored under another rule of choice, or without the
+-- end it was solved for, is not followed.
+local HELD_RULE = "3;"
 -- Where the route draws on held stock (a run that needs more than is held buys the rest,
 -- or cannot finish) and the simulated mean of the cost is this much over the
 -- expected-count net, the mean is the headline, so the expected cost never understates
@@ -84,9 +87,9 @@ end
 
 local function ask(fn, ...)
     if not callable(fn) then return nil end
-    local ok, a, b, c = pcall(fn, ...)
+    local ok, a, b, c, d = pcall(fn, ...)
     if not ok then return nil end
-    return a, b, c
+    return a, b, c, d
 end
 
 local function api(space, name)
@@ -250,27 +253,34 @@ end
 
 -- ── The held route ──────────────────────────────────────────────────────────
 
+-- The stored text: the mark, the end the route was solved for (`@<end>`), then its spans.
+-- Answers the spans and that end, or nil for anything else.
 local function parseHeld(text)
     if type(text) ~= "string" or text:sub(1, #HELD_RULE) ~= HELD_RULE then return nil end
-    local spans, last = {}, nil
+    local spans, last, endSkill = {}, nil, nil
     for cell in text:sub(#HELD_RULE + 1):gmatch("[^,]+") do
-        local spell, from, to = cell:match("^(%d+):(%d+):(%d+)$")
-        spell, from, to = tonumber(spell), tonumber(from), tonumber(to)
-        if not (whole(spell, 1) and whole(from, 0, SKILL_MAX) and whole(to, 1, SKILL_MAX))
-            or from >= to or (last ~= nil and from < last) or #spans >= MAX_SPANS then
-            return nil
+        if endSkill == nil then
+            endSkill = whole(tonumber(cell:match("^@(%d+)$")), 1, SKILL_MAX)
+            if endSkill == nil then return nil end
+        else
+            local spell, from, to = cell:match("^(%d+):(%d+):(%d+)$")
+            spell, from, to = tonumber(spell), tonumber(from), tonumber(to)
+            if not (whole(spell, 1) and whole(from, 0, SKILL_MAX) and whole(to, 1, endSkill))
+                or from >= to or (last ~= nil and from < last) or #spans >= MAX_SPANS then
+                return nil
+            end
+            spans[#spans + 1] = { recipe = spell, from = from, to = to }
+            last = to
         end
-        spans[#spans + 1] = { recipe = spell, from = from, to = to }
-        last = to
     end
     if #spans == 0 then return nil end
-    return spans
+    return spans, endSkill
 end
 
-local function heldText(spans)
-    local parts = {}
+local function heldText(spans, endSkill)
+    local parts = { "@" .. tostring(endSkill) }
     for i, span in ipairs(spans) do
-        parts[i] = span.recipe .. ":" .. span.from .. ":" .. span.to
+        parts[i + 1] = span.recipe .. ":" .. span.from .. ":" .. span.to
     end
     return HELD_RULE .. concat(parts, ",")
 end
@@ -305,10 +315,11 @@ local function spansOf(route)
     return out
 end
 
--- Hold `spans` for the line: in the session always, in the store while it fits.
-local function hold(c, lineId, spans)
-    c.held = spans
-    local text = heldText(spans)
+-- Hold `spans` for the line, followed to `endSkill`: in the session always, in the store
+-- with that end while it fits.
+local function hold(c, lineId, spans, endSkill)
+    c.held, c.heldEnd = spans, endSkill
+    local text = heldText(spans, endSkill)
     if text == c.heldText then return end
     c.heldText = text
     if callable(BBB.LevelingSetHeld) then
@@ -319,11 +330,14 @@ local function hold(c, lineId, spans)
     end
 end
 
+-- The held spans, read from the store with the end they were solved for (`c.heldEnd`) at a
+-- session's first paint.
 local function heldSpans(c, lineId)
     if c.held == nil then
         local text = ask(BBB.LevelingHeld, BBB, lineId)
-        c.held = parseHeld(text) or {}
-        c.heldText = type(text) == "string" and text or heldText(c.held)
+        local spans, endSkill = parseHeld(text)
+        c.held, c.heldEnd = spans or {}, endSkill
+        c.heldText = type(text) == "string" and text or nil
     end
     return c.held
 end
@@ -458,16 +472,11 @@ end
 local function buildInstance(ctx)
     local line = ctx.line
     local recipes, states, oneOffs, items = {}, {}, {}, {}
-    -- The highest skill this character's trainers listed a recipe of the line at, and
-    -- whether the last visit listed every service.
-    local _, _, full = ask(BBB.LevelingTrainerVisit, BBB, ctx.lineId)
-    ctx.visitFull, ctx.trainerTop = full == true, nil
-    for _, r in ipairs(line.recipes) do
-        local tSkill = whole(tonumber((ask(BBB.LevelingTrainerFact, BBB, r.spell))), 0)
-        if tSkill ~= nil and (ctx.trainerTop == nil or tSkill > ctx.trainerTop) then
-            ctx.trainerTop = tSkill
-        end
-    end
+    -- Whether the last trainer visit listed every service, and the highest skill that
+    -- visit itself listed a recipe of the line at: an earlier trainer's list says nothing
+    -- of what this one teaches.
+    local _, _, full, top = ask(BBB.LevelingTrainerVisit, BBB, ctx.lineId)
+    ctx.visitFull, ctx.trainerTop = full == true, whole(tonumber(top), 0)
     ctx.info, ctx.stations, ctx.figures, ctx.itemIds, ctx.oneOffSig = {}, {}, {}, {}, {}
     -- Where each item is bought (a merchant's figure, or the market's), read with or
     -- without figures: Shop missing leaves a merchant's item off the auction list either way.
@@ -537,22 +546,26 @@ end
 
 -- What a fresh solve depends on, and the bags, as two strings. The skill and the bags are
 -- not in the first: a point gained or a material bought only trims and re-prices the held
--- route, so a known recipe's first skill (the skill itself) is left out with them.
+-- route, so a known recipe's first skill (the skill itself) is left out with them, and
+-- whether a recipe item or a station item is held is in the second.
 local function signatures(ctx, instance)
     local parts = { ctx.maxRank .. ":" .. ctx.target }
+    local bags = {}
     for _, rec in ipairs(instance.recipes) do
-        local from = rec.from == ctx.skill and "" or rec.from
+        local from = rec.state == "known" and "" or rec.from
         local learn = ctx.info[rec.id] and ctx.info[rec.id].learn
         local how = learn and learn.sig or (rec.state .. ":" .. rec.fee)
         parts[#parts + 1] = rec.id .. ":" .. how .. ":" .. from
+        if learn and learn.held then bags[#bags + 1] = "r" .. learn.item end
     end
     local keys = {}
     for key in pairs(instance.oneOffs) do keys[#keys + 1] = key end
     sort(keys)
     for _, key in ipairs(keys) do
         parts[#parts + 1] = "f" .. key .. ":" .. tostring(ctx.oneOffSig[key] or instance.oneOffs[key].fee)
+        local station = ctx.stations[key]
+        if station and station.held then bags[#bags + 1] = "t" .. station.item end
     end
-    local bags = {}
     for _, item in ipairs(ctx.itemIds) do
         local it = instance.items[item]
         parts[#parts + 1] = item .. ":" .. tostring(it.buy) .. ":" .. it.own
@@ -561,11 +574,13 @@ local function signatures(ctx, instance)
     return concat(parts, ","), concat(bags, ",")
 end
 
--- ── The fresh solve, in turns ───────────────────────────────────────────────
--- One solve at a time, in a coroutine the solver's own tick yields: a turn a frame through
--- BBB.ClientAfter while the tab shows its profession, none in combat, none while hidden
--- (the coroutine waits for the tab's return, or goes when its inputs changed). No turn is
--- armed at login or by a paint with nothing owed.
+-- ── The fresh solve and the full walk, in turns ─────────────────────────────
+-- One job at a time, in a coroutine the solver's own tick yields: a fresh solve, or the
+-- full walk of the held route a paint owes for its spread (`kind` "solve" or "walk"). A turn
+-- a frame through BBB.ClientAfter while the tab shows its profession, none in combat, none
+-- while hidden (the coroutine waits for the tab's return, or goes when its inputs changed).
+-- A line's solve goes before its walk. No turn is armed at login or by a paint with nothing
+-- owed.
 
 local S = { job = nil, armed = false, line = nil, probe = nil, inline = false }
 
@@ -589,12 +604,10 @@ local function onScreen(lineId)
     return S.line == lineId
 end
 
-local function newJob(lib, instance, lineId, key, sig, bagSig, skill)
-    local job = { line = lineId, key = key, sig = sig, bagSig = bagSig, skill = skill, work = 0,
-        total = WORK_CAP, recipes = #instance.recipes, turns = 0, target = instance.target }
+-- The job's own copy of the instance, its tick yielding the turn.
+local function jobInstance(job, instance)
     local inst = {}
     for k, v in pairs(instance) do inst[k] = v end
-    inst.workCap = WORK_CAP
     inst.tick = function(work)
         job.work = work
         if job.t0 == nil or coroutine.running() ~= job.co then return end
@@ -606,7 +619,23 @@ local function newJob(lib, instance, lineId, key, sig, bagSig, skill)
             coroutine.yield()
         end
     end
+    return inst
+end
+
+local function newJob(lib, instance, lineId, key, sig, bagSig, skill)
+    local job = { kind = "solve", line = lineId, key = key, sig = sig, bagSig = bagSig,
+        skill = skill, work = 0, total = WORK_CAP, recipes = #instance.recipes, turns = 0 }
+    local inst = jobInstance(job, instance)
+    inst.workCap = WORK_CAP
     job.co = coroutine.create(function() job.route = lib.solve(inst) end)
+    return job
+end
+
+-- The full walk of `spans` over the paint's instance, for the spread of walk key `key`.
+local function newWalk(lib, instance, lineId, key, spans)
+    local job = { kind = "walk", line = lineId, key = key, work = 0, turns = 0 }
+    local inst = jobInstance(job, instance)
+    job.co = coroutine.create(function() job.route = lib.evaluate(inst, spans, false) end)
     return job
 end
 
@@ -618,7 +647,7 @@ local function slice(job)
     job.turns = job.turns + 1
     if ok and coroutine.status(job.co) ~= "dead" then
         local now = frameTime()
-        if job.told == nil or now == nil or now - job.told >= PROGRESS_EVERY then
+        if job.kind == "solve" and (job.told == nil or now == nil or now - job.told >= PROGRESS_EVERY) then
             job.told = now or 0
             notify("solving", job.line)
         end
@@ -626,9 +655,16 @@ local function slice(job)
     end
     S.job = nil
     local c = cacheOf(job.line)
+    if job.kind == "walk" then
+        -- A walk that refused keeps its key, with no figure: the quick walk's stand.
+        local t = ok and type(job.route) == "table" and job.route.totals or {}
+        c.spread = { key = job.key, net = t.net, mean = t.mean, p90 = t.p90, shortfall = t.shortfall }
+        markDirty("walked", job.line)
+        return false
+    end
     if ok and type(job.route) == "table" then
         c.fresh, c.freshSig, c.freshBags, c.freshSkill = job.route, job.sig, job.bagSig, job.skill
-        c.freshNew, c.failed, c.freshTarget = true, nil, job.target
+        c.freshNew, c.failed = true, nil
     else
         c.failed = job.key
     end
@@ -651,7 +687,11 @@ local function arm()
         S.armed = true
         return
     end
-    -- No timer: the solve runs here, to its end.
+    -- No timer: a solve runs here, to its end; a full walk never runs inside a paint.
+    if job.kind ~= "solve" then
+        S.job = nil
+        return
+    end
     S.inline = true
     while S.job == job and slice(job) do end
     S.inline = false
@@ -665,7 +705,7 @@ turn = function()
     if inCombat() then
         if not job.combat then
             job.combat = true
-            notify("solving", job.line)
+            if job.kind == "solve" then notify("solving", job.line) end
         end
         return
     end
@@ -673,23 +713,30 @@ turn = function()
     if slice(job) then arm() end
 end
 
--- The job a paint owes for `key`: the running one when it is that, else a new one in its
--- place (one solve at a time).
+-- The solve a paint owes for `key`: the running one when it is that, else a new one in the
+-- place of any other job.
 local function ensureJob(lib, ctx, key, sig, bagSig)
     local job = S.job
-    if job ~= nil and job.line == ctx.lineId and job.key == key then return job end
-    job = newJob(lib, ctx.instance, ctx.lineId, key, sig, bagSig, ctx.skill)
-    S.job = job
-    return job
+    if job ~= nil and job.kind == "solve" and job.line == ctx.lineId and job.key == key then return end
+    S.job = newJob(lib, ctx.instance, ctx.lineId, key, sig, bagSig, ctx.skill)
+end
+
+-- The full walk a paint owes for walk key `key`, asked only where the line owes no solve:
+-- the running one when it is that, else a new one in the place of any other job.
+local function ensureWalk(lib, ctx, key, spans)
+    local job = S.job
+    if job ~= nil and job.kind == "walk" and job.line == ctx.lineId and job.key == key then return end
+    S.job = newWalk(lib, ctx.instance, ctx.lineId, key, spans)
 end
 
 local function dropJob(lineId)
     if S.job ~= nil and S.job.line == lineId then S.job = nil end
 end
 
+-- A solve's progress, for the view model; a walk shows none.
 local function progressOf(lineId)
     local job = S.job
-    if job == nil or job.line ~= lineId then return nil end
+    if job == nil or job.line ~= lineId or job.kind ~= "solve" then return nil end
     local done = job.work < job.total and job.work or job.total
     return { done = done, total = job.total, combat = job.combat == true, recipes = job.recipes }
 end
@@ -736,6 +783,15 @@ end
 
 -- ── The view model ──────────────────────────────────────────────────────────
 
+-- Where a route ends with no target of the player's own: the rank this character has
+-- trained, or standing at that ceiling the next rank's, never past the line's cap.
+local function defaultEnd(skill, maxRank, cap)
+    local to = maxRank
+    if to <= skill then to = (floor(skill / RANK_STEP) + 1) * RANK_STEP end
+    if to > cap then to = cap end
+    return to
+end
+
 -- Every rank ceiling from the character's own up to the cap: no point is won at one
 -- until the next rank is trained.
 local function ceilingsOf(skill, cap, maxRank)
@@ -750,8 +806,7 @@ local function ceilingsOf(skill, cap, maxRank)
 end
 
 -- The spans the view shows, up to the route's end (`cap`, the target): the held spans
--- split wherever they cross a rank ceiling below it, with the gaps between them. A held
--- route longer than a lowered target is cut at it and kept whole in the store.
+-- split wherever they cross a rank ceiling below it, with the gaps between them.
 local function displaySpans(spans, skill, cap, ceilings)
     local out, at = {}, skill
     for _, span in ipairs(spans) do
@@ -798,7 +853,8 @@ end
 
 -- Each display span's share of the walk step it lies in: the step's cost and its side
 -- crafts split by expected crafts, the cost's rounding on the last piece, so the pieces
--- add up to the step and the steps with the fees to the net.
+-- add up to the step and the steps with the fees to the net. The runner-up is the whole
+-- step's, so only its last piece carries it.
 local function piecesOf(ctx, spans, eval)
     local out = {}
     for _, es in ipairs(eval.steps or {}) do
@@ -829,7 +885,7 @@ local function piecesOf(ctx, spans, eval)
                 for _, mk in ipairs(es.makes or {}) do
                     sides[#sides + 1] = { recipe = mk.recipe, item = mk.item, crafts = mk.crafts * share }
                 end
-                out[m.k] = { cost = cost, sides = sides, step = es }
+                out[m.k] = { cost = cost, sides = sides, step = es, last = i == #members }
             end
         end
     end
@@ -955,8 +1011,8 @@ end
 local function baseModel(ctx, state)
     return {
         line = ctx.lineId, name = ctx.lineName, skill = ctx.skill, maxRank = ctx.maxRank,
-        cap = ctx.line.cap, target = ctx.target, state = state, figures = false,
-        tally = tallyOf(ctx.lineId), queued = 0,
+        cap = ctx.line.cap, target = ctx.target, targetDefault = ctx.targetDefault,
+        state = state, figures = false, tally = tallyOf(ctx.lineId), queued = 0,
     }
 end
 
@@ -970,28 +1026,42 @@ local function gapWhyOf(ctx, from, to)
     return "none"
 end
 
+-- One display span's whole counts: the crafts the page says it takes (its expected crafts
+-- rounded, never under its points), the whole side crafts those need, rounded up, and what
+-- all of them take from the bags or buy, each rounded up to whole units (`needs` in
+-- rawNeeds' order, `use` by item). The step's lines and the stock carried past it are these.
+local function planOf(ctx, span, piece)
+    local r = ctx.info[span.recipe].book
+    local crafts, var = stepCrafts(r, span.from, span.to)
+    local shown = roundHalf(crafts)
+    if shown < span.to - span.from then shown = span.to - span.from end
+    local scale = crafts > 0 and shown / crafts or 1
+    local sides = {}
+    for i, side in ipairs(piece.sides) do
+        local n = ceilOf(side.crafts * scale)
+        sides[i] = { recipe = side.recipe, item = side.item, crafts = n < 1 and 1 or n }
+    end
+    local needs, use = {}, {}
+    for i, need in ipairs(rawNeeds(ctx, r, shown, sides)) do
+        local n = ceilOf(need.qty)
+        needs[i], use[need.item] = { item = need.item, qty = n }, n
+    end
+    return { crafts = crafts, var = var, shown = shown, sides = sides, needs = needs, use = use }
+end
+
 -- The route's view model from the held spans and their walk (`eval`, the solver's
--- answer for them): each row's cost and side crafts are the walk's own.
-local function routeModel(ctx, c, eval)
+-- answer for them; `totals`, the figures to show for it, else its own): each row's cost
+-- and side crafts are the walk's own.
+local function routeModel(ctx, c, eval, totals)
     local vm = baseModel(ctx, "route")
     local priced = ctx.priced
     vm.figures = priced
     local spans = c.display
     local items = ctx.instance.items
     local pieces = piecesOf(ctx, spans, eval)
-    -- Expected direct use of each item per display span, for the stock carried forward.
-    local uses = {}
+    local plans = {}
     for k, span in ipairs(spans) do
-        if not span.gap then
-            local r = ctx.info[span.recipe] and ctx.info[span.recipe].book
-            local crafts = r and stepCrafts(r, span.from, span.to) or 0
-            local use = {}
-            for _, g in ipairs(r and r.reagents or {}) do
-                local item, qty = g.item or g[1], g.qty or g[2]
-                use[item] = (use[item] or 0) + qty * crafts
-            end
-            uses[k] = use
-        end
+        if not span.gap then plans[k] = planOf(ctx, span, pieces[k] or { sides = {} }) end
     end
     local avail = {}
     for item, it in pairs(items) do avail[item] = it.have end
@@ -1008,10 +1078,12 @@ local function routeModel(ctx, c, eval)
                 vm.firstGap = { from = span.from, to = span.to, why = step.gapWhy }
             end
         else
-            local piece = pieces[k] or { sides = {} }
+            local piece, plan = pieces[k] or { sides = {} }, plans[k]
             local info = ctx.info[span.recipe]
             local r = info.book
-            local crafts, var = stepCrafts(r, span.from, span.to)
+            -- The whole crafts the page says the step takes: every count in the step's
+            -- detail is this many crafts' worth, so its lines multiply out.
+            local crafts, var, shown = plan.crafts, plan.var, plan.shown
             local points = span.to - span.from
             local crafts90 = ceilOf(crafts + Z90 * sqrt(var))
             if crafts90 < points then crafts90 = points end
@@ -1029,7 +1101,7 @@ local function routeModel(ctx, c, eval)
                 key = "s:" .. span.recipe .. ":" .. span.to, from = span.from, to = span.to,
                 recipe = span.recipe, output = r.output and (r.output.item or r.output[1]) or nil,
                 name = spellName(span.recipe), crafts = crafts, crafts90 = crafts90,
-                queueCrafts = queue, chanceFrom = cFrom, chanceTo = cTo,
+                craftsShown = shown, queueCrafts = queue, chanceFrom = cFrom, chanceTo = cTo,
                 longShot = cTo <= LEVELING_LONG_SHOT, known = info.state == "known",
                 cost = priced and piece.cost or nil, marks = {},
             }
@@ -1077,61 +1149,73 @@ local function routeModel(ctx, c, eval)
                 extras[#extras + 1] = { item = station.item }
                 if station.figure then figures[#figures + 1] = station.figure end
             end
-            -- What to make first for this step, in the order to make it.
+            -- What to make first for this step, in the order to make it: whole crafts,
+            -- enough for the crafts shown.
             if #piece.sides > 0 then
                 step.sideCrafts = {}
-                for _, side in ipairs(piece.sides) do
+                for i, side in ipairs(piece.sides) do
                     local sideInfo = ctx.info[side.recipe]
-                    local n = ceilOf(side.crafts)
-                    if n < 1 then n = 1 end
+                    local n = plan.sides[i].crafts
                     if n > queueCap() then n = queueCap() end
                     step.sideCrafts[#step.sideCrafts + 1] = { recipe = side.recipe, item = side.item,
                         name = spellName(side.recipe), crafts = side.crafts, queueCrafts = n,
                         known = sideInfo ~= nil and sideInfo.state == "known" }
-                    -- A side craft's own recipe item is bought like a step's.
+                    -- A side craft's own recipe item is bought like a step's, and its fee
+                    -- at a trainer not seen yet is counted like one.
                     local sideLearn = sideInfo and sideInfo.learn
                     if sideLearn and sideLearn.kind == "scroll" and not sideLearn.held
                         and sideInfo.state ~= "known" and not learned[side.recipe] then
                         learned[side.recipe] = true
                         extras[#extras + 1] = { item = sideLearn.item, bop = sideLearn.bop }
                         if sideLearn.figure then figures[#figures + 1] = sideLearn.figure end
+                    elseif sideLearn and sideLearn.kind == "trainer" and not sideLearn.seen
+                        and sideInfo.state ~= "known" then
+                        unseenFees[side.recipe] = true
                     end
                 end
             end
-            -- Materials at nine runs in ten, against what earlier steps left in stock: what
-            -- the step and its side crafts take from the bags or buy, never what they make.
+            -- What the crafts shown and their side crafts take from the bags or buy, never
+            -- what they make, against what earlier steps left in stock. The margin for an
+            -- unlucky run is Shop missing's, on the route's whole list, not a line's here.
             step.materials = {}
-            for _, need in ipairs(rawNeeds(ctx, r, crafts, piece.sides)) do
-                local item = need.item
-                local per = crafts > 0 and need.qty / crafts or 0
-                local count = ceilOf(need.qty + Z90 * per * sqrt(var))
+            for _, need in ipairs(plan.needs) do
+                local item, count = need.item, need.qty
                 local have = floor((avail[item] or 0) + EPS)
                 if have < 0 then have = 0 end
                 local short = count - have
                 if short < 0 then short = 0 end
                 local figure = priced and ctx.figures[item] or nil
+                -- The line's total is what is still to buy.
                 step.materials[#step.materials + 1] = { item = item, need = count, have = have,
-                    short = short, figure = figure }
+                    short = short, figure = figure,
+                    total = short > 0 and figureCopper(figure) and figure.copper * short or nil }
                 if figure then figures[#figures + 1] = figure end
-                avail[item] = (avail[item] or 0) - need.qty
+            end
+            -- The stock carried to later steps moves by these same lines, so a later step
+            -- holds what earlier lines made less what they used; units bought past what is
+            -- held are used up, never owed against what a later step makes.
+            for _, need in ipairs(plan.needs) do
+                local left = (avail[need.item] or 0) - need.qty
+                avail[need.item] = left > 0 and left or 0
             end
             if r.output then
                 local item, qty = r.output.item or r.output[1], r.output.qty or r.output[2]
-                local made = qty * crafts
+                local made = qty * shown
                 local later = 0
                 for j = k + 1, #spans do
-                    if uses[j] and uses[j][item] then later = later + uses[j][item] end
+                    if plans[j] and plans[j].use[item] then later = later + plans[j].use[item] end
                 end
                 if later > made then later = made end
-                local left = made - later
+                -- A vendor's pay is the game's own figure and needs no age; the walk counts
+                -- a leftover at no more than buying one costs, so where an item sells for
+                -- less than a vendor pays this line stands above the step's cost.
                 local sell = items[item] and items[item].sell or 0
-                step.makes = { item = item, made = roundHalf(made), usedLater = roundHalf(later),
-                    left = roundHalf(made) - roundHalf(later), sell = sell,
-                    recoup = priced and roundHalf(left * sell) or nil }
+                step.makes = { item = item, made = made, usedLater = later, left = made - later,
+                    sell = sell, recoup = priced and (made - later) * sell or nil }
                 avail[item] = (avail[item] or 0) + made
             end
             local es = piece.step
-            if es and priced and es.runnerUp and type(es.marginal) == "number" then
+            if es and piece.last and priced and es.runnerUp and type(es.marginal) == "number" then
                 local alt = es.runnerUp.recipe
                 local altBook = type(ctx.line.bySpell) == "table" and ctx.line.bySpell[alt] or nil
                 -- Slower: its crafts over the walk step's span take longer than the step's own.
@@ -1162,7 +1246,7 @@ local function routeModel(ctx, c, eval)
     local fees = 0
     for _ in pairs(unseenFees) do fees = fees + 1 end
     vm.feesUnseen = fees
-    local t = eval.totals
+    local t = totals or eval.totals
     vm.totals = { crafts = t.crafts, points = t.points, seconds = secondsOf(t) }
     if priced then
         vm.totals.net, vm.totals.p90, vm.totals.mean = t.net, t.p90, t.mean
@@ -1277,17 +1361,66 @@ local function offerOf(held, fresh)
     return { saving = saving, quicker = quicker }
 end
 
--- A finished fresh solve met at this paint, with the held route's walk (`eval`, nil when
--- it cannot be followed, `kind` and `detail` its refusal): held when there is no held
--- route to follow or it reaches further or fills a gap the held one has, else offered past
--- the margins. Both are compared under this paint's instance. Answers the held spans and
--- their walk, or nil when the fresh route cannot be walked here either.
+-- Whether held stock may run out part of the time: a run that needs more than is held buys
+-- the rest, so the cost bends where the stock ends, which only the simulated spread sees.
+-- Stock that covers nine runs in ten, or that every run outlasts, bends nothing worth a
+-- full walk: the expected counts' figures stand there.
+local function stockBinds(walked, items)
+    for item, st in pairs(walked.items or {}) do
+        if (tonumber(st.fromStock) or 0) > EPS then
+            local have = type(items[item]) == "table" and tonumber(items[item].have) or 0
+            local need = st.fromStock + (tonumber(st.bought) or 0)
+            local sd = sqrt(tonumber(st.boughtVar) or 0)
+            if have < need + Z90 * sd and have > need - 2 * sd then return true end
+        end
+    end
+    return false
+end
+
+-- The walk a paint shows for `spans`: the quick one, whose figures are the expected
+-- counts' (the cost is linear in them where held stock bends nothing, and a full walk is
+-- too dear for any paint). A fresh solve's own full walk (`walked`, `own`) stands for it
+-- where held stock may run out, since its spread is the one `shownTotals` would wait for.
+local function paintWalk(lib, instance, spans, walked, own)
+    if walked ~= nil and (not own or stockBinds(walked, instance.items or {})) then return walked end
+    local quick = lib.evaluate(instance, spans, true)
+    if type(quick) == "table" then return quick end
+    return walked
+end
+
+-- The figures a paint shows for `eval` at walk key `key`, and whether a full walk is owed for
+-- them. Where held stock may run out part of the time, the mean, the nine-in-ten figure and
+-- the shortfall are the full walk's: the spread held for this key; until its walk ends, the
+-- last spread's distance from its own net carried onto this net (a nine-in-ten figure it did
+-- not have stays absent); with none in hand, the quick walk's. Elsewhere the quick walk's.
+local function shownTotals(c, eval, key, items)
+    local t = eval.totals
+    if not stockBinds(eval, items) then return t, false end
+    local out, spread = {}, c.spread
+    for k, v in pairs(t) do out[k] = v end
+    local same = spread ~= nil and spread.key == key
+    if spread ~= nil and spread.net ~= nil and type(t.net) == "number" then
+        local base = same and spread.net or t.net
+        out.mean = spread.mean ~= nil and base + (spread.mean - spread.net) or t.mean
+        out.p90 = spread.p90 ~= nil and base + (spread.p90 - spread.net) or nil
+        out.shortfall = spread.shortfall
+    end
+    return out, not same
+end
+
+-- A finished fresh solve met at this paint, with the walk of the route held for this same
+-- end (`eval`, nil when it cannot be followed, `kind` and `detail` its refusal): held when
+-- the held one reaches less far or the fresh one fills a gap the held one has, else
+-- offered past the margins. Both are compared under this paint's instance. Answers the
+-- held spans, their walk and whether the fresh solve's own full walk is theirs at this
+-- paint, or nil when the fresh route cannot be walked here either.
 local function meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
     local fresh = c.fresh
     c.freshNew = false
     local spans = trimmed(spansOf(fresh), ctx.skill)
+    local own = c.freshSkill == ctx.skill and c.freshBags == bagSig
     local freshEval = fresh
-    if c.freshSkill ~= ctx.skill or c.freshBags ~= bagSig then
+    if not own then
         freshEval = lib.evaluate(ctx.instance, spans, true)
         if type(freshEval) ~= "table" then return nil end
     end
@@ -1296,41 +1429,67 @@ local function meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
         and (tonumber(eval.totals.points) or 0) >= (tonumber(freshEval.totals.points) or 0) then
         local offer = offerOf(eval.totals, freshEval.totals)
         if offer ~= nil then
-            offer.steps, offer.fresh, offer.held = spans, freshEval, held
+            offer.steps, offer.fresh, offer.held, offer.target = spans, freshEval, held, ctx.target
             c.offer = offer
         end
-        return held, eval
+        return held, eval, own and heldText(held, ctx.target) == heldText(spans, ctx.target)
     end
     if eval == nil and #held > 0 then
         local why = refusalWhy(ctx, ctx.instance, fresh, kind, detail)
         c.notice = { kind = "replaced", why = why.why, item = why.item, name = why.name,
             skill = why.skill, at = ctx.skill }
     end
-    return spans, freshEval
+    return spans, paintWalk(lib, ctx.instance, spans, freshEval, own), own
 end
 
--- Prices, holds and fills the line's route for this paint (`ctx.priced` true): the held
--- route trimmed to the skill and walked once, quickly; a finished fresh solve met; and a
--- fresh solve started in turns where one is owed. Answers the held walk, or nil while
--- there is none to show (the first solve still running).
+-- A finished fresh solve for an end no route is held for: held outright, with no offer and
+-- no notice, since nothing the player followed to this end is replaced. Answers as
+-- `meetFresh` does.
+local function adoptFresh(ctx, c, lib, bagSig)
+    local fresh = c.fresh
+    c.freshNew = false
+    local spans = trimmed(spansOf(fresh), ctx.skill)
+    if c.freshSkill == ctx.skill and c.freshBags == bagSig then
+        return spans, paintWalk(lib, ctx.instance, spans, fresh, true), true
+    end
+    local walked = lib.evaluate(ctx.instance, trimmed(spans, ctx.skill, ctx.target), true)
+    return spans, type(walked) == "table" and walked or nil, false
+end
+
+-- Prices, holds and fills the line's route for this paint (`ctx.priced` true): the route
+-- held for this end trimmed to the skill and walked quickly, a finished fresh solve met,
+-- and a job started in turns where one is owed: a fresh solve, else the full walk the
+-- figures wait for. A route held for another end (the target or the rank trained moved) is
+-- not walked or shown: the paint waits for this end's own solve, as for a first one.
+-- Answers the held walk and the figures to show, or nil while there is none to show.
 local function solveOrReprice(ctx, c, lib)
     local instance = ctx.instance
     local sig, bagSig = signatures(ctx, instance)
-    local held = trimmed(heldSpans(c, ctx.lineId), ctx.skill)
-    -- The same spans over the same inputs walk the same: the last walk stands, spread and all.
-    local walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held)
+    local stored = heldSpans(c, ctx.lineId)
+    local followed = c.heldEnd == ctx.target
+    if not followed then c.offer, c.notice = nil, nil end
+    local held = followed and trimmed(stored, ctx.skill) or {}
     local eval, kind, detail
-    if c.walkKey == walkKey and c.eval ~= nil then
-        eval = c.eval
-    elseif #held > 0 or c.freshSig == sig then
-        eval, kind, detail = lib.evaluate(instance, trimmed(held, ctx.skill, ctx.target), true)
-        if type(eval) ~= "table" then eval = nil end
+    if followed then
+        -- The same spans over the same inputs walk the same: the last walk stands.
+        local walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target)
+        if c.walkKey == walkKey and c.eval ~= nil then
+            eval = c.eval
+        elseif #held > 0 or c.freshSig == sig then
+            eval, kind, detail = lib.evaluate(instance, trimmed(held, ctx.skill, ctx.target), true)
+            if type(eval) ~= "table" then eval = nil end
+        end
     end
-    local metNow = false
-    if c.freshNew and c.freshSig == sig and c.fresh ~= nil then
-        local spans, walked = meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
+    local metNow, own = false, false
+    if c.fresh ~= nil and c.freshSig == sig and (c.freshNew or not followed) then
+        local spans, walked, mine
+        if followed then
+            spans, walked, mine = meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
+        else
+            spans, walked, mine = adoptFresh(ctx, c, lib, bagSig)
+        end
         if spans ~= nil then
-            held, eval, metNow = spans, walked, true
+            held, eval, metNow, own = spans, walked, true, mine == true
         end
     end
     -- A fresh solve is owed for inputs no solve has seen, or for a held route that cannot
@@ -1341,35 +1500,35 @@ local function solveOrReprice(ctx, c, lib)
     elseif eval == nil then
         key = sig .. "|" .. bagSig .. "|" .. ctx.skill
     end
-    if key ~= nil and c.failed ~= key then
-        ensureJob(lib, ctx, key, sig, bagSig)
-    elseif key == nil then
-        dropJob(ctx.lineId)
-    end
+    local solving = key ~= nil and c.failed ~= key
+    if solving then ensureJob(lib, ctx, key, sig, bagSig) end
     if eval == nil then return nil end
-    -- A raised target: the held route stops short of it until the solve for it ends, and
-    -- the points past its end are no gap a recipe left, so it waits for that solve. The
-    -- target a route was solved to is kept in memory only; after a reload its end stands in.
-    local last = held[#held]
-    local solvedTo = c.freshTarget or (last ~= nil and last.to) or ctx.target
-    if key ~= nil and solvedTo < ctx.target
-        and (tonumber(eval.reached) or 0) < ctx.target and progressOf(ctx.lineId) ~= nil then
-        return nil
-    end
-    hold(c, ctx.lineId, held)
+    hold(c, ctx.lineId, held, ctx.target)
     -- A standing offer, re-priced here too: it goes once it no longer saves past the margins.
     if c.offer and not metNow then
         local spans = trimmed(c.offer.steps, ctx.skill)
         local freshEval = lib.evaluate(instance, trimmed(spans, ctx.skill, ctx.target), true)
         local offer = type(freshEval) == "table" and offerOf(eval.totals, freshEval.totals) or nil
         if offer ~= nil then
-            offer.steps, offer.fresh, offer.held = spans, freshEval, held
+            offer.steps, offer.fresh, offer.held, offer.target = spans, freshEval, held, ctx.target
         end
         c.offer = offer
     end
     if c.notice and c.notice.kind == "replaced" and c.notice.at ~= ctx.skill then c.notice = nil end
-    c.walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held)
-    return eval
+    c.walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target)
+    -- A fresh solve's own full walk of the route now held is that route's spread here.
+    if own then
+        local t = c.fresh.totals
+        c.spread = { key = c.walkKey, net = t.net, mean = t.mean, p90 = t.p90, shortfall = t.shortfall }
+    end
+    local totals, owed = shownTotals(c, eval, c.walkKey, instance.items)
+    -- The solve goes first: a walk for this route waits for what it answers.
+    if not solving and owed then
+        ensureWalk(lib, ctx, c.walkKey, trimmed(held, ctx.skill, ctx.target))
+    elseif not solving then
+        dropJob(ctx.lineId)
+    end
+    return eval, totals
 end
 
 -- Whether every figure the cached route was built from reads the same in this paint
@@ -1409,9 +1568,12 @@ local function figuresUsable(memo)
     return ask(BBB.CraftQuotesUsable, BBB, memo) == true
 end
 
--- The route with no figure: the held spans walked with every item free, for the counts.
+-- The route with no figure: the spans held for this end walked with every item free, for
+-- the counts. No route is held for another end, and none can be solved without figures.
 local function unpricedModel(ctx, c, lib)
-    local held = trimmed(heldSpans(c, ctx.lineId), ctx.skill)
+    local stored = heldSpans(c, ctx.lineId)
+    if c.heldEnd ~= ctx.target then return baseModel(ctx, "no_prices") end
+    local held = trimmed(stored, ctx.skill)
     if #held == 0 then return baseModel(ctx, "no_prices") end
     ctx.priced = false
     ctx.instance = buildInstance(ctx)
@@ -1467,7 +1629,8 @@ local function tidiedOf(c)
         or t.steps < 1 then
         return nil
     end
-    if heldText(c.held or {}) ~= heldText(trimmed(spansOf(c.fresh), c.heldSkill or 0)) then
+    if heldText(c.held or {}, c.heldEnd)
+        ~= heldText(trimmed(spansOf(c.fresh), c.heldSkill or 0), c.fresh.target) then
         return nil
     end
     return { steps = t.steps, cost = t.cost }
@@ -1483,12 +1646,13 @@ local function buildModel(ctx, c, lib)
         c.probe, c.usable = probeOf(ctx, c.eval), false
         return vm
     end
-    local eval = solveOrReprice(ctx, c, lib)
+    local eval, totals = solveOrReprice(ctx, c, lib)
     c.leftOut = c.fresh and leftOutOf(ctx, c.fresh) or nil
     if eval == nil then
+        -- Also where this end's solve failed and none runs: no other state's words are true
+        -- of it, and the next change of what it reads solves again.
         local vm = baseModel(ctx, "solving")
         vm.solving = progressOf(ctx.lineId)
-        if vm.solving == nil then return nil end
         c.probe, c.usable = probeOf(ctx, nil), true
         return vm
     end
@@ -1497,7 +1661,7 @@ local function buildModel(ctx, c, lib)
     c.heldSkill = ctx.skill
     c.display = displaySpans(c.held, ctx.skill, ctx.target, ctx.ceilings)
     c.eval = eval
-    local vm = routeModel(ctx, c, eval)
+    local vm = routeModel(ctx, c, eval, totals)
     vm.solving = progressOf(ctx.lineId)
     local out = c.leftOut or {}
     vm.leftOut = { count = out.count or 0, items = out.items or {}, trainer = out.trainer or 0 }
@@ -1554,7 +1718,8 @@ end
 --- paint's quote memo and bag walk: see the view design's vm. nil for a line the book or
 --- this character does not have. A fresh solve starts only when what it reads changed, and
 --- runs in turns while the tab shows this profession; until a first one ends the model's
---- state is "solving" with `solving = { done, total, combat, recipes }`.
+--- state is "solving" with `solving = { done, total, combat, recipes }` (no `solving` where
+--- that solve failed and none runs).
 function BBB:LevelingViewModel(lineId, memo, carried)
     local line = bookLine(lineId)
     if line == nil then return nil end
@@ -1562,11 +1727,13 @@ function BBB:LevelingViewModel(lineId, memo, carried)
     skill, maxRank = whole(skill, 0, SKILL_MAX), whole(maxRank, 0, SKILL_MAX)
     if skill == nil or maxRank == nil then return nil end
     local lib = solver()
-    -- The route's end: the player's own target while it lies above the skill, else the cap.
+    -- The route's end: the player's own target while it lies above the skill, else the
+    -- rank trained.
+    local targetDefault = defaultEnd(skill, maxRank, line.cap)
     local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, line.cap)
-    if target == nil or target <= skill then target = line.cap end
+    if target == nil or target <= skill then target = targetDefault end
     local ctx = { lineId = lineId, line = line, skill = skill, maxRank = maxRank,
-        lineName = lineNameOf(lineId), target = target }
+        lineName = lineNameOf(lineId), target = target, targetDefault = targetDefault }
     if skill >= line.cap then return baseModel(ctx, "at_cap") end
     if ctx.lineName == nil or not linesRead(ctx.lineName) then return baseModel(ctx, "unread") end
     if lib == nil then return nil end
@@ -1634,7 +1801,7 @@ end
 function BBB:LevelingTakeOffer(lineId)
     local c = caches[lineId]
     if c == nil or c.offer == nil then return false end
-    hold(c, lineId, copySpans(c.offer.steps))
+    hold(c, lineId, copySpans(c.offer.steps), c.offer.target)
     c.offer, c.notice = nil, nil
     markDirty("switched", lineId)
     return true
@@ -1810,12 +1977,15 @@ function BBB:LevelingOnScreen(fn)
     return true
 end
 
---- The solve running now: its profession, the work done and the work cap; nil when none.
+--- The job running now, a fresh solve or the full walk the route's figures wait for: its
+--- profession, the work done, the work cap (a walk has none) and "solve" or "walk"; nil
+--- when none.
 function BBB:LevelingSolving()
     local job = S.job
     if job == nil then return nil end
+    if job.kind == "walk" then return job.line, job.work, nil, "walk" end
     local progress = progressOf(job.line)
-    return job.line, progress.done, progress.total
+    return job.line, progress.done, progress.total, "solve"
 end
 
 do
@@ -1831,9 +2001,9 @@ do
             if reason ~= nil then
                 markDirty(reason, nil)
             elseif event == "PLAYER_REGEN_ENABLED" and S.job ~= nil and S.job.combat then
-                -- The fight that paused a solve ended: it goes on where it stood.
+                -- The fight that paused a job ended: it goes on where it stood.
                 S.job.combat = false
-                notify("solving", S.job.line)
+                if S.job.kind == "solve" then notify("solving", S.job.line) end
                 arm()
             end
         end)

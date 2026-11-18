@@ -147,12 +147,31 @@ function W.span(from, to)
     return BBB.FormatLabel("CRAFT_LEVEL_SPAN", "%d – %d", whole(from), whole(to))
 end
 
--- Expected crafts to the nearest whole, never under the step's points.
+-- Expected crafts to the nearest whole, never under the step's points: the model's own
+-- count, which every line of the step's detail is worked from.
 function W.crafts(step)
+    if tonumber(step.craftsShown) ~= nil then return whole(step.craftsShown) end
     local n = whole(step.crafts)
     local points = (tonumber(step.to) or 0) - (tonumber(step.from) or 0)
     if n < points then n = points end
     return n
+end
+
+-- One material line's words: held over needed, behind the warn glyph where the bags hold
+-- too few. Answers the text and whether short.
+function W.material(name, have, need)
+    have, need = whole(have), whole(need)
+    local text = BBB.FormatLabel("CRAFT_REAGENT_LINE", "%s  %d / %d", name, have, need)
+    if need <= have then return text, false end
+    return warnGlyph() .. " " .. text, true
+end
+
+-- A material's unit price before its source and age: "5s 68c each · updated 3 m ago".
+function W.each(figure)
+    local each = safe(V.kit.eachText(BBB, figure)) or ""
+    local unit = inlineMoney(figure.copper)
+    if unit == nil then return each end
+    return unit .. " " .. each
 end
 
 function W.percent(p) return math.floor((tonumber(p) or 0) * 100 + 0.5) end
@@ -309,7 +328,8 @@ function W.state(vm, state)
         return BBB.FormatLabel("CRAFT_LEVEL_GAP_TITLE", "Nothing to craft from %d", whole(vm.skill)),
             (why == "veins" or why == "unpriced") and W.gap(gap) or nil
     elseif state == "at_cap" then
-        return BBB.FormatLabel("CRAFT_LEVEL_AT_CAP_TITLE", "%s is at %d", name, whole(vm.cap)), nil
+        -- The head already says the profession and its skill at the cap.
+        return label("CRAFT_LEVEL_AT_CAP_TITLE", "Nothing left to level"), nil
     elseif state == "nothing_priced" then
         local names = W.names(vm.leftOut and vm.leftOut.items)
         if names ~= nil then
@@ -559,8 +579,28 @@ local function makeProvider()
     return provider
 end
 
+-- The oldest of the figures a step's own cost is worked from (its materials, the recipe
+-- item it buys, its station), in the card's stamp words; nil for none.
+function W.stepStamp(step)
+    if not callable(BBB.CraftOldestText) then return nil end
+    local parts = {}
+    for _, entry in ipairs(type(step.materials) == "table" and step.materials or {}) do
+        if type(entry.figure) == "table" then parts[#parts + 1] = { figure = entry.figure } end
+    end
+    local learn, station = step.learn, step.station
+    if type(learn) == "table" and not learn.held and type(learn.figure) == "table" then
+        parts[#parts + 1] = { figure = learn.figure }
+    end
+    if type(station) == "table" and type(station.figure) == "table" then
+        parts[#parts + 1] = { figure = station.figure }
+    end
+    if #parts == 0 then return nil end
+    local ok, text = pcall(BBB.CraftOldestText, BBB, { parts = parts }, true)
+    return ok and text or nil
+end
+
 -- The hover lines of one row, as flat triples (kind, text, figure).
-local function hoverFor(vm, step, stamp)
+local function hoverFor(vm, step)
     local out = {}
     local function put(kind, a, b)
         if type(a) ~= "string" or a == "" then return end
@@ -578,16 +618,11 @@ local function hoverFor(vm, step, stamp)
     put("pair", label("CRAFT_LEVEL_COL_CHANCE", "Chance"), W.chance(step))
     if vm.figures and type(step.cost) == "number" then
         put("pair", label("CRAFT_LEVEL_COL_COST", "Cost"), inlineMoney(step.cost))
-        put("age", stamp)
+        put("age", W.stepStamp(step))
     end
     if step.longShot then
         put("text", BBB.FormatLabel("CRAFT_LEVEL_LONG_SHOT", "Slow step: near %d, each"
             .. " point takes about %d crafts.", whole(step.to), whole(step.longShotCrafts)))
-    end
-    if step.known and step.current and not atRankCeiling(vm) then
-        put("text", label("CRAFT_LEVEL_HOW_READY", "You know it and it gives points now."))
-    elseif step.known then
-        put("text", label("CRAFT_LEVEL_HOW_KNOWN", "You know it."))
     end
     if step.rank ~= nil or (step.current and atRankCeiling(vm)) then
         local at = type(step.rank) == "table" and step.rank.at or vm.maxRank
@@ -607,6 +642,14 @@ local function hoverFor(vm, step, stamp)
         put("text", BBB.FormatLabel("CRAFT_LEVEL_HOW_UNSEEN",
             "No trainer has shown you this yet: skill %d is a guess and"
             .. " its fee is not counted.", whole(learn.skill)))
+    elseif type(learn) == "table" and learn.kind == "scroll" and learn.held then
+        -- In the bags: learned, not bought, as the detail says.
+        local scroll = itemName(learn.item)
+        put("text", BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", scroll))
+        if tonumber(learn.level) ~= nil then
+            put("text", BBB.FormatLabel("CRAFT_LEVEL_HOW_LEVEL", "%s needs character level %d.", scroll,
+                whole(learn.level)))
+        end
     elseif type(learn) == "table" and learn.kind == "scroll" then
         local scroll = itemName(learn.item)
         put("text", BBB.FormatLabel("CRAFT_LEVEL_HOW_RECIPE", "Learn it from %s.", scroll))
@@ -631,11 +674,10 @@ local function hoverFor(vm, step, stamp)
             itemName(step.station.item)))
     end
     for _, entry in ipairs(type(step.materials) == "table" and step.materials or {}) do
-        local text = V.kit and V.kit.PANE.reagentText(itemName(entry.item), entry.have,
-            entry.need) or itemName(entry.item)
-        if vm.figures and type(entry.figure) == "table" then
-            put("pair", text, inlineMoney(entry.figure.copper))
-            put("age", V.kit and V.kit.eachText(BBB, entry.figure) or nil)
+        local text = W.material(itemName(entry.item), entry.have, entry.need)
+        if vm.figures and type(entry.figure) == "table" and V.kit then
+            put("pair", text, inlineMoney(entry.total))
+            put("age", W.each(entry.figure))
         else
             put("text", text)
         end
@@ -661,7 +703,7 @@ local function hoverFor(vm, step, stamp)
 end
 
 -- Fill the provider from one view model: every string once, here.
-local function fillProvider(provider, vm, stamp)
+local function fillProvider(provider, vm)
     local steps = vm ~= nil and vm.state == "route" and type(vm.steps) == "table" and vm.steps
         or {}
     provider.rows = steps
@@ -696,7 +738,7 @@ local function fillProvider(provider, vm, stamp)
         local mark = markOf(vm, step)
         provider.mark[i] = mark
         if MARK[mark] ~= nil then markWords[#markWords + 1] = MARK[mark].word() end
-        provider.hover[i] = hoverFor(vm, step, stamp)
+        provider.hover[i] = hoverFor(vm, step)
         provider.index[i] = i
     end
     for i = #steps + 1, #provider.index do provider.index[i] = nil end
@@ -865,9 +907,11 @@ local function buildSummary(kit, pane, host)
         or nil
     summary.skill = UI.Label(head, { font = "num", color = "text.hi", justify = "RIGHT",
         point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + M.MD), 0 } })
-    -- The skill the route ends at, where "/ cap" stood: typed, or stepped by five.
+    -- The skill the route ends at, where "/ cap" stood: typed, or stepped to the next
+    -- multiple of five.
     summary.target = callable(UI.Stepper) and UI.Stepper(head, {
-        min = 1, max = 300, step = M.STEP, value = 300, width = M.STEPPER, height = M.HEAD,
+        min = 1, max = 300, step = M.STEP, snap = true, fit = true, value = 300,
+        width = M.STEPPER, height = M.HEAD,
         point = { "RIGHT", head, "RIGHT", -(M.BAR_WIDTH + M.MD), 0 },
         onChange = function(value) V.setTarget(value) end,
     }) or nil
@@ -1211,10 +1255,11 @@ function V.layoutSummary(pane)
         setShown(row.line, shown)
     end
     local compact = mode == "compact"
+    local ninety = V.ninetyShown == true
     place(rows.expected, left, 1, figures)
     -- The compact card keeps the outlay: To buy takes the second line, nine runs in ten
     -- goes to its hover.
-    place(rows.ninety, left, 2, figures and not compact)
+    place(rows.ninety, left, 2, figures and not compact and ninety)
     local rightShown = figures and not compact
     -- The breakdown in the order it adds up; the bags' line only where stock is used.
     local rightRows = compact and {} or { rows.buy }
@@ -1231,7 +1276,8 @@ function V.layoutSummary(pane)
     local breakdown = math.max(1, #rightRows)
     call(right, "SetHeight", breakdown * M.LINE + (breakdown - 1) * M.GAP)
     setShown(right, rightShown)
-    local leftRows = compact and { rows.expected, rows.buy } or { rows.expected, rows.ninety }
+    local leftRows = compact and { rows.expected, rows.buy }
+        or (ninety and { rows.expected, rows.ninety } or { rows.expected })
     local height = 0
     -- One money column for the card, the measured worst case the list's Cost column
     -- holds, so a figure keeps its coins whatever their drawn size.
@@ -1256,7 +1302,14 @@ function V.layoutSummary(pane)
         summary.stamp:SetUntrusted(nil)
     end
     setShown(summary.stamp, figures and stampAlone)
-    local leftLines = stampAlone and 3 or 2
+    local leftLines = #leftRows + (stampAlone and 1 or 0)
+    if V.stampSlot ~= #leftRows then
+        V.stampSlot = #leftRows
+        local y = -(#leftRows * M.PITCH + M.LINE / 2)
+        call(summary.stamp, "ClearAllPoints")
+        call(summary.stamp, "SetPoint", "LEFT", left, "TOPLEFT", 0, y)
+        call(summary.stamp, "SetPoint", "RIGHT", left, "TOPRIGHT", 0, y)
+    end
     if figures then
         if mode == "two" then
             -- The left column as wide as its names and figures; the right takes the rest,
@@ -1324,7 +1377,12 @@ function V.layoutHead(summary)
     local left = useChooser and (V.chooserWidth or M.CHOOSER_MIN)
         or (math.ceil(widthOf(summary.name)) + 4)
     local skillW = math.ceil(widthOf(summary.skill)) + 2
-    local stepW = V.targetShown and (M.STEPPER + M.STEP_GAP) or 0
+    -- The stepper's own width: it widens where the client's face needs more for the cap.
+    local stepW = 0
+    if V.targetShown then
+        local w = tonumber(call(summary.target, "GetWidth")) or 0
+        stepW = (w > 0 and w or M.STEPPER) + M.STEP_GAP
+    end
     local trainedW = V.trainedText ~= nil and (math.ceil(widthOf(summary.trained)) + 2) or 0
     local barShown, trainedShown = summary.bar ~= nil and V.barShown == true, trainedW > 0
     local function need()
@@ -1459,7 +1517,7 @@ local function clearFigures()
     if pane.notice ~= nil and pane.notice.text ~= nil then pane.notice.text:Clear() end
     V.setContext(pane.bar, nil, nil)
     if V.provider ~= nil and pane.list ~= nil and V.filled ~= false then
-        fillProvider(V.provider, nil, nil)
+        fillProvider(V.provider, nil)
         V.filled, V.filledFigures = false, nil
         call(pane.list, "SetProvider", V.provider)
     end
@@ -1554,13 +1612,14 @@ local function paintHead(vm, profs)
     if summary.bar ~= nil then summary.bar:SetProgress(V.barDone(skill, target), target) end
 end
 
---- The player's own end for the profession on screen, stored per character; the cap
---- stores nothing, so a route runs to it until a target is set.
+--- The player's own end for the profession on screen, stored per character; the end a
+--- route has without one (the rank trained) stores nothing, so it follows the character
+--- until a target is set.
 function V.setTarget(value)
     local vm = V.vm
     if V.painting or vm == nil or vm.line == nil then return false end
-    local n, cap = whole(value), whole(vm.cap)
-    ask("LevelingSetTarget", vm.line, n < cap and n or nil)
+    local n = whole(value)
+    ask("LevelingSetTarget", vm.line, n ~= whole(vm.targetDefault or vm.cap) and n or nil)
     V.said, V.saidQueued = nil, nil
     V.schedule()
     return true
@@ -1595,8 +1654,9 @@ local function paintCard(vm)
         -- route makes, and says so.
         local headline = type(totals.expected) == "number" and totals.expected or totals.net
         put(rows.expected, label("CRAFT_LEVEL_EXPECTED", "Expected cost after vendoring"), headline, nil)
-        put(rows.ninety, label("CRAFT_LEVEL_NINETY", "Cost if unlucky"), totals.p90,
-            nil)
+        -- None where a run can use up an item only the bags hold: no line, not a zero.
+        put(rows.ninety, label("CRAFT_LEVEL_NINETY", "Cost if unlucky"), totals.p90, nil)
+        V.ninetyShown = type(totals.p90) == "number"
         -- Spend holds the bags' units at what using them gives up: To buy is the cash
         -- (materials still to buy and the one-off costs), From your bags the rest, and the
         -- vendor's pay comes off, so the three lines add up to the net.
@@ -1623,9 +1683,9 @@ local function paintCard(vm)
             feeNote.shown, feeNote.spans = true, true
         end
         put(rows.stock, label("CRAFT_LEVEL_FROM_BAGS", "From your bags"), stock, nil)
+        -- What a vendor pays, as the step's own line says it: unsigned.
         local back = type(totals.recoup) == "number" and totals.recoup or nil
-        put(rows.back, label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"),
-            back ~= nil and back ~= 0 and -back or back, nil)
+        put(rows.back, label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"), back, nil)
         -- Where the cost goes, line by line: the outlay parted into materials and one-off
         -- costs, the bags, the vendor's pay.
         local hover = {}
@@ -1641,7 +1701,7 @@ local function paintCard(vm)
         end
         if stock ~= nil then pair(label("CRAFT_LEVEL_FROM_BAGS", "From your bags"), stock) end
         if back ~= nil and back ~= 0 then
-            pair(label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"), -back)
+            pair(label("CRAFT_LEVEL_BACK", "What a vendor pays for what you make"), back)
         end
         -- The hover is the compact card's, which keeps nine runs in ten here.
         pair(label("CRAFT_LEVEL_NINETY", "Cost if unlucky"), totals.p90)
@@ -1657,7 +1717,7 @@ local function paintCard(vm)
         end
         V.cardHover = hover
     else
-        V.stockShown, V.feeNoteShown = false, false
+        V.stockShown, V.feeNoteShown, V.ninetyShown = false, false, false
         for _, row in pairs(rows) do clearRow(row) end
     end
     -- The tally: this character's own crafts against what the odds expected. A slow one
@@ -1693,19 +1753,26 @@ local function paintNotice(vm)
     local held = vm.notice
     if vm.state == "route" and type(held) == "table" then
         if held.kind == "offer" and vm.figures and type(held.saves) == "number" then
-            -- Cheaper, or quicker by a minute at least: an offer that is neither says nothing.
-            local casting = held.saves <= 0 and (tonumber(held.quicker) or 0) >= 60
-                and W.casting(held.quicker) or nil
-            if casting ~= nil then
+            -- Quicker by a minute at least names the time, whatever it saves; else cheaper.
+            -- An offer that is neither says nothing.
+            local casting = (tonumber(held.quicker) or 0) >= 60 and W.casting(held.quicker) or nil
+            local saves = whole(held.saves)
+            if casting ~= nil and saves > 0 then
+                said = BBB.FormatLabel("CRAFT_LEVEL_OFFER_QUICKER_CHEAPER",
+                    "A quicker route saves %s of crafting and %s.", casting, inlineMoney(saves) or "")
+            elseif casting ~= nil and saves == 0 then
+                said = BBB.FormatLabel("CRAFT_LEVEL_OFFER_QUICKER_SAME",
+                    "A quicker route saves %s of crafting at the same cost.", casting)
+            elseif casting ~= nil then
                 said = BBB.FormatLabel("CRAFT_LEVEL_OFFER_QUICKER",
                     "A quicker route saves %s of crafting for %s more.", casting,
-                    inlineMoney(-held.saves) or "")
-            elseif held.saves > 0 and whole(held.changed) == 1 then
+                    inlineMoney(-saves) or "")
+            elseif saves > 0 and whole(held.changed) == 1 then
                 said = BBB.FormatLabel("CRAFT_LEVEL_OFFER_ONE", "A cheaper route saves %s; 1 step changes.",
-                    inlineMoney(held.saves) or "")
-            elseif held.saves > 0 then
+                    inlineMoney(saves) or "")
+            elseif saves > 0 then
                 said = BBB.FormatLabel("CRAFT_LEVEL_OFFER", "A cheaper route saves %s; %s steps change.",
-                    inlineMoney(held.saves) or "", count(held.changed))
+                    inlineMoney(saves) or "", count(held.changed))
             end
             if said ~= nil then state, offer = "info", true end
             local hover = {}
@@ -1735,7 +1802,7 @@ local function paintNotice(vm)
                     "Your route changed: a step could no longer be followed.")
             end
             if V.listExists(vm) then
-                V.noticeHover = { "text", said, false, "text", label("CRAFT_LEVEL_REPLACED_LIST",
+                V.noticeHover = { "text", label("CRAFT_LEVEL_REPLACED_LIST",
                     "Your shopping list still holds the old route's materials."), false }
             end
             if V.noticeSeen ~= held then
@@ -1770,12 +1837,19 @@ V.noticeResolver = function() return V.noticeText end
 local function detailLines(vm, step)
     local kit, out = V.kit, {}
     local figures = vm.figures == true
-    local function add(text, copper, source, tone, spans)
+    -- `markup` is a source this file composed with a coin in it: the line's own words,
+    -- never a name the client gave.
+    local function add(text, copper, source, tone, spans, markup)
         out[#out + 1] = { text = text, copper = copper, source = source, tone = tone,
-            spans = spans }
+            spans = spans, markup = markup }
     end
     if step.gap then
-        add(W.gap({ from = step.from, to = step.to, why = step.gapWhy }), nil, nil, nil, true)
+        -- The line under the heading may already say it, word for word.
+        local said = W.gap({ from = step.from, to = step.to, why = step.gapWhy })
+        local banner = V.bannerText
+        if said ~= nil and not (type(banner) == "string" and banner:find(said, 1, true)) then
+            add(said, nil, nil, nil, true)
+        end
         return out
     end
     if step.longShot then
@@ -1783,10 +1857,13 @@ local function detailLines(vm, step)
             .. " point takes about %d crafts.", whole(step.to), whole(step.longShotCrafts)), nil, nil,
             "warn", true)
     end
+    -- A rank owed further on; the one owed now the line under the heading says.
     if step.rank ~= nil or (step.current and atRankCeiling(vm)) then
-        local at = type(step.rank) == "table" and step.rank.at or vm.maxRank
-        add(BBB.FormatLabel("CRAFT_LEVEL_TRAIN_RANK", "Train the next rank to go past %d", whole(at)), nil, nil,
-            nil, true)
+        local at = whole(type(step.rank) == "table" and step.rank.at or vm.maxRank)
+        if not (atRankCeiling(vm) and at == whole(vm.skill)) then
+            add(BBB.FormatLabel("CRAFT_LEVEL_HOW_RANK", "Train the next rank to pass %d.", at), nil, nil,
+                nil, true)
+        end
     end
     local learn = step.learn
     if type(learn) == "table" and learn.kind == "trainer" and learn.seen then
@@ -1852,10 +1929,12 @@ local function detailLines(vm, step)
     for index = 1, math.min(M.MATERIALS, #materials) do
         local entry = materials[index]
         local name = itemName(entry.item)
-        local text, short = kit.PANE.reagentText(name, entry.have, entry.need)
+        local text, short = W.material(name, entry.have, entry.need)
         local tone = short and "short" or nil
         if figures and type(entry.figure) == "table" then
-            add(text, entry.figure.copper, kit.eachText(BBB, entry.figure), tone)
+            -- The line's total in the money column, as the lines above and below hold
+            -- theirs; the unit price leads its source.
+            add(text, entry.total, nil, tone, nil, W.each(entry.figure))
         elseif figures and not short then
             add(text, false, label("CRAFT_LEVEL_HELD_UNPRICED", "no price · you hold enough"), tone)
         elseif figures then
@@ -1969,7 +2048,12 @@ local function paintDetail(vm, step)
             row.value:SetUntrusted(nil)
         end
         kit.PANE.tone(row.value, nil)
-        row.source:SetUntrusted(entry.source)
+        if entry.markup ~= nil then
+            local words = entry.markup
+            row.source:SetResolver(function() return words end)
+        else
+            row.source:SetUntrusted(entry.source)
+        end
         row.spans = entry.spans == true
         row.shown = true
         laid[#laid + 1] = row
@@ -2101,8 +2185,14 @@ local function paintBar(vm, current, shown)
                     "Anything it needs crafted first is queued before it.")
             end
         end
-        -- What the last queue press said stands only while the queue still holds it.
+        -- What the last queue press said stands only while the queue still holds it; what
+        -- the last Shop missing said, while the count and total it was said over stand.
         if V.saidQueued ~= nil and V.saidQueued ~= queued then V.said, V.saidQueued = nil, nil end
+        local saidShop = V.saidShop
+        if saidShop ~= nil and (saidShop.short ~= tonumber(shop.short)
+            or saidShop.buy ~= tonumber(shop.buy)) then
+            V.said, V.saidShop = nil, nil
+        end
         local total = vm.figures and tonumber(shop.buy) or nil
         if total ~= nil and total <= 0 then total = nil end
         local note = V.said
@@ -2177,21 +2267,32 @@ local function paintList(vm, state, title, because)
     local figures = vm ~= nil and vm.figures == true
     if not route then
         if V.filled ~= false then
-            fillProvider(provider, nil, nil)
+            fillProvider(provider, nil)
             V.filled, V.filledFigures = false, nil
         end
     elseif V.filled ~= vm or V.filledFigures ~= figures or V.filledStamp ~= V.stampText then
-        fillProvider(provider, vm, V.stampText)
+        fillProvider(provider, vm)
         V.filled, V.filledFigures, V.filledStamp = vm, figures, V.stampText
     end
     setShown(list.header, route and #provider.rows > 0)
     V.paintWorking(list, vm, state)
     list:SetProvider(provider)
     if not route then return nil end
-    -- The selection: kept by its key, else the first step that is not a gap.
-    local chosen = nil
+    -- The selection: kept by its key; else, where a new end moved the step's own end (the
+    -- key carries it), the step of the same recipe from the same skill; else the first
+    -- step that is not a gap.
+    local chosen, held = nil, V.selectedAt
     for _, step in ipairs(provider.rows) do
         if step.key == V.selected then chosen = step end
+    end
+    if chosen == nil and V.selected ~= nil and held ~= nil and held.key == V.selected then
+        for _, step in ipairs(provider.rows) do
+            if chosen == nil and step.recipe == held.recipe and step.from == held.from
+                and (step.gap == true) == held.gap then
+                chosen = step
+            end
+        end
+        if chosen ~= nil then V.selected = chosen.key end
     end
     if chosen == nil then
         V.selected = nil
@@ -2199,6 +2300,10 @@ local function paintList(vm, state, title, because)
             if chosen == nil and not step.gap then chosen = step end
         end
         if chosen ~= nil then V.selected = chosen.key end
+    end
+    if chosen ~= nil and (held == nil or held.key ~= chosen.key) then
+        V.selectedAt = { key = chosen.key, recipe = chosen.recipe, from = chosen.from,
+            gap = chosen.gap == true }
     end
     local ordinal = mirror(list, provider)
     reveal(list, provider, ordinal)
@@ -2241,15 +2346,13 @@ local function paintShown(ctx)
     end
     if state == "route" then
         banner = W.banner(vm)
+        -- The crafts the rows show, so the column adds up to the count.
         local steps, crafts = 0, 0
         for _, step in ipairs(vm.steps) do
             if not step.gap then
                 steps = steps + 1
-                crafts = crafts + (tonumber(step.crafts) or 0)
+                crafts = crafts + W.crafts(step)
             end
-        end
-        if type(vm.totals) == "table" and tonumber(vm.totals.crafts) then
-            crafts = vm.totals.crafts
         end
         meta = W.steps(steps) .. " · " .. W.aboutCrafts(crafts)
         local casting = type(vm.totals) == "table" and W.casting(vm.totals.seconds) or nil
@@ -2259,6 +2362,7 @@ local function paintShown(ctx)
     else
         title, because = W.state(vm, state)
     end
+    V.bannerText = banner
     local chosen = paintList(vm, state, title, because)
     if state == "route" then
         V.detailWanted = chosen ~= nil
@@ -2304,18 +2408,20 @@ function V.shopMissing()
     local listId, added, sentence = ask("LevelingShopMissing", vm.line, listName)
     local merchant = listId ~= nil and whole(sentence) or 0
     local said
+    -- What the press says stands while the shopping count and total it was said over do.
+    local shop = type(vm.shop) == "table" and vm.shop or {}
+    V.saidShop = { short = tonumber(shop.short), buy = tonumber(shop.buy) }
     if listId == nil then
         said = (type(sentence) == "string" and sentence ~= "" and sentence)
             or (callable(BBB.CraftQueueRefusalText) and BBB:CraftQueueRefusalText(added))
             or label("CRAFT_SHOP_FAILED",
                 "Your shopping list could not be changed. Type /reload, then try again.")
-        V.said = said
+        V.said, V.saidQueued = said, nil
         BBB:RefreshLevelingSection()
         return false
     end
     if (tonumber(added) or 0) == 0 then
-        said = BBB.FormatLabel("CRAFT_SHOP_ALREADY", "Your list '%s' already has every missing material.",
-            listName)
+        said = BBB.FormatLabel("CRAFT_LEVEL_SHOP_ALREADY", "Your list '%s' already has it all.", listName)
     elseif tonumber(added) == 1 then
         said = BBB.FormatLabel("CRAFT_SHOP_ADDED_ONE", "Added %d material to your list '%s'.", 1, listName)
     else
@@ -2323,10 +2429,10 @@ function V.shopMissing()
             tonumber(added) or 0, listName)
     end
     if merchant == 1 then
-        said = said .. " " .. label("CRAFT_LEVEL_SHOP_MERCHANT_MORE_ONE", "1 more is sold by a merchant.")
+        said = said .. " " .. label("CRAFT_LEVEL_SHOP_MERCHANT_MORE_ONE", "1 more from a merchant.")
     elseif merchant > 1 then
         said = said .. " " .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_MERCHANT_MORE",
-            "%s more are sold by a merchant.", count(merchant))
+            "%s more from a merchant.", count(merchant))
     end
     -- A press that added nothing stays here and says so; one that added opens the list,
     -- and what it said is kept for the player's return (leaving the section drops it).
@@ -2405,19 +2511,24 @@ function V.queueNext()
             "Queued before them: %s.",
             W.sideCrafts(added))
     end
+    -- What the player must still do leads: a side craft not known, and so not queued. The
+    -- note cuts the rest and its hover holds the whole.
     if qty ~= nil and #unknown > 0 then
         local names = {}
         for index, side in ipairs(unknown) do
             names[index] = safe(side.name, M.NAME_BYTES * 2) or itemName(side.item)
         end
+        local learn
         if #unknown == 1 then
-            V.said = V.said .. " " .. BBB.FormatLabel("CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN",
-                "%s is not on your queue: you do not know it yet.", names[1])
+            learn = BBB.FormatLabel("CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN", "Learn %s first; it is not queued.",
+                names[1])
         else
-            V.said = V.said .. " " .. BBB.FormatLabel("CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN_MANY",
-                "%s are not on your queue: you do not know them yet.", W.join(names))
+            learn = BBB.FormatLabel("CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN_MANY",
+                "Learn %s first; they are not queued.", W.join(names))
         end
+        V.said = learn .. " " .. V.said
     end
+    V.saidShop = nil
     BBB:RefreshLevelingSection()
     return qty, V.said
 end

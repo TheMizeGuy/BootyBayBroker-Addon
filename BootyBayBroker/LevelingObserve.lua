@@ -1,6 +1,7 @@
 -- LevelingObserve.lua — what the game's own windows have shown this character about its
 -- professions, for the leveling route (WoW Forever only): its skill in each profession the
--- book carries, what a trainer asks and charges for each recipe it lists, a tally of crafts
+-- book carries, what a trainer asks and charges for each recipe it lists (a class trainer
+-- for Poisons alone), a tally of crafts
 -- against the skill-up law the route assumes, and a check of the book's colours against
 -- the open profession window.
 -- It only reads. It never selects, filters or buys at a trainer and never crafts; a
@@ -35,9 +36,15 @@ local MAX_SLOTS = 12
 local MAX_RECIPE_IDS = 5000
 local NOT_BOOK_MAX = 512
 
--- Enum.TradeskillRelativeDifficulty, and Enum.TrainerType.Tradeskills.
+-- Enum.TradeskillRelativeDifficulty, and Enum.TrainerType's General and Tradeskills.
 local ORANGE, YELLOW, GREEN, GREY = 0, 1, 2, 3
-local TRADESKILLS_TRAINER = 2
+local GENERAL_TRAINER, TRADESKILLS_TRAINER = 0, 2
+
+-- Poisons, the one book line a class trainer teaches.
+local POISONS_LINE = 40
+
+-- The widest trainer entry the budget bills: a seven-digit spell, skill 999, a nine-digit fee.
+local ENTRY_WIDEST = 21
 
 local SUBTABLES = { "trainer", "visit", "tally", "held", "target" }
 
@@ -256,7 +263,11 @@ local function lineKey(key)
 end
 
 -- One trainer list: `spell:skill:fee` entries, newest first. Read whole or not at all.
--- Parses are kept per stored string, the cache started again past a handful.
+-- The last visit's entries come first; the first entry only an earlier visit listed
+-- carries a leading zero on its spell, which a reader without this rule parses as the
+-- same number. Each entry says whether the last visit listed it (all of them where none
+-- is marked), and `top` is the highest skill among those. Parses are kept per stored
+-- string, the cache started again past a handful.
 local trainerParsed, trainerParsedCount = {}, 0
 
 local function parseTrainer(value)
@@ -266,19 +277,22 @@ local function parseTrainer(value)
     local cached = trainerParsed[value]
     if cached ~= nil then return cached end
     if trainerParsedCount >= LINES_CEILING * 2 then trainerParsed, trainerParsedCount = {}, 0 end
-    local list, bySpell = {}, {}
+    local list, bySpell, fresh, top = {}, {}, nil, nil
     for token in (value .. ","):gmatch("([^,]*),") do
         local spell, skill, fee = token:match("^(%d+):(%d+):(%d+)$")
+        local older = spell ~= nil and spell:sub(1, 1) == "0"
         spell = whole(tonumber(spell), 1, SPELL_MAX)
         skill = whole(tonumber(skill), 0, SKILL_MAX)
         fee = whole(tonumber(fee), 0, FEE_MAX)
         if spell == nil or skill == nil or fee == nil or bySpell[spell] ~= nil then return nil end
-        local entry = { spell = spell, skill = skill, fee = fee }
+        if older and fresh == nil then fresh = #list end
+        local entry = { spell = spell, skill = skill, fee = fee, fresh = fresh == nil }
         list[#list + 1] = entry
         bySpell[spell] = entry
+        if fresh == nil and (top == nil or skill > top) then top = skill end
     end
     if #list > TRAINER_CEILING then return nil end
-    local parsed = { list = list, bySpell = bySpell }
+    local parsed = { list = list, bySpell = bySpell, top = top }
     trainerParsed[value] = parsed
     trainerParsedCount = trainerParsedCount + 1
     return parsed
@@ -434,7 +448,8 @@ local function modifierOf(value)
 end
 
 --- This character's skill in a book profession, readable with no profession window
---- open: `rank, maxRank, modifier`, or nil. The modifier is never added to the rank.
+--- open: `rank, maxRank, modifier`, or nil. The modifier is never added to the rank, and
+--- the rank trained is held to the book line's cap.
 --- The game's own list is matched by the profession's localized name (its skill line id
 --- where it gives one the book knows); then C_SkillInfo on the child line, then the parent.
 function BBB:LevelingSkill(lineId)
@@ -442,6 +457,7 @@ function BBB:LevelingSkill(lineId)
     local line = bookLine(id)
     if line == nil then return nil end
     local child = whole(line.child, 1, LINE_MAX)
+    local ceiling = whole(line.cap, 1, SKILL_MAX) or SKILL_MAX
     local name = lineName(id)
     local info = global("GetProfessionInfo")
     if info then
@@ -452,7 +468,9 @@ function BBB:LevelingSkill(lineId)
                 if (name ~= nil and text(pname) == name)
                     or (lineOf ~= nil and (lineOf == id or lineOf == child)) then
                     local r, m = whole(rank, 0, SKILL_MAX), whole(maxRank, 1, SKILL_MAX)
-                    if r ~= nil and m ~= nil then return r, m, modifierOf(modifier) end
+                    if r ~= nil and m ~= nil then
+                        return r, math.min(m, ceiling), modifierOf(modifier)
+                    end
                 end
             end
         end
@@ -463,7 +481,9 @@ function BBB:LevelingSkill(lineId)
             local ok, skill = pcall(byId, candidate)
             if ok and type(skill) == "table" then
                 local r, m = whole(skill.rank, 0, SKILL_MAX), whole(skill.maxRank, 1, SKILL_MAX)
-                if r ~= nil and m ~= nil then return r, m, modifierOf(skill.modifier) end
+                if r ~= nil and m ~= nil then
+                    return r, math.min(m, ceiling), modifierOf(skill.modifier)
+                end
             end
         end
     end
@@ -494,37 +514,45 @@ end
 
 -- ── The trainer ─────────────────────────────────────────────────────────────
 
-local function professionTrainer()
+local function enumValue(kinds, name, default)
+    local value = type(kinds) == "table" and whole(rawget(kinds, name), 0, 1000) or nil
+    if value ~= nil then return value end
+    return default
+end
+
+-- "tradeskills" for a profession trainer; "general" for a class trainer, whose Poisons
+-- services alone are read; nil for any other.
+local function trainerKind()
     local typeOf = api("C_Trainer", "GetTrainerType")
     if typeOf then
         local ok, kind = pcall(typeOf)
         kind = ok and whole(kind, 0, 1000) or nil
         if kind ~= nil then
-            local want = TRADESKILLS_TRAINER
             local enum = rawget(_G, "Enum")
             local kinds = type(enum) == "table" and rawget(enum, "TrainerType") or nil
-            if type(kinds) == "table" and whole(rawget(kinds, "Tradeskills"), 0, 1000) then
-                want = kinds.Tradeskills
+            if kind == enumValue(kinds, "Tradeskills", TRADESKILLS_TRAINER) then
+                return "tradeskills"
             end
-            return kind == want
+            if kind == enumValue(kinds, "General", GENERAL_TRAINER) then return "general" end
+            return nil
         end
     end
     local isTrade = global("IsTradeskillTrainer")
     if isTrade then
         local ok, answer = pcall(isTrade)
-        return ok and (answer == true or answer == 1)
+        if ok and (answer == true or answer == 1) then return "tradeskills" end
     end
-    return false
+    return nil
 end
 
--- Each recipe's localized name in a book line, a name two recipes share marked false.
--- Kept for the session once every name was read.
+-- Each recipe's localized name in a book line, a name two recipes share marked false, and
+-- whether every name was read. Kept for the session once every name was read.
 local nameIndexes = {}
 
 local function recipeNames(lineId)
-    if nameIndexes[lineId] ~= nil then return nameIndexes[lineId] end
+    if nameIndexes[lineId] ~= nil then return nameIndexes[lineId], true end
     local line = bookLine(lineId)
-    if line == nil or type(line.recipes) ~= "table" then return nil end
+    if line == nil or type(line.recipes) ~= "table" then return nil, false end
     local index, complete = {}, true
     for _, recipe in ipairs(line.recipes) do
         local spell = type(recipe) == "table" and whole(recipe.spell, 1, SPELL_MAX) or nil
@@ -538,29 +566,57 @@ local function recipeNames(lineId)
         end
     end
     if complete then nameIndexes[lineId] = index end
-    return index
+    return index, complete
 end
 
 local function trainerRankNow()
     return whole(ask(global("GetTrainerTradeskillRankValues")), 0, SKILL_MAX)
 end
 
--- The services the open trainer lists, each `{ name, skillName, skill, fee, spell, line }`,
--- and whether the window lists every service: a row the player cannot learn yet is there
--- only while the player's filter shows the unavailable ones.
+-- Whether the player's filter shows the available and the unavailable services: true or
+-- false where the client says (a read of the window's own checkboxes), nil where it cannot.
+local function filterShowsAll()
+    local filterOf = global("GetTrainerServiceTypeFilter")
+    if filterOf == nil then return nil end
+    for _, kind in ipairs({ "available", "unavailable" }) do
+        local ok, shown = pcall(filterOf, kind)
+        shown = ok and readable(shown) or nil
+        if shown ~= true and shown ~= 1 then return false end
+    end
+    return true
+end
+
+-- The services the open trainer lists, each `{ name, skillName, skill, fee, spell, line }`;
+-- whether the window lists every service; and whether a row's name had not loaded. The
+-- window lists every service only where the player's filter shows the available and the
+-- unavailable ones (where the client cannot say, a row of the unavailable kind is the
+-- witness) and every row was read and told apart: a row read only in part, or whose name
+-- two recipes share, may be a recipe the list then lacks.
 local function trainerServices()
     local count = whole(ask(global("GetNumTrainerServices")), 0, 100000)
     local infoOf = global("GetTrainerServiceInfo")
     local reqOf = global("GetTrainerServiceSkillReq")
     local costOf = global("GetTrainerServiceCost")
-    if count == nil or infoOf == nil or reqOf == nil or costOf == nil then return {}, false end
+    if count == nil or infoOf == nil or reqOf == nil or costOf == nil then
+        return {}, false, false
+    end
     local tipOf = api("C_TooltipInfo", "GetTrainerService")
-    local rows, full = {}, false
+    local rows, unavailable, unread, unnamed = {}, false, false, false
     for index = 1, math.min(count, MAX_SERVICES) do
         local okInfo, name, kind = pcall(infoOf, index)
-        name = okInfo and text(name) or nil
-        if name ~= nil and text(kind) == "unavailable" then full = true end
-        if name ~= nil and text(kind) ~= "header" then
+        kind = okInfo and text(kind) or nil
+        if not okInfo then
+            unread = true
+        elseif kind ~= "header" then
+            name = text(name)
+            if kind == "unavailable" then unavailable = true end
+            local spell, lineId = nil, nil
+            if tipOf then
+                local okTip, data = pcall(tipOf, index)
+                local id = okTip and type(data) == "table" and whole(data.id, 1, SPELL_MAX) or nil
+                local recipe, line = bookRecipe(id)
+                if recipe ~= nil then spell, lineId = id, line end
+            end
             local okReq, skillName, rank, hasReq = pcall(reqOf, index)
             local skill = nil
             if okReq then
@@ -572,22 +628,18 @@ local function trainerServices()
             end
             local okCost, fee = pcall(costOf, index)
             fee = okCost and whole(fee, 0, FEE_MAX) or nil
-            if skill ~= nil and fee ~= nil then
-                local row = { name = name, skillName = okReq and text(skillName) or nil,
-                    skill = skill, fee = fee }
-                if tipOf then
-                    local okTip, data = pcall(tipOf, index)
-                    local id = okTip and type(data) == "table"
-                        and whole(data.id, 1, SPELL_MAX) or nil
-                    local recipe, lineId = bookRecipe(id)
-                    if recipe ~= nil then row.spell, row.line = id, lineId end
-                end
-                rows[#rows + 1] = row
+            if name == nil and spell == nil then unnamed = true end
+            if skill == nil or fee == nil or (name == nil and spell == nil) then
+                unread = true
+            else
+                rows[#rows + 1] = { name = name, skillName = okReq and text(skillName) or nil,
+                    skill = skill, fee = fee, spell = spell, line = lineId }
             end
         end
     end
     -- A service the tooltip did not name is matched by name inside its profession: the
-    -- one its skill requirement names, else the one line every named service is in.
+    -- one its skill requirement names, else the one line every named service is in. A
+    -- name no recipe of a fully named line carries is no recipe (the rank's training).
     local only, many = nil, false
     for _, row in ipairs(rows) do
         if row.line ~= nil then
@@ -598,39 +650,59 @@ local function trainerServices()
     for _, row in ipairs(rows) do
         if row.spell == nil then
             local lineId = lineByName(row.skillName) or fallback
-            local index = lineId and recipeNames(lineId) or nil
-            local spell = index and index[row.name] or nil
-            if spell then row.spell, row.line = spell, lineId end
+            local index, complete, spell = nil, false, nil
+            if lineId ~= nil then index, complete = recipeNames(lineId) end
+            if index ~= nil then spell = index[row.name] end
+            if spell then
+                row.spell, row.line = spell, lineId
+            elseif spell == false or not complete then
+                unread = true
+            end
         end
     end
-    return rows, full
+    local filter = filterShowsAll()
+    local full = unavailable and not unread and filter ~= false
+    return rows, full, unnamed
 end
 
 -- Merge one visit's read of a line into its stored list: what this visit listed first, in
 -- the window's order, then what an earlier visit listed and this one did not (the
--- player's filter may hide it). Past the cap the oldest entries go.
+-- player's filter may hide it), the first of those marked. Past the cap the oldest
+-- entries go. An entry already at the widest the budget bills goes unmarked, so a marked
+-- one is never wider: the reader then counts its group as the last visit's.
 local function mergedTrainer(previous, entries)
     local out, seen = {}, {}
     local limit = maxTrainer()
-    for _, list in ipairs({ entries, previous and previous.list or {} }) do
+    for group, list in ipairs({ entries, previous and previous.list or {} }) do
+        local first = group == 2
         for _, entry in ipairs(list) do
             if #out >= limit then break end
             if not seen[entry.spell] then
                 seen[entry.spell] = true
-                out[#out + 1] = cell(entry.spell) .. ":" .. cell(entry.skill) .. ":"
+                local token = cell(entry.spell) .. ":" .. cell(entry.skill) .. ":"
                     .. cell(entry.fee)
+                if first and #token < ENTRY_WIDEST then token = "0" .. token end
+                first = false
+                out[#out + 1] = token
             end
         end
     end
     return table.concat(out, ",")
 end
 
+-- Whether the last trainer read left a row whose name had not loaded: the name event
+-- then reads the window again.
+local trainerUnnamed = false
+
 local function readTrainer(self)
-    if not professionTrainer() then return 0 end
+    trainerUnnamed = false
+    local kind = trainerKind()
+    if kind == nil then return 0 end
     local byLine, order = {}, {}
-    local services, full = trainerServices()
+    local services, full, unnamed = trainerServices()
+    trainerUnnamed = unnamed
     for _, row in ipairs(services) do
-        if row.spell ~= nil then
+        if row.spell ~= nil and (kind == "tradeskills" or row.line == POISONS_LINE) then
             if byLine[row.line] == nil then
                 byLine[row.line] = {}
                 order[#order + 1] = row.line
@@ -664,8 +736,10 @@ local function readTrainer(self)
     return written
 end
 
---- What this character saw a trainer ask for a recipe: `skill, fee, at` (the skill the
---- trainer teaches it at, its fee in copper, when that trainer was last read), or nil.
+--- What this character saw a trainer ask for a recipe: `skill, fee, at, fresh` (the skill
+--- the trainer teaches it at, its fee in copper, when that line's trainer was last read,
+--- and whether that last read listed it: where not, an earlier visit saw it, before `at`),
+--- or nil.
 function BBB:LevelingTrainerFact(spellId)
     local spell = whole(tonumber(spellId), 1, SPELL_MAX)
     local store = BBB.LevelingStore(false)
@@ -682,21 +756,24 @@ function BBB:LevelingTrainerFact(spellId)
         local entry = parsed and parsed.bySpell[spell] or nil
         if entry ~= nil then
             local visit = parseVisit((part(store, "visit") or {})[lineId])
-            return entry.skill, entry.fee, visit and visit.at or nil
+            return entry.skill, entry.fee, visit and visit.at or nil, entry.fresh
         end
     end
     return nil
 end
 
---- When this character last read a trainer for the line, its skill then, and whether that
---- window listed every service: `at, skillThen, full` (skillThen nil where it was
---- unreadable), or nil.
+--- When this character last read a trainer for the line, its skill then, whether that
+--- window listed every service, and the highest skill it listed a recipe at:
+--- `at, skillThen, full, top` (skillThen nil where it was unreadable, top nil where the
+--- line's list is), or nil.
 function BBB:LevelingTrainerVisit(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
-    local visit = id and part(BBB.LevelingStore(false), "visit") or nil
+    local store = id and BBB.LevelingStore(false) or nil
+    local visit = part(store, "visit")
     local parsed = visit and parseVisit(visit[id]) or nil
     if parsed == nil then return nil end
-    return parsed.at, parsed.skill, parsed.full
+    local list = parseTrainer((part(store, "trainer") or {})[id])
+    return parsed.at, parsed.skill, parsed.full, list and list.top or nil
 end
 
 -- ── The held route (written by the model, bounded here) ─────────────────────
@@ -770,19 +847,22 @@ end
 
 -- ── The tally ───────────────────────────────────────────────────────────────
 --
--- One trial per craft of a book recipe: the skill read when the cast starts, the outcome
--- the skill read at the next cast start of the same profession or at the first
--- SKILL_LINES_CHANGED after the cast succeeded, whichever comes first. A trial that cannot
--- be closed cleanly is dropped, never guessed: another profession's craft in between, an
--- outcome read more than OUTCOME_SECONDS after the craft (a vein mined since), a skill that
--- fell or rose by more than one, a read that did not answer. No point is won
--- at the rank cap, so a cast there is no trial.
+-- One trial per craft of a book recipe, at the skill read when its cast starts or, where
+-- the craft before it in the same profession still waits for its outcome then, at that
+-- craft's skill plus its outcome. A craft that succeeded waits for its outcome, read at
+-- every event this file hears: a point is the line's rank one higher within
+-- OUTCOME_SECONDS of the craft; a miss is the rank unmoved once the outcome is surely in (a
+-- later craft succeeded, or OUTCOME_SECONDS passed). An unmoved read before then may be
+-- stale and settles nothing. A trial that cannot be settled cleanly is dropped, never
+-- guessed: a rank one higher only past OUTCOME_SECONDS (a vein mined since), a skill that
+-- fell or rose by more than one, a read that did not answer. No point is won at the rank
+-- cap, so a cast there is no trial.
 
-local cast = nil      -- the craft in flight: { line, spell, recipe, skill, boost, guid }
-local pending = nil   -- a craft that succeeded and waits for its outcome
+local cast = nil      -- the craft in flight: { line, spell, recipe, skill, maxRank, boost, guid, after }
+local pending = nil   -- the craft that succeeded and waits for its outcome, with doneAt
 
--- The game reports a craft's point within a frame or two of its success, and the next craft
--- of a batch starts as soon as one ends; nothing else of the profession comes this soon.
+-- The game reports a craft's point within a frame or two of its success, and every book
+-- recipe casts for seconds, so a later craft's success comes after it.
 local OUTCOME_SECONDS = 5
 
 local function frameNow()
@@ -829,18 +909,31 @@ local function record(trial, gain, p)
     return true
 end
 
-local function close(trial, rank)
-    if trial == nil or rank == nil then return false end
-    -- An outcome read long after the craft may be a vein's or a later craft's point.
+-- Read the waiting craft's outcome. `certain`: a later craft succeeded, so its point, had
+-- there been one, has landed. The craft in flight after it in the same profession takes
+-- its skill from it, or goes with it where it is dropped.
+local function settle(self, certain)
+    local trial = pending
+    if trial == nil then return end
+    local rank = self:LevelingSkill(trial.line)
+    local gain = rank ~= nil and rank - trial.skill or nil
     local now = frameNow()
-    if trial.doneAt ~= nil and now ~= nil and now - trial.doneAt > OUTCOME_SECONDS then
-        return false
+    local late = trial.doneAt ~= nil and now ~= nil and now - trial.doneAt > OUTCOME_SECONDS
+    if gain == 0 and not late and not certain then return end
+    pending = nil
+    -- A point read long after the craft may be a vein's.
+    if gain ~= 0 and (gain ~= 1 or late) then gain = nil end
+    local p = gain ~= nil and chanceAt(trial.skill, trial.recipe) or nil
+    if p ~= nil then record(trial, gain, p) end
+    if cast ~= nil and cast.after == trial then
+        cast.after = nil
+        if gain == nil then
+            cast = nil
+        else
+            cast.skill = trial.skill + gain
+            if cast.skill >= cast.maxRank then cast = nil end
+        end
     end
-    local gain = rank - trial.skill
-    if gain ~= 0 and gain ~= 1 then return false end
-    local p = chanceAt(trial.skill, trial.recipe)
-    if p == nil then return false end
-    return record(trial, gain, p)
 end
 
 local function sameCast(spell, guid)
@@ -862,36 +955,31 @@ local function onCastStart(self, spellId, guid, fromBegin)
         if cast.guid == nil then cast.guid = guid end
         return
     end
-    local rank, maxRank = self:LevelingSkill(lineId)
-    if pending ~= nil then
-        local trial = pending
-        pending = nil
-        if trial.line == lineId then close(trial, rank) end
-    end
     -- A cast that never succeeded is no trial.
     cast = nil
+    local rank, maxRank = self:LevelingSkill(lineId)
     if rank == nil or maxRank == nil or rank >= maxRank then return end
-    cast = { line = lineId, spell = spell, recipe = recipe, skill = rank,
-        boost = self:LevelingBoostRank(), guid = guid }
+    local after = pending ~= nil and pending.line == lineId and pending or nil
+    cast = { line = lineId, spell = spell, recipe = recipe, skill = rank, maxRank = maxRank,
+        boost = self:LevelingBoostRank(), guid = guid, after = after }
 end
 
-local function onCastSucceeded(spellId, guid)
+local function onCastSucceeded(self, spellId, guid)
     local spell = whole(spellId, 1, SPELL_MAX)
     if spell == nil or not sameCast(spell, text(guid)) then return end
-    pending, cast = cast, nil
-    pending.doneAt = frameNow()
+    settle(self, true)
+    local trial = cast
+    cast = nil
+    if trial == nil or trial.after ~= nil then return end
+    trial.doneAt = frameNow()
+    pending = trial
+    -- A point reported before its craft's success.
+    settle(self, false)
 end
 
 local function onCastStopped(spellId, guid)
     local spell = whole(spellId, 1, SPELL_MAX)
     if spell ~= nil and sameCast(spell, text(guid)) then cast = nil end
-end
-
-local function onSkillLinesChanged(self)
-    if pending == nil then return end
-    local trial = pending
-    pending = nil
-    close(trial, (self:LevelingSkill(trial.line)))
 end
 
 --- The tally of crafts in a line at a boost rank (the character's current one when
@@ -915,7 +1003,7 @@ end
 
 -- ── The colour check ────────────────────────────────────────────────────────
 
-local colours = {}     -- [lineId] = this session's last check
+local colours = {}     -- [lineId] = this session's last check, with every mismatch still standing
 local coloursAt = {}   -- [lineId] = the window state it was made at
 
 local function bandAgrees(skill, yellow, grey, difficulty)
@@ -972,9 +1060,8 @@ local function checkColours(self)
     if not ok or type(ids) ~= "table" then return end
     local state = cell(skill) .. ":" .. cell(#ids)
     if coloursAt[lineId] == state then return end
-    coloursAt[lineId] = state
-    local result = { checked = 0, agree = 0, mismatched = {}, greyAgree = 0, greyChecked = 0,
-        at = serverNow() }
+    local result = { checked = 0, agree = 0, greyAgree = 0, greyChecked = 0, at = serverNow() }
+    local verdicts = {}   -- [spell] = whether every comparison of it agreed
     for i = 1, math.min(#ids, MAX_RECIPE_IDS) do
         local spell = whole(ids[i], 1, SPELL_MAX)
         local recipe = spell and line.bySpell[spell] or nil
@@ -986,32 +1073,39 @@ local function checkColours(self)
                 local difficulty = whole(info.relativeDifficulty, 0, 3)
                 if difficulty ~= nil then
                     result.checked = result.checked + 1
-                    if bandAgrees(skill, yellow, grey, difficulty) then
-                        result.agree = result.agree + 1
-                    else
-                        result.mismatched[spell] = true
-                    end
+                    local agrees = bandAgrees(skill, yellow, grey, difficulty)
+                    if agrees then result.agree = result.agree + 1 end
+                    verdicts[spell] = agrees
                 end
                 local trivial = finite(info.maxTrivialLevel)
                 if trivial ~= nil and trivial > 0 then
                     result.greyChecked = result.greyChecked + 1
-                    if trivial == grey then
-                        result.greyAgree = result.greyAgree + 1
-                    else
-                        result.mismatched[spell] = true
-                    end
+                    local agrees = trivial == grey
+                    if agrees then result.greyAgree = result.greyAgree + 1 end
+                    verdicts[spell] = agrees and verdicts[spell] ~= false
                 end
             end
         end
     end
+    -- Nothing comparable yet: the same window may give its colours later.
     if result.checked == 0 and result.greyChecked == 0 then return end
+    coloursAt[lineId] = state
+    -- A mismatch stands for the session until a later check of that recipe agrees.
+    local mismatched = {}
+    for spell in pairs(colours[lineId] and colours[lineId].mismatched or {}) do
+        mismatched[spell] = true
+    end
+    for spell, agrees in pairs(verdicts) do mismatched[spell] = (not agrees) or nil end
+    result.mismatched = mismatched
     colours[lineId] = result
     announce("colour", lineId)
 end
 
 --- This session's last check of the book's colours against the open window for the
 --- line: `{ checked, agree, mismatched = { [spellId] = true }, greyAgree, greyChecked, at }`,
---- or nil where no window of this character's own was read with a colour to compare.
+--- the counts that check's own and `mismatched` every recipe of the session whose latest
+--- check disagreed; or nil where no window of this character's own was read with a colour
+--- to compare.
 function BBB:LevelingColourCheck(lineId)
     local id = whole(tonumber(lineId), 1, LINE_MAX)
     local result = id and colours[id] or nil
@@ -1026,18 +1120,23 @@ end
 
 local function isPlayer(unit) return readable(unit) == "player" end
 
+-- Every edge first reads the waiting craft's outcome (`settle`), which is all a skill change
+-- asks.
 local HANDLERS = {
     TRAINER_SHOW = function() readTrainer(BBB) end,
     TRAINER_UPDATE = function() readTrainer(BBB) end,
+    TRAINER_SERVICE_INFO_NAME_UPDATE = function()
+        if trainerUnnamed then readTrainer(BBB) end
+    end,
     TRADE_SKILL_SHOW = function() checkColours(BBB) end,
     TRADE_SKILL_LIST_UPDATE = function() checkColours(BBB) end,
-    SKILL_LINES_CHANGED = function() onSkillLinesChanged(BBB) end,
+    SKILL_LINES_CHANGED = function() end,
     TRADE_SKILL_CRAFT_BEGIN = function(spellId) onCastStart(BBB, spellId, nil, true) end,
     UNIT_SPELLCAST_START = function(unit, guid, spellId)
         if isPlayer(unit) then onCastStart(BBB, spellId, guid, false) end
     end,
     UNIT_SPELLCAST_SUCCEEDED = function(unit, guid, spellId)
-        if isPlayer(unit) then onCastSucceeded(spellId, guid) end
+        if isPlayer(unit) then onCastSucceeded(BBB, spellId, guid) end
     end,
     UNIT_SPELLCAST_FAILED = function(unit, guid, spellId)
         if isPlayer(unit) then onCastStopped(spellId, guid) end
@@ -1050,7 +1149,7 @@ local HANDLERS = {
 local UNIT_EVENTS = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_SUCCEEDED",
     "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED" }
 local PLAIN_EVENTS = { "SKILL_LINES_CHANGED", "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE" }
-local TRAINER_EVENTS = { "TRAINER_SHOW", "TRAINER_UPDATE" }
+local TRAINER_EVENTS = { "TRAINER_SHOW", "TRAINER_UPDATE", "TRAINER_SERVICE_INFO_NAME_UPDATE" }
 
 -- An event the client's own table confirms; without that table, never: the cast start
 -- already opens a trial, so this edge is only a second witness.
@@ -1076,7 +1175,9 @@ do
         frame:SetScript("OnEvent", function(_, event, ...)
             local handler = HANDLERS[event]
             if handler == nil then return end
-            if not pcall(handler, ...) then cast, pending = nil, nil end
+            local fine = pcall(settle, BBB, false)
+            if fine then fine = pcall(handler, ...) end
+            if not fine then cast, pending = nil, nil end
         end)
         for _, event in ipairs(UNIT_EVENTS) do
             if callable(frame.RegisterUnitEvent) then

@@ -3696,13 +3696,13 @@ buildEditorControls = function(editor)
     call(editor.accept, "Hide")
     editor.stackLabel = UI.Label(editor, small)
     editor.stack = UI.Stepper(editor, {
-        min = 1, max = 1, width = 84, height = editor._press,
+        min = 1, max = 1, width = 84, height = editor._press, fit = BBB.FIRST_OPEN == true,
         onChange = function(value) commitTerms({ stackSize = value }, editor._uid) end,
     })
     editor.stacksLabel = UI.Label(editor, small)
     setResolver(editor.stacksLabel, EDIT_TEXT.stacks)
     editor.stacks = UI.Stepper(editor, {
-        min = 1, max = 1, width = 84, height = editor._press,
+        min = 1, max = 1, width = 84, height = editor._press, fit = BBB.FIRST_OPEN == true,
         onChange = function(value) commitTerms({ numStacks = value }, editor._uid) end,
     })
     editor.durationLabel = UI.Label(editor, small)
@@ -3826,11 +3826,14 @@ function surface.durationLineWidth(editor, lines, quantityOnly)
         + UI.AUCTIONING_ECHO_ROOM + md + press + wide + width
 end
 
--- The editor's lines at `width` with Hide on the duration's line: one more wherever that
--- line has no room for it, three at most.
+-- The editor's lines at `width`: one more wherever the duration's line, with Hide where
+-- it stands, has no room at the controls' own widths (a stepper widens for its largest
+-- value), three at most.
 function surface.hideLines(editor, lines, width, quantityOnly)
-    if editor.hide == nil or width == nil or width <= 0 then return lines end
-    local need = themeSpace("lg", 12) + (tonumber(call(editor.hide, "GetWidth")) or 0)
+    if width == nil or width <= 0 then return lines end
+    if editor.hide == nil and BBB.FIRST_OPEN ~= true then return lines end
+    local need = editor.hide ~= nil
+        and (themeSpace("lg", 12) + (tonumber(call(editor.hide, "GetWidth")) or 0)) or 0
     while lines < 3 and surface.durationLineWidth(editor, lines, quantityOnly) + need > width do
         lines = lines + 1
     end
@@ -3964,14 +3967,14 @@ local function buildRulesControls(rules)
     -- every other client's panel is the frames it was.
     if ask("AuctioningFloorOffBuyout", true) == true then
         rules.buyout = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
-            step = 5, width = 96, height = header,
+            step = 5, width = 96, height = header, snap = BBB.FIRST_OPEN == true,
             onChange = function(value) commitRule("buyoutPercent", value) end })
     end
     rules.floor = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
-        step = 5, width = 96, height = header,
+        step = 5, width = 96, height = header, snap = BBB.FIRST_OPEN == true,
         onChange = function(value) commitRule("floorPercent", value) end })
     rules.ceiling = UI.Stepper(rules, { min = 0, max = BBB.AUCTIONING_PERCENT_MAX or 10000,
-        step = 5, width = 96, height = header,
+        step = 5, width = 96, height = header, snap = BBB.FIRST_OPEN == true,
         onChange = function(value) commitRule("ceilingPercent", value) end })
     for _, handle in ipairs({ "buyout", "floor", "ceiling" }) do
         if handle ~= "buyout" or rules.buyout ~= nil then
