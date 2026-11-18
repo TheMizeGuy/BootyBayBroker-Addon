@@ -337,6 +337,13 @@ local STATE_TEXT = {
             "no searches left this visit; close and reopen the auction house.")
     end,
     throttled = function()
+        -- A whole-market scan still owed its answer is what holds the game's gate (Retail
+        -- and WoW Forever; every other client words the wait as it did).
+        local scan = ask("AHPostRetailOrForever") == true and ask("ReplicateScanState")
+        if type(scan) == "table" and scan.requested == true and scan.read ~= true then
+            return label("AUC_STATE_SWEEP_RUNNING",
+                "A market scan is running; posting waits until it finishes.")
+        end
         return label("AUC_STATE_THROTTLED",
             "The auction house is throttling. Waiting for a turn.")
     end,

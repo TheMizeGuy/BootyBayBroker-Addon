@@ -28,7 +28,7 @@ BBB.COPPER_PER_SILVER = BBB.COPPER_PER_SILVER or 100
 
 -- The least deposit WoW Forever's house charges for one auction, whatever its deposit
 -- formula comes to (BBB:AHHouseDeposit is the one place that applies it).
-BBB.FOREVER_MIN_DEPOSIT_COPPER = BBB.FOREVER_MIN_DEPOSIT_COPPER or 100
+BBB.FOREVER_MIN_DEPOSIT_COPPER = BBB.FOREVER_MIN_DEPOSIT_COPPER or 1
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 

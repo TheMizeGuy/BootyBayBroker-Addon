@@ -50,7 +50,9 @@ local ANSWER_DEADLINE_SECONDS = 120
 
 -- How long a dropped-message report waits for our own answer before the request is sent
 -- again: the report names no message, and a second request while ours is in flight
--- could replace the list part-way through the read.
+-- could replace the list part-way through the read. A large house answers later than
+-- this, so on Retail and WoW Forever only a request sent with no gate reading is ever
+-- sent again (OnReplicateThrottleDropped).
 local REPLICATE_RESEND_GRACE_SECONDS = 15
 
 -- How long after an answered replicate the server answers another: a fifteen-minute
@@ -160,6 +162,12 @@ local function houseCall(member)
     local read, value = pcall(function() return house[member] end)
     if not read or type(value) ~= "function" then return nil end
     return value
+end
+
+-- Whether this client is Retail or WoW Forever, the two clients addon updates reach.
+local function retailOrForever()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
 end
 
 -- Is the throttled message system open? true, false, or nil ("will not say"), which the
@@ -1992,7 +2000,8 @@ local function requestMarket(announce)
     end
     -- Before the park as well: the throttle's reopening is heard on the same frame.
     wireEvents()
-    if throttleReady() == false then
+    local gate = throttleReady()
+    if gate == false then
         -- The server is busy: park on AUCTION_HOUSE_THROTTLED_SYSTEM_READY, with the
         -- bounded re-read of the gate for an edge that never comes (armGateRecheck).
         visit.waitingForThrottle = true
@@ -2008,6 +2017,9 @@ local function requestMarket(announce)
     end
     visit.waitingForThrottle = false
     visit.requested = true
+    -- Through a gate read open the request leaves the client in the call. Retail and WoW
+    -- Forever alone: MoP Classic keeps its one re-send after a drop.
+    visit.sentOpen = gate == true and retailOrForever()
     sendingOwn = true
     local ok = pcall(replicate)
     sendingOwn = false
@@ -2322,11 +2334,15 @@ local function resendAfterDrop()
 end
 
 -- A throttled message was dropped. Evidence, never a verdict: the event is global to the
--- throttled message system and names no message. While our request is sent and unread
--- it is noted and, once per visit, sent again if no answer has come by the end of the
--- grace; the answer deadline still decides (settleAnswerTimeout names the drop).
+-- throttled message system and names no message. On Retail and WoW Forever a request
+-- that went out through a gate read open had left the client, so the drop is another
+-- sender's: nothing is noted and nothing is sent again, however long the answer takes.
+-- Any other request may have been the one dropped: it is noted and, once per visit, sent
+-- again if no answer has come by the end of the grace; the answer deadline still decides
+-- (settleAnswerTimeout names the drop).
 function BBB:OnReplicateThrottleDropped()
     if not visit or not visit.requested or visit.read then return end
+    if visit.sentOpen then return end
     visit.dropSeen = true
     if visit.resent then return end
     visit.resent = true
