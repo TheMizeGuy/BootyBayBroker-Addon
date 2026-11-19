@@ -366,7 +366,8 @@ local GUIDED_TEXTS = {
     end,
     -- The auction families' own (item 13): what to do and in which tab, in the words
     -- each house's own frame uses — the legacy AuctionFrame's Browse / Bids / Auctions,
-    -- the modern house's Buy / Sell / Auctions. Short enough for the 356-px dock.
+    -- the modern house's Buy / Sell / Auctions. Short enough for the separate window's
+    -- compact column (`UI.DOCK_COMPACT_CONTENT_WIDTH`).
     -- UI.GuidedTextFor picks the one for the house the player is at.
     -- A purchase made in the house's own frame is not one this list can always see (a
     -- commodity's names neither item nor quantity), so the buy rows promise no count.
@@ -472,7 +473,7 @@ function UI.RefusedBecauseText(caption)
 end
 
 -- The title already says to answer the game's window; the sentence says what that
--- wait means, short enough to sit beside the title in the 356-px dock.
+-- wait means, short enough to sit beside the title in the separate window's compact column.
 function UI.BlizzardConfirmText()
     return label("UI_STATE_BLIZZARD_CONFIRM", "nothing goes ahead until you answer it.")
 end
@@ -805,7 +806,7 @@ function confirmKit.paintRule(texture, register, token)
     end
     local theme = UI.Theme
     if type(theme) ~= "table" or type(theme.color) ~= "function" then return false end
-    local r, g, b, a = theme.color(token)
+    local r, g, b, a = theme.color(token, texture)
     if r == nil or not call(texture, "SetColorTexture", r, g, b, a) then return false end
     ctl.recordPaint(texture, token)
     return true
@@ -2894,23 +2895,11 @@ function UI.ActionBar(parent, opts)
         return math.ceil(widest + 2 * ACTION_BAR_PRESS_PAD)
     end
 
-    -- THE PRIMARY'S SLOT IS ONE WIDTH in every state of its bar: the widest caption of its
-    -- family (SetPrimaryFamily), never under the primary's 150 (or a press's declared
-    -- width) nor over UI.ACTION_BAR_PRESS_MAX; where the context line cannot take a row of
-    -- its own, nor over what leaves that line its minimum at the bar's width while the
-    -- floor leaves it that (a yielding context keeps only the item's floor). It reads the
-    -- bar's width, its mount, its faces and its family, never its state, its context or
-    -- the press beside it; a caption past it is cut and said whole on the press's hover.
-    -- Zero for a guided row, unless `asPlain` asks what its family's plain press would
-    -- take (opts.tryAtPrimary). A bar that declared no family reads its press: every caption
-    -- the confirm machinery can write on it, and the word it wears.
-    local function measurePrimary(self, width, asPlain)
-        local button = self._primary
-        if button == nil or (guidedPrimary(self) and not asPlain) then return 0 end
+    -- The primary slot's floor and ceiling at `width`, for a press of declared width
+    -- `natural` (nil: none past the floor). measurePrimary and SetContextRow both read it.
+    local function slotBounds(self, width, natural)
         local floor = UI.ACTION_BAR_PRIMARY_WIDTH
-        if self._primaryNatural ~= nil and self._primaryNatural > floor then
-            floor = self._primaryNatural
-        end
+        if natural ~= nil and natural > floor then floor = natural end
         -- A NARROW BAR'S PADDING COMES OUT OF THE PRIMARY'S FLOOR, never out of the task's
         -- own numbers: the context line keeps the width it had before the band.
         if self._outer ~= nil and self._outer < UI.ACTION_BAR_NARROW then
@@ -2929,10 +2918,32 @@ function UI.ActionBar(parent, opts)
         end
         if width ~= nil and width < ceiling then ceiling = width end
         if ceiling < floor then ceiling = floor end
+        return floor, ceiling
+    end
+
+    -- The widest word of the bar's family (SetPrimaryFamily) as a press, measured once.
+    local function familySlotNeed(self)
+        if self._slotNeed == nil then self._slotNeed = familyNeed(self, self._slotMembers) end
+        return self._slotNeed
+    end
+
+    -- THE PRIMARY'S SLOT IS ONE WIDTH in every state of its bar: the widest caption of its
+    -- family (SetPrimaryFamily), never under the primary's 150 (or a press's declared
+    -- width) nor over UI.ACTION_BAR_PRESS_MAX; where the context line cannot take a row of
+    -- its own, nor over what leaves that line its minimum at the bar's width while the
+    -- floor leaves it that (a yielding context keeps only the item's floor). It reads the
+    -- bar's width, its mount, its faces and its family, never its state, its context or
+    -- the press beside it; a caption past it is cut and said whole on the press's hover.
+    -- Zero for a guided row, unless `asPlain` asks what its family's plain press would
+    -- take (opts.tryAtPrimary). A bar that declared no family reads its press: every caption
+    -- the confirm machinery can write on it, and the word it wears.
+    local function measurePrimary(self, width, asPlain)
+        local button = self._primary
+        if button == nil or (guidedPrimary(self) and not asPlain) then return 0 end
+        local floor, ceiling = slotBounds(self, width, self._primaryNatural)
         local need
         if self._slotMembers ~= nil then
-            if self._slotNeed == nil then self._slotNeed = familyNeed(self, self._slotMembers) end
-            need = self._slotNeed
+            need = familySlotNeed(self)
         else
             -- A press whose word hangs on a child label of its own says how wide it needs
             -- to be.
@@ -3025,8 +3036,12 @@ function UI.ActionBar(parent, opts)
         -- THE CONTEXT LINE'S OWN ROW (the hugging form, outside a fixed pane and the snug
         -- form): where the line beside the presses is cut and a row of its own holds it
         -- whole, it takes the row over the presses, and they are laid out again with the
-        -- press row to themselves. One more pass at most.
-        local up = false
+        -- press row to themselves. One more pass at most. A mount that asks for the row
+        -- (SetContextRow) has it at once while a press stands, whatever the line would fit;
+        -- with none, the line keeps the press row and no empty row stands under it.
+        local up = self._contextRowAsked == true and self._hug and not self._fixed
+            and not self._snug and width ~= nil and contextLive(self)
+            and (self._primary ~= nil or self._secondary ~= nil or #self._tertiaries > 0)
         local presses, leftmost, downWidth, tryDown, tryWidth
         for pass = 1, 2 do
             -- The secondary at its caption's width within its ceiling, from its declared
@@ -3198,7 +3213,7 @@ function UI.ActionBar(parent, opts)
                 end
             end
             layLine(self, contextWidth, slotWidth)
-            if pass == 2 or not self._hug or self._fixed or self._snug or width == nil
+            if pass == 2 or up or not self._hug or self._fixed or self._snug or width == nil
                 or presses == 0 or self._contextWhole or not contextLive(self) then
                 break
             end
@@ -3445,6 +3460,52 @@ function UI.ActionBar(parent, opts)
         reheight(self)
         self._tellingHost = telling
         return true
+    end
+
+    -- THE LINE ON A ROW OF ITS OWN, asked by the mount and never by a state: in the hugging
+    -- form outside a fixed pane, a bar holding its line stands it over the press row in
+    -- every state, so no state draws it beside the presses because a short line fits there.
+    -- `set` names every press the host stands on the bar in any state: `secondaries`, and
+    -- `tertiaries` as the presses that share each tertiary place. The row is taken only where
+    -- the primary's slot, the widest secondary and the widest of each tertiary place stand
+    -- on one press row together at the bar's width; nil gives it up. Answers whether taken.
+    -- The slot is the family's (SetPrimaryFamily) inside measurePrimary's floor and ceiling,
+    -- whichever press stands now, or none: no state moves the answer.
+    function frame:SetContextRow(set)
+        local width, on = self._w, false
+        if type(set) == "table" and type(width) == "number" and width > 0 then
+            local floor, ceiling = slotBounds(self, width, nil)
+            local need = self._slotMembers ~= nil and familySlotNeed(self) or 0
+            need = math.min(math.max(need, floor), ceiling)
+            local widest = 0
+            for _, button in ipairs(set.secondaries or {}) do
+                if type(button) == "table" then
+                    local w = fitWidth(button, ownWidth(button), UI.ACTION_BAR_SECONDARY_MAX)
+                    if w > widest then widest = w end
+                end
+            end
+            if widest > 0 then need = need + gap + widest end
+            for _, place in ipairs(set.tertiaries or {}) do
+                local most = 0
+                for _, button in ipairs(place) do
+                    if type(button) == "table" then
+                        local w = fitWidth(button, ownWidth(button) or 100,
+                            UI.ACTION_BAR_TERTIARY_MAX)
+                        if w > most then most = w end
+                    end
+                end
+                if most > 0 then need = need + gap + most end
+            end
+            on = need <= width
+        end
+        if (self._contextRowAsked == true) == on then return on end
+        self._contextRowAsked = on
+        local telling = self._tellingHost
+        self._tellingHost = true
+        self:Layout()
+        reheight(self)
+        self._tellingHost = telling
+        return on
     end
 
     -- THE HOST TAKES THE BAR'S HEIGHT: `fn(bar, height)` hears every change of it after

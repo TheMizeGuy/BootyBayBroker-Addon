@@ -3494,7 +3494,9 @@ UI.SHOPPING_TITLE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 -- `suffix`: a Watch line's variant, named in full with its tail kept whole and linked as
 -- that variant; until the item's own name is cached the cell binds the item as today.
 -- `link`: the exact listing's own link, where the surface holds one (a hit's row).
-local function bindItem(cell, itemId, title, suffix, link)
+-- `subline`: a list row's second line, where the list draws one: a variant's suffix stands
+-- there whole and the cell names the item.
+local function bindItem(cell, itemId, title, suffix, link, subline)
     if cell == nil or type(cell.SetItem) ~= "function" then return end
     local titled = itemId == nil and type(title) == "string" and title ~= ""
     local name, tail
@@ -3502,6 +3504,14 @@ local function bindItem(cell, itemId, title, suffix, link)
         and type(cell.BindItem) == "function" then
         local got, _, cut = ask("ItemVersionName", itemId, suffix)
         if type(got) == "string" and got ~= "" then name, tail = got, cut end
+    end
+    if subline ~= nil then
+        local below = nil
+        if name ~= nil and tail ~= nil then
+            below = tail:match("^%s*(.-)$")
+            name, tail = name:sub(1, #name - #tail), nil
+        end
+        call(subline, "SetUntrusted", below or "")
     end
     if name ~= nil then
         cell:BindItem(itemId, name, own.itemQuality(itemId),
@@ -3533,7 +3543,7 @@ function own.PROVIDER:bind(row, index)
     if type(cells) ~= "table" then return end
     local task = self.rows[index]
     if task == nil then return end
-    bindItem(cells.item, self.itemIds[index], task.title, task.suffix)
+    bindItem(cells.item, self.itemIds[index], task.title, task.suffix, nil, row.subline)
     -- THROUGH THE WIDGET'S OWN UNTRUSTED SETTER, never a raw `SetText`: `addon/UI/`
     -- carries exactly ONE text sink, and the setter LATCHES on the value, so a row
     -- rebound to the same memoized string costs one comparison.
@@ -5991,9 +6001,16 @@ local function paintView(view)
         local row = BBB:ShoppingListing()
         if block ~= nil then
             -- The listing is on the pane — it is what the player sets a cap from — and
-            -- the purchase press stays greyed until there is one, saying why.
-            detail.outcome:SetResolver(own.blockText(block))
-            setShown(detail.outcome, true)
+            -- the purchase press stays greyed until there is one, saying why: with no
+            -- listing on the band, alone in the pane's well.
+            local alone = not detail._bandLive and own.wellPrompt(view, true) or nil
+            if alone ~= nil then
+                call(alone, "Set", "empty", { becauseResolver = own.blockText(block) })
+                setShown(alone, true)
+            else
+                detail.outcome:SetResolver(own.blockText(block))
+                setShown(detail.outcome, true)
+            end
             own.standDownTry(paintIdlePress(detail, bar, block[1], block[2]), block[1], block[2])
             bar:SetState("idle")
             if not paintStopOn(view, task) then paintNoticeOn(view, task) end
@@ -6020,8 +6037,15 @@ local function paintView(view)
                 end
             end
             if type(said) == "string" and said ~= "" then
-                detail.outcome:SetResolver(function() return said end)
-                setShown(detail.outcome, true)
+                -- With no listing on the band, the pane's well says it alone, centred.
+                local alone = not detail._bandLive and own.wellPrompt(view, true) or nil
+                if alone ~= nil then
+                    call(alone, "Set", "empty", { becauseResolver = function() return said end })
+                    setShown(alone, true)
+                else
+                    detail.outcome:SetResolver(function() return said end)
+                    setShown(detail.outcome, true)
+                end
             end
             -- The greyed press says only what the reading licenses. "Nothing is listed
             -- at your max price" is the sold-out claim (the whole listing, or a sorted
@@ -6139,10 +6163,11 @@ local function paintView(view)
     -- run here, and "not searched yet" would read as a second state.
     local refusedSearch = block == nil and type(snapshot) == "table"
         and snapshot.taskUid == task.taskUid and snapshot.refusal ~= nil
-    if gone == nil and not refusedSearch and detail.prompt ~= nil then
-        call(detail.prompt, "Set", "empty", { becauseResolver = outcomeText })
+    local prompt = gone == nil and not refusedSearch and own.wellPrompt(view) or nil
+    if prompt ~= nil then
+        call(prompt, "Set", "empty", { becauseResolver = outcomeText })
         own.standPrompt(detail)
-        setShown(detail.prompt, true)
+        setShown(prompt, true)
     elseif gone == nil and not refusedSearch then
         detail.outcome:SetResolver(outcomeText)
         setShown(detail.outcome, true)

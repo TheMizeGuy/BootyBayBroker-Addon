@@ -389,10 +389,10 @@ local function themeMark(fallback)
     return units
 end
 
-local function themeColor(token)
+local function themeColor(token, region)
     local theme = themeTable()
     if not theme or type(theme.color) ~= "function" then return nil end
-    return theme.color(token)
+    return theme.color(token, region)
 end
 
 local function themeFont(region, token)
@@ -525,7 +525,7 @@ local function call(object, method, ...)
 end
 
 local function paintTexture(texture, token, alpha)
-    local r, g, b, a = themeColor(token)
+    local r, g, b, a = themeColor(token, texture)
     if r == nil then return false end
     local ok = call(texture, "SetColorTexture", r, g, b, alpha or a)
     -- The kit's paint registry, so UI.RepaintAll reaches the rows under a live host
@@ -545,7 +545,7 @@ end
 
 -- A glyph or art tinted in a token, in the same registry, marked as a tint.
 local function tintTexture(texture, token)
-    local r, g, b, a = themeColor(token)
+    local r, g, b, a = themeColor(token, texture)
     if r == nil then return false end
     local ok = call(texture, "SetVertexColor", r, g, b, a)
     local paints = ok and UI._paints or nil

@@ -25,10 +25,12 @@ local function themeTable()
     return theme
 end
 
-local function themeColor(token)
+-- `region`, where given, is what the token is painted on: under a hue scope it takes
+-- that hue's twin (Theme.color).
+local function themeColor(token, region)
     local theme = themeTable()
     if not theme or type(theme.color) ~= "function" then return nil end
-    return theme.color(token)
+    return theme.color(token, region)
 end
 
 local function themeSpace(token, fallback)
@@ -405,7 +407,7 @@ function ctl.recordPaint(texture, token, alpha, vertex, state)
 end
 
 local function paintTexture(texture, token, alpha)
-    local r, g, b, a = themeColor(token)
+    local r, g, b, a = themeColor(token, texture)
     if r == nil then return false end
     local ok = call(texture, "SetColorTexture", r, g, b, alpha or a)
     if ok then ctl.recordPaint(texture, token, alpha) end
@@ -428,7 +430,7 @@ function UI.RepaintAll()
             local hue = themeState(entry.state)
             if hue ~= nil then r, g, b, a = hue.r, hue.g, hue.b, 1 end
         else
-            r, g, b, a = themeColor(entry.token)
+            r, g, b, a = themeColor(entry.token, texture)
         end
         if r ~= nil then
             local method = entry.vertex and "SetVertexColor" or "SetColorTexture"
@@ -2483,7 +2485,7 @@ function UI.ForgetGlyph(texture)
 end
 
 function ctl.tintGlyph(texture, token, alpha)
-    local r, g, b, a = themeColor(token)
+    local r, g, b, a = themeColor(token, texture)
     if r == nil then return false end
     local ok = call(texture, "SetVertexColor", r, g, b, alpha or a)
     if ok then ctl.recordPaint(texture, token, alpha, true) end

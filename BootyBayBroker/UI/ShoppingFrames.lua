@@ -675,7 +675,8 @@ function own.buildHeader(view, root)
     -- player's lists, its list filled by own.paintPicker and never narrower than the
     -- field this mount lays out beside New list.
     local column = BBB:ShoppingListWidth()
-    if view.dock and call(view.host, "Mode") ~= "embedded" then
+    local mount = view.dock and call(view.host, "Mode")
+    if view.dock and mount ~= "embedded" and mount ~= "pane" then
         column = tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.SHOPPING_COMPACT_WIDTH
     end
     header.picker = UI.Dropdown(header, {
@@ -2042,6 +2043,26 @@ function own.fitLinePress(press, floor, room)
         cut and math.max(1, math.floor(room) - 2 * LAYOUT.PRESS_PADDING) or 0)
 end
 
+-- The auction house's pane (`detail._inPane`) stands the line's two presses at their edit
+-- lines too, wherever the pane's four presses would not share one row at `width` and each
+-- stands whole beside its line: a function of the pane's width and its words, never of what
+-- the line shows now.
+function own.paneLinesBeside(detail, width)
+    local presses = detail.pressRow
+    local lines, row = presses and presses._onLines, presses and presses._onRow
+    if detail._inPane ~= true or lines == nil or row == nil or detail.editRow == nil then
+        return false
+    end
+    local gap = themeSpace("md", 8)
+    local four = frameWidth(presses.useMarket, 120) + gap + frameWidth(presses.useBuyout, 120)
+        + 2 * gap + frameWidth(row.resetBought, 120) + gap + frameWidth(row.remove, 120)
+    if four <= width then return false end
+    own.fitLinePress(lines.resetBought, 90, nil)
+    own.fitLinePress(lines.remove, 100, nil)
+    return frameWidth(lines.resetBought, 0) <= own.roomBeside(detail, own.FIELD.qty, width)
+        and frameWidth(lines.remove, 0) <= own.roomBeside(detail, own.FIELD.cap, width)
+end
+
 -- WHERE THE LINE'S TWO PRESSES STAND. On a short pane (own.shortPane) each stands at the
 -- right end of an edit line, Reset bought on the quantity's and Remove from list on the
 -- max price's, cut to the room there in a language whose captions are longer: the row they
@@ -2052,8 +2073,8 @@ end
 function own.standLinePresses(detail, width)
     local editRow, presses = detail.editRow, detail.pressRow
     local rowHeight = themeRow("header", 22)
-    local beside = detail._shortPane == true and presses._onLines ~= nil
-        and (detail._press or rowHeight) <= rowHeight
+    local beside = (detail._shortPane == true or own.paneLinesBeside(detail, width))
+        and presses._onLines ~= nil and (detail._press or rowHeight) <= rowHeight
     if beside then
         own.fitLinePress(presses._onLines.resetBought, 90,
             own.roomBeside(detail, own.FIELD.qty, width))
@@ -2236,9 +2257,7 @@ function own.squeezeEditor(detail, rung, width)
         own.hideMarket(detail)
         setShown(detail.noMarket, false)
     elseif rung == 6 then
-        local hair = themeSpace("xs", 2)
-        own.groupGaps(detail, hair)
-        detail._gap = hair
+        own.hairGaps(detail)
     else
         return false
     end
@@ -2345,6 +2364,17 @@ function own.layoutHeader(view, width, squeeze, toggle)
     header._shopHeight = height
     return height
 end
+
+-- The width the add box needs for its hint whole: the hint's words and the box's insets on
+-- both sides of it. 0 with no box.
+function own.dropNeed(view)
+    local box = type(view.header) == "table" and view.header.drop or nil
+    local hint = type(box) == "table" and box.placeholder or nil
+    if type(hint) ~= "table" or type(hint.GetPoint) ~= "function" then return 0 end
+    local ok, _, _, _, inset = pcall(hint.GetPoint, hint, 1)
+    inset = ok and tonumber(inset) or 0
+    return math.ceil(textWidth(hint) + 2 * math.abs(inset))
+end
 -- Whether the finder box's hint, whole at `width`, would be cut with `less` taken from the
 -- box: the box's own margins are what it leaves the hint at full width.
 function own.watchHintCut(box, width, less)
@@ -2445,7 +2475,9 @@ local function layoutRunStrip(view, width, compact, barWidth)
     local paceShown = shownFlag(pace) and textWidth(pace) > 0
     local paceWidth = paceShown and (textWidth(pace) + gap) or 0
     local height
-    if compact then
+    if not compact and own.watchInPane(view) then
+        return own.layoutWatchStrip(view, width, barWidth)
+    elseif compact then
         local y = 0
         if track then
             pin(bar, "TOPLEFT", strip, "TOPLEFT", 0, 0)
@@ -2482,10 +2514,24 @@ local function layoutRunStrip(view, width, compact, barWidth)
             strip._pressHeight = press
             call(toggle, "SetHeight", press)
         end
+        -- The auction house's pane stands it as the window does, the sentence a step
+        -- clear of the press.
+        local pane = own.inPane(view)
+        local footed = not view.dock or pane
         local pressTop = 0
-        if not view.dock then
+        call(progress, "SetWidth", width - paceWidth)
+        progress:SetTextWidth(width - paceWidth)
+        local over = themeSpace("xs", 2)
+        if pane then over = themeSpace("sm", 4) end
+        -- In the pane a sentence over the press that folds to a second line takes a taller
+        -- strip, so it never reaches the press: the list over it gives up that line.
+        local lines = LAYOUT.STRIP_LINE_HEIGHT
+        if pane then lines = math.max(lines, progress:ContentHeight() or 0) end
+        height = LAYOUT.STRIP_WIDE_HEIGHT
+        if footed then
             local foot = tonumber(call(view.detail and view.detail.bar, "Foot")) or 0
-            pressTop = LAYOUT.STRIP_WIDE_HEIGHT - foot - press
+            height = height + math.ceil(lines - LAYOUT.STRIP_LINE_HEIGHT)
+            pressTop = height - foot - press
         end
         pin(toggle, "TOPLEFT", strip, "TOPLEFT", 0, -pressTop)
         local pressWidth = frameWidth(toggle, 120)
@@ -2501,14 +2547,11 @@ local function layoutRunStrip(view, width, compact, barWidth)
         -- The sentence over the press at the foot, where the bar says its own; under it
         -- in a dock's tab.
         local second = press + 6
-        if not view.dock then
-            second = math.max(0, pressTop - LAYOUT.STRIP_LINE_HEIGHT - themeSpace("xs", 2))
+        if footed then
+            second = math.max(0, pressTop - math.ceil(lines) - over)
         end
         pin(pace, "TOPRIGHT", strip, "TOPRIGHT", 0, -second)
         pin(progress, "TOPLEFT", strip, "TOPLEFT", 0, -second)
-        call(progress, "SetWidth", width - paceWidth)
-        progress:SetTextWidth(width - paceWidth)
-        height = LAYOUT.STRIP_WIDE_HEIGHT
     end
     strip._shopHeight = height
     return height
@@ -2691,7 +2734,7 @@ end
 local function fillBand(detail)
     clearBand(detail)
     local rows = detail._bandRows or 0
-    if not detail._bandLive or rows <= 0 then return false end
+    if not detail._bandLive or rows <= 0 then return own.standPaneWell(detail) end
     local band = own.bandEntries()
     local frame = detail.bandHost
     local capCopper = detail._capCopper
@@ -2759,6 +2802,44 @@ function own.groupGaps(detail, gap)
     detail._groupGap = gap
 end
 
+-- The auction house's pane (`pane`) stands the bar's line on a row of its own over the
+-- press row wherever the presses that stand beside Buy next under the line (Skip or Don't
+-- buy, and Search this item) share that row with it (UI.ActionBar's SetContextRow): the
+-- line then keeps its unit price and "each" in every state, and the bar is no taller for
+-- it. A stop's answer in the secondary slot is no part of the test: beside it the line
+-- already stands on its own row and Search this item under the answer, as before.
+-- Elsewhere the bar keeps its own choice.
+function own.standBarLine(detail, pane)
+    local bar = detail.bar
+    if type(bar) ~= "table" or type(bar.SetContextRow) ~= "function" then return end
+    local set = nil
+    if pane then
+        set = detail._lineSet
+        if set == nil then
+            set = { tertiaries = { { detail.skip, detail.dontBuy }, { detail.searchAgain } } }
+            detail._lineSet = set
+        end
+    end
+    bar:SetContextRow(set)
+end
+
+-- Every gap of the pane, the groups' and its rows', closed to a hair.
+function own.hairGaps(detail)
+    local hair = themeSpace("xs", 2)
+    own.groupGaps(detail, hair)
+    detail._gap = hair
+end
+
+-- The bar's snug form (`snug`) stands its line beside its presses. In the auction house's
+-- pane (`ahPane`) a line standing on a row of its own keeps that row: the bar closes up only
+-- where its line already stands beside them. Answers whether the form changed.
+function own.closeBar(bar, snug, ahPane)
+    if snug and ahPane and call(bar, "IsSnug") ~= true and call(bar, "IsContextUp") == true then
+        snug = false
+    end
+    return call(bar, "SetSnug", snug) == true
+end
+
 -- The window's two surfaces at the pane's width, their fill stood down: the card shown
 -- while it holds a row with height, the listings' well while the pane shows a task (and
 -- then always placed, so its gap is counted before the layout fills it).
@@ -2789,6 +2870,202 @@ function own.fillWell(detail, room)
     return true
 end
 
+-- Whether the view stands in the auction house's own frame (UI/AHPane.lua), asked of the
+-- dock it was built on at every layout: one content tree serves every mount. The Watch
+-- tab keeps its own layout there.
+function own.inPane(view)
+    return view.dock == true and view.kind ~= "watch" and call(view.host, "Mode") == "pane"
+end
+
+-- The Watch tab in the auction house's own frame: its list's width (own.watchListWidth), its
+-- strip (own.layoutWatchStrip) and its idle view, the column's well, are the pane's.
+function own.watchInPane(view)
+    return view.dock == true and view.kind == "watch" and call(view.host, "Mode") == "pane"
+end
+
+-- The watch list takes every unit the item's pane can spare above the width the companion
+-- draws that pane at: a piece of gear named with its variant is the longest name a row holds.
+function own.watchListWidth(width, gap)
+    return math.max(UI.SHOPPING_LIST_MIN_WIDTH, math.min(UI.SHOPPING_LIST_MAX_WIDTH,
+        width - gap - UI.SHOPPING_COMPACT_WIDTH))
+end
+
+-- THE WATCH LIST'S SECOND LINE, in the auction house's pane alone: where a variant's whole
+-- name is wider than the names' column can get, every row takes a line under its cells and
+-- a variant's suffix stands there whole (Shopping.lua's bindItem). The line follows what the
+-- list holds, never the words its rows say now nor a column the list dropped for them
+-- (own.watchNamesRoom).
+function own.fitWatchSubline(view, pane)
+    local list = view.list
+    if type(list) ~= "table" or type(list.SetSubline) ~= "function" then return end
+    local want = pane == true and own.watchNamesFold(view)
+    if (call(list, "HasSubline") == true) ~= want then list:SetSubline(want) end
+end
+
+-- The least the names' column can get at the list's width: every column standing, each
+-- figure column as wide as what the list's items draw (the max price spaced), Status at its
+-- ceiling; never under the column's own floor, which the list keeps by dropping a column.
+-- Read from the declaration (UI.ListDeclaredWidth), never from the columns as laid.
+function own.watchNamesRoom(list, provider)
+    local width = tonumber(call(list, "LaidWidth")) or tonumber(call(list, "GetWidth"))
+    if width == nil or width <= 0 or type(UI.ListDeclaredWidth) ~= "function" then return nil end
+    if own.watchLeastColumns == nil then
+        local columns = {}
+        for index, column in ipairs(provider.columns) do
+            if column.key == "status" then
+                local copy = {}
+                for key, value in pairs(column) do copy[key] = value end
+                copy.sample, copy.width = nil, UI.SHOPPING_LIST_STATUS_MAX_WIDTH
+                column = copy
+            end
+            columns[index] = column
+        end
+        own.watchLeastColumns = columns
+    end
+    local ok, whole = pcall(UI.ListDeclaredWidth, own.watchLeastColumns)
+    if not ok or tonumber(whole) == nil then return nil end
+    local floor = UI.SHOPPING_LIST_ITEM_MIN_WIDTH
+    return math.max(floor, width - whole + floor)
+end
+
+function own.watchNamesFold(view)
+    local list, provider = view.list, view.provider
+    local rows = type(provider) == "table" and provider.rows or nil
+    if type(rows) ~= "table" or #rows == 0 then return false end
+    local row = call(list, "RowAt", 1)
+    local cell = type(row) == "table" and type(row.cells) == "table" and row.cells.item or nil
+    local inset = tonumber(call(cell, "NameInset")) or themeRow(nil, 20)
+    local room = own.watchNamesRoom(list, provider)
+    if room == nil then return false end
+    room = room - inset
+    if view.nameProbe == nil then
+        view.nameProbe = UI.Label(view.root, { font = "body" }) or false
+        call(view.nameProbe, "Hide")
+    end
+    local probe = view.nameProbe
+    if not probe then return false end
+    local folds = false
+    for index, task in ipairs(rows) do
+        local suffix, itemId = tonumber(task.suffix), provider.itemIds[index]
+        if not folds and suffix ~= nil and suffix > 0 and itemId ~= nil then
+            local name, _, tail = ask("ItemVersionName", itemId, suffix)
+            if type(name) == "string" and tail ~= nil then
+                probe:SetUntrusted(name)
+                folds = textWidth(probe) > room
+            end
+        end
+    end
+    clearLabel(probe)
+    return folds
+end
+
+-- Watch's strip in the pane: its sentence at the column's foot, centred on the action bar's
+-- press row beside it (the tab's press is in its header), taller where the sentence folds;
+-- no height at all while it says nothing. Answers the strip's height.
+function own.layoutWatchStrip(view, width, barWidth)
+    local strip = view.runStrip
+    local progress = strip.progress
+    call(strip.bar, "Hide")
+    if textWidth(progress.text) <= 0 then
+        strip._shopHeight = 0
+        return 0
+    end
+    local press = view.press
+    if type(UI.ActionBarRowHeight) == "function" and barWidth ~= nil then
+        press = tonumber(UI.ActionBarRowHeight(barWidth)) or press
+    end
+    local foot = tonumber(call(view.detail and view.detail.bar, "Foot")) or 0
+    call(progress, "SetWidth", width)
+    progress:SetTextWidth(width)
+    local lines = math.ceil(math.max(LAYOUT.STRIP_LINE_HEIGHT, progress:ContentHeight() or 0))
+    pin(progress, "TOPLEFT", strip, "TOPLEFT", 0, -math.max(0, math.floor((press - lines) / 2)))
+    local height = math.max(press, lines) + foot
+    strip._shopHeight = height
+    return height
+end
+
+-- THE PANE'S LISTINGS WELL is the band's own: it takes the room the item's rows leave,
+-- down to the rows over the bar, holding the listings, the line's lone sentence centred
+-- (own.wellPrompt), or nothing. Answers whether it took the room.
+function own.fillPaneWell(view, detail, room)
+    local band = detail.bandFrame
+    if band == nil or not own.inPane(view) or not shownFlag(detail.item) then return false end
+    -- A pane over by no more than the gap before the bar closes that gap: the well keeps
+    -- its rows and the bar its foot.
+    if room < 0 then own.barGap(detail, math.max(0, (tonumber(detail._gap) or 0) + room)) end
+    room = math.max(0, room)
+    local natural = shownFlag(band) and (band._shopHeight or 0) or 0
+    if natural > 0 then
+        band._shopHeight = natural + room
+    else
+        -- Shown now, so the stack's gap before it comes out of the room.
+        local spec = detail._bandSpec
+        local gap = tonumber(spec and spec.gap) or tonumber(detail._gap) or themeSpace("sm", 4)
+        if room - gap < LAYOUT.LINE_HEIGHT then return false end
+        band._shopHeight = room - gap
+        setShown(band, true)
+    end
+    detail._paneWell = true
+    return true
+end
+
+-- The kit's state a listings well says a lone sentence in, centred: the window's own, or
+-- in the pane one on the band's well, made at its first use there. `paneOnly` answers the
+-- pane's alone; nil on any other mount.
+function own.wellPrompt(view, paneOnly)
+    local detail = view.detail
+    if not paneOnly and detail.prompt ~= nil then return detail.prompt end
+    if not own.inPane(view) then return nil end
+    if detail.panePrompt ~= nil then return detail.panePrompt end
+    local well = detail.bandFrame and detail.bandFrame.well
+    if well == nil then return nil end
+    local prompt = UI.StateView(well, { placement = "center", inset = themeSpace("xs", 2),
+        point = { { "TOPLEFT", well, "TOPLEFT", 0, 0 },
+            { "BOTTOMRIGHT", well, "BOTTOMRIGHT", 0, 0 } } })
+    if prompt == nil then return nil end
+    call(prompt, "Hide")
+    call(prompt.nextStep, "Hide")
+    detail.panePrompt = prompt
+    detail._shopRegions[#detail._shopRegions + 1] = prompt
+    return prompt
+end
+
+-- The pane's lone sentence holds the band's well open at the sentence's own height
+-- before the layout gives it the room.
+function own.standPanePrompt(view, detail)
+    local prompt = detail.panePrompt
+    if prompt == nil or detail._bandLive or not shownFlag(prompt) or not own.inPane(view) then
+        return
+    end
+    local need = math.max(LAYOUT.LINE_HEIGHT, UI.TextHeight(prompt.because, 0))
+        + 2 * themeSpace("xs", 2)
+    detail.bandFrame._shopHeight = math.ceil(need)
+    setShown(detail.bandFrame, true)
+end
+
+-- The band's well with no listing in it, at the height the layout gave the band: drawn
+-- only round the line's lone sentence. Where the bar says what there is to say, the band
+-- keeps the room and draws nothing, so the rows under it keep their places.
+function own.standPaneWell(detail)
+    local band = detail.bandFrame
+    local well = band and band.well
+    if not detail._paneWell or well == nil or not shownFlag(band) then return false end
+    if not shownFlag(detail.panePrompt) then return false end
+    if well._shopTitle ~= 0 then
+        well._shopTitle = 0
+        call(well, "ClearAllPoints")
+        call(well, "SetPoint", "TOPLEFT", band, "TOPLEFT", 0, 0)
+        call(well, "SetPoint", "TOPRIGHT", band, "TOPRIGHT", 0, 0)
+    end
+    local tall = band._shopHeight or 0
+    if well._shopTall ~= tall then
+        well._shopTall = tall
+        call(well, "SetHeight", math.max(1, tall))
+    end
+    call(well, "Show")
+    return false
+end
+
 -- The detail pane's content height with its fill and the bar's room stood down: what
 -- it SHOWS.
 local function measureDetail(detail)
@@ -2796,6 +3073,40 @@ local function measureDetail(detail)
     own.barGap(detail, nil)
     own.fitSurfaces(detail)
     return detail:Reflow() or 0
+end
+
+-- The auction house's pane keeps the item's rows where every other state stands them:
+-- what the ladder took comes back where `height` holds it, the list's own lines first,
+-- then the group gaps at the widest step (the bar closing up for them where it must), and
+-- the listings well under them takes the rest. Answers what the pane needs then.
+function own.paneGiveBack(detail, bar, height, need)
+    local listed, also = detail._listNameLive == true, detail._alsoLive == true
+    if (listed and not shownFlag(detail.listName)) or (also and not shownFlag(detail.alsoOn)) then
+        setShown(detail.listName, listed)
+        setShown(detail.alsoOn, also)
+        local now = measureDetail(detail)
+        if now > height then
+            own.hideListLines(detail)
+            now = measureDetail(detail)
+        end
+        need = now
+    end
+    local was = detail._groupGap or themeSpace("sm", 4)
+    local snug = call(bar, "IsSnug") == true
+    local tried = false
+    for _, step in ipairs({ themeSpace("lg", 12), themeSpace("md", 8) }) do
+        if step <= was then break end
+        tried = true
+        own.groupGaps(detail, step)
+        local now = measureDetail(detail)
+        if now > height and not snug and own.closeBar(bar, true, true) then
+            now = measureDetail(detail)
+        end
+        if now <= height then return now end
+        if not snug then call(bar, "SetSnug", false) end
+        own.groupGaps(detail, was)
+    end
+    return tried and measureDetail(detail) or need
 end
 
 -- Whether the bar holds a press: what the pane's foot is kept for, so the press stays
@@ -3094,11 +3405,19 @@ layoutView = function(view)
     end
     view._detailDown = not detailShown
     setShown(detail, detailShown)
-    if not compact then
+    local watchPane = not compact and watching and own.watchInPane(view)
+    if watchPane then
+        listWidth = own.watchListWidth(width, gap)
+    elseif not compact then
         -- The player's own width, less whatever would leave the detail narrower than
         -- the compact pane: the list gives way before the pane the action lives in.
         listWidth = math.max(UI.SHOPPING_LIST_MIN_WIDTH, math.min(BBB:ShoppingListWidth(),
             width - gap - UI.SHOPPING_COMPACT_WIDTH))
+        -- The auction house's pane holds the add box's hint whole on its one line.
+        if own.inPane(view) then
+            listWidth = math.max(listWidth,
+                math.min(own.dropNeed(view), width - gap - UI.SHOPPING_COMPACT_WIDTH))
+        end
     end
     local detailWidth = compact and width or (width - listWidth - gap)
     -- The header keeps the list's own width; an empty list spans the section while
@@ -3122,6 +3441,7 @@ layoutView = function(view)
         call(bar, "SetWidth", detailWidth)
     end
     own.setTight(detail, own.paneTight(bar))
+    if detailShown then own.standBarLine(detail, not compact and own.inPane(view)) end
 
     -- The widths every measured line folds against, before anything is measured.
     local strip = view.runStrip
@@ -3137,9 +3457,12 @@ layoutView = function(view)
         if offered and headed then toggle = view.header.run end
     end
     local stripHeight = layoutRunStrip(view, listWidth, compact, detailWidth)
+    -- Watch's strip in the pane is its sentence alone: nothing while it has none.
+    if watchPane then setShown(strip, stripHeight > 0) end
     -- The compact pane is as tall as the dock holds for it, never short of its bar.
     detail._shortPane = not compact
         and own.shortPane(detail, height - top - (surfaced and 0 or small), detailWidth)
+    detail._inPane = not compact and own.inPane(view)
     -- A short pane's height is fixed, so its bar stands at its least there, by the mount.
     call(bar, "SetFixed", detail._shortPane == true)
     own.layoutRows(detail, rowsWidth)
@@ -3162,6 +3485,12 @@ layoutView = function(view)
     end
     local rows = wanted
     setBandRows(detail, rows)
+    -- The pane's well a previous pass held open with no listing in it goes, until this
+    -- pass gives it the room again.
+    if detail._paneWell and not detail._bandLive then setShown(detail.bandFrame, false) end
+    detail._paneWell = nil
+    local pane = not compact and own.inPane(view)
+    if pane then own.standPanePrompt(view, detail) end
 
     if compact then
         -- The list takes what the detail leaves of the height the dock holds for the
@@ -3309,13 +3638,15 @@ layoutView = function(view)
             -- An idle pane is its state view alone: nothing beside it to measure or
             -- squeeze, and no bar under it for the spacer to push to the foot. In a dock's
             -- tab it stands at the pane's top, level with the list's header; in the window
-            -- it is the column's well, its block centred, as the list's own states are.
-            own.fitIdle(detail, surfaced and LAYOUT.STATE_HEIGHT or nil)
+            -- and the auction house's pane it is the column's well, its block centred, as
+            -- the list's own states are (Watch's switches under it, at the foot).
+            local welled = surfaced or pane or watchPane
+            own.fitIdle(detail, welled and LAYOUT.STATE_HEIGHT or nil)
             call(bar, "SetSnug", false)
             own.fitSurfaces(detail)
             setShown(detail.spacer, false)
             own.barGap(detail, nil)
-            if surfaced then
+            if welled then
                 -- The room the short block leaves, less a bar a held run keeps up under it.
                 local need = detail:Reflow() or 0
                 own.fitIdle(detail, (detail._stateSpec.height or LAYOUT.STATE_HEIGHT)
@@ -3323,6 +3654,11 @@ layoutView = function(view)
             end
         else
             local detailHeight = height - top
+            -- The auction house's pane measures its bar as it stands with room: the snug
+            -- form keeps the bar's line beside its presses, so what it saves misreads a bar
+            -- whose line takes a row of its own when roomy.
+            local ahPane = pane or watchPane
+            if ahPane then call(bar, "SetSnug", false) end
             -- Measured as if the bar stood roomy, until the rung that closes it up: what
             -- its snug form gives back is counted in while it stands snug.
             local function roomyNeed()
@@ -3345,13 +3681,18 @@ layoutView = function(view)
             end
             -- THE BAR CLOSES UP before the pane gives up a row: its room over and between
             -- its rows is decoration, as the surfaces are.
-            call(bar, "SetSnug", need > detailHeight)
+            own.closeBar(bar, need > detailHeight, ahPane)
             need = measureDetail(detail)
             -- THE GAP BEFORE THE BAR goes next, where the pane's rows stand on no well:
             -- a pane over by less than that gap keeps every row and line it has.
             local onWell = detail.well ~= nil and shownFlag(detail.well)
             local function limitNow()
                 return detailHeight + (onWell and 0 or detail._gap)
+            end
+            -- The auction house's pane closes its gaps to a hair before any row or line goes.
+            if ahPane and need > limitNow() then
+                own.hairGaps(detail)
+                need = measureDetail(detail)
             end
             local limit = limitNow()
             while rows > 1 and need > limit do
@@ -3370,6 +3711,10 @@ layoutView = function(view)
                 rung = rung + 1
                 need = measureDetail(detail)
             end
+            -- Past every rung the pane's bar closes up after all, its line beside its presses.
+            if ahPane and need > limitNow() and call(bar, "SetSnug", true) then
+                need = measureDetail(detail)
+            end
             -- Room the rungs after it left goes back to the bar, unless the roomy bar
             -- then takes more than it named (its context line's own row).
             if call(bar, "IsSnug") == true then
@@ -3381,30 +3726,33 @@ layoutView = function(view)
                     end
                 end
             end
+            if pane then need = own.paneGiveBack(detail, bar, detailHeight, need) end
             -- THE BAR KEEPS THE PANE'S FOOT, to the unit, in every state: the window's
-            -- listings well fills the room above it; a dock's pane gives that room as the
-            -- gap before the bar, down to none. A bar that floated a few units over the
-            -- foot in one state had its presses somewhere else in the next.
+            -- listings well fills the room above it, and the auction house's pane its
+            -- band's well; a dock's pane gives that room as the gap before the bar, down
+            -- to none. A bar that floated a few units over the foot in one state had its
+            -- presses somewhere else in the next.
             local room = detailHeight - need
-            if not own.fillWell(detail, room) and room ~= 0 and room >= -detail._gap
+            if not own.fillWell(detail, room) and not own.fillPaneWell(view, detail, room)
+                and room ~= 0 and room >= -detail._gap
                 and own.barHoldsPress(detail.bar) then
                 own.barGap(detail, detail._gap + room)
             end
         end
         detail:Reflow()
-        -- THE RUN STRIP AT THE FOOT: in the window the list's well fills its column down
-        -- to the strip, whose press row stands level with the action bar's beside it. A
-        -- dock's tab keeps the strip a gap under the list's card, its rows ending there;
-        -- a list taller than the room keeps the strip at the foot and scrolls. The action
-        -- bar holds the pane's foot: its presses move money and never hop under the
-        -- pointer. An empty list's view keeps the whole column.
+        -- THE RUN STRIP AT THE FOOT: in the window and the auction house's pane the list's
+        -- well fills its column down to the strip, whose press row stands level with the
+        -- action bar's beside it. Another dock's tab keeps the strip a gap under the
+        -- list's card, its rows ending there; a list taller than the room keeps the strip
+        -- at the foot and scrolls. The action bar holds the pane's foot: its presses move
+        -- money and never hop under the pointer. An empty list's view keeps the whole column.
         local stripShown = strip ~= nil and shownFlag(strip)
         local listBottom = height
         local listTop = top + headerSpace
         if stripShown then
             local stripTop = math.max(listTop + listHeightFor(1) + small,
                 height - stripHeight)
-            local need = (view.dock and #shown > 0)
+            local need = (view.dock and not pane and not watchPane and #shown > 0)
                 and tonumber(call(view.list, "NeedHeight")) or nil
             if need ~= nil and need > 0 then
                 local fitted = listTop + math.max(listHeightFor(1), math.ceil(need)) + small
@@ -3418,6 +3766,7 @@ layoutView = function(view)
         own.placeFinder(view, root, 0, -(top + headerSpace), listWidth,
             math.max(listHeightFor(1), listBottom - top - headerSpace))
     end
+    if watching then own.fitWatchSubline(view, watchPane) end
     if wanted > 0 then view.bandRows = rows end
     fillBand(detail)
     return true
@@ -3594,7 +3943,7 @@ local function clearDetail(detail)
     if detail.loadPage ~= nil then clearLabel(detail.loadPage.word) end
     bindItem(detail.item, nil, nil)
     detail._bandLive, detail._capCopper, detail._listNameLive = false, nil, false
-    detail._switchesLive = false
+    detail._switchesLive, detail._paneWell = false, nil
     clearBand(detail)
     -- The editor's row is NOT hidden here and shown again by the paint: hiding the
     -- row takes the keyboard from the box the player is typing in. paintView shows

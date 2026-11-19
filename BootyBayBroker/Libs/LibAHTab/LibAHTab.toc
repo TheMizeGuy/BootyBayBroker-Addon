@@ -1,0 +1,9 @@
+## Interface: 100000
+## Title: LibAHTab
+## Version: 2ddbec5
+## Author: plusmouse
+## OptionalDeps: LibStub
+
+LibStub\LibStub.lua
+
+LibAHTab.xml

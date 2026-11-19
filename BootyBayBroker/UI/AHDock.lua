@@ -1,11 +1,13 @@
 -- UI/AHDock.lua — the dock: our surfaces beside a Blizzard window. `UI.Dock(id, spec)`
 -- is the generic factory (auction house, merchant, bank), every host
 -- feature-detected at call time and never derived from the flavor; the auction
--- generation comes only from `BBB:AuctionGeneration()`. One content tree, two mounts:
--- embedded in the legacy panel's reserved region, or a companion frame. On the modern
--- house the dock is ALWAYS a companion: it calls no `PanelTemplates_` function and
--- writes into no frame it does not own, since a taint there breaks the player's own
--- protected purchases. This file renders no market figure and no task number.
+-- generation comes only from `BBB:AuctionGeneration()`. One content tree, three mounts:
+-- embedded in the legacy panel's reserved region, a pane inside the modern house where
+-- UI/AHPane.lua loaded (Retail and WoW Forever), or a companion frame. This file calls
+-- no `PanelTemplates_` function and writes into no frame it does not own, since a taint
+-- there breaks the player's own protected purchases; everything the pane does to the
+-- house is UI/AHPane.lua's, under its own contract. This file renders no market figure
+-- and no task number.
 
 local _, BBB = ...
 
@@ -242,6 +244,39 @@ local function storedMount()
     return "auto"
 end
 
+-- The pane mount's own steps (UI/AHPane.lua does the house's part), kept in one table:
+-- this file sits near the 200-local ceiling.
+local PANE = {}
+
+-- A reading off a frame the CLIENT owns (the house, its tabs and close button, the
+-- library's tabs) may come back a SECRET: `type` answers its real type, and any
+-- comparison, arithmetic or truth test of one raises. `issecretvalue` names one and is
+-- asked before anything else reads the value, so a secret reading is an unreadable one:
+-- `PANE.read` refuses it as `call` refuses a raise, `PANE.field` answers nil.
+function PANE.secret(value)
+    local test = rawget(_G, "issecretvalue")
+    if type(test) ~= "function" then return false end
+    local ok, answer = pcall(test, value)
+    if not ok or answer then return true end
+    return false
+end
+
+function PANE.read(object, method, ...)
+    if type(object) ~= "table" then return false end
+    local fn = object[method]
+    if type(fn) ~= "function" then return false end
+    local ok, value = pcall(fn, object, ...)
+    if not ok or PANE.secret(value) then return false end
+    if value == nil then return true end
+    return value
+end
+
+function PANE.field(object, name)
+    local value = field(object, name)
+    if PANE.secret(value) then return nil end
+    return value
+end
+
 -- The stored field that holds whether THIS dock is open (Window.lua `UI.DOCK_OPEN_FIELD`),
 -- or nil for a dock that keeps no answer: one dock's close is never another's.
 local function openField(dock)
@@ -390,23 +425,23 @@ local SCAN_TEXT = {
         return label("UI_DOCK_SCAN_TIP", "Asks this auction house for every listing"
             .. " at once. Leave the window open until it finishes.")
     end,
-    -- The flush rule, said only once there is a scan to keep (`scanCaptured`), beside
-    -- the press that does it: saved data is written at a reload or logout. It names
-    -- neither a sync nor where a scan goes, so it fits every install.
-    hint = function()
-        return label("UI_DOCK_SCAN_SAVE_HINT",
-            "This scan is saved when you reload or log out.")
-    end,
-    -- The press beside that sentence, and its hover: `BBB:RequestSync`, the legacy
-    -- panel's own Sync now, which reloads the interface from the player's own click.
+    -- The press that keeps a scan this session reached (`scanCaptured`), and its hover:
+    -- `BBB:RequestSync`, the legacy panel's own Sync now, which reloads the interface
+    -- from the player's own click. Its caption and hover say what it does, so no line
+    -- beside it repeats them.
     save = function() return label("UI_DOCK_SCAN_SAVE", "Reload to save") end,
     saveTip = function()
         return label("UI_DOCK_SCAN_SAVE_TIP",
             "Reloads your interface to save this scan now.")
     end,
+    -- Beside that press while a fight greys it.
+    combat = function()
+        return label("UI_DOCK_SCAN_COMBAT", "In combat: reload once the fight ends.")
+    end,
     -- What a scan does for the player on Forever, where the window it opens does not
     -- close: the scan-fresh source prices the tooltip and the bag line on this realm
-    -- at once. No window, no figure and no site: a promise about the next scan.
+    -- at once. No window, no figure and no site: a promise about the next scan, said
+    -- only until this house has a finished scan (`paintScan`).
     rewardForever = function()
         return label("UI_DOCK_SCAN_REWARD_FOREVER",
             "When a scan finishes, your item tooltips and bags show this"
@@ -635,11 +670,11 @@ local function verdictIsThisVisits(last)
 end
 
 -- Did the store take a sweep at this house THIS session? Only that is unwritten until a
--- reload or logout, so only then does the save sentence (and press) show. The lane's own
--- reading (`BBB:ReplicateSweepUnsaved`), never the last verdict: a visit the store
--- refused left nothing to save, and a refusal after a stored sweep leaves that sweep
--- unsaved. Not `verdictIsThisVisits` either: the save sentence stays up on every later
--- visit to this house in the session.
+-- reload or logout, so only then does Reload to save show. The lane's own reading
+-- (`BBB:ReplicateSweepUnsaved`), never the last verdict: a visit the store refused left
+-- nothing to save, and a refusal after a stored sweep leaves that sweep unsaved. Not
+-- `verdictIsThisVisits` either: the press stays up on every later visit to this house in
+-- the session.
 local function scanCaptured()
     local key = thisHouseKey()
     return key ~= nil and ask("ReplicateSweepUnsaved", key) == true
@@ -699,7 +734,7 @@ end
 -- the glyph's tone, and the title (nil sentence where the title says it all or another
 -- row carries it). A LADDER of resolver calls, never a table of pairs, which
 -- test_locales could not read (Core.lua's `LastVisitText` keeps the same rule). An
--- unknown outcome falls to the idle sentence. Tones: a limit of the game or house is
+-- unknown outcome falls to the ready title alone. Tones: a limit of the game or house is
 -- muted, a state the player can clear or wait out a warning, danger a refused or
 -- abandoned scan. A fourth answer, true, marks the delivered prices' line.
 local function scanVerdict()
@@ -810,7 +845,7 @@ local function scanVerdict()
     -- countdown row under the title carries the minutes.
     if replicateWait() ~= nil then return nil, "warn", SCAN_STATE.waiting end
     -- No automatic request comes (Bridge.lua AutoscanEnabled: the install's default or
-    -- the player's off), so the prompt says the press is how this house is read.
+    -- the player's off), so the line says so over Scan now.
     if ask("AutoscanEnabled") == false then
         -- Where delivered prices already price this house, the line says how fresh they
         -- are instead of asking for a scan the player does not need.
@@ -820,30 +855,25 @@ local function scanVerdict()
                 "Prices are loaded, last updated %s.",
                 delivered), "info", SCAN_STATE.ready, true
         end
-        return label("UI_DOCK_SCAN_IDLE_MANUAL", "The automatic scan is off. Press Scan now"
-            .. " to read every listing in this auction house."), "info", SCAN_STATE.ready
+        return label("UI_DOCK_SCAN_IDLE_MANUAL", "The automatic scan is off."), "info",
+            SCAN_STATE.ready
     end
-    return label("UI_DOCK_SCAN_IDLE", "Press Scan now to read every listing in this"
-        .. " auction house."), "info", SCAN_STATE.ready
+    -- The title and the press beside it say it all.
+    return nil, "info", SCAN_STATE.ready
 end
 
--- The last scan this house banked (the state above is this visit's). Both figures off
--- ONE envelope (`GetLastScanAt` / `GetLastScanRows`, twins over one fail-closed key), so
--- a clock and a count never come from two realms. Not "saved": the store reaches disk
--- at the next reload, which the save sentence below says.
+-- The last scan this house banked (the state above is this visit's), or nil where it
+-- has none. Both figures off ONE envelope (`GetLastScanAt` / `GetLastScanRows`, twins
+-- over one fail-closed key), so a clock and a count never come from two realms. Not
+-- "saved": the store reaches disk at the next reload, which Reload to save does. The
+-- second answer, true, is this house's scan RECORD, which the reward line also reads.
 local function scanLastText()
     local at = ask("GetLastScanAt")
     local rows = ask("GetLastScanRows")
-    if at == nil or rows == nil then
-        return label("UI_DOCK_SCAN_LAST_NEVER",
-            "No finished scan of this auction house yet.")
-    end
+    if at == nil or rows == nil then return nil end
     local age = ask("ScanAgeText", at)
     local phrase = BBB.ListingPhrase and BBB:ListingPhrase(rows)
-    if type(age) ~= "string" or not phrase then
-        return label("UI_DOCK_SCAN_LAST_NEVER",
-            "No finished scan of this auction house yet.")
-    end
+    if type(age) ~= "string" or not phrase then return nil end
     return BBB.FormatLabel("UI_DOCK_SCAN_LAST", "Last scan: %s, %s", age, phrase), true
 end
 
@@ -854,19 +884,40 @@ end
 -- the foot: Scan now right-aligned, Save now to its left when there is a scan to save.
 -- Each row below in stacking order with the gap it is owed (a spacing token) and whether
 -- it hangs under the state title's indent; a hidden row takes no room and no gap.
+-- `group` rows are the status the wide layout centres in its well, with the gap and face
+-- they take there (`wideGap`, `wideFont`) where those differ.
 local SCAN_ROWS = {
     { key = "scanTitle", gap = nil },
-    { key = "scanState", gap = "md" },
-    { key = "scanPhase", gap = "xs", indent = true, font = "small" },
-    { key = "scanBar", gap = "sm", indent = true },
-    { key = "scanWait", gap = "sm", indent = true, font = "small" },
-    { key = "scanLast", gap = "lg", font = "small" },
-    { key = "scanReward", gap = "xs", font = "small" },
-    -- The save sentence is a note about the facts above, not one of them: a step of
-    -- its own, so a wrapped saved-scan line and it never read as one paragraph.
-    { key = "scanHint", gap = "md", font = "small" },
+    { key = "scanState", gap = "md", group = true },
+    { key = "scanPhase", gap = "xs", indent = true, font = "small", group = true,
+        wideGap = "sm", wideFont = "body" },
+    { key = "scanBar", gap = "sm", indent = true, group = true, wideGap = "md" },
+    { key = "scanWait", gap = "sm", indent = true, font = "small", group = true,
+        wideGap = "md" },
+    { key = "scanLast", gap = "lg", font = "small", group = true },
+    -- Said only where no last scan stands, so it opens the facts at their step.
+    { key = "scanReward", gap = "lg", font = "small", group = true },
+    -- The combat line a fight puts beside the greyed reload press: a step of its own
+    -- under the facts, so it never reads as one of them.
+    { key = "scanHint", gap = "md", font = "small", note = true },
     { key = "scanNow", gap = "lg", foot = true },
 }
+
+-- THE WIDE LAYOUT, on the pane's well, framed as the pane's other tabs are: the heading,
+-- one list well under it down to the press row, and in the well one centred status in
+-- the kit's state-view order (the state's badge and title in the heading register, its
+-- sentence, the bar while a read is counted, then the facts), each line on the well's
+-- axis at the state view's measure (`UI.STATE_CENTER_MAX_WIDTH`), the group centred
+-- down the well. The presses stand at the section's foot on its own ground, Scan now at
+-- the right end, as Shopping's press stands under its list; the combat line takes the
+-- row's left.
+SCAN_ROWS.WIDE_MEASURE = 540
+-- The presses that stand left of Scan now on the wide layout's press row.
+SCAN_ROWS.FOOT_PRESSES = { "scanSave", "scanReload" }
+
+-- Every mounted scan view. One per dock in practice, a list because the dock factory
+-- promises nothing about how many docks declare the section.
+local scanViews = {}
 
 -- The section's width: the compact column the chrome leaves (the companion less its
 -- body padding on both sides). Every cell takes all of it; the dock's own padding is
@@ -898,14 +949,16 @@ local function lineFloor(token)
     return 12
 end
 
--- One row's height. A LABEL is measured, because three of them wrap and no constant
--- here knows how many lines the client folds a sentence into; a FRAME (the heading,
--- the state line, the bar, the press) is its own height.
-local function scanRowHeight(cell, row)
-    if row.font ~= nil and type(UI.TextHeight) == "function" then
-        local ok, measured = pcall(UI.TextHeight, cell, lineFloor(row.font))
+-- One row's height, in the face it wears on the well where `wide`. A LABEL is measured,
+-- because three of them wrap and no constant here knows how many lines the client folds
+-- a sentence into; a FRAME (the heading, the state line, the bar, the press) is its own
+-- height.
+local function scanRowHeight(cell, row, wide)
+    local font = wide and row.wideFont or row.font
+    if font ~= nil and type(UI.TextHeight) == "function" then
+        local ok, measured = pcall(UI.TextHeight, cell, lineFloor(font))
         if ok and type(measured) == "number" then return measured end
-        return lineFloor(row.font)
+        return lineFloor(font)
     end
     if type(cell.ContentHeight) == "function" then
         local ok, height = pcall(cell.ContentHeight, cell)
@@ -916,17 +969,214 @@ local function scanRowHeight(cell, row)
     return themeRow("regular", 20)
 end
 
+-- Whether anchor `i` of `frame` is exactly this one.
+function SCAN_ROWS.at(frame, i, point, relativeTo, relativePoint, x, y)
+    if type(frame.GetPoint) ~= "function" then return false end
+    local ok, p, r, rp, px, py = pcall(frame.GetPoint, frame, i)
+    return ok and p == point and r == relativeTo and rp == relativePoint and px == x
+        and py == y
+end
+
+-- Anchor `frame` by one point, or two where a second is given, unless it already stands
+-- exactly there: a re-anchor to the same place moves nothing, yet the client lays the
+-- frame and every region hung from it out again, and the wide layout places on every
+-- repaint of a running scan. Answers whether it moved.
+function SCAN_ROWS.pin(frame, p1, r1, rp1, x1, y1, p2, r2, rp2, x2, y2)
+    if type(frame) ~= "table" then return false end
+    if call(frame, "GetNumPoints") == (p2 and 2 or 1)
+        and SCAN_ROWS.at(frame, 1, p1, r1, rp1, x1, y1)
+        and (p2 == nil or SCAN_ROWS.at(frame, 2, p2, r2, rp2, x2, y2)) then
+        return false
+    end
+    call(frame, "ClearAllPoints")
+    call(frame, "SetPoint", p1, r1, rp1, x1, y1)
+    if p2 ~= nil then call(frame, "SetPoint", p2, r2, rp2, x2, y2) end
+    return true
+end
+
+-- The wide layout's press row, measured and (with `place`) placed at the section's foot:
+-- Scan now at its right end, the press beside it to its left, and the combat line from
+-- the section's left edge to that press, every part on the row's middle line. As tall
+-- as the kit's press row, or as the line where it wraps. Answers the row's height.
+function SCAN_ROWS.placeFoot(view, place)
+    local container = view.container
+    local width = call(container, "GetWidth")
+    if type(width) ~= "number" or width <= 0 then width = nil end
+    local row = type(UI.ActionBarRowHeight) == "function" and UI.ActionBarRowHeight(width)
+        or themeRow("bar", 24)
+    local now, hint = container.scanNow, container.scanHint
+    local height = row
+    if hint ~= nil and call(hint, "IsShown") == true then
+        for _, spec in ipairs(SCAN_ROWS) do
+            if spec.note then height = math.max(row, scanRowHeight(hint, spec)) end
+        end
+    end
+    if not place then return height end
+    local left = now
+    SCAN_ROWS.pin(now, "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, (height - row) / 2)
+    local step = -themeSpace("sm", 4)
+    for _, key in ipairs(SCAN_ROWS.FOOT_PRESSES) do
+        local press = container[key]
+        SCAN_ROWS.pin(press, "TOPRIGHT", now, "TOPLEFT", step, 0)
+        if call(press, "IsShown") == true then left = press end
+    end
+    SCAN_ROWS.pin(hint, "LEFT", container, "BOTTOMLEFT", 0, height / 2,
+        "RIGHT", left, "LEFT", -themeSpace("md", 8), 0)
+    return height
+end
+
+-- How many lines `cell` folds into at its width, off one line's height.
+function SCAN_ROWS.lines(cell, line)
+    return math.floor(UI.TextHeight(cell, 0) / line + 0.5)
+end
+
+-- A centred sentence's lines balanced as the kit's state view balances its own: where the
+-- last line would hold under a quarter of the measure (a word or two alone), the width
+-- narrows to the least that keeps the line count, found on the client's own wrap in a
+-- few tries and cut nowhere. Answers the width set.
+function SCAN_ROWS.balance(cell, measure, font)
+    call(cell, "SetWidth", measure)
+    if type(UI.TextHeight) ~= "function" or type(UI.TextWidth) ~= "function" then
+        return measure
+    end
+    local line = call(cell, "GetLineHeight")
+    if type(line) ~= "number" or line <= 0 then line = lineFloor(font) end
+    local count = SCAN_ROWS.lines(cell, line)
+    if count < 2 then return measure end
+    local whole = UI.TextWidth(cell, 0)
+    if whole - (count - 1) * measure > measure / 4 then return measure end
+    local lo, hi = math.floor(whole / count), measure
+    for _ = 1, 8 do
+        if hi - lo <= 1 then break end
+        local mid = math.floor((lo + hi) / 2)
+        call(cell, "SetWidth", mid)
+        if SCAN_ROWS.lines(cell, line) <= count and call(cell, "IsTruncated") ~= true then
+            hi = mid
+        else
+            lo = mid
+        end
+    end
+    call(cell, "SetWidth", hi)
+    return hi
+end
+
+-- The wide layout, measured and (with `place`) placed: the heading at the section's top
+-- left, the well from under it to the press row, the shown `group` rows centred in the
+-- well (each line on its axis at the measure, a sentence balanced within it, the
+-- state's badge and title together as one line), and the press row. Answers the height
+-- the section's content comes to.
+function SCAN_ROWS.placeWide(view, place)
+    local container = view.container
+    local measure = tonumber(UI.STATE_CENTER_MAX_WIDTH) or 440
+    local width = call(container, "GetWidth")
+    if type(width) == "number" and width > 0 then
+        measure = math.max(1, math.min(measure, width - 2 * themeSpace("lg", 12)))
+    end
+    local state = container.scanState
+    if place and state ~= nil and state.title ~= nil then
+        local indent = scanIndent()
+        local own = type(UI.TextWidth) == "function" and UI.TextWidth(state.title, 0) or 0
+        local titleWidth = math.max(1, math.min(math.ceil(own) + 1, measure - indent))
+        call(state.title, "SetWidth", titleWidth)
+        call(state, "SetWidth", indent + titleWidth)
+    end
+    -- The shown rows and their offsets, in two lists the view keeps, so a placing builds
+    -- no table.
+    local cells, offsets = view.wideCells, view.wideOffsets
+    if cells == nil then
+        cells, offsets = {}, {}
+        view.wideCells, view.wideOffsets = cells, offsets
+    end
+    local count, height = 0, 0
+    for i = 1, #SCAN_ROWS do
+        local row = SCAN_ROWS[i]
+        local cell = container[row.key]
+        if row.group and cell ~= nil then
+            -- The width first, so a sentence folds at the measure before it is measured.
+            local font = row.wideFont or row.font
+            if place and font ~= nil then
+                SCAN_ROWS.balance(cell, measure, font)
+            elseif place and cell ~= state then
+                call(cell, "SetWidth", measure)
+                if type(cell.FillToWidth) == "function" then pcall(cell.FillToWidth, cell) end
+            end
+            if call(cell, "IsShown") ~= false then
+                if count > 0 then height = height + themeSpace(row.wideGap or row.gap, 8) end
+                count = count + 1
+                cells[count], offsets[count] = cell, height
+                height = height + scanRowHeight(cell, row, true)
+            end
+        end
+    end
+    local foot = SCAN_ROWS.placeFoot(view, place)
+    local gap, footGap = themeSpace("sm", 4), themeSpace("md", 8)
+    if place then
+        local well = view.well
+        if well ~= nil then
+            SCAN_ROWS.pin(well, "TOPLEFT", container.scanTitle, "BOTTOMLEFT", 0, -gap,
+                "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, foot + footGap)
+            -- One level UNDER the container, re-asserted on every placing: the status's
+            -- lines are regions of the container and draw on the well.
+            local level = call(container, "GetFrameLevel")
+            if type(level) == "number" then
+                call(well, "SetFrameLevel", math.max(0, level - 1))
+            end
+        end
+        local half = math.floor(height / 2 + 0.5)
+        for i = 1, count do
+            SCAN_ROWS.pin(cells[i], "TOP", well or container, "CENTER", 0, half - offsets[i])
+        end
+    end
+    return scanRowHeight(container.scanTitle, SCAN_ROWS[1]) + gap + height
+        + 2 * themeSpace("xl", 16) + footGap + foot
+end
+
+-- The status's faces for the mount: on the well the state title in the heading register
+-- and each `wideFont` row in its face, as the kit's state view sets its title and reason,
+-- every line centred; in the companion the faces and the left edge its build gave them.
+function SCAN_ROWS.dress(view, wide)
+    local container, t = view.container, theme()
+    if t ~= nil and type(t.applyFont) == "function" then
+        local title = view.state ~= nil and view.state.title or nil
+        if title ~= nil then
+            pcall(t.applyFont, title, wide and "head" or "body")
+            if type(t.color) == "function" then
+                local ok, r, g, b, a = pcall(t.color, wide and "text.head" or "text.hi")
+                if ok and r ~= nil then call(title, "SetTextColor", r, g, b, a) end
+            end
+        end
+        for _, row in ipairs(SCAN_ROWS) do
+            local cell = container[row.key]
+            if row.wideFont ~= nil and cell ~= nil then
+                pcall(t.applyFont, cell, wide and row.wideFont or row.font)
+            end
+        end
+    end
+    for _, cell in ipairs({ view.phase, view.wait, view.last, view.reward }) do
+        call(cell, "SetJustifyH", wide and "CENTER" or "LEFT")
+    end
+end
+
 -- Stack the section's rows from their MEASURED heights and answer the total. One walk
 -- for both callers, `contentHeight` (the dock sizing itself) and the repaint, so they
--- agree; `place = false` measures without touching an anchor.
+-- agree; `place = false` measures without touching an anchor. The wide layout is
+-- `SCAN_ROWS.placeWide`'s.
 local function stackScan(container, place)
     if type(container) ~= "table" then return nil end
+    local view = nil
+    for _, candidate in ipairs(scanViews) do
+        if candidate.container == container then view = candidate end
+    end
+    if view ~= nil and view.mode == "wide" then return SCAN_ROWS.placeWide(view, place) end
     local indent = scanIndent()
     local y, shown = 0, 0
     for i = 1, #SCAN_ROWS do
         local row = SCAN_ROWS[i]
         local cell = container[row.key]
-        if cell ~= nil and call(cell, "IsShown") ~= false then
+        -- The combat line's row is held, one line at least, while Reload to save stands,
+        -- so a fight's line takes room the companion was sized with.
+        local held = row.note and call(container.scanSave, "IsShown") == true
+        if cell ~= nil and (held or call(cell, "IsShown") ~= false) then
             if shown > 0 and row.gap ~= nil then y = y + themeSpace(row.gap, 8) end
             if place then
                 call(cell, "ClearAllPoints")
@@ -942,7 +1192,9 @@ local function stackScan(container, place)
                         row.indent and indent or 0, -y)
                 end
             end
-            y = y + scanRowHeight(cell, row)
+            local height = scanRowHeight(cell, row)
+            if held then height = math.max(height, lineFloor(row.font)) end
+            y = y + height
             shown = shown + 1
         end
     end
@@ -1022,12 +1274,13 @@ local function paintScan(view)
     -- Where the neutral house IS scanned as its own market, the row says that instead,
     -- since the faction house's last scan does not describe this one.
     local keyed = shutKey == nil and neutralKeyed()
+    -- This house's scan RECORD (the envelope `scanLastText` reads, never a price): only a
+    -- scan that did finish is said.
+    local finished = select(2, scanLastText()) == true
     if keyed then
         showCell(view.last, neutralKeyedText, true)
     else
-        -- Beside the delivered prices' line, only a scan that did finish is said.
-        showCell(view.last, scanLastText, not neutral
-            and (not delivered or select(2, scanLastText()) == true))
+        showCell(view.last, scanLastText, not neutral and finished)
     end
     local wait = nil
     if shutKey == nil and not live and not neutral then wait = replicateWait() end
@@ -1047,27 +1300,23 @@ local function paintScan(view)
     -- What a scan does: never with the kill switch off, never where no scan can run,
     -- and IDLE ONLY (it promises the next press): under the "Ready to scan" title alone,
     -- never beside a wait, a stop, a result or delivered prices, which need no scan. It
-    -- names no window on any edition.
+    -- names no window on any edition, and it is said only until this house has a
+    -- finished scan: once the player has scanned here it explains nothing new.
     local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
         and not keyed and not live and title == SCAN_STATE.ready and not delivered
+        and not finished
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
         earns and true or false)
-    -- THE SAVE SENTENCE AND ITS PRESS, only over a sweep this session reached and has
-    -- not written out yet (`scanCaptured`): before the first scan, with the lane shut
-    -- or at a neutral house there is nothing a reload would keep.
+    -- RELOAD TO SAVE, only over a sweep this session reached and has not written out yet
+    -- (`scanCaptured`): before the first scan, with the lane shut or at a neutral house
+    -- there is nothing a reload would keep.
     local captured = shutKey == nil and not live and not neutral and scanCaptured()
     -- In a fight the reload press greys (below): its line says so, and when it comes
-    -- back, where the save sentence stands, as Cancel scan's and Auctioning's do. Only
-    -- in that sentence's place, and no longer than it: the dock does not refit in a
-    -- fight, so a line it did not already hold would push the presses past its foot.
-    -- With the lane shut the greyed Reload's own reason says the fight.
-    if inCombat() and captured then
-        showCell(view.hint, function()
-            return label("UI_DOCK_SCAN_COMBAT", "In combat: reload once the fight ends.")
-        end, true)
-    else
-        showCell(view.hint, SCAN_TEXT.hint, captured and true or false)
-    end
+    -- back, as Cancel scan's and Auctioning's do. In the companion it stands in the row
+    -- the stack holds while the press stands (`stackScan`): the dock does not refit in a
+    -- fight, so a row it did not already hold would push the presses past its foot. With
+    -- the lane shut the greyed Reload's own reason says the fight.
+    showCell(view.hint, SCAN_TEXT.combat, inCombat() and captured)
     if view.save ~= nil then
         if type(view.save.Refresh) == "function" then pcall(view.save.Refresh, view.save) end
         -- GREYED IN COMBAT with the refusal's own words (RequestSync declines in
@@ -1127,10 +1376,6 @@ local function repaintScan(view)
     stackScan(view.container, true)
     return true
 end
-
--- Every mounted scan view. One per dock in practice, a list because the dock factory
--- promises nothing about how many docks declare the section.
-local scanViews = {}
 
 -- Repaint every mounted scan view. Published because the hook below is installed on
 -- the addon table and has to reach this file-local.
@@ -1198,15 +1443,103 @@ end
 local SCAN_SURFACE = {
     tabKey = "UI_DOCK_TAB_SCAN",
     tabFallback = "Scan",
-    -- MEASURED, not declared: three cells wrap at the client's own advances.
+    -- MEASURED, not declared: three cells wrap at the client's own advances. Measured as
+    -- the section is laid out, which the dock asks for before it measures.
     contentHeight = function(container) return stackScan(container, false) end,
+    -- The compact column, or the wide layout's measure.
+    contentWidth = function(_, mode)
+        if mode == "wide" then return SCAN_ROWS.WIDE_MEASURE end
+        return scanCellWidth()
+    end,
+    -- The dock's say on the shape, after the build and on every refit. The companion's
+    -- stack is the build's own, so a compact call on a compact view moves nothing; a
+    -- change of mode dresses the cells for it, puts the well up or away and re-stacks.
+    layout = function(container, mode)
+        local view = nil
+        for _, candidate in ipairs(scanViews) do
+            if candidate.container == container then view = candidate end
+        end
+        if view == nil then return false end
+        mode = mode == "wide" and "wide" or "compact"
+        if view.mode == mode then
+            if mode == "wide" then repaintScan(view) end
+            return true
+        end
+        view.mode = mode
+        local wide = mode == "wide"
+        local indent = scanIndent()
+        local width = scanCellWidth()
+        local row = nil
+        if wide then
+            width = SCAN_ROWS.WIDE_MEASURE
+            local own = call(container, "GetWidth")
+            if type(own) == "number" and own > 0 and own < width then width = own end
+            row = type(UI.ActionBarRowHeight) == "function"
+                and UI.ActionBarRowHeight(type(own) == "number" and own or nil)
+                or themeRow("bar", 24)
+            if view.well == nil then
+                -- The kit's list well (Theme.material "well"), the ground the pane's
+                -- other tabs set their lists in: scenery under the status's words
+                -- (`placeWide` keeps it a level under the container), never in the
+                -- mouse's way.
+                view.well = UI.Frame(container, { material = "well" })
+                if view.well ~= nil then
+                    view.well._decoration = true
+                    call(view.well, "EnableMouse", false)
+                end
+                container.scanWell = view.well
+            end
+        end
+        call(view.title, "SetWidth", width)
+        SCAN_ROWS.dress(view, wide)
+        -- On the well `placeWide` sizes the status's cells to its measure at every
+        -- placing; back in the companion they take the column the build gave them.
+        if not wide then
+            if view.state ~= nil then
+                call(view.state, "SetWidth", width)
+                call(view.state.title, "SetWidth", width - indent)
+            end
+            call(view.phase, "SetWidth", width - indent)
+            call(view.bar, "SetWidth", width - indent)
+            if view.bar ~= nil and type(view.bar.FillToWidth) == "function" then
+                pcall(view.bar.FillToWidth, view.bar)
+            end
+            call(view.wait, "SetWidth", width - indent)
+            call(view.last, "SetWidth", width)
+            call(view.reward, "SetWidth", width)
+        end
+        -- The presses stand at the kit's press row on the well's foot and at their own
+        -- height in the companion, read before the first change.
+        view.pressHeights = view.pressHeights or {}
+        for _, press in ipairs({ view.button, view.save, view.reload }) do
+            if view.pressHeights[press] == nil then
+                local own = call(press, "GetHeight")
+                view.pressHeights[press] = type(own) == "number" and own or false
+            end
+            local height = row or view.pressHeights[press]
+            if height then call(press, "SetHeight", height) end
+        end
+        call(view.well, wide and "Show" or "Hide")
+        -- Back in the companion every cell starts where the build put it, so a hidden one
+        -- keeps no anchor the well gave it; the stack then places the shown ones.
+        if not wide then
+            for i = 1, #SCAN_ROWS do
+                local cell = container[SCAN_ROWS[i].key]
+                call(cell, "ClearAllPoints")
+                call(cell, "SetPoint", "TOPLEFT", container, "TOPLEFT", 0, 0)
+            end
+        end
+        repaintScan(view)
+        return true
+    end,
     build = function(container)
         if type(UI.Label) ~= "function" or type(UI.Button) ~= "function" then
             return false
         end
         local width = scanCellWidth()
         local indent = scanIndent()
-        local view = { container = container }
+        -- Built compact; the dock's `layout` call lays it out wide on the pane's well.
+        local view = { container = container, mode = "compact" }
         -- The resolver the sentence row reads, off the one ladder pass `paintScan`
         -- took; one closure per view, built once.
         view.phaseResolver = function() return view.detail end
@@ -1300,7 +1633,7 @@ local SCAN_SURFACE = {
         if view.last then pcall(view.last.SetResolver, view.last, scanLastText) end
 
         -- What a scan does. Built hidden and empty; `paintScan` shows it wherever a
-        -- scan can run. FOUR LINES for it and the save row, room for a translated
+        -- scan can run. FOUR LINES for it and the combat row, room for a translated
         -- sentence in the widest face.
         view.reward = UI.Label(container, {
             font = "small", color = "text.mid", width = width, wrap = true,
@@ -1308,7 +1641,7 @@ local SCAN_SURFACE = {
         })
         if view.reward then call(view.reward, "Hide") end
 
-        -- The flush rule, beside the press that saves now. Built hidden.
+        -- The combat line, beside the reload press a fight greys. Built hidden.
         view.hint = UI.Label(container, {
             font = "small", color = "text.low", width = width, wrap = true,
             maxLines = 4, point = anchorTop,
@@ -1334,8 +1667,8 @@ local SCAN_SURFACE = {
 
         -- SAVE NOW: `BBB:RequestSync` reloads straight from the player's click (ReloadUI
         -- is restricted, so never deferred) and refuses in combat. Built hidden, shown
-        -- with the save sentence. The click re-checks the fight, so a press reached in
-        -- combat greys under its reason.
+        -- over a sweep a reload would keep. The click re-checks the fight, so a press
+        -- reached in combat greys under its reason.
         view.save = UI.Button(container, {
             kind = "secondary", fit = true,
             key = SCAN_PAIR.save[1], fallback = SCAN_PAIR.save[2],
@@ -1484,10 +1817,10 @@ end
 --
 -- A surface entry may publish `layout(container, mode)` ("compact" or "wide"), with its
 -- `contentWidth` / `contentHeight` answering for that mode. The companion is always
--- compact (its 380-px column), the embedded legacy well wide. The mode is the MOUNT's,
--- never the flavor's.
+-- compact (its 380-px column), the embedded legacy well and the modern house's pane wide.
+-- The mode is the MOUNT's, never the flavor's.
 local function mountMode(dock)
-    if dock.mode == "embedded" then return "wide" end
+    if dock.mode == "embedded" or dock.mode == "pane" then return "wide" end
     return "compact"
 end
 
@@ -1667,6 +2000,8 @@ local paintPanelTitle
 -- with an inset keeps its inset, which is already a recessed well.
 local function groundsFor(dock)
     if dock.mode == "embedded" then return "well" end
+    -- The pane stands on the well UI/AHPane.lua lays inside the house.
+    if dock.mode == "pane" then return nil end
     local panel = dock.panel
     if panel == nil then return nil end
     if type(UI.NativeTemplate) ~= "function" or UI.NativeTemplate(panel) == nil then
@@ -1850,6 +2185,26 @@ local function resolveSections(dock)
     return true
 end
 
+-- THE PANE: the tab row stands in the house's header row with its bottom on the well's
+-- top (UI/AHPane.lua's `header`), and every surface `UI.DOCK_WELL_INSET` inside the well.
+local function placePane(dock)
+    local content, pane = dock.content, dock.pane
+    local inset = UI.DOCK_WELL_INSET
+    local bar = content.tabBar or content.heading
+    -- Re-anchored only where they moved (`SCAN_ROWS.pin`): this runs at the build and at
+    -- every show of the pane, and a section re-anchored in place lays out its tree again.
+    if bar ~= nil then
+        SCAN_ROWS.pin(bar, "BOTTOMLEFT", pane.header, "BOTTOMLEFT", 0, 0,
+            "BOTTOMRIGHT", pane.header, "BOTTOMRIGHT", 0, 0)
+        call(bar, "SetHeight", content.bare and 0 or tabHeight(bar))
+    end
+    for _, frame in pairs(dock.frames) do
+        SCAN_ROWS.pin(frame, "TOPLEFT", pane.well, "TOPLEFT", inset, -inset,
+            "BOTTOMRIGHT", pane.well, "BOTTOMRIGHT", -inset, inset)
+    end
+    return inset
+end
+
 -- Lay the tab row and the panes out for the mount and answer how far below the
 -- content's top the panes start. COMPANION: the chrome pads the content, so the row
 -- starts at its top-left and the panes `UI.DOCK_NAV_GAP` under its rule. EMBEDDED: the
@@ -1859,6 +2214,12 @@ end
 local function placeWell(dock)
     local content = dock.content
     if content == nil or dock.frames == nil then return nil end
+    -- A tree moved in or out of the pane's well repaints in the hue it now stands in.
+    local t = theme()
+    if t ~= nil and type(t.Rescope) == "function" then pcall(t.Rescope, content) end
+    if dock.mode == "pane" and dock.pane ~= nil and dock.pane.well ~= nil then
+        return placePane(dock)
+    end
     local embedded = dock.mode == "embedded"
     local inset = embedded and UI.DOCK_WELL_INSET or 0
     local top = embedded and themeSpace("md", 8) or 0
@@ -1907,15 +2268,16 @@ local function buildHeading(content, tab)
     return row
 end
 
-local function buildContent(dock)
+local function buildContent(dock, parent)
     if dock.content ~= nil then return dock.content end
     resolveSections(dock)
     if type(UI.Frame) ~= "function" or type(UI.TabBar) ~= "function" then return nil end
     -- Parented to UIParent at first and re-parented by the mount. A frame has to be
     -- born somewhere, and UIParent is the parent the companion mount keeps — so the
     -- embedded mount is the one that moves it, which is the rarer of the two across
-    -- the five clients.
-    local content = UI.Frame(_G.UIParent, {})
+    -- the five clients. The pane builds it on its own well, so every frame in it takes
+    -- its level from there.
+    local content = UI.Frame(parent or _G.UIParent, {})
     if content == nil then return nil end
     call(content, "Hide")
     dock.content = content
@@ -2008,7 +2370,7 @@ local function buildContent(dock)
         -- The companion's compact column: a row wider than it takes the bar's tight pass
         -- and then folds into a second row, so the companion keeps its width.
         room = function()
-            if dock.mode == "embedded" then return nil end
+            if dock.mode == "embedded" or dock.mode == "pane" then return nil end
             return UI.DOCK_COMPACT_CONTENT_WIDTH
         end,
         onSelect = function(id) selectTab(dock, id) end,
@@ -2036,8 +2398,8 @@ end
 -- and taken at the current effective scale in UIParent's units (`GetRight`, else
 -- `GetLeft() + GetWidth()`); an unmeasurable host keeps the DEFAULT side.
 local function scaleRatio(host)
-    local hostScale = call(host, "GetEffectiveScale")
-    local rootScale = call(_G.UIParent, "GetEffectiveScale")
+    local hostScale = PANE.read(host, "GetEffectiveScale")
+    local rootScale = PANE.read(_G.UIParent, "GetEffectiveScale")
     if type(hostScale) ~= "number" or type(rootScale) ~= "number" then return nil end
     -- `x ~= x` is NaN: a client that answers one must not be divided by it, and the
     -- arithmetic below would carry it through into every anchor.
@@ -2064,17 +2426,17 @@ end
 -- the whole of "measurable" (nil, and the dock takes its default side); the vertical
 -- pair may be nil on its own, which costs the two band rungs and nothing else.
 local function hostEdges(host)
-    local left, right = axisEdges(call(host, "GetLeft"), call(host, "GetRight"),
-        call(host, "GetWidth"))
+    local left, right = axisEdges(PANE.read(host, "GetLeft"), PANE.read(host, "GetRight"),
+        PANE.read(host, "GetWidth"))
     if left == nil then return nil end
-    local bottom, top = axisEdges(call(host, "GetBottom"), call(host, "GetTop"),
-        call(host, "GetHeight"))
+    local bottom, top = axisEdges(PANE.read(host, "GetBottom"), PANE.read(host, "GetTop"),
+        PANE.read(host, "GetHeight"))
     local ratio = scaleRatio(host) or 1
     return left * ratio, right * ratio, bottom and bottom * ratio, top and top * ratio
 end
 
 local function screenSize()
-    local width, height = call(_G.UIParent, "GetWidth"), call(_G.UIParent, "GetHeight")
+    local width, height = PANE.read(_G.UIParent, "GetWidth"), PANE.read(_G.UIParent, "GetHeight")
     return type(width) == "number" and width or nil,
         type(height) == "number" and height or nil
 end
@@ -2413,7 +2775,7 @@ local CORNER_FRAMES = { "MinimapCluster", "Minimap" }
 
 -- The bottom of a visible frame whose x-range meets the dock's column, or nil.
 local function bottomInColumn(frame, dockLeft, dockRight)
-    if frame == nil or call(frame, "IsVisible") ~= true then return nil end
+    if frame == nil or PANE.read(frame, "IsVisible") ~= true then return nil end
     local left, right, bottom = hostEdges(frame)
     if left == nil or type(bottom) ~= "number" then return nil end
     if right <= dockLeft or left >= dockRight then return nil end
@@ -2443,14 +2805,14 @@ end
 local HOST_CLOSE_ROW = 32
 
 local function closeBottom(host, dockLeft, dockRight)
-    local button = frameOrNil(field(host, "CloseButton"))
+    local button = frameOrNil(PANE.field(host, "CloseButton"))
     if button == nil then
-        local name = call(host, "GetName")
+        local name = PANE.read(host, "GetName")
         if type(name) == "string" then button = frameOrNil(_G[name .. "CloseButton"]) end
     end
     if button ~= nil then
         -- A close button the host hides is nothing to keep clear of.
-        if call(button, "IsVisible") ~= true then return nil end
+        if PANE.read(button, "IsVisible") ~= true then return nil end
         local left, right, bottom = hostEdges(button)
         if left ~= nil and type(bottom) == "number" then
             if right <= dockLeft or left >= dockRight then return nil end
@@ -2500,18 +2862,18 @@ local function tabRowReaches(dock, host, dockLeft)
     local widest, measured = nil, false
     local function note(tab)
         tab = frameOrNil(tab)
-        if tab == nil or call(tab, "IsShown") ~= true then return end
+        if tab == nil or PANE.read(tab, "IsShown") ~= true then return end
         local _, right = hostEdges(tab)
         if right == nil then return end
         measured = true
         if widest == nil or right > widest then widest = right end
     end
-    local tabs = field(host, "Tabs")
+    local tabs = PANE.field(host, "Tabs")
     if type(tabs) == "table" then
         for i = 1, #tabs do note(tabs[i]) end
     end
     -- The legacy row is published by NAME, contiguously from 1; the first gap ends it.
-    local name = call(host, "GetName")
+    local name = PANE.read(host, "GetName")
     if type(name) == "string" then
         for i = 1, 16 do
             local tab = _G[name .. "Tab" .. i]
@@ -2658,7 +3020,7 @@ local function anchorCompanion(dock, host)
     -- A measured surface is content-sized and host-clamped; a hard content minimum keeps
     -- at least the host viewport and may grow past it.
     local need, declaredHeight = measureContent(dock)
-    local available = call(host, "GetHeight")
+    local available = PANE.read(host, "GetHeight")
     if type(available) == "number" and available > 0 then
         available = available * (scaleRatio(host) or 1)
     else
@@ -2754,8 +3116,8 @@ local function rightmostShownTab(tabs)
     local best, bestRight = nil, nil
     for i = 1, #tabs do
         local tab = frameOrNil(tabs[i])
-        if tab ~= nil and call(tab, "IsShown") == true then
-            local right = call(tab, "GetRight")
+        if tab ~= nil and PANE.read(tab, "IsShown") == true then
+            local right = PANE.read(tab, "GetRight")
             if type(right) == "number" and (bestRight == nil or right >= bestRight) then
                 best, bestRight = tab, right
             end
@@ -2770,7 +3132,7 @@ end
 -- walk `tabRowReaches` already takes. READ ONLY, like every other reading of the host's
 -- row. Answers the row as a list.
 local function namedHostTabs(host)
-    local name = call(host, "GetName")
+    local name = PANE.read(host, "GetName")
     if type(name) ~= "string" then return nil end
     local row = {}
     for i = 1, 16 do
@@ -2787,9 +3149,27 @@ end
 -- picked "Keep a separate window") hung alone under the frame's bottom-right corner,
 -- far from the row whose last tab is our own.
 local function hostTabRow(host)
-    local tabs = field(host, "Tabs")
+    local tabs = PANE.field(host, "Tabs")
     if type(tabs) == "table" and rightmostShownTab(tabs) ~= nil then return tabs end
     return namedHostTabs(host) or tabs
+end
+
+-- The row as the player sees it: the host's own, then another addon's tabs that
+-- LibAHTab keeps in its own state after the house's last tab (UI/AHPane.lua reads them).
+-- Also answers the last of those shown, the row's end where no edge can be read.
+function PANE.row(host)
+    local tabs = hostTabRow(host)
+    local api = UI.AHPane
+    if type(api) ~= "table" or type(api.ForeignTabs) ~= "function" then return tabs end
+    local ok, foreign = pcall(api.ForeignTabs)
+    if not ok or type(foreign) ~= "table" or #foreign == 0 then return tabs end
+    local row, last = {}, nil
+    for i = 1, type(tabs) == "table" and #tabs or 0 do row[#row + 1] = tabs[i] end
+    for i = 1, #foreign do
+        row[#row + 1] = foreign[i]
+        if PANE.read(foreign[i], "IsShown") == true then last = foreign[i] end
+    end
+    return row, last
 end
 
 -- The legacy auction house's named row, whose last tab is our own (AuctionTab.lua's). Asked
@@ -2797,16 +3177,17 @@ end
 -- last tab is Blizzard's.
 local function legacyAuctionRow(dock, host)
     return type(dock) == "table" and dock.id == "auction"
-        and hostTabRow(host) ~= field(host, "Tabs")
+        and hostTabRow(host) ~= PANE.field(host, "Tabs")
 end
 
 local function lastHostTab(host)
-    local tabs = hostTabRow(host)
+    local tabs, foreignLast = PANE.row(host)
     if type(tabs) == "table" then
         local measured = rightmostShownTab(tabs)
         if measured ~= nil then return measured end
     end
-    local named = frameOrNil(field(host, "AuctionsTab"))
+    if foreignLast ~= nil then return foreignLast end
+    local named = frameOrNil(PANE.field(host, "AuctionsTab"))
     if named ~= nil then return named end
     if type(tabs) ~= "table" then return nil end
     for i = #tabs, 1, -1 do
@@ -2821,20 +3202,26 @@ end
 -- overlap, Blizzard's Classic -15; positive on the modern family, gapped by 3). A
 -- reading wider than a tab is refused, so the declared fallback stands.
 local function tabRowGap(dock, host, last)
-    local tabs = hostTabRow(host)
+    local tabs = PANE.row(host)
     if type(tabs) ~= "table" then return nil end
     local index = nil
     for i = 1, #tabs do
         if frameOrNil(tabs[i]) == last then index = i break end
     end
     if index == nil or index < 2 then return nil end
-    local previous = frameOrNil(tabs[index - 1])
-    if previous == nil then return nil end
-    local right = call(previous, "GetRight")
-    local left = call(last, "GetLeft")
+    -- The tab before it, or past a hidden one whose edge the client does not report
+    -- (our pane's tab under the separate window) to the next that does.
+    local right = nil
+    for i = index - 1, 1, -1 do
+        local tab = frameOrNil(tabs[i])
+        local edge = tab ~= nil and PANE.read(tab, "GetRight") or nil
+        if type(edge) == "number" then right = edge break end
+        if tab == nil or PANE.read(tab, "IsShown") == true then break end
+    end
+    local left = PANE.read(last, "GetLeft")
     if type(right) ~= "number" or type(left) ~= "number" then return nil end
     local gap = left - right
-    local width = call(last, "GetWidth")
+    local width = PANE.read(last, "GetWidth")
     if type(width) ~= "number" or width <= 0 then return nil end
     if gap < -width or gap > width then return nil end
     -- ON THE LEGACY AUCTION ROW THE LAST TAB IS OUR OWN (AuctionTab.lua's), so a toggle
@@ -2849,12 +3236,12 @@ end
 -- sit at host + 1 and lift themselves four more (`PanelTabButtonMixin:OnLoad`), so one
 -- above the LAST tab is where a fourth belongs; host + the declared lift is the floor.
 local function liftToggle(dock, host, last)
-    local strata = call(host, "GetFrameStrata")
+    local strata = PANE.read(host, "GetFrameStrata")
     if type(strata) == "string" then call(dock.toggle, "SetFrameStrata", strata) end
     local wanted = nil
-    local level = call(host, "GetFrameLevel")
+    local level = PANE.read(host, "GetFrameLevel")
     if type(level) == "number" then wanted = level + UI.DOCK_TOGGLE_LEVEL_LIFT end
-    local row = last ~= nil and call(last, "GetFrameLevel") or nil
+    local row = last ~= nil and PANE.read(last, "GetFrameLevel") or nil
     if type(row) == "number" and (wanted == nil or row + 1 > wanted) then
         wanted = row + 1
     end
@@ -2887,6 +3274,13 @@ local TOGGLE_FALLBACK_WIDTH = 120
 -- A measurement this client refuses leaves the fallback width alone rather than
 -- collapsing the tab to nothing — the rule every other reading in this file follows.
 local function fitToggle(toggle)
+    -- Where the pane's file loaded, by the house's own rule, which also lets go of the
+    -- caption bound the template's first show left (UI/AHPane.lua `SizeTab`).
+    local pane = UI.AHPane
+    if type(pane) == "table" and type(pane.SizeTab) == "function" then
+        local ok, width = pcall(pane.SizeTab, toggle)
+        if ok and type(width) == "number" then return width end
+    end
     if type(UI.TextWidth) ~= "function" then return nil end
     local caption = toggle.caption
     if caption == nil then return nil end
@@ -2965,7 +3359,7 @@ end
 -- its own row), so it neither overhangs the row nor stands short of it.
 local function matchRowHeight(dock, last)
     if not dock.skinned or dock.toggle == nil or last == nil then return nil end
-    local height = call(last, "GetHeight")
+    local height = PANE.read(last, "GetHeight")
     if type(height) ~= "number" or height ~= height or height <= 0 then return nil end
     call(dock.toggle, "SetHeight", height)
     return height
@@ -3041,9 +3435,9 @@ end
 -- The host is skinned where its own nine-slice stands at alpha 0: the suite fades it and
 -- re-asserts that on every show. A read of the host; nothing is written to it.
 local function hostShowsSkin(host)
-    local nine = frameOrNil(field(host, "NineSlice"))
+    local nine = frameOrNil(PANE.field(host, "NineSlice"))
     if nine == nil then return false end
-    return call(nine, "GetAlpha") == 0
+    return PANE.read(nine, "GetAlpha") == 0
 end
 
 local function hostThemed()
@@ -3125,6 +3519,8 @@ end
 -- and a toggle on a UIParent holder would keep rendering at its anchor's last rect.
 -- `ensureToggle` shows it again at the next mount.
 local function hostGone(dock)
+    -- The pane's visit bookkeeping; the pane frame itself comes down with the house.
+    PANE.endVisit(dock)
     dock:Hide()
     if dock.toggle ~= nil then call(dock.toggle, "Hide") end
     dock.heldTop = nil
@@ -3146,7 +3542,205 @@ local function deferFirstRefit(dock)
     return true
 end
 
+-- ── The pane mount (UI/AHPane.lua) ──────────────────────────────────────────
+--
+-- At the show edge the pane costs our tab in the house's row (LibAHTab-1-0's) and one
+-- hook; the header row, the well and the content tree are built at the first open. The
+-- pane opens and closes as the pane frame shows and hides: the library shows it as our
+-- tab is selected and hides it as Blizzard sets any display mode. The house opens on our
+-- pane on the first visit under it and then wherever the last visit ended
+-- (`dockPaneOpen`). Any refusal on the way lands in the companion mount in the same
+-- visit, recorded once (`Dock:PaneRefused`).
+
+function PANE.wanted(dock)
+    if dock.id ~= "auction" or dock.paneRefused ~= nil then return false end
+    if type(UI.AHPane) ~= "table" or auctionGeneration() ~= "modern" then return false end
+    -- Up, it stays: the library hid Blizzard's panes and only a Blizzard tab shows them
+    -- again, so a separate window chosen meanwhile would leave the house empty under our
+    -- tab. That choice takes the next visit.
+    return storedMount() ~= "companion" or (dock.mode == "pane" and UI.AHPane.IsUp(dock))
+end
+
+-- Our tab in the house's row exactly while the pane is the mount (UI/AHPane.lua).
+function PANE.tab(dock, shown)
+    local api, pane = UI.AHPane, dock.pane
+    if type(api) ~= "table" or pane == nil then return false end
+    return (pcall(shown and api.ShowTab or api.HideTab, pane))
+end
+
+function PANE.refuse(dock, reason)
+    if dock.paneRefused == nil then dock.paneRefused = reason or "refused" end
+    PANE.tab(dock, false)
+    return nil
+end
+
+-- Store whether the visit stands on our pane, only when that changes it.
+function PANE.store(onPane)
+    local state = windowState()
+    if state == nil or state.dockPaneOpen == onPane then return false end
+    if type(UI.SaveWindowState) ~= "function" then return false end
+    return (pcall(UI.SaveWindowState, { dockPaneOpen = onPane }, true))
+end
+
+-- The pane frame came on screen: build what it holds the first time, mount the content
+-- tree there wide, and hold the window's sections while it stays up.
+function PANE.shown(dock)
+    -- Selected while the separate window holds the lists (our tab is out of the row then,
+    -- but the library's selection is shared): Blizzard's panes are already hidden, so the
+    -- lists come back into the pane for the rest of this visit.
+    if dock.mode == "companion" and dock.paneRefused == nil and dock.host ~= nil then
+        PANE.mount(dock, dock.host)
+    end
+    if dock.mode ~= "pane" then
+        -- A pane refused this session: the separate window is where the lists are.
+        if dock.mode == "companion" and dock.open ~= true then pcall(dock.Show, dock) end
+        return false
+    end
+    -- Read before the first build, whose tab bar selects its own first tab as it is made.
+    local asked = dock.selected
+    local api, host = UI.AHPane, dock.host
+    local okInside, holder = pcall(api.Inside, dock)
+    if not okInside or holder == nil then return PANE.fallback(dock, host, "no well") end
+    local content = buildContent(dock, holder)
+    if content == nil then return PANE.fallback(dock, host, "no content") end
+    if call(content, "GetParent") ~= holder then
+        call(content, "SetParent", holder)
+        local level = call(holder, "GetFrameLevel")
+        if type(level) == "number" then pcall(api.Relevel, content, level + 1) end
+    end
+    call(content, "ClearAllPoints")
+    call(content, "SetPoint", "TOPLEFT", holder, "TOPLEFT", 0, 0)
+    call(content, "SetPoint", "BOTTOMRIGHT", holder, "BOTTOMRIGHT", 0, 0)
+    relayoutTabs(content.tabBar, { status = true })
+    placeWell(dock)
+    dock.open = true
+    local wanted = (asked ~= nil and asked ~= "status") and asked or dock.spec.sections[1]
+    if content.tabBar then pcall(content.tabBar.Select, content.tabBar, wanted) end
+    selectTab(dock, wanted)
+    call(content, "Show")
+    flushSelected(dock)
+    handOff(dock, true)
+    if dock.paneListened and PANE.hostUp(host) then PANE.store(true) end
+    pcall(UI.ScanSurfaceRefresh)
+    -- The companion's measurement guard: nothing else re-stacks the scan section a frame
+    -- after its first build.
+    deferFirstRefit(dock)
+    return true
+end
+
+-- The pane frame went off screen: with the house still up it was a yield (a Blizzard
+-- tab, a bag right-click, another addon's tab); with the house going away the visit
+-- ended on our pane, and the frame's own shown flag is cleared so the next visit's show
+-- edge finds it hidden. Off the pane mount (a refusal's fault view) the open state and
+-- the hand-off are the separate window's.
+function PANE.hidden(dock)
+    local api = UI.AHPane
+    if api.Settling(dock) then return false end
+    if dock.mode ~= "pane" then
+        if not PANE.hostUp(dock.host) then api.Settle(dock) end
+        return false
+    end
+    dock.open = false
+    handOff(dock, false)
+    if PANE.hostUp(dock.host) then
+        PANE.store(false)
+    else
+        PANE.store(true)
+        api.Settle(dock)
+    end
+    return true
+end
+
+-- The handlers the pane frame and the house's OnShow hook call, once per dock.
+function PANE.handlers(dock)
+    if dock.paneHandlers ~= nil then return dock.paneHandlers end
+    dock.paneHandlers = {
+        shown = function() PANE.shown(dock) end,
+        hidden = function() PANE.hidden(dock) end,
+        -- After the house's own OnShow, both of its SetDisplayMode calls done: a
+        -- remembered open this visit's listener left waiting.
+        hostShown = function()
+            if dock.mode == "pane" and dock.panePending and dock.paneListened then
+                dock.panePending = nil
+                PANE.select(dock)
+            end
+        end,
+    }
+    return dock.paneHandlers
+end
+
+function PANE.mount(dock, host)
+    local api = UI.AHPane
+    local ok, why = pcall(api.Refusal, host)
+    if not ok then return PANE.refuse(dock, "raise") end
+    if why ~= nil then return PANE.refuse(dock, why) end
+    local okMount, pane, mountWhy = pcall(api.Mount, dock, host, PANE.handlers(dock))
+    if not okMount then return PANE.refuse(dock, "raise") end
+    if pane == nil then return PANE.refuse(dock, mountWhy) end
+    -- The separate window's chrome and its toggle belong to the other mount, and the
+    -- window's sections are held only while the pane is up.
+    if dock.mode ~= "pane" then
+        if dock.panel ~= nil then call(dock.panel, "Hide") end
+        if dock.toggle ~= nil then call(dock.toggle, "Hide") end
+        if dock.content ~= nil and not api.IsUp(dock) then call(dock.content, "Hide") end
+        dock.open = api.IsUp(dock)
+        if not dock.open then handOff(dock, false) end
+    end
+    dock.mode, dock.host = "pane", host
+    PANE.tab(dock, true)
+    return dock.mode
+end
+
+-- Bring our pane up through the library, on `section` where one is named. Never over
+-- Blizzard's own purchase or post in progress (`AHPane.Busy`): that asks nothing.
+function PANE.select(dock, section)
+    local api = UI.AHPane
+    if dock.open ~= true and dock.mode == "pane" and api.Busy(dock.host) then return false end
+    if type(section) == "string" then dock.selected = section end
+    if dock.open == true then
+        if type(section) == "string" and dock.content ~= nil then dock:Select(section) end
+        return true
+    end
+    if dock.mode ~= "pane" then return false end
+    if not api.Select(dock) then return PANE.fallback(dock, dock.host, "select refused") end
+    return dock.open == true
+end
+
+-- The visit's end: the listener's bookkeeping goes; what is stored is the pane frame's.
+function PANE.endVisit(dock)
+    dock.paneListened, dock.panePending = nil, nil
+    return true
+end
+
+-- Another mount takes over from the pane: its frame comes down, and the content tree is
+-- re-levelled under its new parent once the mount placed it (`PANE.settle`).
+function PANE.leave(dock)
+    local api = UI.AHPane
+    if type(api) == "table" and dock.pane ~= nil then api.Settle(dock) end
+    PANE.tab(dock, false)
+    dock.open = false
+    handOff(dock, false)
+    dock.mode, dock.leftPane = nil, true
+end
+
+function PANE.settle(dock)
+    if not dock.leftPane then return false end
+    dock.leftPane = nil
+    local api, content = UI.AHPane, dock.content
+    local parent = content ~= nil and call(content, "GetParent") or nil
+    local level = parent and call(parent, "GetFrameLevel")
+    if type(level) ~= "number" or type(api) ~= "table" or type(api.Relevel) ~= "function" then
+        return false
+    end
+    return (pcall(api.Relevel, content, level + 1))
+end
+
 local function mount(dock, host)
+    if PANE.wanted(dock) then
+        local mode = PANE.mount(dock, host)
+        if mode ~= nil then return mode end
+    end
+    if dock.mode == "pane" then PANE.leave(dock) end
     local content = buildContent(dock)
     if content == nil then return nil end
     local region = nil
@@ -3220,6 +3814,7 @@ local function mount(dock, host)
             dock.host, dock.mode = host, "companion"
             dock.open = false
             handOff(dock, false)
+            PANE.settle(dock)
             return dock.mode
         end
         showSurface(dock, true)
@@ -3229,7 +3824,48 @@ local function mount(dock, host)
     dock.host = host
     dock.open = true
     handOff(dock, true)
+    PANE.settle(dock)
     return dock.mode
+end
+
+-- A pane that could not mount or rise: the companion, open, in the same visit.
+function PANE.fallback(dock, host, reason)
+    PANE.refuse(dock, reason)
+    local api = UI.AHPane
+    if type(api) == "table" and dock.pane ~= nil then api.Settle(dock) end
+    dock.open, dock.quiet = false, nil
+    if dock.mode == "pane" then dock.mode, dock.leftPane = nil, true end
+    local mode = mount(dock, host)
+    if mode == "companion" and dock.open ~= true then
+        showSurface(dock, true)
+        dock.open = true
+        handOff(dock, true)
+        PANE.settle(dock)
+    end
+    PANE.fault(dock)
+    return mode ~= nil
+end
+
+-- The library hid Blizzard's pages before the pane failed, and our code may not show
+-- one again: the pane frame stands there with the dock's error state rather than a
+-- blank house, until a tab of the house's own takes it down.
+function PANE.fault(dock)
+    local api, pane = UI.AHPane, dock.pane
+    if pane == nil or type(api) ~= "table" or not api.Bare(dock) then return false end
+    if pane.fault == nil and type(UI.StateView) == "function" then
+        local w = api.WELL
+        local ok, view = pcall(UI.StateView, pane.well or pane.frame, {
+            point = { { "TOPLEFT", pane.host, "TOPLEFT", w.left, w.top },
+                      { "BOTTOMRIGHT", pane.host, "BOTTOMRIGHT", w.right, w.bottom } },
+            placement = "center", variant = "error", model = stateModel(nil, "error"),
+        })
+        if ok then pane.fault = view end
+    end
+    if pane.fault == nil then return false end
+    pane.frame.fault = pane.fault
+    call(pane.fault, "Show")
+    call(pane.frame, "Show")
+    return true
 end
 
 -- The host's own hide, the edge beside the hide event (`Dock:Init`): the hooked handler
@@ -3309,6 +3945,12 @@ function Dock:IsOpen() return self.open == true end
 function Dock:Selected() return self.selected end
 function Dock:Retries() return self.retries or 0 end
 function Dock:HookRefused() return self.hookRefused == true end
+-- Why the pane did not mount this session (a missing region, a refused hook, a raise),
+-- or nil; recorded once, and the companion took its place.
+function Dock:PaneRefused() return self.paneRefused end
+-- The pane UI/AHPane.lua built (its frame, our tab, and from the first open its header
+-- row and well), or nil.
+function Dock:Pane() return self.pane end
 function Dock:IsWired() return self.wired == true end
 
 -- The dock's own surface list, for a dock whose sections the window's registry does
@@ -3336,18 +3978,25 @@ function Dock:Select(id)
 end
 
 function Dock:Hide()
+    -- The pane comes down with the house itself (`PANE.hidden`); nothing here hides it.
+    if self.mode == "pane" then
+        handOff(self, false)
+        return true
+    end
     showSurface(self, false)
     self.open = false
     handOff(self, false)
     return true
 end
 
-function Dock:Show()
+-- `section` names the tab the pane opens on; the other mounts select it themselves.
+function Dock:Show(section)
     local ok, host = pcall(self.spec.host)
     if not ok or host == nil then return false end
     -- Opened by hand: a visit that mounted quiet opens all the same.
     self.quiet = nil
     local mounted = mount(self, host) ~= nil
+    if mounted and self.mode == "pane" then mounted = PANE.select(self, section) end
     -- Opened by hand: bring the scan section current and start its countdown.
     if mounted then UI.ScanSurfaceRefresh() end
     return mounted
@@ -3356,6 +4005,9 @@ end
 -- The player's own toggle, and the ONE place in this file a dock's stored preference is
 -- written, its own field alone: a restore is not a change the player made.
 function Dock:Toggle()
+    -- The pane's tab is the library's own; asked by hand, this brings the pane up and
+    -- writes no companion preference.
+    if self.mode == "pane" then return PANE.select(self) end
     local opening = not self:IsOpen()
     local key = openField(self)
     if key ~= nil and type(UI.SaveWindowState) == "function" then
@@ -3373,7 +4025,7 @@ local function hostOnScreen(host)
         local read = field(host, method)
         if type(read) == "function" then
             local ok, shown = pcall(read, host)
-            if ok then return shown and true or false end
+            if ok and not PANE.secret(shown) then return shown and true or false end
         end
     end
     return true
@@ -3393,8 +4045,9 @@ local function armHostCheck(dock)
 end
 
 -- The show edge, with the single bounded retry (rule 5). `deferred` marks the retry
--- so an absent host cannot arm an unbounded chain.
-function Dock:Open(deferred)
+-- so an absent host cannot arm an unbounded chain; `remount` is a Settings choice made
+-- at the open house (UI/Window.lua), which never selects our pane over the house.
+function Dock:Open(deferred, remount)
     if not shellEnabled() then return nil end
     local ok, host = pcall(self.spec.host)
     if not ok then return nil end
@@ -3417,8 +4070,29 @@ function Dock:Open(deferred)
     end
     hookHost(self, host)
     local mode = mount(self, host)
+    if mode == "pane" then PANE.visit(self, host, remount) end
     if mode ~= nil and not hostOnScreen(host) then armHostCheck(self) end
     return mode
+end
+
+-- The house on screen, for the pane's steps declared above this reading.
+function PANE.hostUp(host) return hostOnScreen(host) end
+
+-- This visit's show edge on the pane. The remembered open (nothing stored yet, or the
+-- last visit ended on our pane) is applied once both this listener has run and the
+-- house's own OnShow has finished, in whichever order the two came: the house already on
+-- screen opens it now, else the house's OnShow hook does (`PANE.handlers`). No timer
+-- decides it. A Settings choice made at the house (`remount`) mounts the pane closed and
+-- stores nothing: the player clicks our tab, as a separate window chosen over the pane
+-- waits for the next visit.
+function PANE.visit(dock, host, remount)
+    dock.paneListened = true
+    if dock.open == true or remount then return dock.open == true end
+    local state = windowState()
+    if state ~= nil and state.dockPaneOpen == false then return false end
+    if hostOnScreen(host) then return PANE.select(dock) end
+    dock.panePending = true
+    return false
 end
 
 -- Wire the edges; nothing is built until a mount. The hide event is heard on every

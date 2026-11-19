@@ -606,6 +606,9 @@ local function laneState(self, name)
     return false, state
 end
 
+-- Blizzard's listing pages, browse aside, act on any search's results while shown; a mode
+-- that reads nil is a frame whose pages another tab hid. An unreadable frame holds, and so
+-- does a secret mode, which raises at any comparison: `issecretvalue` is asked first.
 local function displayModeHeld()
     local frame, modes = _G.AuctionHouseFrame, _G.AuctionHouseFrameDisplayMode
     if type(frame) ~= "table" or type(modes) ~= "table" or modes.Buy == nil
@@ -613,7 +616,13 @@ local function displayModeHeld()
         return true
     end
     local ok, mode = pcall(frame.GetDisplayMode, frame)
-    return not ok or mode ~= modes.Buy
+    if not ok then return true end
+    local isSecret = rawget(_G, "issecretvalue")
+    if callable(isSecret) then
+        local okSecret, secret = pcall(isSecret, mode)
+        if not okSecret or secret then return true end
+    end
+    return mode ~= nil and mode ~= modes.Buy
 end
 
 -- The one function that decides a hold, in its order; the first that applies is the word.

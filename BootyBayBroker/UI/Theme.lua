@@ -316,11 +316,124 @@ local function paletteEntry(token)
     return host.overrides[token] or PALETTE[token]
 end
 
+-- ── Hue scopes ──────────────────────────────────────────────────────────────
+--
+-- A HUE SCOPE is a frame of ours standing inside a client frame whose art is of another
+-- hue than the palette's cool slate (the auction pane's well inside WoW Forever's bronze):
+-- what is drawn under it, at any depth, wears that hue's twins of the grounds, the lines
+-- and the neutral plates. Each twin stands at its slate token's own luminance, so every
+-- contrast and every step of depth reads as it does on the slate and only the hue moves:
+-- to the stone the client lays under its frames (OKLCH hue 70, the slate's own chroma
+-- times 0.85, then the 8-bit neighbour nearest the luminance with red over green over
+-- blue). Inks, the accent, the state hues, the gold plate, light and shade have no twin.
+-- The press edge is the bronze the client's own controls are ringed with on that frame,
+-- translucent so it follows the plate's state. A host theme's override wins over a twin.
+local HUES = {
+    stone = {
+        ["bg.well"] = { hex = "#131210" }, ["bg.rowAlt"] = { hex = "#131210" },
+        ["bg.field"] = { hex = "#181715" }, ["bg.row"] = { hex = "#1B1915" },
+        ["bg.window"] = { hex = "#1E1D1A" }, ["bg.chrome"] = { hex = "#272521" },
+        ["bg.panel"] = { hex = "#272521" }, ["bg.card"] = { hex = "#312C27" },
+        ["bg.hover"] = { hex = "#38332E" }, ["bg.active"] = { hex = "#423C36" },
+        ["line.hard"] = { hex = "#4A453F" }, ["line.soft"] = { hex = "#3B3632" },
+        ["line.control"] = { hex = "#847E75" }, ["bar.rim"] = { hex = "#7E7973" },
+        ["bar.track"] = { hex = "#3F3A36" }, ["fill.disabled"] = { hex = "#3A3530" },
+        ["plate.secondary"] = { hex = "#534E4A" },
+        ["plate.secondary.hover"] = { hex = "#605A54" },
+        ["plate.secondary.press"] = { hex = "#45403B" },
+        ["plate.ghost"] = { hex = "#3D3833" }, ["plate.ghost.hover"] = { hex = "#48423C" },
+        ["plate.ghost.press"] = { hex = "#342F2A" },
+        ["tab"] = { hex = "#161513" }, ["tab.hover"] = { hex = "#24231F" },
+        ["edge.press"] = { hex = "#B08850", a = 0.6 },
+    },
+}
+-- Every token some hue twins, and the scopes in force: `frames` the scope frames by hue,
+-- `at` each region's resolved hue (false for none) stamped with the generation `seen`
+-- it was read in; the generation moves whenever a scope or a tree's place may have
+-- changed. `painted` is the hue each moved tree was last drawn in (Theme.Rescope).
+local hueScope = {
+    twinned = {}, count = 0, generation = 0,
+    frames = setmetatable({}, { __mode = "k" }),
+    at = setmetatable({}, { __mode = "k" }),
+    seen = setmetatable({}, { __mode = "k" }),
+    painted = setmetatable({}, { __mode = "k" }),
+}
+for _, twins in pairs(HUES) do
+    for token, entry in pairs(twins) do
+        entry.r, entry.g, entry.b = fromHex(entry.hex)
+        entry.a = entry.a or 1
+        hueScope.twinned[token] = true
+    end
+end
+
+function hueScope.parent(object)
+    local get = type(object) == "table" and object.GetParent or nil
+    if type(get) ~= "function" then return nil end
+    local ok, parent = pcall(get, object)
+    if ok and type(parent) == "table" then return parent end
+    return nil
+end
+
+-- The hue `region` is drawn in, or false: the nearest scope up its parents, each step
+-- read once a generation, so a repaint of anything already read walks nothing.
+function hueScope.of(region, depth)
+    if hueScope.seen[region] == hueScope.generation then return hueScope.at[region] end
+    local hue = hueScope.frames[region]
+    if hue == nil then
+        local parent = depth < 64 and hueScope.parent(region) or nil
+        hue = parent ~= nil and hueScope.of(parent, depth + 1) or false
+    end
+    hueScope.at[region], hueScope.seen[region] = hue, hueScope.generation
+    return hue
+end
+
+-- The same answer read fresh, for a tree that may just have moved.
+function hueScope.walk(region)
+    local node, depth = region, 0
+    while node ~= nil and depth < 64 do
+        local hue = hueScope.frames[node]
+        if hue ~= nil then return hue end
+        node, depth = hueScope.parent(node), depth + 1
+    end
+    return false
+end
+
+-- Make `frame` a scope of `hue` ("stone"), or no scope (nil, or a hue with no twins, so a
+-- frame whose host is already the slate's hue costs nothing). Set before anything is drawn
+-- under it, or follow with Theme.Rescope. Answers whether that changed anything.
+function Theme.SetHueScope(frame, hue)
+    if type(frame) ~= "table" then return false end
+    if HUES[hue] == nil then hue = nil end
+    local was = hueScope.frames[frame]
+    if was == hue then return false end
+    if was == nil then
+        hueScope.count = hueScope.count + 1
+    elseif hue == nil then
+        hueScope.count = hueScope.count - 1
+    end
+    hueScope.frames[frame] = hue
+    hueScope.generation = hueScope.generation + 1
+    return true
+end
+
+-- The hue `region` is drawn in ("stone"), or nil outside every scope.
+function Theme.hueOf(region)
+    if hueScope.count == 0 or type(region) ~= "table" then return nil end
+    return hueScope.of(region, 0) or nil
+end
+
 -- r, g, b, a for a palette token, or nil for one this build does not ship (a colour is
--- optional at every call site). A host theme's override is read first.
-function Theme.color(token)
+-- optional at every call site). A host theme's override is read first; then, for a token
+-- painted on `region` (a texture or a frame) under a hue scope, that hue's twin.
+function Theme.color(token, region)
     local entry = paletteEntry(token)
     if not entry then return nil end
+    if region ~= nil and hueScope.count > 0 and hueScope.twinned[token]
+        and host.overrides[token] == nil and type(region) == "table" then
+        local hue = hueScope.of(region, 0)
+        local twin = hue and HUES[hue][token]
+        if twin then entry = twin end
+    end
     return entry.r, entry.g, entry.b, entry.a
 end
 
@@ -347,7 +460,8 @@ end
 --   foot      the light a sunk surface throws on the rim just under its bottom edge
 --   shade     the shade falling inside a sunk surface from its top (shadeDepth units, 6)
 --   side      the shade falling inside it from its left (sideDepth units, 4)
---   edge      a visible outline: a floating layer's, the window's
+--   edge      a visible outline: a floating layer's, the window's, a ringed press's
+--   lipInset  whole pixels the lip and the base stand in from the edge, inside a ring
 --   bevel     a square frame's thickness inside its edge, its top band in this token,
 --             its foot in bevelFoot, bevelUnits deep (2): the window's
 --   rim       the line inside the window's top edge
@@ -440,11 +554,57 @@ Theme.MATERIAL_NAMES = {}
 for name in pairs(MATERIALS) do Theme.MATERIAL_NAMES[#Theme.MATERIAL_NAMES + 1] = name end
 table.sort(Theme.MATERIAL_NAMES)
 
+-- THE RECIPES A HUE SCOPE CHANGES, each the shipped recipe with these fields over it (a
+-- state's fields over that state's). On the stone every filled press and the ghost under
+-- the pointer is ringed, as the client rings its own controls on that frame: a bronze
+-- edge on the neutral plates and the danger one, the pressed accent on the gold one,
+-- their greyed edges while greyed, the lip and base one pixel in so the ring keeps them.
+-- An action band is the foot of the page, as the frame's own foot strip is: the page's
+-- tone, unlit, told from it by the light along its top and the shade along its foot.
+local HUE_RECIPES = { stone = {
+    band = { ground = "bg.panel", lit = 0, lift = 0 },
+    ["plate.primary"] = { edge = "edge.primary", lipInset = 1,
+        states = { disabled = { edge = "accent.muted" } } },
+    ["plate.secondary"] = { edge = "edge.press", lipInset = 1,
+        states = { disabled = { edge = "line.hard" } } },
+    ["plate.danger"] = { edge = "edge.press", lipInset = 1,
+        states = { disabled = { edge = "line.hard" } } },
+    ["plate.ghost"] = { edge = "edge.press", lipInset = 1,
+        states = { disabled = { edge = "line.soft" } } },
+} }
+-- The names some hue's recipe changes, read, never written.
+Theme.HUED_MATERIALS = {}
+for _, set in pairs(HUE_RECIPES) do
+    for name, over in pairs(set) do
+        Theme.HUED_MATERIALS[name] = true
+        local base, recipe = MATERIALS[name], {}
+        for key, value in pairs(base) do recipe[key] = value end
+        for key, value in pairs(over) do
+            if key ~= "states" then recipe[key] = value end
+        end
+        if base.states ~= nil or over.states ~= nil then
+            recipe.states = {}
+            for state, fields in pairs(base.states or {}) do
+                local copy = {}
+                for key, value in pairs(fields) do copy[key] = value end
+                recipe.states[state] = copy
+            end
+            for state, fields in pairs(over.states or {}) do
+                local copy = recipe.states[state] or {}
+                for key, value in pairs(fields) do copy[key] = value end
+                recipe.states[state] = copy
+            end
+        end
+        set[name] = recipe
+    end
+end
+
 -- The recipe for a named surface, shared and read, never written; nil for a name this
--- build does not ship.
-function Theme.material(name)
+-- build does not ship. `hue` (Theme.hueOf) asks for that scope's recipe where it has one.
+function Theme.material(name, hue)
     if type(name) ~= "string" then return nil end
-    return MATERIALS[name]
+    local set = hue ~= nil and HUE_RECIPES[hue] or nil
+    return (set and set[name]) or MATERIALS[name]
 end
 
 -- ── The host theme ──────────────────────────────────────────────────────────
@@ -1378,7 +1538,7 @@ end
 -- Paints, and remembers the token and alpha on the hairline's registry entry (where it
 -- has one) so Theme.RepaintHairlines can re-read the palette under a host theme.
 local function paintTexture(texture, token, alpha)
-    local r, g, b, a = Theme.color(token)
+    local r, g, b, a = Theme.color(token, texture)
     if r == nil or type(texture.SetColorTexture) ~= "function" then return end
     if alpha ~= nil then a = alpha end
     pcall(texture.SetColorTexture, texture, r, g, b, a)
@@ -1489,7 +1649,7 @@ end
 -- a missing tint, never a raise.
 function Theme.paintBorder(frame, token, alpha)
     if type(frame) ~= "table" then return nil end
-    local r, g, b, a = Theme.color(token or "line.hard")
+    local r, g, b, a = Theme.color(token or "line.hard", frame)
     if r == nil then return nil end
     if alpha ~= nil then a = alpha end
     local path = frame._borderPath
@@ -1683,4 +1843,25 @@ function UI.BroadcastThemeChange(kind)
         end
     end
     return reached
+end
+
+-- A tree of ours that may have moved (the auction dock's content between the pane and the
+-- separate window). Where the hue it stands in now is not the one it was drawn in, every
+-- region is read again: the surfaces whose recipe that hue changes wear the other one
+-- (UI.Material.Rehue), then every painted token is repainted. The first call for a tree
+-- only records where it is drawn. Answers whether it repainted.
+function Theme.Rescope(root)
+    if type(root) ~= "table" then return false end
+    local now = hueScope.count > 0 and hueScope.walk(root) or false
+    local was = hueScope.painted[root]
+    hueScope.painted[root] = now
+    if was == nil or was == now then return false end
+    hueScope.generation = hueScope.generation + 1
+    local material = UI.Material
+    if type(material) == "table" and type(material.Rehue) == "function" then
+        pcall(material.Rehue)
+    end
+    Theme.RepaintHairlines()
+    if type(UI.RepaintAll) == "function" then pcall(UI.RepaintAll) end
+    return true
 end

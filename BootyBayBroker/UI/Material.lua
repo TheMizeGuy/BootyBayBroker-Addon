@@ -17,9 +17,11 @@
 --   handle.frame                the frame it made, for a shadow or a spinner
 -- A builder creates every region it will ever need; Paint, Repaint, Recut, Show and Hide
 -- create none. Every handle follows the theme's "colour" and "scale" broadcasts by
--- itself. Common opts: token, alpha, and layer and sublevel where the builder draws on
--- the frame itself. The defaults stack as drawn: BACKGROUND fill -7, sheen -6, grain -5,
--- shade -4; BORDER wash -6, bevel -5, lip -4, ring -2; ARTWORK pill and dot.
+-- itself, and reads its token as painted on its frame: under a hue scope (Theme's hue
+-- scopes) that hue's twin. Common opts: token, alpha, and layer and sublevel where the
+-- builder draws on the frame itself. The defaults stack as drawn: BACKGROUND fill -7,
+-- sheen -6, grain -5, shade -4; BORDER wash -6, bevel -5, lip -4, ring -2; ARTWORK pill
+-- and dot.
 --
 --   Material.fill(frame, opts)     a filled shape covering the frame
 --       opts: token ("bg.panel"), radius (0, 2, 3 or 4 units; 0), corners ("all", "top",
@@ -114,10 +116,15 @@
 --         surface.parts             the handles by role: fill, lip, base, drop, brow, foot,
 --                                   shade, side, edge, ring, rim, bevel, shadow, grain
 --         surface.flat              true on the flat arm
+--         surface.hue               the hue scope it was built under (Theme.hueOf), whose
+--                                   recipe it wears (Theme.material(name, hue)), or nil
 --       regions: window 11 + a shadow's 9, chrome 2, stone 2, slate 2, well 12, card 10,
 --                band 9, overlay 16 + 9, field 10 (and its ring's 8 at its first focus), a
---                press plate 9, tab 5, track 10, thumb 7; as a pill, the pill's 3 and no
---                line or shade
+--                press plate 9 (17 under the stone, its ring's 8 with them), tab 5, track
+--                10, thumb 7; as a pill, the pill's 3 and no line or shade
+--
+--   Material.Rehue()   every surface whose recipe a hue changes wears the recipe of the hue
+--       it stands in now (Theme.Rescope calls it when a tree moved between scopes).
 --
 --   UI.Sound(key)   play one of the client's interface sounds; true when it was asked for.
 --       keys: press, checkOn, checkOff, tab, menuOpen, menuClose, windowOpen,
@@ -222,7 +229,7 @@ local Handle = {}
 Handle.__index = Handle
 
 function Handle:Repaint()
-    local r, g, b, a = Theme.color(self.token)
+    local r, g, b, a = Theme.color(self.token, self.owner)
     if r == nil then return false end
     if self.alpha ~= nil then a = self.alpha end
     local paint = self.paint
@@ -1066,7 +1073,7 @@ end
 
 local function paintBevel(handle, r, g, b, a)
     local regions = handle.regions
-    local fr, fg, fb, fa = Theme.color(handle.foot)
+    local fr, fg, fb, fa = Theme.color(handle.foot, handle.owner)
     if fr == nil then fr, fg, fb, fa = r, g, b, a end
     call(regions[1], "SetColorTexture", r, g, b, a)
     call(regions[2], "SetColorTexture", fr, fg, fb, fa)
@@ -1383,7 +1390,7 @@ local function fits(surface, recipe)
 end
 
 function Surface:SetRecipe(name)
-    local recipe = Theme.material(name)
+    local recipe = Theme.material(name, self.hue)
     if recipe == nil then return false end
     if recipe == self.recipe then return true end
     if not fits(self, recipe) then return false end
@@ -1422,13 +1429,45 @@ function Surface:Count()
     return count
 end
 
+-- The surfaces whose recipe some hue scope changes, held weakly, for Material.Rehue.
+local hued = setmetatable({}, { __mode = "k" })
+
+-- The hue scope over each such surface may have changed (Theme.Rescope): each wears its
+-- recipe for the hue it now stands in, its ring made the first time a recipe asks for one
+-- the build did not, and keeps the one it wears where the other's shape differs.
+function Material.Rehue()
+    for surface in pairs(hued) do
+        local hue = Theme.hueOf(surface.frame)
+        if hue ~= surface.hue then
+            surface.hue = hue
+            local recipe = Theme.material(surface.name, hue)
+            if recipe ~= nil and recipe ~= surface.recipe then
+                if surface.parts.edge == nil and not surface.flat and surface.pill == nil
+                    and uses(recipe, "edge") then
+                    surface.parts.edge = Material.ring(surface.frame, {
+                        token = recipe.edge or "line.hard", radius = recipe.radius or 0 })
+                end
+                if fits(surface, recipe) then
+                    surface.recipe = recipe
+                    apply(surface)
+                end
+            end
+        end
+    end
+end
+
 function Material.surface(frame, name, opts)
-    local recipe = Theme.material(name)
-    if recipe == nil or type(frame) ~= "table" then return nil end
+    if type(frame) ~= "table" then return nil end
+    local hue = Theme.hueOf(frame)
+    local recipe = Theme.material(name, hue)
+    if recipe == nil then return nil end
     opts = options(opts)
     local radius = recipe.radius or 0
     local surface = setmetatable({ frame = frame, name = name, recipe = recipe, parts = {},
-        state = nil, shown = true, flat = false, quiet = opts.quiet == true }, Surface)
+        state = nil, shown = true, flat = false, quiet = opts.quiet == true, hue = hue },
+        Surface)
+    local huedNames = Theme.HUED_MATERIALS
+    if type(huedNames) == "table" and huedNames[name] then hued[surface] = true end
     local parts = surface.parts
     if type(opts.state) == "string" and opts.state ~= "rest" then surface.state = opts.state end
     if recipe.shadow then parts.shadow = Material.shadow(frame, { token = recipe.shadow }) end
@@ -1474,12 +1513,14 @@ function Material.surface(frame, name, opts)
         parts.brow = Material.lip(frame, { token = recipe.brow or "brow", radius = radius,
             blend = "BLEND", offset = -1 })
     end
+    -- `lipInset`: whole pixels in from the edge, where a ring keeps the outermost one.
     if lined and uses(recipe, "lip") then
-        parts.lip = Material.lip(frame, { token = recipe.lip or "lip", radius = radius })
+        parts.lip = Material.lip(frame, { token = recipe.lip or "lip", radius = radius,
+            offset = recipe.lipInset })
     end
     if lined and uses(recipe, "base") then
         parts.base = Material.lip(frame, { token = recipe.base or "base", radius = radius,
-            edge = "bottom", blend = "BLEND" })
+            edge = "bottom", blend = "BLEND", offset = recipe.lipInset })
     end
     if lined and uses(recipe, "foot") then
         parts.foot = Material.lip(frame, { token = recipe.foot or "foot", radius = radius,

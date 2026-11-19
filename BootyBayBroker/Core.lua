@@ -4723,7 +4723,10 @@ end
 
 -- The roots of every dock this session built (UI/AHDock.lua's registry), marked ours in
 -- `owned`: a dock's frames are unnamed and hang off UIParent or Blizzard's own frames.
-slash.DOCK_ROOT_METHODS = { "Content", "Panel", "ToggleHolder" }
+-- `Pane` answers a record whose `frame` is the root: the pane inside the modern house, its
+-- header row and well beside the content tree.
+slash.DOCK_ROOT_METHODS = { "Content", "Panel", "ToggleHolder", "Pane" }
+slash.DOCK_ROOT_FIELD = { Pane = "frame" }
 
 function slash.perfDockRoots(owned)
     local ids = type(BBB._introspect) == "table" and BBB._introspect.DockIds or nil
@@ -4738,6 +4741,8 @@ function slash.perfDockRoots(owned)
                 local fn = dock[method]
                 local okRoot, root = false, nil
                 if type(fn) == "function" then okRoot, root = pcall(fn, dock) end
+                local key = slash.DOCK_ROOT_FIELD[method]
+                if okRoot and key ~= nil and type(root) == "table" then root = rawget(root, key) end
                 if okRoot and type(root) == "table" then owned[root] = true end
             end
         end

@@ -2088,8 +2088,6 @@ L["UI_SETTINGS_DOCK_PUT_BACK"] = "Put the separate window back"
 -- WoW lacks, and shows only while one of them applies.
 L["UI_SETTINGS_HELP"] = "Help"
 L["UI_SETTINGS_DIAG"] = "What this version of WoW does without"
-L["UI_SETTINGS_AH"] = "The shopping, auctioning and cancel lists move to the auction house"
-    .. " while it is open."
 -- The help list's right-hand column: what each way in does, beside the command
 -- itself (/bbb, /bbb help and the rest, typed the same in every language) or the
 -- binding's own label. Short descriptions in a list, so no closing full stop.
@@ -2382,12 +2380,14 @@ L["UI_STATE_REFUSED_BECAUSE"] = "The game blocked the addon's press."
 -- The hand-off, and it is the WINDOW'S sentence rather than the dock's: the dock
 -- names its own tab, this names the hole the tab left behind in the sidebar.
 L["UI_STATE_EMPTY_IN_AH"] = "This list is open at the auction house."
--- Where the dock holds the list: our tab on the legacy auction house (%s is AH_TAB_LABEL),
--- or the list's own tab in the window beside the modern house (%s is that tab's caption:
--- Shopping, Auctioning, Cancel scan), never that window's title. UI_STATE_HELD_SHOW
--- brings that window forward on the tab; on the legacy house UI_STATE_HELD_SHOW_AH puts
--- the window away so the auction house and our tab are in view. UI_STATE_EMPTY_IN_AH is
--- for a hand-off whose mount no dock can name.
+-- Where the dock holds the list. UI_STATE_HELD_TAB: our tab in the auction house's own
+-- row, on the legacy house (%s is AH_TAB_LABEL) and on Retail and WoW Forever, where it
+-- opens a pane inside the house (%s is UI_DOCK_IN_AH). UI_STATE_HELD_WINDOW: the list's
+-- own tab in the separate window beside the house (%s is that tab's caption: Shopping,
+-- Auctioning, Cancel scan), never that window's title. UI_STATE_HELD_SHOW brings that
+-- window forward on the tab; UI_STATE_HELD_SHOW_AH puts this window away so the auction
+-- house is in view, on our tab. UI_STATE_EMPTY_IN_AH is for a hand-off whose mount no
+-- dock can name.
 L["UI_STATE_HELD_TAB"] = "This list is open on the %s tab of the auction house."
 L["UI_STATE_HELD_WINDOW"] = "This list is open on the %s tab beside the auction house."
 L["UI_STATE_HELD_SHOW"] = "Show the list"
@@ -2568,9 +2568,11 @@ L["UI_TASKS_TASK_EXPIRED_BECAUSE"] = "this task has expired, though the rest of 
 
 -- ── The dock (UI/AHDock.lua) ────────────────────────────────────────────────
 --
--- Four tab captions and one toggle. The three surface captions are read only while that
--- surface has registered no caption of its own (UI.RegisterDockSurface), and match the
--- sidebar's nav rows. Title Case: these are captions on a tab, not reasons under a title.
+-- Six tab captions, then the word on our tab in the auction house's own row, which opens
+-- the pane inside the house on Retail and WoW Forever and toggles the separate window
+-- elsewhere. Shopping, Auctioning and Cancel scan are read only while that surface has
+-- registered no caption of its own (UI.RegisterDockSurface), and match the sidebar's nav
+-- rows. Title Case: these are captions on a tab, not reasons under a title.
 L["UI_DOCK_TAB_STATUS"] = "Status"
 L["UI_DOCK_TAB_SCAN"] = "Scan"
 L["UI_DOCK_TAB_SHOPPING"] = "Shopping"
@@ -2581,8 +2583,9 @@ L["UI_DOCK_TAB_SHOPPING"] = "Shopping"
 L["UI_DOCK_TAB_WATCH"] = "Watch"
 L["UI_DOCK_TAB_AUCTIONING"] = "Auctioning"
 L["UI_DOCK_TAB_CANCEL"] = "Cancel scan"
--- The companion mount's toggle, beside the auction house window's own tab row. It carries
--- the ADDON'S NAME because every neighbour in that row is a noun read as a place.
+-- Our tab in the auction house window's own tab row: on Retail and WoW Forever it opens a
+-- pane inside the house, elsewhere a separate window beside it. It carries the ADDON'S
+-- NAME because every neighbour in that row is a noun read as a place.
 -- Untranslated: a product name is the same in every locale.
 L["UI_DOCK_IN_AH"] = "BootyBayBroker"
 -- The same toggle on the LEGACY auction house's row, where the player kept a separate
@@ -2626,10 +2629,9 @@ L["UI_DOCK_SCAN_STATE_NEUTRAL"] = "Neutral auction house"
 -- The four live phases. READING carries the count the lane has banked and the total
 -- the auction house advertised, with the noun on the total through the shared
 -- ListingPhrase, so the grouping and the plural match chat's.
-L["UI_DOCK_SCAN_IDLE"] = "Press Scan now to read every listing in this auction house."
--- The idle prompt where no automatic scan will come (AH_TAB_IDLE_MANUAL's twin on the
--- modern house's dock).
-L["UI_DOCK_SCAN_IDLE_MANUAL"] = "The automatic scan is off. Press Scan now to read every listing in this auction house."
+-- The idle line where no automatic scan will come, over Scan now, which names itself;
+-- with the automatic scan on, the ready title and Scan now stand alone.
+L["UI_DOCK_SCAN_IDLE_MANUAL"] = "The automatic scan is off."
 -- In that prompt's place where the desktop app's prices already price this house: how
 -- old the newest is, as an age ("6 m ago"; CMD_STATUS_VERDICT_PRICED's wording).
 L["UI_DOCK_SCAN_IDLE_DELIVERED"] = "Prices are loaded, last updated %s."
@@ -2654,7 +2656,7 @@ L["UI_DOCK_SCAN_READING"] = "Read %s of %s."
 L["UI_DOCK_SCAN_READING_KEEP_OPEN"] = "Read %s of %s. Keep the auction house open until the"
     .. " scan finishes."
 -- The settled verdicts, one per stop reason the replicate lane can end on. A
--- reason this list does not know falls back to the idle sentence rather than being
+-- reason this list does not know falls back to the ready title alone rather than being
 -- narrated by a guess, so a record written by a future version cannot be described
 -- wrongly here.
 L["UI_DOCK_SCAN_DONE"] = "Scan complete"
@@ -2695,28 +2697,25 @@ L["UI_DOCK_SCAN_NEUTRAL_UPDATE"] = "Update the BootyBayBroker desktop app to sca
 -- the lane's own sentence, on the line above the button; the hover says the rule.
 L["UI_DOCK_SCAN_WAIT_REASON"] = "The auction house allows one whole-market scan every 15"
     .. " minutes."
--- The sweep this house last banked, a different question from the phase above. "Last
--- scan", not the legacy panel's "Last saved scan": this section's save sentence
--- (UI_DOCK_SCAN_SAVE_HINT) says one row down that the scan reaches disk at the next
--- reload. The never line says "finished" because it sits under a running scan.
+-- The sweep this house last banked, a different question from the phase above, said
+-- only where one finished. "Last scan", not the legacy panel's "Last saved scan": the
+-- scan reaches disk at the next reload, which the press below (UI_DOCK_SCAN_SAVE) does.
 L["UI_DOCK_SCAN_LAST"] = "Last scan: %s, %s"
-L["UI_DOCK_SCAN_LAST_NEVER"] = "No finished scan of this auction house yet."
--- The flush rule, shown only over a sweep this session reached and has not written out
--- yet, beside the Save now press. It names no sync and not where a scan goes after it,
--- so one sentence serves both kinds of install.
-L["UI_DOCK_SCAN_SAVE_HINT"] = "This scan is saved when you reload or log out."
+-- The press shown only over a sweep this session reached and has not written out yet,
+-- and its hover, which says what it does.
 L["UI_DOCK_SCAN_SAVE"] = "Reload to save"
 L["UI_DOCK_SCAN_SAVE_TIP"] = "Reloads your interface to save this scan now."
 -- What a scan does for a Forever player, whose prices carry no expiry: the scan-fresh
 -- source prices the tooltip and the bag line on this realm at once, the legacy panel's
 -- AH_TAB_SCAN_REWARD in the same words. No window, no figure, and nothing that ties
--- delivered prices to a scan (they need none).
+-- delivered prices to a scan (they need none). The dock says it only until the house
+-- has a finished scan.
 L["UI_DOCK_SCAN_REWARD_FOREVER"] = "When a scan finishes, your item tooltips and bags show this"
     .. " realm's prices right away."
 -- The scan section's line while a fight greys its reload press (Reload to save, or the
 -- shut lane's Reload): the combat title (UI_ACTION_TITLE_COMBAT) and when a reload comes
--- back. It stands in the save sentence's place and must stay as short: the dock does not
--- grow in a fight.
+-- back. It stands in a row the companion holds while that press shows, and must stay
+-- one line: the dock does not grow in a fight.
 L["UI_DOCK_SCAN_COMBAT"] = "In combat: reload once the fight ends."
 
 -- ── /bbb verify, the action-capability readout (Verify.lua) ─────────────────
@@ -4057,7 +4056,6 @@ L["UI_DASH_DATE_DEC"] = "Dec %s"
 -- reorder. Refusals the post, cancel and coordinator lanes already word are not repeated
 -- here.
 L["AUC_PANE_MY_AUCTIONS"] = "My auctions"
-L["AUC_MY_EMPTY"] = "You have nothing posted on this realm."
 L["AUC_MY_AH_CLOSED"] = "Open the auction house to see your own listings."
 L["AUC_STATE_READING"] = "Reading your auctions."
 -- The post queue's own states.
@@ -4127,10 +4125,17 @@ L["AUC_STATUS_POSTED_UNDERCUT_UNCHECKED"] = "%d posted · %d undercut · %d unch
 L["AUC_STATUS_POSTED_UNDERCUT_LOWEST"] = "%d posted · %d undercut · %d lowest"
 -- The same with some listings nothing compared: posted, undercut, lowest, unchecked.
 L["AUC_STATUS_POSTED_UNDERCUT_LOWEST_UNCHECKED"] = "%d posted · %d undercut · %d lowest · %d unchecked"
+-- The two above with no listing undercut, whose count of none is left out: posted, lowest;
+-- and posted, lowest, unchecked. The same words as theirs.
+L["AUC_STATUS_POSTED_LOWEST"] = "%d posted · %d lowest"
+L["AUC_STATUS_POSTED_LOWEST_UNCHECKED"] = "%d posted · %d lowest · %d unchecked"
 -- The listings with no price at all (AUC_OWNED_NO_PRICE), joined after the counts above
 -- (AUC_STATUS_JOIN): their count.
 L["AUC_STATUS_NO_PRICE"] = "%d no price"
 L["AUC_STATUS_QUEUE"] = "%d ready · %d blocked"
+-- The post queue's counter with no row blocked or unsearched, whose counts of none are
+-- left out: ready. The same word as AUC_STATUS_QUEUE's.
+L["AUC_STATUS_READY"] = "%d ready"
 -- The post queue's counter where some rows are not searched yet and none is blocked: ready, unsearched. Keep it as short as the plain counter (AUC_STATUS_QUEUE): it stands beside the section's title.
 L["AUC_STATUS_QUEUE_UNSEARCHED"] = "%d ready · %d unsearched"
 -- The post queue's counter where some rows are not searched yet and some blocked: ready, unsearched, blocked.
@@ -4496,7 +4501,6 @@ L["AUC_PANE_POST_BAGS"] = "Post from your bags"
 L["AUC_STATE_BAGS_EMPTY"] = "Nothing in your bags can be auctioned. Carry something to sell and it shows up here."
 L["AUC_STATE_CHOOSE"] = "pick an item to price and post it, or price them all."
 L["AUC_TITLE_CLOSED"] = "Auction house closed"
-L["AUC_TITLE_CHOOSE"] = "Nothing selected"
 L["AUC_ROW_CHECKING"] = "Checking"
 L["AUC_ROW_NEEDS_PRICE"] = "Needs price"
 -- A bag row whose undercut would post under what a vendor pays: where it is worth more.

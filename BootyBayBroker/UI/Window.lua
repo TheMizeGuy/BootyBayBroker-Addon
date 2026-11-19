@@ -289,11 +289,6 @@ local TEXT = {
     diagnostics = function()
         return label("UI_SETTINGS_DIAG", "What this version of WoW does without")
     end,
-    auctionHouse = function()
-        return label("UI_SETTINGS_AH",
-            "The shopping, auctioning and cancel lists move to the auction house"
-            .. " while it is open.")
-    end,
     -- The help list's right-hand column: what each way in does. The left-hand column
     -- is the command itself, which is typed the same in every language, or the
     -- binding's own label.
@@ -755,6 +750,14 @@ local function sharedDockOpen(section)
         and not logisticsStored(section)
 end
 
+-- The stored pane answer, or nil where none was stored (or the table is a newer build's).
+local function storedPaneOpen(future)
+    if future then return nil end
+    local raw = storedField("dockPaneOpen")
+    if type(raw) ~= "boolean" then return nil end
+    return raw
+end
+
 -- The whole persisted table, resolved. NEVER nil: a client with no readable
 -- profile still opens a window, at the shipped numbers, which is the difference
 -- between a degraded surface and an absent one.
@@ -803,6 +806,10 @@ function UI.WindowState()
             or enumField(storedField("colorblind"), COLOR_VISION, "off"),
         dockMount = future and "auto"
             or enumField(storedField("dockMount"), DOCK_MOUNTS, "auto"),
+        -- Whether the auction-house visit stands (or last ended) on the dock's pane inside
+        -- the house (UI/AHDock.lua writes it); nil until the first visit under the pane,
+        -- which opens there.
+        dockPaneOpen = storedPaneOpen(future),
         -- No `future and ... or ...` prefix: inert for a `false` default and wrong for a
         -- `true` one, so the fields are read plainly (see `dockOpenDefault`).
         dockOpen = boolField(storedField("dockOpen"), dockOpenDefault(true)),
@@ -1883,7 +1890,8 @@ local SECTION_EMPTY_TITLE = {
 }
 
 -- How the auction house dock is mounted right now: "embedded" in our tab of the
--- legacy AuctionFrame, "companion" as its own window beside the house, or nil where
+-- legacy AuctionFrame, "pane" inside the modern house behind our tab in its row,
+-- "companion" as its own window beside the house, or nil where
 -- no dock answers. Read off the dock at call time, never remembered here, because the
 -- mount is re-decided on every visit (the player's Settings choice, the house's
 -- generation).
@@ -1922,10 +1930,14 @@ end
 -- the modern one).
 local function heldByDockText(sectionId)
     local mount = heldMount()
-    if mount == "embedded" then
+    -- Our tab in the house's own row either way, so the same sentence is true of both.
+    if mount == "embedded" or mount == "pane" then
+        -- The pane's tab carries the dock's own toggle word.
+        local tab = mount == "pane" and type(UI.DockTabCaption) == "function"
+            and UI.DockTabCaption("toggle") or nil
         return BBB.FormatLabel("UI_STATE_HELD_TAB",
             "This list is open on the %s tab of the auction house.",
-            label("AH_TAB_LABEL", "BootyBayBroker"))
+            tab or label("AH_TAB_LABEL", "BootyBayBroker"))
     elseif mount == "companion" then
         -- Named by the TAB it is on, beside the house, and never by the dock's title:
         -- the window the player is reading is titled BootyBayBroker too, so "the
@@ -1997,11 +2009,27 @@ local function showHeldTab(sectionId)
     return true
 end
 
+-- Inside the modern house: the press brings the dock's pane up on this section's tab
+-- (`Dock:Show(section)`, never the dock's Toggle) and puts the window away. A pane that
+-- did not come up (the house busy with Blizzard's own purchase or post) leaves the window
+-- as it is.
+local function showHeldPane(sectionId)
+    local byId = UI.DockById
+    if type(byId) ~= "function" then return false end
+    local ok, dock = pcall(byId, "auction")
+    if not ok or type(dock) ~= "table" or type(dock.Show) ~= "function" then return false end
+    local okShow, shown = pcall(dock.Show, dock, sectionId)
+    if not okShow or shown ~= true then return false end
+    if type(BBB.HideUIWindow) == "function" then pcall(BBB.HideUIWindow, BBB) end
+    return true
+end
+
 -- One action per mount and section, built once: the model is rebuilt on every paint
 -- and the state view keeps the press it was handed.
 local HELD_PRESS = {
     companion = { caption = TEXT.heldShow, go = showHeldList },
     embedded = { caption = TEXT.heldShowHouse, go = showHeldTab },
+    pane = { caption = TEXT.heldShowHouse, go = showHeldPane },
 }
 local heldShowActions = {}
 
@@ -3440,21 +3468,38 @@ local function choiceRow(panel, name, labelResolver, options, current, onChoose)
     return row
 end
 
--- Whether the auction-house mount choice means anything here: the dock embeds only into
--- our tab of the LEGACY AuctionFrame, so where that tab does not ship (Retail, WoW
--- Forever) or the realm runs the modern house both answers give the same window. Asked at
--- build through the one generation discriminator.
+-- Whether the auction-house mount choice means anything here: the dock docks into our
+-- tab of the LEGACY AuctionFrame, or into the pane inside the modern house where
+-- UI/AHPane.lua loaded (Retail and WoW Forever); on MoP Classic's modern house both
+-- answers give the same window. Asked at build through the one generation discriminator.
 local function dockChoiceOffered()
-    if type(BBB.AuctionPanelDock) ~= "function" then return false end
     if type(BBB.AuctionGeneration) ~= "function" then return false end
     local ok, generation = pcall(BBB.AuctionGeneration, BBB)
-    return ok and generation == "legacy"
+    if not ok then return false end
+    if generation == "modern" then return type(UI.AHPane) == "table" end
+    return generation == "legacy" and type(BBB.AuctionPanelDock) == "function"
+end
+
+-- Whether the auction house is on screen, as `call(host, "IsVisible") == true` reads it,
+-- with the client's secret test asked first: a secret answer raises at any comparison,
+-- so it reads as no answer.
+function grid.houseVisible(host)
+    if type(host) ~= "table" or type(host.IsVisible) ~= "function" then return false end
+    local ok, visible = pcall(host.IsVisible, host)
+    if not ok then return false end
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local okSecret, secret = pcall(isSecret, visible)
+        if not okSecret or secret then return false end
+    end
+    return visible == nil or visible == true
 end
 
 -- A dock choice made while the auction house is open reaches the dock NOW rather than
 -- at the next visit: the dock re-mounts through its own show edge, which reads the
--- stored choice. Away from the house there is nothing mounted to move, and the choice
--- waits in the profile.
+-- stored choice, told it is a remount so it never selects its pane over the house.
+-- Away from the house there is nothing mounted to move, and the choice waits in the
+-- profile.
 local function remountOpenDock()
     if type(UI.DockById) ~= "function" then return false end
     local ok, dock = pcall(UI.DockById, "auction")
@@ -3463,17 +3508,31 @@ local function remountOpenDock()
         return false
     end
     local okHost, host = pcall(dock.Host, dock)
-    if not okHost or call(host, "IsVisible") ~= true then return false end
-    return (pcall(dock.Open, dock))
+    if not okHost or not grid.houseVisible(host) then return false end
+    return (pcall(dock.Open, dock, nil, true))
 end
 
 -- WHETHER THE AUCTION-HOUSE LISTS HAVE A WINDOW OF THEIR OWN HERE. That mount is the
 -- one the player can drag (UI/AHDock.lua `ensurePanel`), so it is the one with a
--- place to put back: always where the dock cannot embed (Retail, WoW Forever, MoP
--- Classic's modern house), and on the legacy house while the player keeps a separate
--- window. Read off the stored choice at call time, so the press follows the chips.
+-- place to put back: always where the dock cannot dock in (MoP Classic's modern house),
+-- and elsewhere while the player keeps a separate window or the pane could not mount.
+-- Read at call time, so the press follows the chips: at the open house off the live
+-- dock's mount; away from it off the stored choice, since the last visit's mount says
+-- nothing about the next.
 local function dockIsWindow()
     if type(UI.DockById) ~= "function" then return false end
+    local okDock, dock = pcall(UI.DockById, "auction")
+    if okDock and type(dock) == "table" and type(dock.Mode) == "function"
+        and type(dock.Host) == "function" then
+        local okHost, host = pcall(dock.Host, dock)
+        local okMode, mode = pcall(dock.Mode, dock)
+        if okHost and okMode and mode ~= nil and grid.houseVisible(host) then
+            return mode == "companion"
+        end
+        -- A pane refused this session: every later visit takes the window.
+        local okRefused, refused = pcall(dock.PaneRefused, dock)
+        if okRefused and refused ~= nil then return true end
+    end
     if not dockChoiceOffered() then return true end
     return UI.WindowState().dockMount == "companion"
 end
@@ -4514,8 +4573,6 @@ local function layoutHelpPanel(section, width)
     local gapY = themeSpace("sm", 4)
     local rowH = themeRow("header", 22)
     local y = grid.groupHead(panel)
-    local h = placeBlock(panel.ah, panel, 0, y, width)
-    if h > 0 then y = y + h + gapY * 2 end
 
     -- A row its command does not answer here is hidden and empty (refreshHelp): still
     -- anchored, it takes no width and no height.
@@ -4740,9 +4797,10 @@ function grid.prefs.colour(win, id)
     return mode
 end
 
--- Choosing "Keep a separate window" is asking for that window: it opens, now at an open
--- house and at the next visit, rather than taking the lists out of our tab into a window
--- that starts closed (the legacy house's default).
+-- Choosing "Keep a separate window" is asking for that window: it opens at the next visit,
+-- and now at an open house unless our pane is up in it (UI/AHDock.lua `PANE.wanted`),
+-- rather than taking the lists out of our tab into a window that starts closed (the legacy
+-- house's default).
 function grid.prefs.dock(_, id)
     local mount = enumField(id, DOCK_MOUNTS, "auto")
     local fields = { dockMount = mount }
@@ -5596,7 +5654,6 @@ local function buildSettings(win, host)
     -- while there is one.
     local help = titledPanel(canvas, TEXT.help)
     if help then
-        help.ah = sentence(help, TEXT.auctionHouse, "text.mid", "body")
         buildHelpRows(help)
         help.without = UI.Label(help, { font = "body", color = "text.head" })
         -- STATED, NOT SILENT. A client with no UISpecialFrames closes this window by
@@ -5798,7 +5855,11 @@ function UI.SlideWindowOffHouse()
     if not okDock or type(dock) ~= "table" or type(dock.Host) ~= "function" then
         return false
     end
-    if type(dock.IsOpen) == "function" and select(2, pcall(dock.IsOpen, dock)) == true then
+    -- The pane is inside the house, so a window over the house covers it as well: the
+    -- window steps off whether or not the pane is up.
+    local paned = type(dock.Mode) == "function" and select(2, pcall(dock.Mode, dock)) == "pane"
+    if not paned and type(dock.IsOpen) == "function"
+        and select(2, pcall(dock.IsOpen, dock)) == true then
         return false
     end
     local okHost, host = pcall(dock.Host, dock)

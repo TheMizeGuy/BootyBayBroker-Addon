@@ -1852,6 +1852,53 @@ local STATE_MODELS = {
 local STATE_MODEL_FOR = { reading = "read", scanning = "working", throttled = "working",
     budget_spent = "stood", rescan = "stood", partial_scan = "stood" }
 
+-- THE AUCTION HOUSE'S PANE (UI/AHPane.lua): the head names a state with no rows as it
+-- names the count, its title drawn there and not over the state's view, so the list's
+-- well stands where it stands under a count; and the bar keeps the foot over a state the
+-- scan cannot run in.
+local paneMount = { models = {} }
+
+function paneMount.on(view)
+    return call(view.host, "Mode") == "pane"
+end
+
+-- A state's model with its title left to the head: one copy per state, sharing the
+-- original's progress, which the paint moves.
+function paneMount.model(key, model)
+    local copy = paneMount.models[key]
+    if copy == nil then
+        copy = {}
+        for field, value in pairs(model) do
+            if field ~= "titleResolver" then copy[field] = value end
+        end
+        paneMount.models[key] = copy
+    end
+    return copy
+end
+
+-- The scan press greyed over a state it cannot run in, under that state's own title, and
+-- handed back to whatever greys it otherwise once the state moves on.
+function paneMount.grey(press, state)
+    if state == "no_listings" or state == "wrong_scope" then
+        if press._paneGreyed == state and call(press, "IsUIEnabled") ~= true then return end
+        press._paneGreyed = state
+        if state == "no_listings" then
+            call(press, "SetReason", "AUC_CANCEL_TITLE_NO_LISTINGS", "Nothing listed")
+        else
+            call(press, "SetReason", "AUC_CANCEL_TITLE_WRONG_SCOPE", "Not for this character")
+        end
+    elseif press._paneGreyed ~= nil then
+        press._paneGreyed = nil
+        if press._fightGreyed == true then
+            call(press, "SetReason", "IN_COMBAT")
+        elseif press._houseRefused == true then
+            call(press, "SetReason", "AH_TASK_NEUTRAL_HOUSE", ask("WorkflowNeutralHouseText") or "")
+        else
+            call(press, "SetReason", nil)
+        end
+    end
+end
+
 -- Hand the list the state that shows no rows, drawn in its own view inside its card
 -- (UI.List SetState), or hand the list's own states back. A state laid over the list's
 -- body stood under or across the empty card the list drew round its own blank view.
@@ -1861,6 +1908,7 @@ local function paintState(view, state, lane)
     local key = STATE_MODEL_FOR[state] or state
     if key == "read" and lane.pending == true then key = "working" end
     local entry = (not ROW_BEARING_STATES[state]) and STATE_MODELS[key] or nil
+    view.stateTitle = nil
     if entry == nil then
         if view.stateShown ~= nil then
             view.stateShown = nil
@@ -1884,6 +1932,12 @@ local function paintState(view, state, lane)
         model.progress.total = counted and total or nil
     end
     view.stateShown = state
+    -- In the pane the head says the title; the read before any press says it nowhere,
+    -- since the bar's line already names the read.
+    if paneMount.on(view) then
+        if key ~= "read" then view.stateTitle = model.titleResolver end
+        model = paneMount.model(key, model)
+    end
     list:SetState(variant, model)
     return true
 end
@@ -2796,6 +2850,7 @@ local function headWords(view, state, lane)
         end
         return TEXT.title(), meta
     end
+    if headline == nil and view.stateTitle ~= nil then headline = view.stateTitle() end
     return headline, meta
 end
 
@@ -2872,9 +2927,13 @@ local function paintView(view)
     local hard = state == "ah_closed" or state == "no_listings" or state == "wrong_scope"
         or state == "adapter_disabled" or state == "adapter_unsupported"
         or state == "in_combat"
-    local secondary = (not hard) and bar.rescan or nil
+    -- In the pane the bar keeps the foot wherever the client cancels at all: over a state
+    -- the scan cannot run in, its press stands greyed (paneMount.grey, greyInCombat).
+    local footed = hard and (state == "no_listings" or state == "wrong_scope"
+        or state == "in_combat") and paneMount.on(view)
+    local secondary = ((not hard) or footed) and bar.rescan or nil
     if bar:Secondary() ~= secondary then bar:SetSecondary(secondary) end
-    if not hard then paintScanPress(bar, lane, provider.rows) end
+    if secondary ~= nil then paintScanPress(bar, lane, provider.rows) end
     -- At a house that refuses the sweep the press greys under the choke's sentence
     -- (`refusedAtThisHouse`), as the state view says (startRefusalText).
     local refusedHere = secondary ~= nil and refusedAtThisHouse(lane)
@@ -2884,6 +2943,7 @@ local function paintView(view)
     if secondary ~= nil then
         local _, why = ask("AHReady", "cancel", true)
         greyInCombat(bar.rescan, why == "combat" and lane.running ~= true)
+        paneMount.grey(bar.rescan, footed and state or nil)
     end
     if secondary ~= nil then call(bar.rescan, "Refresh") end
 
@@ -2928,7 +2988,7 @@ local function paintView(view)
     local pause = held and UI.SweepHold.offer(bar.pause) or nil
     if secondary ~= nil and type(bar.rescan.SetKind) == "function" then
         local leads = primary == nil and lane.running ~= true and lane.pending ~= true
-            and not refusedHere and pause == nil
+            and not refusedHere and pause == nil and not footed
         pcall(bar.rescan.SetKind, bar.rescan, leads and "primary" or "secondary")
     end
     -- Skip leaves the armed listing (and a stop's own) alone.
@@ -3205,10 +3265,11 @@ local function modeFor(container, mode)
 end
 
 -- The inset the legacy well's mount takes inside dock.content's card, so head, detail and
--- bar stand a gutter inside the border as the list's columns do.
-local function wellInset(mode)
-    if mode == "wide" then return themeSpace("md", 8) end
-    return 0
+-- bar stand a gutter inside the border as the list's columns do. The modern house's pane
+-- already stands every surface the dock's own inset inside its well: none is added there.
+local function wellInset(mode, view)
+    if mode ~= "wide" or (view ~= nil and call(view.host, "Mode") == "pane") then return 0 end
+    return themeSpace("md", 8)
 end
 
 -- What the compact stack needs, measured as `buildView` stacks it: the head, the list's
@@ -3245,14 +3306,14 @@ local entry = {
         if mode == "compact" then
             return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.CANCEL_SCAN_COMPACT_WIDTH
         end
-        return declaredListWidth(COLUMNS) + 2 * wellInset(mode)
+        return declaredListWidth(COLUMNS) + 2 * wellInset(mode, viewFor(container))
     end,
     contentHeight = function(container, mode)
         mode = modeFor(container, mode)
         if mode == "compact" then return compactNeed(container) end
         return (UI.SECTION_TITLE_ROW or 24) + themeSpace("sm", 4)
             + UI.CANCEL_SCAN_LIST_HEIGHT + UI.CANCEL_SCAN_CONFIRM_HEIGHT
-            + 2 * wellInset(mode)
+            + 2 * wellInset(mode, viewFor(container))
     end,
     contentMinimum = true,
     build = function(container, host)
@@ -3274,7 +3335,7 @@ local entry = {
         -- up, since every unit it gives back is a row of the list's.
         call(view.bar, "SetFixed", mode == "wide")
         call(view.bar, "SetSnug", mode == "wide")
-        local inset = wellInset(mode)
+        local inset = wellInset(mode, view)
         if view.stack ~= nil and view.inset ~= inset then
             view.inset = inset
             call(view.stack, "ClearAllPoints")
