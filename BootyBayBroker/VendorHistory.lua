@@ -1649,13 +1649,17 @@ function BBB:ResetVendorWarnMinGain()
     return true
 end
 
--- What the auction house keeps of a sale, in basis points: CraftQueue.lua's reading of
--- this house (the neutral house's larger cut included), else the common cut.
+-- What the auction house keeps of a sale, in basis points: the cut every comparison with
+-- what a vendor pays assumes (AHPost.lua's AHPostVendorCutBps, a WoW Forever goblin house's
+-- unread cut taken at the goblin rate), else CraftQueue.lua's reading of this house, else
+-- the common cut.
 local function cutBps(self)
-    if callable(self.CraftCutBps) then
-        local ok, bps = pcall(self.CraftCutBps, self)
-        bps = ok and tonumber(bps) or nil
-        if bps ~= nil and bps == bps and bps >= 0 and bps < 10000 then return bps end
+    for _, method in ipairs({ "AHPostVendorCutBps", "CraftCutBps" }) do
+        if callable(self[method]) then
+            local ok, bps = pcall(self[method], self)
+            bps = ok and tonumber(bps) or nil
+            if bps ~= nil and bps == bps and bps >= 0 and bps < 10000 then return bps end
+        end
     end
     return WARN_CUT_BPS
 end
@@ -1926,8 +1930,9 @@ end
 
 -- ── The list to sell (Retail and WoW Forever) ───────────────────────────────
 -- Where FirstOpen.lua loaded, the merchant dock lists by default what is better sold to a
--- vendor: a priced stack every one of whose own figures is under the vendor's price, and
--- junk no own figure prices at or above it. The worth-more list is the player's switch.
+-- vendor: a priced stack every one of whose own figures brings less than the vendor's price
+-- once the house takes its cut, and junk no own figure prices at or above it after the cut.
+-- The worth-more list is the player's switch.
 -- Neither list can name a stack the other names: every own figure is held to the lower of
 -- the stack's and the item's vendor price, and the warning asks twice the item's, or for a
 -- WoW Forever version twice the stack's own on the version's own figure, which the junk
@@ -2060,21 +2065,29 @@ function sell.limit(itemId, vendorUnit)
     return (base ~= nil and base > 0 and base < vendorUnit) and base or vendorUnit
 end
 
+-- Whether one unit at `figure` (nil for none) brings less than `limit` once the house keeps
+-- `bps` of it, on the exact share, as AHPost.lua's vendor floor measures a post.
+function sell.netsUnder(figure, limit, bps)
+    return figure == nil or figure * (10000 - bps) < limit * 10000
+end
+
 function sell.judge(self, slot, memo, want)
     local id = slot.id
     if id == nil or slot.noValue == true then return nil end
     local vendorUnit = stackSellValue(id, slot.link)
     if vendorUnit == nil or vendorUnit <= 0 then return nil end
     local limit = sell.limit(id, vendorUnit)
+    if memo.bps == nil then memo.bps = cutBps(self) end
+    local bps = memo.bps
     local unit, basis, quote, market = sell.figures(self, id)
-    local under = (unit == nil or unit < limit) and (market == nil or market < limit)
+    local under = sell.netsUnder(unit, limit, bps) and sell.netsUnder(market, limit, bps)
     -- A version is never priced here, but its own figures hold its junk to the worth-more
     -- rule's reading of it.
     local variant = under and want ~= "priced" and slot.quality == 0 and slotVariant(slot)
         or nil
     if variant ~= nil then
         local own, _, _, ownMarket = sell.figures(self, id, variant)
-        under = (own == nil or own < limit) and (ownMarket == nil or ownMarket < limit)
+        under = sell.netsUnder(own, limit, bps) and sell.netsUnder(ownMarket, limit, bps)
     end
     local rule = nil
     if want ~= "junk" and under and unit ~= nil and not slot.bound
@@ -2179,6 +2192,7 @@ function BBB:VendorSellVerdict(row, live)
     local read, now, _, _, market = pcall(sell.figures, self, id)
     if not read then return false, { reason = "revalidation_raised", fields = {} } end
     local limit = sell.limit(id, vendorUnit or stackSellValue(id, live.link) or 0)
+    local bps = cutBps(self)
     -- A junk row showed no figure: the one that now stands against it is the highest own one,
     -- a WoW Forever version's own included.
     if row.rule == "junk" then
@@ -2191,7 +2205,7 @@ function BBB:VendorSellVerdict(row, live)
         for _, figure in ipairs({ market or false, own or false, ownMarket or false }) do
             if figure and (now == nil or figure > now) then now = figure end
         end
-        if now ~= nil and now < limit then now = nil end
+        if now ~= nil and sell.netsUnder(now, limit, bps) then now = nil end
     end
     local was = row.rule == "priced" and row.auctionUnit or nil
     if now ~= was then
@@ -2203,7 +2217,7 @@ function BBB:VendorSellVerdict(row, live)
         return false, { reason = "auction_price_changed", fields = fields }
     end
     -- The leading figure stood still and the market value moved past the vendor's.
-    if row.rule == "priced" and market ~= nil and market >= limit then
+    if row.rule == "priced" and not sell.netsUnder(market, limit, bps) then
         return false, { reason = "auction_price_changed", fields = {} }
     end
     return false, { reason = "item_changed", fields = {} }

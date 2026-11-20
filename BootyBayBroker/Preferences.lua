@@ -854,8 +854,8 @@ declare({
     end,
     hint = function()
         return label("PREF_SELL_SLOT_HINT",
-            "For gear you put in the auction house's own Sell slot. A price you type or pick"
-            .. " is kept.")
+            "In the auction house's own Sell tab. Also warns when any item's price nets less"
+            .. " than a vendor pays. A price you type or pick is kept.")
     end,
 }, cell("sellSlot", "price"))
 

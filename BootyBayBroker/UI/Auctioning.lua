@@ -130,6 +130,16 @@ function TEXT.postQueue()
     return label("AUC_PANE_POST_BAGS", "Post from your bags")
 end
 
+-- A row a vendor pays more for: naming the house's cut where the figure shown beside the
+-- words is at or over what the vendor pays, which only the cut puts under it.
+function TEXT.vendorMore(figure, vendor)
+    figure, vendor = tonumber(figure), tonumber(vendor)
+    if figure ~= nil and vendor ~= nil and figure >= vendor then
+        return label("AUC_SOURCE_VENDOR_MORE_CUT", "vendor pays more after cut")
+    end
+    return label("AUC_SOURCE_VENDOR_MORE", "vendor pays more")
+end
+
 -- Pane 1's fold press: it unfolds the player's own listings over a bag row being
 -- edited in the dock's column, and folds them again (relayout).
 function TEXT.myShow() return label("AUC_MY_SHOW", "Show") end
@@ -802,14 +812,14 @@ local function figureSource(model, wide)
             return label("AUC_SOURCE_OVER_MAX", "min price over your max"), tick
         end
         if skip ~= nil and tonumber(skip.vendorCopper) ~= nil then
-            return label("AUC_SOURCE_VENDOR_MORE", "vendor pays more"), tick
+            return TEXT.vendorMore(skip.lowestCopper, skip.vendorCopper), tick
         end
         return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
     end
     if model.state == "deferred" and type(model.held) == "table" then
         local tick = select(2, quoteAge(model.held.quote))
         if tonumber(model.held.vendorCopper) ~= nil then
-            return label("AUC_SOURCE_VENDOR_MORE", "vendor pays more"), tick
+            return TEXT.vendorMore(model.held.lowestCopper, model.held.vendorCopper), tick
         end
         return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
     end
@@ -1240,20 +1250,6 @@ function surface.heldKey(row, version)
     return itemId, itemId, nil
 end
 
--- The undercut the local cancel scan proposes past (AHCancel.lua localThreshold), off
--- the same two published readers, so a held verdict and a live one draw one line.
-function surface.heldMargin()
-    local defaults = ask("AuctioningDefaults")
-    if type(defaults) ~= "table" then return 0 end
-    local grain = tonumber((ask("AHPostPriceGrain"))) or 1
-    local copper = tonumber(grain > 1 and defaults.undercutSilver or defaults.undercut)
-    if not copper or copper ~= copper or copper < 0 or copper >= math.huge
-        or copper ~= math.floor(copper) then
-        return 0
-    end
-    return copper
-end
-
 -- The source and age of a held quote's peer-free min buyout, in the still form, or nil.
 function surface.heldAge(quote)
     local view = quote
@@ -1299,7 +1295,8 @@ function surface.liveWord(unitCopper, lowestCopper, margin)
 end
 
 -- What the held prices say of each listing of this owned read, keyed by the read's own row:
--- `{ verdict, lowestCopper, quote, at }`, the verdict `undercut`, `near` or `lowest`; `stale`
+-- `{ verdict, lowestCopper, quote, at }`, the verdict `undercut` (any cheaper figure, as
+-- the local cancel scan reads one here: AHCancel.lua localThreshold) or `lowest`; `stale`
 -- (a figure too old to judge by); `own` (a listing dearer than the player's own cheapest,
 -- which the figure may be); or `none` (nothing priced for exactly that item or version). A
 -- version is judged against the player's cheapest listing of that version, sold ones
@@ -1335,9 +1332,7 @@ function surface.heldVerdicts(rows)
             end
         end
     end
-    local margin = nil
     for key, group in pairs(groups) do
-        margin = margin or surface.heldMargin()
         local quote = nil
         if group.variant ~= false then
             quote = ask("ItemPriceQuote", group.itemId, nil, group.variant)
@@ -1345,7 +1340,7 @@ function surface.heldVerdicts(rows)
         local base = lowest[key]
         local verdict, figure, at = "none", nil, nil
         if type(quote) == "table" and (group.variant == nil or quote.variantExact == true) then
-            verdict, figure, at = ask("PriceQuoteHeldVerdict", quote, base, margin)
+            verdict, figure, at = ask("PriceQuoteHeldVerdict", quote, base, 0)
         end
         local suffix = 0
         if group.variant == false then
@@ -1365,14 +1360,14 @@ function surface.heldVerdicts(rows)
         for _, row in ipairs(group.rows) do
             local said = verdict
             if read ~= nil then
-                said = surface.liveWord(row.unitCopper, read.lowestCopper, margin)
+                said = surface.liveWord(row.unitCopper, read.lowestCopper, 0)
                 if said ~= nil then
                     out[row] = { verdict = said, lowestCopper = read.lowestCopper, at = read.at,
                         live = true, bait = read.bait }
                 end
-            elseif verdict == "near" or verdict == "lowest" then
-                said = ask("PriceQuoteHeldVerdict", quote, row.unitCopper, margin)
-                if verdict == "lowest" and said == "undercut" then said = "own" end
+            elseif verdict == "lowest" then
+                said = ask("PriceQuoteHeldVerdict", quote, row.unitCopper, 0)
+                if said == "undercut" then said = "own" end
             end
             if said ~= nil and read == nil then
                 out[row] = { verdict = said, lowestCopper = figure, quote = quote, at = at }
@@ -4296,6 +4291,9 @@ local RULE_TEXT = {
     ofBuyout = function() return "% " .. label("AUC_RULES_OF_BUYOUT", "of min buyout") end,
     atLeast = function() return label("AUC_RULES_AT_LEAST", "At least") end,
     vendor = function()
+        if ask("AHPostRetailOrForever") == true then
+            return label("AUC_RULES_VENDOR_MORE", "Never post if a vendor pays more unless typed")
+        end
         return label("AUC_RULES_VENDOR", "Never post below the vendor price unless typed")
     end,
     duration = function() return label("AUC_EDIT_DURATION", "Duration") end,
@@ -7244,7 +7242,9 @@ function surface.taskShortText(row)
 end
 
 -- What a price the player typed stands under by their rules, which it posts under all
--- the same (AHPost.lua `estimateFor`): nil where it stands under neither.
+-- the same (AHPost.lua `estimateFor`): nil where it stands under neither. A price over the
+-- vendor's that nets under it once the house takes its cut (`vendorMore`) says that a
+-- vendor pays more after the cut.
 function surface.typedUnderText(row)
     local estimate = type(row) == "table" and row.fixedCopper ~= nil and row.estimate or nil
     local under = type(estimate) == "table" and type(estimate.under) == "table"
@@ -7252,6 +7252,12 @@ function surface.typedUnderText(row)
     if under == nil then return nil end
     local min = under.minCopper ~= nil and surface.coins(under.minCopper) or nil
     local vendor = under.vendorCopper ~= nil and surface.coins(under.vendorCopper) or nil
+    if vendor == nil and under.vendorMore ~= nil then
+        local more = TEXT.vendorMore(estimate.unitCopper, under.vendorMore)
+        if min == nil then return more end
+        return metaText(BBB.FormatLabel("AUC_TYPED_UNDER_MIN", "under your min price %s", min),
+            more)
+    end
     if min ~= nil and vendor ~= nil then
         return BBB.FormatLabel("AUC_TYPED_UNDER_BOTH",
             "under your min price %s and the vendor price %s", min, vendor)

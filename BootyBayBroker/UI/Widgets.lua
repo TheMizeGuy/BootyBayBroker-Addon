@@ -1721,8 +1721,10 @@ function UI.AttachTooltip(frame, opts)
 end
 
 --- Draw `frame`'s hover again while it is the one on screen: a press that changed what the
---- hover says is answered under the pointer. Answers whether it drew.
-function UI.RefreshTooltip(frame)
+--- hover says is answered under the pointer. `under`: the pointer is on `frame` though its
+--- hover drew nothing on entry (a press with nothing to say until it is pressed), so it
+--- draws now. Answers whether it drew.
+function UI.RefreshTooltip(frame, under)
     local show = ctl.tooltipShow and ctl.tooltipShow[frame]
     local tip = _G.GameTooltip
     if show == nil or type(tip) ~= "table" then return false end
@@ -1734,7 +1736,7 @@ function UI.RefreshTooltip(frame)
         local ok, owner = pcall(tip.GetOwner, tip)
         owned = ok and owner == frame
     end
-    if not owned then return false end
+    if not owned and under ~= true then return false end
     return (pcall(show, frame))
 end
 

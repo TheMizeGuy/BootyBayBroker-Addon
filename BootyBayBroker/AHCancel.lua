@@ -817,9 +817,9 @@ local function cancelVerdict(self, row, rule, item, lowest)
         -- undercut by. The verdict, not the number.
         if lowest == nil then return "top_listed" end
         if row.unitCopper <= lowest then return "top_listed" end
-        -- The threshold is USED, which is what "no separate cancel-threshold
-        -- setting" rests on: a one-copper undercut proposing a cancel is churn that
-        -- forfeits a legacy deposit.
+        -- The threshold spares a deposit a cancel over an undercut too small to matter;
+        -- the player's own rule sets it to zero on Retail and WoW Forever, where sellers
+        -- repost on any undercut (localThreshold).
         local threshold = leafCopper(item and item.u) or leafCopper(rule.undercutCopper) or 0
         if (row.unitCopper - lowest) > threshold then return "propose" end
         return "within_threshold"
@@ -1527,7 +1527,7 @@ end
 -- so the lane carries ONE local task, `local:cancel`: no plan accessor resolves it, it
 -- writes no receipt and moves no workflow cursor. Its operation is the player's own
 -- posting rules (AHPost.lua `AuctioningDefaults`): every listed item, under the
--- `undercut` rule with their own undercut as the threshold. It reaches the sweep and the
+-- `undercut` rule at localThreshold's threshold. It reaches the sweep and the
 -- confirmation through `BBB:LocalActionTask`; a plan's own cancel tasks come first.
 BBB.AH_CANCEL_LOCAL_UID = "local:cancel"
 
@@ -1535,9 +1535,14 @@ local function isLocalCancel(taskUid)
     return taskUid == BBB.AH_CANCEL_LOCAL_UID
 end
 
--- The threshold the local operation proposes past: the player's own undercut, on the
--- grain this house posts (a whole silver where it takes no copper), or none.
+-- The threshold the local operation proposes past: none on Retail and WoW Forever, where
+-- sellers cancel and repost over any cheaper listing; elsewhere the player's own undercut,
+-- on the grain this house posts (a whole silver where it takes no copper), or none.
 local function localThreshold(self)
+    if callable(self.GetGameVersion) then
+        local vOk, version = pcall(self.GetGameVersion, self)
+        if vOk and (version == "retail" or version == "forever") then return 0 end
+    end
     if not callable(self.AuctioningDefaults) then return 0 end
     local ok, defaults = pcall(self.AuctioningDefaults, self)
     if not ok or type(defaults) ~= "table" then return 0 end

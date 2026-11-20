@@ -2332,10 +2332,11 @@ L["PREF_SCREEN_HINT"] = "Saves each scan through a thin strip along the top of t
 -- WoW Forever (AHSellSlot.lua): the price the game fills in when a weapon or armor piece
 -- goes in the auction house's own Sell slot. "min buyout" and "variant" are the tooltip's
 -- words (TOOLTIP_LABEL, TOOLTIP_VARIANT_UNPRICED_LABEL): use the words your file uses
--- there. "Sell slot" is the slot on the Sell tab (PREF_GROUP_SELL).
+-- there. "Sell slot" is the slot on the Sell tab (PREF_GROUP_SELL). The hint names the switch's
+-- second effect, the Sell tab's warning (SELL_SLOT_UNDER_VENDOR), which it also turns off.
 L["PREF_SELL_SLOT_LABEL"] = "Sell price"
 L["PREF_SELL_SLOT"] = "Price gear at its variant's min buyout"
-L["PREF_SELL_SLOT_HINT"] = "For gear you put in the auction house's own Sell slot. A price you type or pick is kept."
+L["PREF_SELL_SLOT_HINT"] = "In the auction house's own Sell tab. Also warns when any item's price nets less than a vendor pays. A price you type or pick is kept."
 L["PREF_MONEY_COPPER_LABEL"] = "Price entry"
 L["PREF_MONEY_COPPER"] = "One box, in copper"
 -- The one line under that price box, in the brand's form the tooltip leads with. _OWN: the
@@ -2345,6 +2346,13 @@ L["PREF_MONEY_COPPER"] = "One box, in copper"
 -- each as short as the English.
 L["SELL_SLOT_OWN"] = "BootyBayBroker · this variant's min buyout · %s"
 L["SELL_SLOT_OTHER"] = "BootyBayBroker · that price is another variant's"
+-- The same line, for any item in that Sell tab, while the price in the box would bring
+-- less after the auction house's cut than a vendor pays for one; it stands in place of
+-- _OTHER, and ahead of _OWN AUC_SOURCE_VENDOR_MORE or its _CUT form stands instead. The
+-- first %s is what that price brings after the cut, the second what a vendor pays, both
+-- money figures ("9s 50c"). "the cut" is the auction house's share of a sale. One line in
+-- a narrow band: keep it as short as the English.
+L["SELL_SLOT_UNDER_VENDOR"] = "Nets %s after the cut · a vendor pays %s"
 -- Retail and WoW Forever (BaitListing.lua, AHSellBait.lua): a bait listing is a few cheap
 -- units far under the next price, which holds many times as many. The setting, its hint
 -- (Post is UI_CONFIRM_POST_NEXT's caption in this language, "Sell tab" PREF_GROUP_SELL),
@@ -4089,10 +4097,10 @@ L["AUC_STATE_DIFF"] = "Something changed. Check the difference."
 -- The queue before its build: the lane builds only when the player presses for it,
 -- so an empty queue beside a plan is one nobody has priced yet.
 L["AUC_STATE_ALL_BLOCKED"] = "Nothing here can be posted right now. Each row says why."
--- The words one of the player's OWN listings carries. `undercut` and `lowest` (and
--- AUC_VERDICT_CLOSE below) come from the current cancel-scan run or, on Retail and WoW
--- Forever, from the prices the addon holds; `expiring` is the listing's own time-left
--- band, which is the player's own fact rather than the market's.
+-- The words one of the player's OWN listings carries. `undercut` and `lowest` come from
+-- the current cancel-scan run or, on Retail and WoW Forever, from the prices the addon
+-- holds (AUC_VERDICT_CLOSE below from the cancel-scan run alone); `expiring` is the
+-- listing's own time-left band, which is the player's own fact rather than the market's.
 L["AUC_OWNED_UNDERCUT"] = "Undercut"
 L["AUC_OWNED_LOWEST"] = "Lowest"
 L["AUC_OWNED_EXPIRING"] = "Expiring"
@@ -4435,6 +4443,13 @@ L["SHOP_LIST_CANCEL"] = "Cancel"
 L["SHOP_LIST_COPY"] = "Copy to my lists"
 L["SHOP_USE_MARKET"] = "Use market value"
 L["SHOP_USE_BUYOUT"] = "Use min buyout"
+L["SHOP_FILL_BUYOUT"] = "Fill with min buyout"
+-- The fill press greyed: no line of the list lacks a max price (said on its hover).
+L["SHOP_FILL_NONE"] = "Every line has a max price."
+-- The fill press's hover after a press that left some lines with no min buyout to take: %d is
+-- how many. _ONE for a count of one. As short as the English.
+L["SHOP_FILL_NO_BUYOUT"] = "%d lines have no min buyout"
+L["SHOP_FILL_NO_BUYOUT_ONE"] = "%d line has no min buyout"
 L["SHOP_RESET_BOUGHT"] = "Reset bought"
 L["SHOP_REMOVE_LINE"] = "Remove from list"
 L["SHOP_LINE_HELD"] = "A purchase on this line is not confirmed yet; check your bags and mail first."
@@ -4541,6 +4556,9 @@ L["AUC_SOURCE_LAST"] = "last posted · %s"
 L["AUC_SOURCE_BELOW_FLOOR"] = "under your min price"
 L["AUC_SOURCE_OVER_MAX"] = "min price over your max"
 L["AUC_SOURCE_VENDOR_MORE"] = "vendor pays more"
+-- The same, where the figure shown beside it is at or over what the vendor pays and only the
+-- auction house's cut ("the cut", its share of a sale) puts a post under that. As short as the English.
+L["AUC_SOURCE_VENDOR_MORE_CUT"] = "vendor pays more after cut"
 L["AUC_CHEAPER_WARNING"] = "a listing at %s each is cheaper"
 L["AUC_EDIT_PRICE"] = "Price"
 L["AUC_EDIT_PRICE_HINT"] = "type a price"
@@ -4569,6 +4587,8 @@ L["AUC_RULES_OF_VALUE"] = "of value"
 L["AUC_RULES_OF_BUYOUT"] = "of min buyout"
 L["AUC_RULES_AT_LEAST"] = "At least"
 L["AUC_RULES_VENDOR"] = "Never post below the vendor price unless typed"
+-- The same rule on Retail and WoW Forever, where it holds a post to what a vendor pays after the house's cut.
+L["AUC_RULES_VENDOR_MORE"] = "Never post if a vendor pays more unless typed"
 L["AUC_RULES_NOTE"] = "An item's value is its market value, else its min buyout, else what you last posted it at."
 L["AUC_DEFAULT_REFUSED_INVALID"] = "That is not a value this setting takes. Nothing was changed."
 L["AUC_DEFAULT_REFUSED_ORDER"] = "Your min price has to stay at or under your max price. Nothing was changed."

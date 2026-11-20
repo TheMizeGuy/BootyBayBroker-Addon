@@ -1398,12 +1398,13 @@ function own.targetList()
     return BBB:ShoppingLocalCreateList(TEXT.defaultListName())
 end
 
--- The market figure a line's editor shows, read through the one quote the in-game
--- menus may read (Bridge.lua `ItemPriceQuote`), for the ONE item the pane is about.
+-- The figures a line can save, read through the one quote the in-game menus may read
+-- (Bridge.lua `ItemPriceQuote`), for the line the editor or a press is about and, at the
+-- list's fill press, each line of that list with no max price (BBB:ShoppingFillListCaps).
 -- nil when no price source is open — the kill switch, a closed window. Every figure
 -- here can become a saved max price, so where another player's scan leads the min
--- buyout this answers a copy carrying the min buyout, source and age the delivery and
--- the player's own sweep give without it (`peerLed` marks the copy).
+-- buyout this answers a copy carrying the min buyout, source, age and verdict the
+-- delivery and the player's own sweep give without it (`peerLed` marks the copy).
 function own.quote(itemId, variant)
     local quote = ask("ItemPriceQuote", itemId, nil, variant)
     if type(quote) ~= "table" then return nil end
@@ -1412,6 +1413,7 @@ function own.quote(itemId, variant)
     for key, value in pairs(quote) do copy[key] = value end
     local buyout = tonumber(quote.ownBuyout)
     copy.buyout = (buyout ~= nil and buyout > 0) and buyout or nil
+    copy.buyoutUnsupported = quote.ownBuyoutUnsupported == true
     copy.fromScan = copy.buyout ~= nil and quote.ownFromScan == true
     copy.source, copy.asOf = quote.ownSource, quote.ownAsOf
     copy.fromPeer, copy.peerFrom, copy.peerLed = false, nil, true
@@ -1966,6 +1968,8 @@ function own.writeLine(key, fields, after)
         if after ~= nil then after() end
         own.lineEdited(key)
     end
+    -- A batch of writes repaints once, at its end.
+    if own.inBatch then return ok, code, sentence end
     if own.inPaint and own.scheduleRefresh ~= nil then
         own.scheduleRefresh()
     else
@@ -2006,6 +2010,86 @@ function BBB:ShoppingFillCap(key, figure)
     local copper = quote and (figure == "buyout" and quote.buyout or quote.market) or nil
     if copper == nil then return nil, "no_price" end
     return BBB:ShoppingSetLineCap(key, copper, figure == "buyout" and "buyout" or "market")
+end
+
+-- Whether this client offers the press that fills a list's empty max prices.
+function own.fillListClient()
+    local version = ask("GetGameVersion")
+    return version == "retail" or version == "forever"
+end
+
+-- The keys of the lines of the player's list `listId` with no max price, in the list's
+-- order, from the lines' own stored state; with `first`, the first alone. Watch's lines are
+-- no list's.
+function own.caplessLines(listId, first)
+    local out = {}
+    if listId == nil or not own.fillListClient() then return out end
+    for _, task in ipairs(scopedTasks()) do
+        if isLocal(task) and own.scopeOf(task) == "shopping" and task.listId == listId
+            and task.capCopper == nil then
+            out[#out + 1] = task.taskUid
+            if first then break end
+        end
+    end
+    return out
+end
+
+-- The fill press's hover after a press that left `count` lines with no min buyout to take.
+function own.fillMissingText(count)
+    if count == 1 then
+        return BBB.FormatLabel("SHOP_FILL_NO_BUYOUT_ONE", "%d line has no min buyout", count)
+    end
+    return BBB.FormatLabel("SHOP_FILL_NO_BUYOUT", "%d lines have no min buyout", count)
+end
+
+--- Save the min buyout as the max price of every line of the list `listId` (else the
+--- list the header acts on) that has none, each as the line's own "Use min buyout" saves
+--- it. Retail and WoW Forever. A min buyout the delivered row's own verdict leaves
+--- unsupported is left for the line's own press, where the player sees it: with no market
+--- value it would be check 8c's held figure itself. Answers how many lines took one and how
+--- many had no min buyout to take, which the press's hover then says (own.fillHint).
+function BBB:ShoppingFillListCaps(listId)
+    listId = listId or own.contextListId()
+    if own.caplessLines(listId, true)[1] == nil then return 0, 0 end
+    -- A max price typed and not saved is the player's: saved first, so it is kept.
+    own.settleDrafts()
+    local filled, missing = 0, 0
+    own.inBatch = true
+    local ok, err = pcall(function()
+        for _, key in ipairs(own.caplessLines(listId)) do
+            local task = taskByUid(key)
+            local quote = task and own.quote(task.itemId) or nil
+            if quote == nil or quote.buyout == nil or quote.buyoutUnsupported == true then
+                missing = missing + 1
+            elseif BBB:ShoppingFillCap(key, "buyout") then
+                filled = filled + 1
+            end
+        end
+    end)
+    own.inBatch = nil
+    own.fillLeft = nil
+    if ok and missing > 0 then
+        own.fillLeft = { listId = listId, count = missing,
+            generation = ask("ShoppingLocalGeneration") }
+        ask("RegisterPriceSourcesListener", own.forgetFill)
+    end
+    BBB:ShoppingRefresh()
+    if not ok then error(err, 0) end
+    return filled, missing
+end
+
+function own.forgetFill() own.fillLeft = nil end
+
+-- What the last fill left, as the press's hover says it, while it still describes the list
+-- in context: any write to the lists, another list or new prices drop it. Reads no price.
+function own.fillHint()
+    local left = own.fillLeft
+    if left == nil then return nil end
+    if left.listId ~= own.contextListId() or left.generation ~= ask("ShoppingLocalGeneration") then
+        own.fillLeft = nil
+        return nil
+    end
+    return own.fillMissingText(left.count)
 end
 
 function BBB:ShoppingResetBought(key)
@@ -5093,7 +5177,7 @@ function own.paintHeader(view)
     -- One New list on screen: the empty list's own press stands for it then.
     if own.emptyOffersNewList() then call(header.newList, "Hide") end
     for _, name in ipairs({ "nameLabel", "nameBox", "save", "cancel", "rename", "delete",
-        "deleteConfirm", "moveUp", "moveDown", "copy", "confirm", "message" }) do
+        "deleteConfirm", "moveUp", "moveDown", "fillCaps", "copy", "confirm", "message" }) do
         call(header[name], "Hide")
     end
     clearBlock(header.confirm)
@@ -5138,6 +5222,18 @@ function own.paintHeader(view)
         if index ~= nil and index < count then
             call(header.moveDown, "Refresh")
             call(header.moveDown, "Show")
+        end
+        -- Drawn with Rename and Delete, greyed while no line lacks a max price, so the
+        -- header never moves with a fill.
+        if own.fillListClient() and own.fillPress(view) ~= nil then
+            own.fillHint()
+            if own.caplessLines(contextId, true)[1] == nil then
+                call(header.fillCaps, "SetReason", "SHOP_FILL_NONE", "Every line has a max price.")
+            else
+                call(header.fillCaps, "SetReason", nil)
+            end
+            call(header.fillCaps, "Refresh")
+            call(header.fillCaps, "Show")
         end
     elseif own.filter == "synced"
         or (own.filter == "all" and (taskByUid(selected) or {}).source == "plan") then

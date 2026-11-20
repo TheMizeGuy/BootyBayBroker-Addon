@@ -3657,7 +3657,8 @@ local function itemFacts(itemId)
     if not callable(get) then return nil end
     local ok, name, _, _, _, _, _, _, stackCount, _, _, sellPrice = pcall(get, itemId)
     if not ok or type(name) ~= "string" then return nil end
-    return { maxStack = positiveInt(tonumber(stackCount)), sellPrice = positiveInt(tonumber(sellPrice)) }
+    return { maxStack = positiveInt(tonumber(stackCount)),
+        sellPrice = positiveInt(tonumber(BBB.PlainValue(sellPrice))) }
 end
 
 -- The largest stack ONE legacy post can list, or nil off the legacy house: a legacy post
@@ -3882,6 +3883,54 @@ local function localReference(quote, remembered)
     return nil
 end
 
+-- What the house keeps of a sale, in basis points, as a vendor comparison assumes it:
+-- CraftQueue.lua's reading of the house in reach, else the common cut; at a WoW Forever
+-- goblin house, whose cut that reading leaves unconfirmed, the goblin rate where it is
+-- larger, so an unknown cut never calls a post worth more than a vendor pays.
+function steps.cutBps(self)
+    local bps = 500
+    if callable(self.CraftCutBps) then
+        local ok, read = pcall(self.CraftCutBps, self)
+        read = ok and tonumber(read) or nil
+        if read ~= nil and read == read and read >= 0 and read < 10000 then bps = read end
+    end
+    if steps.goblinHouse(self) then
+        local goblin = tonumber(BBB.CRAFT_AH_CUT_NEUTRAL_BPS)
+        if goblin ~= nil and goblin > bps and goblin < 10000 then bps = goblin end
+    end
+    return bps
+end
+
+--- The house's cut, in basis points, that the vendor floor and every comparison with what a
+--- vendor pays assume (steps.cutBps).
+function BBB:AHPostVendorCutBps()
+    return steps.cutBps(self)
+end
+
+-- The vendor floor before the house's grain: on Retail and WoW Forever the least unit price
+-- whose proceeds after the house's cut are at least `vendor`, rounded up on the exact share
+-- so that no rounding of the cut and no count sold nets under it; elsewhere `vendor` itself,
+-- compared before the cut. Nil without a positive vendor price.
+function steps.vendorFloor(self, vendor)
+    vendor = positiveInt(vendor)
+    if not vendor then return nil end
+    if not steps.modernRules(self) then return vendor end
+    local floor = math.ceil(vendor * 10000 / (10000 - steps.cutBps(self)))
+    if floor > moneyCeiling() then floor = moneyCeiling() end
+    return floor
+end
+
+--- The least unit price this house posts that the vendor floor allows for an item a vendor
+--- pays `vendorCopper` for, on the house's grain (steps.vendorFloor), or nil without a
+--- positive vendor price.
+function BBB:AHPostVendorFloor(vendorCopper)
+    local floor = steps.vendorFloor(self, vendorCopper)
+    if not floor then return nil end
+    local grain = self:AHPostPriceGrain()
+    if grain > 1 then floor = math.ceil(floor / grain) * grain end
+    return floor
+end
+
 -- The rule's own min price for a local row, before the vendor's price and the house's
 -- grain, with the name and the instant of the figure that set it: the player's share of
 -- the row's value (localReference), and where the held min buyout counts
@@ -3951,7 +4000,7 @@ end
 -- row nothing else prices: `{ unitCopper, lowestCopper, at }`, or nil. Only off a
 -- reading that can support an undercut (the whole listing, own listings excluded —
 -- a `partial` or `owner_unknown` lowest may be the player's own), on the grain the
--- house posts, and never under the vendor price where the rules say so.
+-- house posts, and never under the vendor floor where the rules say so.
 local function suggestionFor(self, row, snap)
     if type(snap) ~= "table" or snap.scope ~= "market" then return nil end
     local lowest = positiveInt(snap.lowest)
@@ -3962,9 +4011,9 @@ local function suggestionFor(self, row, snap)
     if grain > 1 then unit = math.floor(unit / grain) * grain end
     if defaults.vendorFloor then
         local facts = itemFacts(row.itemId)
-        local vendor = facts and facts.sellPrice or nil
-        if vendor and unit < vendor then
-            unit = (grain > 1) and (math.ceil(vendor / grain) * grain) or vendor
+        local floor = steps.vendorFloor(self, facts and facts.sellPrice)
+        if floor and unit < floor then
+            unit = (grain > 1) and (math.ceil(floor / grain) * grain) or floor
         end
     end
     if unit < grain then unit = grain end
@@ -4038,11 +4087,12 @@ local function localBlock(self, row, quote)
         if defaults.vendorFloor then
             local facts = itemFacts(row.itemId)
             local vendor = facts and facts.sellPrice or nil
-            -- At the same figure the vendor's price is the min price as much as the
-            -- rule's is, and the row says the vendor's.
-            if vendor and (vendor > minimum
-                or (vendor == minimum and steps.modernRules(self))) then
-                minimum, minName, vendorMin = vendor, "vendor", vendor
+            local floor = steps.vendorFloor(self, vendor)
+            -- At the same figure the vendor floor is the min price as much as the rule's
+            -- is, and the row says the vendor's.
+            if floor and (floor > minimum
+                or (floor == minimum and steps.modernRules(self))) then
+                minimum, minName, vendorMin = floor, "vendor", vendor
             end
         end
         if minimum < 1 then minimum = 1 end
@@ -4189,7 +4239,7 @@ estimateFor = function(self, row)
     -- stands under by those rules is said, never applied: the rule's own min price
     -- (steps.ruleFloor) on the house's grain, which is what a skipped row names where no
     -- vendor's price sets its min price, and the vendor price where the rules keep a
-    -- post above it.
+    -- post above it (`vendorMore` where only the house's cut puts it under).
     if action.fixed then
         local defaults = self:AuctioningDefaults()
         local under = {}
@@ -4204,32 +4254,34 @@ estimateFor = function(self, row)
         if minimum ~= nil and minimum >= 1 and unit < minimum then under.minCopper = minimum end
         local facts = defaults.vendorFloor and itemFacts(row.itemId) or nil
         local vendor = facts and positiveInt(facts.sellPrice) or nil
-        if vendor ~= nil and unit < vendor then under.vendorCopper = vendor end
+        if vendor ~= nil and unit < vendor then
+            under.vendorCopper = vendor
+        elseif vendor ~= nil and unit < steps.vendorFloor(self, vendor) then
+            under.vendorMore = vendor
+        end
         if next(under) ~= nil then out.under = under end
     end
     return out
 end
 
--- What the vendor pays, where that is the row's min price and `lowest` less the undercut
--- is under it: the row is then worth more at a vendor, which its words say in place of a
--- min price the player never set. Nil otherwise, and nil where the house's grain lifted
--- the min price so far over the vendor's that a post at it still earns more than the
--- vendor pays once the house takes its cut. Retail and WoW Forever only.
+-- What the vendor pays, where the vendor floor (steps.vendorFloor) is the row's min price
+-- and `lowest` less the undercut, on the house's grain, is under it: a post there nets less
+-- than a vendor pays once the house takes its cut, which the row's words say in place of a
+-- min price the player never set. Nil otherwise, and nil where the house's grain alone
+-- lifts the vendor's price to a post that earns more than the vendor pays after the cut:
+-- that min price is offered. Retail and WoW Forever only.
 function steps.vendorOver(self, action, lowest)
-    if not steps.retailOrForever(self) then return nil end
+    if not steps.modernRules(self) then return nil end
     local vendor = type(action) == "table" and positiveInt(action.vendorMinCopper) or nil
     local min = vendor and positiveInt(action.minUnitCopper) or nil
     lowest = positiveInt(lowest)
     if not min or not lowest then return nil end
-    if lowest - (tonumber(action.undercutCopper) or 0) >= vendor then return nil end
-    if min > vendor then
-        local bps = 500
-        if callable(self.CraftCutBps) then
-            local ok, cut = pcall(self.CraftCutBps, self)
-            if ok and tonumber(cut) then bps = tonumber(cut) end
-        end
-        if min * (10000 - bps) > vendor * 10000 then return nil end
-    end
+    local grain = self:AHPostPriceGrain()
+    local unit = math.max(1, lowest - (tonumber(action.undercutCopper) or 0))
+    if grain > 1 then unit = math.floor(unit / grain) * grain end
+    if unit >= min then return nil end
+    local lifted = (grain > 1) and (math.ceil(vendor / grain) * grain) or vendor
+    if lifted * (10000 - steps.cutBps(self)) > vendor * 10000 then return nil end
     return vendor
 end
 

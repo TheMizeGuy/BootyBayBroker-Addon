@@ -105,6 +105,7 @@ local CAPTION = {
     COPY = function() return label("SHOP_LIST_COPY", "Copy to my lists") end,
     USE_MARKET = function() return label("SHOP_USE_MARKET", "Use market value") end,
     USE_BUYOUT = function() return label("SHOP_USE_BUYOUT", "Use min buyout") end,
+    FILL_BUYOUT = function() return label("SHOP_FILL_BUYOUT", "Fill with min buyout") end,
     RESET_BOUGHT = function() return label("SHOP_RESET_BOUGHT", "Reset bought") end,
     REMOVE_LINE = function() return label("SHOP_REMOVE_LINE", "Remove from list") end,
     RUN_AT_HOUSE = function()
@@ -801,6 +802,28 @@ function own.buildHeader(view, root)
     header.message = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
 
     return header
+end
+
+-- The list's press that fills its empty max prices from the min buyout, built the first
+-- time a paint offers it (Retail and WoW Forever), so no other client carries it. Its hover
+-- says how many lines the last press left (own.fillHint), at once under the pointer.
+function own.fillPress(view)
+    local header = view.header
+    if type(header) ~= "table" then return nil end
+    if header.fillCaps == nil then
+        header.fillCaps = UI.Button(header, {
+            kind = "secondary", width = 140, height = view.press,
+            key = "SHOP_FILL_BUYOUT", fallback = "Fill with min buyout",
+            onClick = function(self)
+                local under = rawget(self, "_hovered") == true
+                BBB:ShoppingFillListCaps()
+                if type(UI.RefreshTooltip) == "function" then UI.RefreshTooltip(self, under) end
+            end,
+        })
+        fitPress(header.fillCaps, 110, 240)
+        header.fillCaps._hintFn = function() return own.fillHint() end
+    end
+    return header.fillCaps
 end
 
 function own.commitName(text)
@@ -2283,16 +2306,18 @@ end
 function own.layoutHeader(view, width, squeeze, toggle)
     local header = view.header
     if type(header) ~= "table" then return 0 end
-    -- A pane too short for the whole header gives up the add box first (a drag onto
-    -- the list still lands), then the list's own row; the picker always stays.
+    -- A pane too short for the whole header gives up the fill press first (each line keeps
+    -- its own Use min buyout), then the add box (a drag onto the list still lands), then the
+    -- list's own row; the picker always stays.
     squeeze = squeeze or 0
     -- Every layout starts from the painted header, so a rung given up on a short pane
     -- comes back when the pane grows.
     if squeeze == 0 then own.paintHeader(view) end
-    if squeeze >= 1 then call(header.drop, "Hide") end
-    if squeeze >= 2 then
+    if squeeze >= 1 then call(header.fillCaps, "Hide") end
+    if squeeze >= 2 then call(header.drop, "Hide") end
+    if squeeze >= 3 then
         for _, name in ipairs({ "nameLabel", "nameBox", "save", "cancel", "rename", "delete",
-            "deleteConfirm", "moveUp", "moveDown", "copy", "confirm", "message" }) do
+            "deleteConfirm", "moveUp", "moveDown", "fillCaps", "copy", "confirm", "message" }) do
             call(header[name], "Hide")
         end
     end
@@ -2342,7 +2367,7 @@ function own.layoutHeader(view, width, squeeze, toggle)
         y = y + used + small
     else
         local items = {}
-        for _, name in ipairs({ "rename", "delete", "moveUp", "moveDown", "copy" }) do
+        for _, name in ipairs({ "rename", "delete", "fillCaps", "moveUp", "moveDown", "copy" }) do
             if shownFlag(header[name]) then
                 items[#items + 1] = {
                     width = frameWidth(header[name], 80),
@@ -3549,21 +3574,10 @@ layoutView = function(view)
             rowsWidth = own.standDownSurfaces(view, detail)
             need = measureDetail(detail)
         end
-        -- The bar closes up (no room over or between its rows, its line beside its
-        -- presses) before the list gives up a row of those it is sized to show, and so
-        -- before the band's rows and the header's add box: a row outranks the room.
-        if listRoom(need) < listWant and shownFlag(bar) and call(bar, "SetSnug", true) then
-            need = measureDetail(detail)
-        end
-        while rows > 1 and listRoom(need) < listMin do
-            rows = rows - 1
-            setBandRows(detail, rows)
-            need = measureDetail(detail)
-        end
         local squeeze = 0
-        local function squeezeHeader(rung)
+        local function squeezeHeader(rung, floor)
             -- The Watch tab's header has no row to give up.
-            if watching or squeeze >= rung or listRoom(need) >= listMin then return end
+            if watching or squeeze >= rung or listRoom(need) >= (floor or listMin) then return end
             local squeezed = own.layoutHeader(view, listWidth, rung, toggle)
             if squeezed >= headerHeight then
                 -- Nothing gained (the run press keeps the row the list's presses share):
@@ -3577,7 +3591,21 @@ layoutView = function(view)
             headerSpace = headerHeight > 0 and (headerHeight + small) or 0
             place(view.header, root, 0, -top, listWidth, math.max(1, headerHeight))
         end
-        squeezeHeader(1)
+        -- The fill press goes first, as each line keeps its own Use min buyout, so the
+        -- room it took never costs the bar its line. Then the bar closes up (no room over
+        -- or between its rows, its line beside its presses) before the list gives up a row
+        -- of those it is sized to show, and so before the band's rows and the header's add
+        -- box: a row outranks the room.
+        if shownFlag(view.header and view.header.fillCaps) then squeezeHeader(1, listWant) end
+        if listRoom(need) < listWant and shownFlag(bar) and call(bar, "SetSnug", true) then
+            need = measureDetail(detail)
+        end
+        while rows > 1 and listRoom(need) < listMin do
+            rows = rows - 1
+            setBandRows(detail, rows)
+            need = measureDetail(detail)
+        end
+        squeezeHeader(2)
         if listRoom(need) < listMin and own.hideListLines(detail) then
             need = measureDetail(detail)
         end
@@ -3594,7 +3622,7 @@ layoutView = function(view)
             end
         end
         squeezeEditor(3, listMin)
-        squeezeHeader(2)
+        squeezeHeader(3)
         squeezeEditor(5, listHeightFor(1, pitch))
         local listHeight = math.max(listRoom(need), listHeightFor(1, pitch))
         -- Whole rows only where the list holds more than it has room for.

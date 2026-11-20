@@ -2,11 +2,14 @@
 -- gear is the cheapest listing of ANY of its variants (the sell search clears the key's
 -- suffix and level, and the frame takes the cheapest row it loaded). Here that figure is
 -- replaced by the min buyout of the variant in the slot, with one line of ours under the
--- box naming where the figure came from and how old it is. docs/addon-design.md
--- decision 60.
+-- box naming where the figure came from and how old it is. For any item in the Sell tab's
+-- item or commodity frame, that line also warns while the price in the box would net less
+-- after the house's cut than a vendor pays: ahead of our words where the box holds our
+-- figure, in place of any other words. docs/addon-design.md decision 60.
 -- Read-only toward Blizzard: only `hooksecurefunc` and `HookScript`, no field written on
 -- any Blizzard table, no auction-house search of our own. The one write is
--- `PriceInput:SetAmount`, and only over a figure nobody typed or picked.
+-- `PriceInput:SetAmount`, and only over a figure nobody typed or picked; the warning
+-- writes nothing.
 
 local _, BBB = ...
 
@@ -14,6 +17,9 @@ local BLIZZARD_ADDON = "Blizzard_AuctionHouseUI"
 local COPPER_PER_SILVER = 100
 local PREFERENCE = "sell.slot"
 local SEEN_KEYS = 64
+local BPS = 10000
+local WARN_INK = "E0A33E"
+local BOXES = { "GoldBox", "SilverBox", "CopperBox" }
 
 -- The line's place, from Blizzard_AuctionHouseSellFrame.xml: PriceInput is a 200x30 row
 -- of a VerticalLayoutFrame (spacing 15) whose MoneyInputFrame (33 tall, centred 2 below
@@ -57,7 +63,7 @@ local function copper(value)
 end
 
 local function amountOf(input)
-    local value = tonumber(answer(input, "GetAmount"))
+    local value = tonumber(BBB.PlainValue(answer(input, "GetAmount")))
     if not value or value ~= value then return nil end
     return value
 end
@@ -105,8 +111,20 @@ local state = {
     broken = false,
     host = nil,
     frame = nil,
+    -- Blizzard's commodity sell frame, where the house has one: the warning alone.
+    commodities = nil,
     watcher = nil,
     line = nil,
+    -- The sell frame whose box the line stands under, nil while none is drawn.
+    lineOn = nil,
+    -- The line's whole words while it is cut, for its hover; whether that hover is up.
+    full = nil,
+    tipShown = false,
+    -- Decision 60's words for the item sell frame's line, nil for none, and whether they
+    -- name a figure this file put in the box: the warning leads those as a clause, and
+    -- stands in place of any other words while it holds.
+    source = nil,
+    sourceOurs = false,
     -- Inside our own SetAmount: its OnTextChanged is ours.
     writing = false,
     -- A look at the slot is due on the next frame.
@@ -374,6 +392,24 @@ end
 
 -- ── The line ────────────────────────────────────────────────────────────────
 
+local function tooltip() return ns("GameTooltip") end
+
+-- A cut line says itself whole on hover.
+local function onLineEnter(holder)
+    local tip = tooltip()
+    if tip == nil or type(state.full) ~= "string" then return end
+    call(tip, "SetOwner", holder, "ANCHOR_BOTTOMLEFT")
+    call(tip, "AddLine", state.full, 1, 1, 1, true)
+    call(tip, "Show")
+    state.tipShown = true
+end
+
+local function onLineLeave()
+    if not state.tipShown then return end
+    state.tipShown = false
+    call(tooltip(), "Hide")
+end
+
 local function lineParts()
     if state.line ~= nil then return state.line or nil end
     state.line = false
@@ -388,6 +424,9 @@ local function lineParts()
     call(text, "SetJustifyH", "LEFT")
     call(text, "SetJustifyV", "TOP")
     call(text, "SetWordWrap", false)
+    call(holder, "EnableMouse", false)
+    call(holder, "SetScript", "OnEnter", onLineEnter)
+    call(holder, "SetScript", "OnLeave", onLineLeave)
     call(holder, "Hide")
     state.line = { frame = holder, text = text }
     return state.line
@@ -395,29 +434,59 @@ end
 
 local function hideLine()
     local parts = state.line
+    state.lineOn, state.full = nil, nil
     if parts then
+        onLineLeave()
+        call(parts.frame, "EnableMouse", false)
         call(parts.frame, "Hide")
         call(parts.text, "SetText", "")
     end
 end
 
--- Draw `words` under the slot's price box, on the house's own strata above the box.
-local function showLine(frame, words)
+-- Whether the line's text runs past its band: the client's own answer, else its whole
+-- width against the band's.
+local function lineCut(text)
+    local cut = BBB.PlainValue(answer(text, "IsTruncated"))
+    if cut ~= nil then return cut == true end
+    local whole = tonumber(BBB.PlainValue(answer(text, "GetUnboundedStringWidth")))
+    return whole ~= nil and whole == whole and whole > LINE.WIDTH
+end
+
+-- Draw the line under `frame`'s price box, on the house's own strata above the box:
+-- `warning` in the warning ink, then `words` in the line's own ink, either alone. The
+-- warning leads so that a band too narrow for both cuts the words, never the warning.
+local function showLine(frame, words, warning)
     local parts = lineParts()
     local input = field(frame, "PriceInput")
-    if not parts or type(input) ~= "table" or type(words) ~= "string" then
+    if not parts or type(input) ~= "table"
+        or (type(words) ~= "string" and type(warning) ~= "string") then
         hideLine()
         return
+    end
+    local drawn = warning and BBB.PaletteText("state", "warn", WARN_INK, warning) or words
+    local whole = warning or words
+    if words and warning then
+        drawn = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", drawn, words)
+        whole = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", warning, words)
     end
     local holder = parts.frame
     call(holder, "ClearAllPoints")
     call(holder, "SetPoint", "TOPLEFT", input, "BOTTOMLEFT", 0, LINE.DROP)
-    local strata = answer(state.host, "GetFrameStrata")
+    local strata = BBB.PlainValue(answer(state.host, "GetFrameStrata"))
     if type(strata) == "string" then call(holder, "SetFrameStrata", strata) end
-    local level = tonumber(answer(input, "GetFrameLevel"))
+    local level = tonumber(BBB.PlainValue(answer(input, "GetFrameLevel")))
     if level then call(holder, "SetFrameLevel", level + LINE.LEVEL) end
-    call(parts.text, "SetText", words)
+    call(parts.text, "SetText", drawn)
     call(holder, "Show")
+    state.lineOn = frame
+    local cut = lineCut(parts.text)
+    state.full = cut and whole or nil
+    call(holder, "EnableMouse", cut)
+    if not cut then
+        onLineLeave()
+    elseif state.tipShown then
+        onLineEnter(holder)
+    end
 end
 
 -- The line for a figure whose quote dates it, its age read now; nil where none can be said.
@@ -427,9 +496,107 @@ local function lineFor(quote)
     return BBB.FormatLabel("SELL_SLOT_OWN", "BootyBayBroker · this variant's min buyout · %s", age)
 end
 
+-- ── The pass ────────────────────────────────────────────────────────────────
+
+local function enabled()
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
+    if ask("GetGameVersion") ~= "forever" then return false end
+    return ask("Preference", PREFERENCE) == true
+end
+
+-- ── The vendor warning ──────────────────────────────────────────────────────
+
+-- GetItemInfo's eleventh return for `arg`, read plain: whole copper, 0 where no vendor
+-- buys it, nil where the client cannot say.
+local function sellPriceOf(get, arg)
+    local ok, name, _, _, _, _, _, _, _, _, _, price = pcall(get, arg)
+    if not ok or BBB.PlainValue(name) == nil then return nil end
+    price = tonumber(BBB.PlainValue(price))
+    if not price or price ~= price or price < 0 or price >= 2 ^ 53 then return nil end
+    return math.floor(price)
+end
+
+-- What a vendor pays for one of the item at `location`: its link's figure, else its id's.
+local function vendorPays(location)
+    local get = api("C_Item", "GetItemInfo")
+    if not get and callable(rawget(_G, "GetItemInfo")) then get = rawget(_G, "GetItemInfo") end
+    local link = BBB.PlainValue(linkOf(location))
+    if not get or type(link) ~= "string" then return nil end
+    local price = sellPriceOf(get, link)
+    if price == nil then
+        local id = tonumber(link:match("item:(%d+)"))
+        price = id and sellPriceOf(get, id) or nil
+    end
+    return price
+end
+
+-- The warning for the unit price in `frame`'s box, or nil: a price under the floor the
+-- poster keeps for what a vendor pays (AHPost.lua's AHPostVendorFloor), with what it nets
+-- after the cut that floor assumes; then the same said without figures, naming the cut
+-- where only the cut puts the price under the vendor's. Never with the bid row shown.
+local function warningFor(frame)
+    if shown(field(frame, "SecondaryPriceInput")) ~= false then return nil end
+    local okItem, location = call(frame, "GetItem")
+    if not okItem or type(location) ~= "table"
+        or BBB.PlainValue(answer(location, "IsValid")) ~= true then
+        return nil
+    end
+    local price = copper(amountOf(field(frame, "PriceInput")))
+    local vendor = vendorPays(location)
+    if not price or not vendor or vendor < 1 then return nil end
+    local floor = copper(ask("AHPostVendorFloor", vendor))
+    local bps = tonumber(ask("AHPostVendorCutBps"))
+    if not floor or not bps or bps ~= bps or bps < 0 or bps >= BPS or price >= floor then
+        return nil
+    end
+    -- Rounded down: the house cuts a whole sale, not each unit.
+    local net = math.floor(price * (BPS - bps) / BPS)
+    local netText, vendorText = ask("FormatChatMoney", net), ask("FormatChatMoney", vendor)
+    if type(netText) ~= "string" or type(vendorText) ~= "string" then return nil end
+    local clause = price >= vendor
+        and BBB.LocaleLabel("AUC_SOURCE_VENDOR_MORE_CUT", "vendor pays more after cut")
+        or BBB.LocaleLabel("AUC_SOURCE_VENDOR_MORE", "vendor pays more")
+    return BBB.FormatLabel("SELL_SLOT_UNDER_VENDOR", "Nets %s after the cut · a vendor pays %s",
+        netText, vendorText), clause
+end
+
+-- ── The line drawn ──────────────────────────────────────────────────────────
+
+-- The one line under `frame`'s box: decision 60's words for the item sell frame, else
+-- none. While the warning holds, a figure this file put in the box keeps its words after
+-- the clause, so the price we wrote still names its source and age; any other price shows
+-- the warning's figures in place of any words. A line under another frame's box is left
+-- alone.
+local function redraw(frame)
+    if frame == nil then return end
+    local words, warning = nil, nil
+    if enabled() and BBB.PlainValue(answer(frame, "IsVisible")) == true then
+        local item = rawequal(frame, state.frame)
+        words = item and state.source or nil
+        local figures, clause = warningFor(frame)
+        if figures ~= nil and words ~= nil and item and state.sourceOurs then
+            warning = clause
+        elseif figures ~= nil then
+            words, warning = nil, figures
+        end
+    end
+    if words ~= nil or warning ~= nil then
+        showLine(frame, words, warning)
+    elseif state.lineOn == nil or rawequal(state.lineOn, frame) then
+        hideLine()
+    end
+end
+
+-- Decision 60's words for the item sell frame (nil for none), `ours` where they name the
+-- figure this file put in the box, and the line drawn again.
+local function setSource(frame, words, ours)
+    state.source, state.sourceOurs = words, ours == true and words ~= nil
+    redraw(frame)
+end
+
 local function paint(frame, slot, version)
     if slot.kind ~= nil then
-        showLine(frame, lineFor(slot.quote))
+        setSource(frame, lineFor(slot.quote), true)
         return
     end
     -- With no key on the list there are no rows to ask, and the last answer stands.
@@ -438,19 +605,11 @@ local function paint(frame, slot, version)
             or false
     end
     if slot.priorOther then
-        showLine(frame, BBB.LocaleLabel("SELL_SLOT_OTHER",
+        setSource(frame, BBB.LocaleLabel("SELL_SLOT_OTHER",
             "BootyBayBroker · that price is another variant's"))
     else
-        hideLine()
+        setSource(frame, nil)
     end
-end
-
--- ── The pass ────────────────────────────────────────────────────────────────
-
-local function enabled()
-    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
-    if ask("GetGameVersion") ~= "forever" then return false end
-    return ask("Preference", PREFERENCE) == true
 end
 
 local function autoPopulates()
@@ -475,7 +634,7 @@ local function playerOwns(location)
         state.slot = slot
     end
     slot.player = true
-    hideLine()
+    setSource(state.frame, nil)
 end
 
 -- One look at the slot (`pass`: inside Blizzard's UpdatePriceSelection, so
@@ -487,7 +646,7 @@ local function evaluate(frame, pass)
         or nil
     if version == nil or type(input) ~= "table" then
         if itemLocation() == nil then state.slot = nil end
-        hideLine()
+        setSource(frame, nil)
         return
     end
     local slot = state.slot
@@ -497,7 +656,7 @@ local function evaluate(frame, pass)
     end
     local amount = amountOf(input)
     if slot.player or amount == nil then
-        hideLine()
+        setSource(frame, nil)
         return
     end
     -- Who set the box since the last look, kept whether or not this file may write.
@@ -513,7 +672,7 @@ local function evaluate(frame, pass)
     end
     if not enabled() or not autoPopulates()
         or shown(field(frame, "SecondaryPriceInput")) ~= false then
-        hideLine()
+        setSource(frame, nil)
         return
     end
     -- No key on the list (Blizzard's OnHide clears it, and the Sell tab taken again searches
@@ -538,17 +697,27 @@ end
 
 -- ── The hooks ───────────────────────────────────────────────────────────────
 
+-- `fn(...)` contained: one that raises takes the line away.
+local function contained(fn, ...)
+    if not pcall(fn, ...) then pcall(hideLine) end
+end
+
 -- A change to the box that is neither ours nor inside Blizzard's pass: the item put in
 -- anew (SetItem writes its default with the new location already set), else the player.
-local function onBoxChanged()
-    if state.writing or state.inPass or state.slot == nil then return end
-    local location = itemLocation()
-    if location == nil or location ~= state.slot.location then
+-- Either way the line is drawn again for what the box holds now.
+local function boxChanged()
+    local slot = state.slot
+    if slot ~= nil then
+        local location = itemLocation()
+        if location ~= nil and location == slot.location then return playerOwns(location) end
         state.slot = nil
-        hideLine()
-        return
     end
-    playerOwns(location)
+    setSource(state.frame, nil)
+end
+
+local function onBoxChanged()
+    if state.writing or state.inPass then return end
+    contained(boxChanged)
 end
 
 -- Blizzard's pricing pass starts with ClearSearchResultPrice.
@@ -567,7 +736,7 @@ local function onRowSelected(list, row)
         return
     end
     local location = itemLocation()
-    if location ~= nil then playerOwns(location) end
+    if location ~= nil then contained(playerOwns, location) end
 end
 
 local function lookNow()
@@ -603,9 +772,24 @@ end
 
 -- The house closed: the slot goes with it (the rows' dates stay, as the client's rows do).
 local function onHouseHidden()
-    state.slot, state.inPass = nil, false
+    state.slot, state.inPass, state.source, state.sourceOurs = nil, false, nil, false
     hideLine()
 end
+
+-- The commodity frame's box moved, its item changed or it came into view.
+local function onCommodityChanged()
+    contained(redraw, state.commodities)
+end
+
+-- A sell frame hidden takes the line with it, where the line is under its box.
+local function onSellFrameHidden(frame)
+    if rawequal(state.lineOn, frame) then hideLine() end
+end
+
+local function onBidRowShown() onSellFrameHidden(state.frame) end
+
+-- The bid row hidden again leaves the price box as it was: the line is drawn for it.
+local function onBidRowHidden() contained(redraw, state.frame) end
 
 local function hookScript(object, script, fn)
     if type(object) ~= "table" then return end
@@ -613,8 +797,9 @@ local function hookScript(object, script, fn)
 end
 
 -- The hooks, once, on the loaded frames: Blizzard's pricing pass and where it starts, the
--- sell list's selection, the box's three edit boxes, the bid row appearing, the sell frame
--- coming and going (the Buy tab and back keeps the slot) and the house closing.
+-- sell list's selection, the box's three edit boxes, the bid row and the sell frame each
+-- coming and going (the Buy tab and back keeps the slot) and the house closing; and, for
+-- the warning, the commodity frame's three edit boxes, its item and its coming and going.
 local function install()
     if state.installed then return true end
     local host = ns("AuctionHouseFrame")
@@ -632,13 +817,23 @@ local function install()
         and pcall(hook, list, "SetSelectedEntry", onRowSelected)
         and pcall(hook, frame, "UpdatePriceSelection", onPriceSelection))
     local money = field(field(frame, "PriceInput"), "MoneyInputFrame")
-    for _, name in ipairs({ "GoldBox", "SilverBox", "CopperBox" }) do
-        hookScript(field(money, name), "OnTextChanged", onBoxChanged)
-    end
-    hookScript(field(frame, "SecondaryPriceInput"), "OnShow", hideLine)
+    for _, box in ipairs(BOXES) do hookScript(field(money, box), "OnTextChanged", onBoxChanged) end
+    hookScript(field(frame, "SecondaryPriceInput"), "OnShow", onBidRowShown)
+    hookScript(field(frame, "SecondaryPriceInput"), "OnHide", onBidRowHidden)
     hookScript(frame, "OnShow", lookNow)
-    hookScript(frame, "OnHide", hideLine)
+    hookScript(frame, "OnHide", onSellFrameHidden)
     hookScript(host, "OnHide", onHouseHidden)
+    local goods = field(host, "CommoditiesSellFrame")
+    if type(goods) == "table" then
+        state.commodities = goods
+        local goodsMoney = field(field(goods, "PriceInput"), "MoneyInputFrame")
+        for _, box in ipairs(BOXES) do
+            hookScript(field(goodsMoney, box), "OnTextChanged", onCommodityChanged)
+        end
+        hookScript(goods, "OnShow", onCommodityChanged)
+        hookScript(goods, "OnHide", onSellFrameHidden)
+        if callable(field(goods, "SetItem")) then pcall(hook, goods, "SetItem", onCommodityChanged) end
+    end
     call(state.watcher, "RegisterEvent", "ITEM_SEARCH_RESULTS_UPDATED")
     call(state.watcher, "RegisterEvent", "ITEM_SEARCH_RESULTS_ADDED")
     return true
@@ -663,7 +858,9 @@ end
 -- slot stay as they are; on again, the slot is looked at.
 local function onSwitched(id)
     if id ~= nil and id ~= PREFERENCE then return end
-    if enabled() then lookNow() else hideLine() end
+    if not enabled() then return hideLine() end
+    lookNow()
+    onCommodityChanged()
 end
 
 --- Watch for Blizzard_AuctionHouseUI (load-on-demand) and hook it once it is loaded,
