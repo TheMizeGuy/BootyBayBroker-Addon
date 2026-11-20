@@ -213,9 +213,7 @@ end
 -- ── Names and trust ─────────────────────────────────────────────────────────
 
 local function playerRealm()
-    local realm = BBB.ClientCall(rawget(_G, "GetNormalizedRealmName"))
-    if type(realm) == "string" and realm ~= "" then return realm end
-    return nil
+    return BBB:GetUploadRealmName()
 end
 
 -- The sender's name without its realm when the realm is this character's own.

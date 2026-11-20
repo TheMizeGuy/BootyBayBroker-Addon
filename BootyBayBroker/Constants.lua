@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.76.1"
+BBB.PACKAGE_VERSION = "0.76.2"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1020,14 +1020,103 @@ local function normalizedRealmFrom(v)
     return nonEmptyString((v:gsub("[%s%-%.]", "")))
 end
 
+-- WoW Forever's realms by the realm id a player's GUID carries ("Player-<id>-<hex>"), per
+-- region, each spelled as the client spelled it while it still did. A client build can
+-- stop naming its realm for a whole session (GetRealmName and GetNormalizedRealmName
+-- answer nothing, GetRealmID answers 0) while the GUID keeps the id: without these rows
+-- such a client keys every lookup and every record under no realm at all. The ids are
+-- the game's own realm ids, one id space across the regions.
+local FOREVER_REALM_BY_GUID_ID = {
+    US = {
+        [6794] = "CAMWOW US1 Realm 1 PvE",
+        [6796] = "CAMWOW US2 Realm 1 PvE",
+        [6797] = "CAMWOW AU1 Realm 1 PvE",
+        [6798] = "CAMWOW US1 Realm 2 PvP",
+        [6800] = "CAMWOW US2 Realm 2 PvP",
+        [6801] = "CAMWOW AU1 Realm 2 PvP",
+        [6921] = "CAMWOW US1 Realm 3 PvE",
+        [6922] = "CAMWOW US1 Realm 4 PvP",
+        [6923] = "CAMWOW US1 Realm 5 PvE",
+        [6924] = "CAMWOW US1 Realm 6 PvP",
+        [6925] = "CAMWOW US1 Realm 7 PvE",
+        [6926] = "CAMWOW US1 Realm 8 PvP",
+        [6927] = "CAMWOW US1 Realm 9 RP PvP",
+        [6928] = "CAMWOW US1 Realm 10 RP",
+        [6929] = "CAMWOW US2 Realm 3 PvE",
+        [6930] = "CAMWOW US2 Realm 4 PvP",
+        [6931] = "CAMWOW US2 Realm 5 PvE",
+        [6932] = "CAMWOW US2 Realm 6 PvP",
+        [6933] = "CAMWOW US2 Realm 7 PvE",
+        [6934] = "CAMWOW US2 Realm 8 PvP",
+        [6935] = "CAMWOW US2 Realm 9 RP PvP",
+        [6936] = "CAMWOW US2 Realm 10 RP PvP",
+        [7055] = "CAMWOW US2 Realm 11 RP",
+        [7056] = "CAMWOW AU1 Realm 3 RP",
+        [7057] = "CAMWOW AU1 Realm 4 RP PvP",
+    },
+    EU = {
+        [6841] = "CAMWOW EU4 Realm 1 PvE",
+        [6842] = "CAMWOW EU4 Realm 2 PvP",
+        [6855] = "CAMWOW EU5 Realm 1 PvE",
+        [6856] = "CAMWOW EU5 Realm 2 PvP",
+        [6937] = "CAMWOW EU4 Realm 3 PvE",
+        [6938] = "CAMWOW EU4 Realm 4 PvP",
+        [6939] = "CAMWOW EU4 Realm 5 PvE",
+        [6940] = "CAMWOW EU4 Realm 6 PvP",
+        [6941] = "CAMWOW EU4 Realm 7 PvE",
+        [6942] = "CAMWOW EU4 Realm 8 PvP",
+        [6943] = "CAMWOW EU4 Realm 9 RP PvP",
+        [6944] = "CAMWOW EU4 Realm 10 RP",
+        [6945] = "CAMWOW EU5 Realm 3 PvE",
+        [6946] = "CAMWOW EU5 Realm 4 PvP",
+        [6947] = "CAMWOW EU5 Realm 5 PvE",
+        [6948] = "CAMWOW EU5 Realm 6 PvP",
+        [6949] = "CAMWOW EU5 Realm 7 PvE",
+        [6950] = "CAMWOW EU5 Realm 8 PvP",
+        [6951] = "CAMWOW EU5 Realm 9 RP PvP",
+        [6952] = "CAMWOW EU5 Realm 10 RP",
+    },
+    TW = {
+        [6871] = "CAMWOW TW4 Realm 1 PvE",
+        [6872] = "CAMWOW TW4 Realm 2 PvP",
+    },
+}
+
+-- The realm a WoW Forever client's own GUID names, as the client spelled it, or nil: on
+-- every other client, for an id with no row, and where the row's region is not this
+-- client's upload region. Held beside the GUID it was read from, since the data key is
+-- asked for on every price read, and answered from that hold while the client hides the
+-- GUID: one Lua session is one character. Only a name is held, never a miss, so a GUID
+-- or a region that reads late still resolves.
+local guidSeen, guidRealm
+local function foreverRealmByGuid(self)
+    if self:GetGameVersion() ~= "forever" then return nil end
+    local guid = BBB.PlainValue(clientCall(_G.UnitGUID, "player"))
+    if type(guid) ~= "string" or guid == guidSeen then return guidRealm end
+    local id = tonumber(guid:match("^Player%-(%d+)%-"))
+    if not id then return nil end
+    for region, rows in pairs(FOREVER_REALM_BY_GUID_ID) do
+        local name = rows[id]
+        if name then
+            local here = self:GetUploadRegionKey()
+            if type(here) ~= "string" or here:match("%u%u$") ~= region then return nil end
+            guidSeen, guidRealm = guid, name
+            return name
+        end
+    end
+    return nil
+end
+
 -- Fail-closed realm identity for every upload-bound record: nil means the client cannot
 -- name its realm yet (the realm registry is append-only, so a placeholder would be
 -- polled forever). GetNormalizedRealmName is nil before PLAYER_LOGIN and between
 -- loading screens, so the fallback NORMALIZES the display name rather than passing it
--- through: a second spelling would fork the character key.
+-- through: a second spelling would fork the character key. Last, on WoW Forever, the
+-- realm its GUID's id names (foreverRealmByGuid), normalized the same way.
 function BBB:GetUploadRealmName()
-    return nonEmptyString(clientCall(_G.GetNormalizedRealmName))
-        or normalizedRealmFrom(clientCall(_G.GetRealmName))
+    return nonEmptyString(BBB.PlainValue(clientCall(_G.GetNormalizedRealmName)))
+        or normalizedRealmFrom(BBB.PlainValue(clientCall(_G.GetRealmName)))
+        or normalizedRealmFrom(foreverRealmByGuid(self))
 end
 
 -- Realm name without the faction suffix, normalized. DISPLAY and local lookup only: the
@@ -1044,11 +1133,9 @@ end
 -- pcall'd: Tooltip.lua calls it from OnTooltipSetItem after spending its once-per-
 -- session latch, so a raise would cost the hover and the explanation.
 function BBB:GetDisplayRealmName()
-    local f = _G.GetRealmName
-    if type(f) ~= "function" then return nil end
-    local ok, name = pcall(f)
-    if not ok or type(name) ~= "string" or name:match("^%s*$") then return nil end
-    return name
+    local name = BBB.PlainValue(clientCall(_G.GetRealmName))
+    if type(name) == "string" and not name:match("^%s*$") then return name end
+    return foreverRealmByGuid(self)
 end
 
 -- A clock answer fit to stamp a record with: positive and finite (`> 0` also rejects
