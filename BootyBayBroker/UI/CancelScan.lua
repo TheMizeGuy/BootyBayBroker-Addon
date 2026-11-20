@@ -74,6 +74,11 @@ function TEXT.headNone()
     return label("AUC_CANCEL_HEAD_NONE", "Nothing to cancel")
 end
 
+-- Nothing proposed while some listings could not be checked: never "nothing to cancel".
+function TEXT.headUnchecked(count)
+    return BBB.FormatLabel("AUC_CANCEL_HEAD_UNCHECKED", "%d unchecked", count)
+end
+
 -- The state view's titles and next steps, one per state that shows no rows.
 function TEXT.unscannedTitle()
     return label("AUC_CANCEL_TITLE_UNSCANNED", "Not checked yet")
@@ -88,8 +93,8 @@ end
 -- A sweep that gave its search way before it checked anything; the press under it starts
 -- it again.
 function TEXT.yielded()
-    return label("AUC_CANCEL_YIELDED", "Your scan gave way to another auction-house search"
-        .. " before it checked anything.")
+    return label("AUC_CANCEL_YIELDED",
+        "Another search interrupted your scan; press Scan my auctions again.")
 end
 
 function TEXT.noListingsTitle()
@@ -111,7 +116,7 @@ end
 
 function TEXT.closedNext()
     return label("AUC_CANCEL_CLOSED_NEXT",
-        "Visit an auctioneer, then press Scan my auctions.")
+        "Scan your auctions at an auctioneer.")
 end
 
 -- The cancel tasks a task list holds for this character, as a count and nothing else:
@@ -1833,7 +1838,9 @@ local STATE_MODELS = {
             return asSentence(refusal or "")
         end,
         nextResolver = function()
-            if sweepHeld(laneState()) or startRefusalText() ~= nil then return "" end
+            if sweepHeld(laneState()) or startRefusalText() ~= nil or yieldedUnread() then
+                return ""
+            end
             return TEXT.unscanned()
         end,
     } },
@@ -1942,11 +1949,12 @@ local function paintState(view, state, lane)
     return true
 end
 
--- The proposals the player has not left alone: the head's count.
-local function proposalCount()
+-- The rows with this verdict (a proposal by default) the player has not left alone: the
+-- head's counts.
+local function proposalCount(verdict)
     local count = 0
     for _, row in ipairs(provider.rows) do
-        if row.verdict == "propose" and not row.moved
+        if row.verdict == (verdict or "propose") and not row.moved
             and not BBB:CancelScanIsSkipped(row.index) then
             count = count + 1
         end
@@ -2812,9 +2820,11 @@ local function headWords(view, state, lane)
     local rowBearing = ROW_BEARING_STATES[state]
     local headline = nil
     if rowBearing then
-        local count = proposalCount()
+        local count, unchecked = proposalCount(), proposalCount("unavailable")
         if count > 0 then
             headline = TEXT.headCount(count)
+        elseif unchecked > 0 then
+            headline = TEXT.headUnchecked(unchecked)
         elseif (tonumber(lane.cancelled) or 0) > 0 then
             headline = TEXT.clearedTitle()
         else
@@ -3469,3 +3479,11 @@ local function ensureListener()
 end
 
 ensureListener()
+
+-- A verdict reached under another bait setting is read again by the guided row
+-- (AHCancelReadingAged): the surface repaints when the setting moves.
+if type(BBB.OnPreferenceChanged) == "function" then
+    pcall(BBB.OnPreferenceChanged, BBB, function(id)
+        if id == nil or id == "sell.bait" or id == "sell.bait.percent" then scheduleRefresh() end
+    end)
+end

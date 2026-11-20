@@ -58,6 +58,8 @@ BBB.AHW_FOREIGN_HOLD = BBB.AHW_FOREIGN_HOLD or 10
 BBB.AHW_NEVER_SENT_SKIP = BBB.AHW_NEVER_SENT_SKIP or 3
 -- Auction bar key presses in a row with nothing to buy that stop Watch.
 BBB.AHW_DEAD_PRESS_STOP = BBB.AHW_DEAD_PRESS_STOP or 3
+-- Commodity purchases the house failed with no error code in one Start that stop Watch.
+BBB.AHW_LOST_RACE_STOP = BBB.AHW_LOST_RACE_STOP or 3
 -- Seconds a listing's press stands before it acts (UI/Confirm.lua), and the share of the
 -- held market value at or under which a listing is far below it (UI/Shopping.lua).
 BBB.AHW_DWELL = BBB.AHW_DWELL or 1.0
@@ -223,8 +225,7 @@ local STOP_TEXT = {
         return label("SHOP_WATCH_STOPPED_COMBAT", "You entered combat.")
     end,
     buy_off = function()
-        return label("SHOP_WATCH_STOPPED_BUY_OFF",
-            "Buying is switched off for this version of the addon.")
+        return label("SHOP_WATCH_STOPPED_BUY_OFF", "Buying is paused.")
     end,
     kill = function()
         return label("SHOP_WATCH_STOPPED_KILL", "Auction-house actions are switched off.")
@@ -551,6 +552,14 @@ local function leave(s, line, why)
     end
 end
 
+-- A line passed over before its first search leaves the first round too; its own first
+-- answer, when one comes, is still a first-round one.
+local function passOver(s, line)
+    if line.counted then return end
+    line.counted, line.firstOwed = true, true
+    s.firstRoundLeft = math.max(0, s.firstRoundLeft - 1)
+end
+
 -- A throttle sign, taken only on a clean cycle: exactly one SENT between our call and its
 -- answer or pass-over.
 local function sign(s, kind, record, now)
@@ -715,7 +724,8 @@ local function close(self, s, record, ok, result, reason, now)
     if s.pending ~= record then return end
     s.pending = nil
     local stats, line = s.stats, record.line
-    local firstRound = s.firstRoundLeft > 0
+    local firstRound = s.firstRoundLeft > 0 or line.firstOwed == true
+    line.firstOwed = nil
     if not line.counted then
         line.counted = true
         s.firstRoundLeft = math.max(0, s.firstRoundLeft - 1)
@@ -834,8 +844,9 @@ local function pickLine(self, s)
         local index, round = s.cursor + step, s.round
         if index > count then index, round = index - count, round + 1 end
         local line = s.lines[index]
-        if line.out == nil and line.committed < line.wanted
-            and (line.skipRound == nil or line.skipRound < round) then
+        if line.out == nil and line.committed >= line.wanted then
+            passOver(s, line)
+        elseif line.out == nil and (line.skipRound == nil or line.skipRound < round) then
             local current = ask(self, "ShoppingLocalLine", line.key)
             if type(current) ~= "table" or current.rev ~= line.rev
                 or current.suffix ~= line.suffix then
@@ -845,6 +856,7 @@ local function pickLine(self, s)
                 leave(s, line, "done")
             elseif ask(self, "AHBuyRenderState", line.key) == "unconfirmed" then
                 line.status = "unconfirmed"
+                passOver(s, line)
             else
                 line.status = "watching"
                 s.cursor, s.round = index, round
@@ -1289,7 +1301,7 @@ function BBB:WatchStart()
         firstRoundLeft = #copies, pending = nil, nextToken = 1, hit = nil, hold = nil,
         holdReadAt = -math.huge, refusalStamps = {}, gateOpenSince = nil,
         gateShutSince = nil, lastInputAt = now, cursorX = cursorX, cursorY = cursorY,
-        deadPresses = 0, epoch = type(state) == "table" and state.epoch or nil,
+        deadPresses = 0, lostRaces = 0, epoch = type(state) == "table" and state.epoch or nil,
         stats = { sent = 0, answered = 0, passedOver = 0, passedOverAfterResponse = 0,
             neverSent = 0, byResults = 0, byNewResults = 0, byResponse = 0, memoryHits = 0,
             slowestMillis = 0, gateShutSeconds = 0, drops = 0, busy = 0, signs = 0,
@@ -1449,6 +1461,19 @@ function BBB:WatchPurchaseSettled(uid, outcome, overHit)
         end
         if code == enum.ItemNotFound or code == enum.ItemNotAvailable then
             if standing then endHit(self, s, "ignored", true) end
+            return true
+        end
+    end
+    -- COMMODITY_PURCHASE_FAILED carries no code, and the game's own buy dialog reads it as
+    -- the price gone: a lost race, remembered for no price, unless it keeps coming.
+    if outcome.failure == "purchase_failed" and outcome.commodity == true and code == nil then
+        local lost = 1
+        if s ~= nil then
+            s.lostRaces = s.lostRaces + 1
+            lost = s.lostRaces
+        end
+        if lost < number(BBB.AHW_LOST_RACE_STOP, 3) then
+            if standing then endHit(self, s, nil, true) end
             return true
         end
     end

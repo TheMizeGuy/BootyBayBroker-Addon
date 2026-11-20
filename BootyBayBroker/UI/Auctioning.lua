@@ -292,8 +292,7 @@ local STATE_TEXT = {
     end,
     bags_empty = function()
         return label("AUC_STATE_BAGS_EMPTY",
-            "Nothing in your bags can be auctioned. Carry something to sell and it"
-            .. " shows up here.")
+            "Nothing in your bags can be auctioned.")
     end,
     -- Said only by `/bbb auctioning` where no window opens (Core.lua): the bar says nothing
     -- over a list with no row focused.
@@ -1132,12 +1131,20 @@ local function scanVerdicts()
     local out = {}
     local queue = ask("AHCancelQueue")
     if type(queue) ~= "table" then return out end
+    -- An undercut verdict reached under another bait setting is not this setting's: the
+    -- listing reads as one no check has read (AHCancel.lua readingStale stops its press).
+    local setting = ask("BaitPercent") or false
     for _, row in ipairs(queue) do
-        if row.index ~= nil and type(row.verdict) == "string" then
+        local other = row.ruleKind == "undercut" and row.bait ~= nil and row.bait ~= setting
+        if row.index ~= nil and type(row.verdict) == "string" and not other then
             local entry = { verdict = row.verdict, ruleKind = row.ruleKind,
                 itemId = row.itemId, count = row.count, unitCopper = row.ownUnitCopper,
-                timeLeftBand = row.timeLeftBand }
+                timeLeftBand = row.timeLeftBand, checkedAt = row.checkedAt }
             out[row.index] = entry
+            if row.auctionId ~= nil then
+                out.byAuction = out.byAuction or {}
+                out.byAuction[row.auctionId] = entry
+            end
             local key = table.concat({ tostring(row.itemId), tostring(row.count),
                 tostring(row.ownUnitCopper), tostring(row.timeLeftBand) }, ":")
             local seen = out[key]
@@ -1180,14 +1187,34 @@ function surface.keyVariant(row)
     return ask("ItemSuffixBonus", row.itemId, suffix) or false
 end
 
+-- Whether the client calls an item a commodity, remembered once it has said either way.
+surface.commodities = {}
+
+function surface.commodity(itemId)
+    local known = surface.commodities[itemId]
+    if known == nil then
+        local status = ask("AHPostCommodityStatus", { itemID = itemId })
+        if status == "commodity" then known = true elseif status == "item" then known = false end
+        surface.commodities[itemId] = known
+    end
+    return known == true
+end
+
 -- The price key a listing is judged under, as `key, itemId, variant`, or nil where no
 -- held figure describes exactly the item listed: a plain link reads the item's row, a
 -- WoW Forever version only its own exact row, named by the link or else by the item key's
--- suffix. `variant` false is a version no held row can describe.
+-- suffix, and a commodity's listing, which the house gives no link, the item's row.
+-- `variant` false is a version no held row can describe.
 function surface.heldKey(row, version)
     local containers, link, itemId = BBB.Containers, row.link, row.itemId
-    if type(link) ~= "string" or type(containers) ~= "table"
-        or type(containers.ParseItemLink) ~= "function" then
+    if type(link) ~= "string" then
+        -- The modern house gives a commodity's listing no link: its id is all it is.
+        if (tonumber(row.itemSuffix) or 0) <= 0 and surface.commodity(itemId) then
+            return itemId, itemId, nil
+        end
+        return nil
+    end
+    if type(containers) ~= "table" or type(containers.ParseItemLink) ~= "function" then
         return nil
     end
     local ok, id, variant, representable = pcall(containers.ParseItemLink, link)
@@ -1239,14 +1266,49 @@ function surface.heldAge(quote)
     return text
 end
 
+-- The post lane's own whole reading of the house for one item or version where it is the
+-- newest evidence a listing's word can rest on: no older than the held figure (`heldAt`,
+-- whether or not a word still stands on that figure: one a later post stood down is still
+-- newer evidence than a reading before it), and inside the held word's own age bound.
+function surface.liveReading(itemId, suffix, heldAt)
+    if suffix == nil then return nil end
+    local read = ask("AHPostLiveReading", itemId, suffix)
+    local now, maxAge = ask("ServerNow"), tonumber(BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+    local at = type(read) == "table" and read.at or nil
+    if type(at) ~= "number" or at ~= at or type(now) ~= "number" or now ~= now or not maxAge
+        or now - at > maxAge or at > now + surface.READING_LEAD then
+        return nil
+    end
+    if type(heldAt) == "number" and heldAt > at then return nil end
+    return read
+end
+
+-- How far past the client's clock a reading's instant may stand before it reads as no
+-- reading: the two are both ServerNow's, a second or two apart at most.
+surface.READING_LEAD = 60
+
+-- A listing's word against a reading that leaves the player's own listings out:
+-- PriceQuoteHeldVerdict's three, by its own comparisons. No competing listing is Lowest.
+function surface.liveWord(unitCopper, lowestCopper, margin)
+    local unit, lowest = tonumber(unitCopper), tonumber(lowestCopper)
+    if unit == nil or unit <= 0 then return nil end
+    if lowest == nil then return "lowest" end
+    if lowest + (tonumber(margin) or 0) < unit then return "undercut" end
+    if lowest < unit then return "near" end
+    return "lowest"
+end
+
 -- What the held prices say of each listing of this owned read, keyed by the read's own row:
 -- `{ verdict, lowestCopper, quote, at }`, the verdict `undercut`, `near` or `lowest`; `stale`
 -- (a figure too old to judge by); `own` (a listing dearer than the player's own cheapest,
 -- which the figure may be); or `none` (nothing priced for exactly that item or version). A
 -- version is judged against the player's cheapest listing of that version, sold ones
--- included, since the delivered min buyout counts their own listings too; and not at all
--- where this character posted that version since the figure was read. Nothing is judged
--- where PriceQuoteHeldVerdict judges nothing, a WoW Forever goblin house.
+-- included, since the delivered min buyout counts their own listings too; and not by that
+-- figure where this character posted that version since it was read. Where the post lane
+-- read the house whole for the item no earlier than the figure (surface.liveReading), each
+-- listing is judged by that reading instead, `{ verdict, lowestCopper, at, live }`: its
+-- lowest leaves the player's own listings out, so each stands against it alone. Nothing is
+-- judged where PriceQuoteHeldVerdict judges nothing, a WoW Forever goblin house.
 function surface.heldVerdicts(rows)
     local out = {}
     local version = ask("GetGameVersion")
@@ -1265,7 +1327,8 @@ function surface.heldVerdicts(rows)
             if key ~= nil and tonumber(row.saleStatus) ~= 1 then
                 local group = groups[key]
                 if group == nil then
-                    group = { itemId = itemId, variant = variant, rows = {} }
+                    group = { itemId = itemId, variant = variant, rows = {},
+                        houseSuffix = tonumber(row.itemSuffix) }
                     groups[key] = group
                 end
                 group.rows[#group.rows + 1] = row
@@ -1284,22 +1347,34 @@ function surface.heldVerdicts(rows)
         if type(quote) == "table" and (group.variant == nil or quote.variantExact == true) then
             verdict, figure, at = ask("PriceQuoteHeldVerdict", quote, base, margin)
         end
+        local suffix = 0
+        if group.variant == false then
+            suffix = group.houseSuffix
+        elseif group.variant ~= nil then
+            suffix = ask("ItemSuffixOfBonus", group.variant)
+        end
         -- AHPostLastPostedAt and the figure's stamp are both ServerNow's seconds.
-        if verdict == "undercut" or verdict == "near" or verdict == "lowest" then
-            local suffix = 0
-            if group.variant ~= nil then suffix = ask("ItemSuffixOfBonus", group.variant) end
+        local heldAt = type(at) == "number" and at or nil
+        if surface.HELD_WORDS[verdict] then
             local posted = ask("AHPostLastPostedAt", group.itemId, suffix)
             if (type(posted) == "number" and posted >= at) or not surface.heldAge(quote) then
                 verdict = nil
             end
         end
+        local read = surface.liveReading(group.itemId, suffix, heldAt)
         for _, row in ipairs(group.rows) do
             local said = verdict
-            if verdict == "near" or verdict == "lowest" then
+            if read ~= nil then
+                said = surface.liveWord(row.unitCopper, read.lowestCopper, margin)
+                if said ~= nil then
+                    out[row] = { verdict = said, lowestCopper = read.lowestCopper, at = read.at,
+                        live = true, bait = read.bait }
+                end
+            elseif verdict == "near" or verdict == "lowest" then
                 said = ask("PriceQuoteHeldVerdict", quote, row.unitCopper, margin)
                 if verdict == "lowest" and said == "undercut" then said = "own" end
             end
-            if said ~= nil then
+            if said ~= nil and read == nil then
                 out[row] = { verdict = said, lowestCopper = figure, quote = quote, at = at }
             end
         end
@@ -1318,27 +1393,34 @@ local function ownStatus(row, verdicts)
     -- A sale the client has not mailed yet: money on its way, never a listing to
     -- check, undercut or let expire.
     if tonumber(row.saleStatus) == 1 then return "sold", true end
-    local scanned = verdicts[row.index]
-    -- The verdict is joined by what the listing IS: the one at this index while it is
-    -- still that listing, else the one reached for a listing alike in all four figures
-    -- (an expired listing moves every later one up a place).
-    if scanned == nil or scanned.itemId ~= row.itemId or scanned.count ~= row.count
-        or scanned.unitCopper ~= row.unitCopper
-        or scanned.timeLeftBand ~= row.timeLeftBand then
-        scanned = verdicts[table.concat({ tostring(row.itemId), tostring(row.count),
-            tostring(row.unitCopper), tostring(row.timeLeftBand) }, ":")] or nil
+    local scanned
+    if row.auctionId ~= nil and verdicts.byAuction ~= nil then
+        -- The modern house names each auction: a verdict is its own listing's, never a
+        -- sibling's alike in every figure (two versions of an item at one price).
+        scanned = verdicts.byAuction[row.auctionId]
+    else
+        scanned = verdicts[row.index]
+        -- The verdict is joined by what the listing IS: the one at this index while it is
+        -- still that listing, else the one reached for a listing alike in all four figures
+        -- (an expired listing moves every later one up a place).
+        if scanned == nil or scanned.itemId ~= row.itemId or scanned.count ~= row.count
+            or scanned.unitCopper ~= row.unitCopper
+            or scanned.timeLeftBand ~= row.timeLeftBand then
+            scanned = verdicts[table.concat({ tostring(row.itemId), tostring(row.count),
+                tostring(row.unitCopper), tostring(row.timeLeftBand) }, ":")] or nil
+        end
     end
     local verdict = scanned and scanned.verdict or nil
     -- `top_listed` and `within_threshold` are the `undercut` rule's alone.
     local checked = verdict == "top_listed" or verdict == "within_threshold"
         or (verdict == "propose" and scanned.ruleKind == "undercut")
     if verdict == "propose" then
-        if scanned.ruleKind == "undercut" then return "undercut", true end
+        if scanned.ruleKind == "undercut" then return "undercut", true, scanned.checkedAt end
         if scanned.ruleKind == "expiring" then return "expiring", false end
     end
-    if verdict == "top_listed" then return "lowest", true end
+    if verdict == "top_listed" then return "lowest", true, scanned.checkedAt end
     if (tonumber(row.timeLeftBand) or 99) <= 1 then return "expiring", checked end
-    if verdict == "within_threshold" then return "near", true end
+    if verdict == "within_threshold" then return "near", true, scanned.checkedAt end
     return "unknown", false
 end
 
@@ -1350,7 +1432,7 @@ function BBB:MyAuctionRowModels()
     local verdicts = scanVerdicts()
     local out, held = {}, nil
     for index, row in ipairs(snapshot.rows) do
-        local status, checked = ownStatus(row, verdicts)
+        local status, checked, checkedAt = ownStatus(row, verdicts)
         -- A listing no check has read is judged by what the held prices show; a live
         -- verdict always stands in its place, and an expiring listing keeps its word.
         local heldFor = nil
@@ -1380,6 +1462,9 @@ function BBB:MyAuctionRowModels()
             -- Whether a check this visit compared the listing with the market (the
             -- head's unchecked count).
             checked = checked == true,
+            -- When the check's market reading was taken, in ServerNow's seconds: its age
+            -- stands beside a checked Lowest as a held one's does (Retail and WoW Forever).
+            checkedAt = checked == true and surface.filterOffered() and checkedAt or nil,
             -- What the held prices said of it with no check (surface.heldVerdicts): display
             -- only, read by no press.
             held = heldFor,
@@ -1917,10 +2002,10 @@ function myProvider:bind(row, index)
     if cells.status ~= nil and type(cells.status.SetState) == "function" then
         local badge = OWN_STATUS_BADGE[model.status] or OWN_STATUS_BADGE.unknown
         local tone, word = badge[1], badge[2]
-        -- A held Lowest is the prices' word, not a check's: the quiet tone, and the age of
-        -- the figure beside it where the column holds both (the hover says it otherwise).
-        if model.status == "lowest" and model.held ~= nil then
-            tone = "muted"
+        -- A held Lowest is the prices' word, not a check's: the quiet tone. Either kind
+        -- carries the age of its evidence where the column holds both.
+        if model.status == "lowest" and (model.held ~= nil or model.checkedAt ~= nil) then
+            if model.held ~= nil then tone = "muted" end
             local memo = self.memo[index]
             local aged = memo and memo.heldFn or nil
             if aged ~= nil then
@@ -1944,6 +2029,22 @@ function myProvider:hoverLines(_, index, write)
     local model = self.rows[index]
     local held = type(model) == "table" and model.held or nil
     if type(held) ~= "table" then return end
+    if held.live then
+        local now = ask("ServerNow")
+        if type(now) ~= "number" then return end
+        local ago = (ageWords(math.max(0, math.floor(now - held.at))))
+        if held.lowestCopper == nil then
+            write:Text(BBB.FormatLabel("AUC_SOURCE_LIVE_EMPTY", "nobody else is selling it · %s",
+                ago))
+            return
+        end
+        local lowest = surface.coins(held.lowestCopper)
+        if type(lowest) == "string" then
+            write:Text(surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_AT",
+                "lowest listing %s · %s", lowest, ago), held.bait))
+        end
+        return
+    end
     local coins, age = surface.coins(held.lowestCopper), surface.heldAge(held.quote)
     if type(coins) ~= "string" or age == nil then return end
     write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), coins)
@@ -1952,16 +2053,17 @@ end
 
 surface.HELD_WORDS = { undercut = true, near = true, lowest = true }
 
--- A held Lowest's word with the age of the figure it rests on, and the seconds until that
--- age reads otherwise; nil for any other row and under a minute (the hover says it).
+-- A Lowest's word with the age of the evidence it rests on (a held figure, the lane's
+-- reading, or a check's own), and the seconds until that age reads otherwise; nil for any
+-- other row and under a minute (the hover says a held one's).
 function surface.heldWordText(model)
+    if model.status ~= "lowest" then return nil end
     local held = model.held
-    if model.status ~= "lowest" or type(held) ~= "table" or type(held.at) ~= "number" then
-        return nil
-    end
+    local at = type(held) == "table" and held.at or model.checkedAt
+    if type(at) ~= "number" then return nil end
     local now = ask("ServerNow")
-    if type(now) ~= "number" or now < held.at then return nil end
-    local age = math.floor(now - held.at)
+    if type(now) ~= "number" or now < at then return nil end
+    local age = math.floor(now - at)
     local span = BBB.AgeSpanText(age)
     if span == nil then return nil, ageStep(age, false) end
     return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", OWN_STATUS_BADGE.lowest[2](), span),
@@ -2271,7 +2373,9 @@ function surface.myCompactFor(view)
     local versions, held = false, false
     for _, model in ipairs(myProvider.rows) do
         if surface.versionName(model) ~= nil then versions = true end
-        if model.status == "lowest" and model.held ~= nil then held = true end
+        if model.status == "lowest" and (model.held ~= nil or model.checkedAt ~= nil) then
+            held = true
+        end
     end
     if not (versions or held) or not probes.badge then return myCompactProvider end
     local function measure(text)
@@ -2599,19 +2703,17 @@ local windowProvider = setmetatable({ columns = QUEUE_WINDOW_COLUMNS,
     sublineKey = "subSource" }, { __index = queueProvider })
 
 -- THE PANE'S BAGS LIST (the auction house's own frame, UI/AHPane.lua, one fixed width):
--- In bags and Qty are as wide as their heads or their rows' words, Price from as wide as
--- the lines its rows say and never wider (its floor the widest shortest form one of them
--- falls back to), and the item takes the rest: its floor is the widest name the rows hold
--- wherever every other column at its least, past the columns the list drops anyway, leaves
--- that room. A name that still does not fit keeps its version's words and cuts its head, as
--- everywhere. The duration, the first column to drop, is left out: at this width it could
--- stand only on Price from's words or a name's. Unit is as wide as the largest figure its
--- rows draw. Total (the bar says the focused row's) stands only beside every whole name and
--- every whole Price from line (`lean` without it). Price from is measured from its rows'
--- lines with every age at its widest (surface.wideAges), so an age turning over moves no
--- column; the cells say the lines as they are.
-surface.pane = { columns = {}, lean = {}, base = {}, none = {}, head = {},
-    own = { item = true, have = true, qty = true, unit = true, source = true } }
+-- In bags and Qty are as wide as their heads or their rows' words, Unit and Total as wide as
+-- the largest figure each draws, Price from as wide as the lines its rows say and never wider
+-- (its floor the widest shortest form one of them falls back to), and the item takes the
+-- rest. The duration, the first column to drop, is left out: at this width it could stand
+-- only on Price from's words or a name's. Total stands right of Unit on every row; what gives
+-- it room, in order: Price from falls to its shorter lines, the names cut their heads (a
+-- version's words kept, as everywhere), then In bags drops. Price from is measured from its
+-- rows' lines with every age at its widest (surface.wideAges), so an age turning over moves
+-- no column; the cells say the lines as they are.
+surface.pane = { columns = {}, base = {}, none = {}, head = {},
+    own = { item = true, have = true, qty = true, unit = true, total = true, source = true } }
 
 -- Whether the mount is the dock's pane inside the auction house's own frame, asked of
 -- the dock it was built on at every paint: one content tree serves every mount.
@@ -2627,11 +2729,10 @@ for _, column in ipairs(QUEUE_COLUMNS) do
         column = copy
     end
     if column.key ~= "duration" then surface.pane.columns[#surface.pane.columns + 1] = column end
-    if column.key ~= "duration" and column.key ~= "total" then
-        surface.pane.lean[#surface.pane.lean + 1] = column
-    end
 end
-surface.pane.unit.figures = function() return surface.paneMostUnit() end
+surface.pane.have.dropOrder = 1
+surface.pane.unit.figures = function() return surface.paneMost(1) end
+surface.pane.total.figures = function() return surface.paneMost(2) end
 surface.pane.source.flex = nil
 surface.pane.source.sample = function(measure)
     return surface.paneWidest("sourceWide", measure)
@@ -2643,12 +2744,13 @@ surface.pane.source.floorSample = surface.pane.sourceFloor
 surface.pane.provider = setmetatable({ columns = surface.pane.columns },
     { __index = queueProvider })
 
--- The largest unit figure a row of the bags list draws, nil with none.
-function surface.paneMostUnit()
+-- The largest unit (`k` 1) or total (`k` 2) figure a row of the bags list draws, nil with
+-- none.
+function surface.paneMost(k)
     local most = nil
     for _, model in ipairs(queueProvider.rows) do
-        local unit = tonumber((queueProvider:figures(model)))
-        if unit ~= nil and (most == nil or unit > most) then most = unit end
+        local figure = tonumber((select(k, queueProvider:figures(model))))
+        if figure ~= nil and (most == nil or figure > most) then most = figure end
     end
     return most
 end
@@ -2671,55 +2773,29 @@ function surface.paneWidest(key, measure, forms)
     return best
 end
 
--- The pane's column set for a list `width` across: Total only where the whole table at its
--- declared widths holds it beside the widest name (`need`) and Price from's widest line.
--- One provider either way, its columns swapped, so the list keeps its scroll.
-function surface.paneColumns(width, need, base)
-    local pane = surface.pane
-    if width <= 0 or type(UI.ListDeclaredWidth) ~= "function" then return pane.columns end
-    pane.item.min = math.max(base, need)
-    local ok, whole = pcall(UI.ListDeclaredWidth, pane.columns)
-    pane.item.min = base
-    if ok and tonumber(whole) ~= nil and whole > width then return pane.lean end
-    return pane.columns
-end
-
--- What the set takes across at its floors, the item at nothing, at the first drop the list
--- lands on with the item at `base` (or at drop `k`), in the money form that holds there:
--- the room past it is the name's, and no column drops for it. nil where none holds; the
--- drop as well.
-function surface.paneLanding(needs, width, base, k)
-    local at = needs.at
-    if type(at) ~= "table" then return tonumber(needs.fs), 0 end
-    for drop = k or 0, k or tonumber(needs.drops) or 0 do
-        local least = math.min(tonumber(at[2 * drop + 1]) or math.huge,
-            tonumber(at[2 * drop + 2]) or math.huge)
-        if least + base - 1 <= width then return least, drop end
-    end
-    return nil
-end
-
--- The room the item has past the set's columns at their floors, at the drop the list
--- lands on with the item at `base` (or at drop `k`), and that drop; nil where none holds.
-function surface.paneRoom(width, base, k)
-    local ok, needs = pcall(UI.ListMoneyNeeds, surface.pane.provider.columns)
-    local least, drop = nil, nil
-    if ok and type(needs) == "table" then
-        least, drop = surface.paneLanding(needs, width, base, k)
-    end
-    return least ~= nil and math.floor(width - least + 1) or nil, drop
+-- The room the item has past the set's other columns at their floors (the item's own at
+-- 1), with the first `k` columns the list drops set aside, in the money form that needs
+-- least there: the list draws that form wherever the other would cost it a column. nil
+-- where nothing measures.
+function surface.paneRoom(width, k)
+    local ok, needs = pcall(UI.ListMoneyNeeds, surface.pane.columns)
+    local at = ok and type(needs) == "table" and needs.at or nil
+    if type(at) ~= "table" then return nil end
+    local least = math.min(tonumber(at[2 * k + 1]) or math.huge,
+        tonumber(at[2 * k + 2]) or math.huge)
+    if least == math.huge then return nil end
+    return math.floor(width - least + 1)
 end
 
 -- What a cut head the kit still draws beside its version's words keeps (UI.ItemCell).
 UI.AUCTIONING_HEAD_LEAST = 24
 
 -- The pane's provider for the rows it holds now: the item's floor raised toward the
--- widest name, never past the room the other columns' least leaves it. A NAME FIRST TAKES
--- WHAT LEAVES EVERY PRICE FROM LINE WHOLE (a figure names its source and age, as the
--- separate window's line under a row does): where the names keep their heads beside their
--- version's words in that room, Price from holds its whole width (no shorter floor) and the
--- names have the rest; only where they would not, or no line stands whole anyway, does
--- Price from give the names its shorter lines' room.
+-- widest name. A NAME FIRST TAKES WHAT LEAVES EVERY PRICE FROM LINE WHOLE (a figure names
+-- its source and age, as the separate window's line under a row does); short of that, what
+-- Price from's shorter lines leave it, cut no further than its version's words beside the
+-- head's least; short of that, In bags drops and the name has what that leaves, down to the
+-- column's floor. Every other column stands until then, Total right of Unit.
 function surface.paneQueueFor(view)
     local pane = surface.pane
     local item, base = pane.item, pane.base.item.min
@@ -2742,7 +2818,6 @@ function surface.paneQueueFor(view)
     local list = view.queuePane and view.queuePane.list
     local width = tonumber(call(list, "LaidWidth")) or widthOf(list)
     local need = surface.nameNeed(queueProvider.rows)
-    pane.provider.columns = surface.paneColumns(width, need, base)
     if width <= 0 or need <= base or type(UI.ListMoneyNeeds) ~= "function" then
         -- Every name narrower than the column's floor: the floor is the widest of them, its
         -- head's caption whole, and Price from has the rest.
@@ -2753,14 +2828,18 @@ function surface.paneQueueFor(view)
         return pane.provider
     end
     item.min = 1
-    local room, drop = surface.paneRoom(width, base)
     pane.source.floorSample = nil
-    local whole = drop ~= nil and surface.paneRoom(width, base, drop) or nil
+    local whole = surface.paneRoom(width, 0)
+    pane.source.floorSample = pane.sourceFloor
+    local room = surface.paneRoom(width, 0)
     local keep = math.max(base, math.min(need, surface.nameNeed(queueProvider.rows, true)))
-    if whole == nil or whole < keep then
-        pane.source.floorSample, whole = pane.sourceFloor, room or base
+    if whole ~= nil and whole >= need then
+        item.min = need
+    elseif room ~= nil and room >= keep then
+        item.min = math.min(need, room)
+    else
+        item.min = math.max(base, math.min(need, surface.paneRoom(width, 1) or base))
     end
-    item.min = whole > base and math.min(need, whole) or base
     return pane.provider
 end
 
@@ -2822,7 +2901,9 @@ function surface.myPaneFor(view)
     local name = math.max(surface.nameNeed(myProvider.rows), base)
     local held = false
     for _, model in ipairs(myProvider.rows) do
-        if model.status == "lowest" and model.held ~= nil then held = true end
+        if model.status == "lowest" and (model.held ~= nil or model.checkedAt ~= nil) then
+            held = true
+        end
     end
     if held and probes.badge then
         local widest = 0
@@ -3744,7 +3825,14 @@ local function commitPrice(box, editor, fromEnter)
     -- row has chosen nothing.
     local taking = fromEnter == true and editor._offered ~= nil and copper == editor._offered
     if copper == box._painted and not taking then return end
-    commitTerms({ unitCopper = copper }, editor._uid)
+    if not commitTerms({ unitCopper = copper }, editor._uid) then return end
+    -- A house that posts whole silver took the figure rounded down, which may be the one
+    -- the box was last painted with: the box is painted again, with what the lane took.
+    local grain = tonumber((ask("AHPostPriceGrain"))) or 1
+    if grain > 1 and copper % grain ~= 0 and box:GetCopper() == copper then
+        box._painted = nil
+        scheduleRefresh()
+    end
 end
 
 -- ── Hide: a bag row off the list for good (Retail and WoW Forever) ──────────
@@ -3873,14 +3961,17 @@ function surface.showEcho(editor, copper, invalid)
     local painted = type(box) == "table" and box._painted or nil
     local shown = copper ~= nil and copper ~= painted
     invalid = invalid == true
+    -- Coin boxes say the amount themselves: neither echo is drawn beside them, though the
+    -- typed amount still stands (surface.priceDraft).
+    local drawn = shown and not surface.inCoins(box)
     -- A bare number is copper (BBB:ParseMoneyText): its echo spells every coin in the
     -- client's letters ("0g 0s 15c"), so a figure meant as gold reads as what it is.
     local bare = editor.priceEchoBare
-    local text = shown and type(box) == "table" and call(box, "GetContents") or nil
+    local text = drawn and type(box) == "table" and call(box, "GetContents") or nil
     local spelled = type(bare) == "table" and type(text) == "string"
         and text:match("^%s*[%d,]+%s*$") ~= nil
-    echo:SetCopper((shown and not spelled) and copper or nil)
-    call(echo, (shown and not spelled) and "Show" or "Hide")
+    echo:SetCopper((drawn and not spelled) and copper or nil)
+    call(echo, (drawn and not spelled) and "Show" or "Hide")
     if type(bare) == "table" then
         bare:SetCopper(spelled and copper or nil)
         call(bare, spelled and "Show" or "Hide")
@@ -3899,7 +3990,7 @@ function surface.showEcho(editor, copper, invalid)
         end
     end
     editor._echoShown, editor._invalidShown = shown, invalid
-    local after = (invalid and mark) or (spelled and bare) or (shown and echo) or box
+    local after = (invalid and mark) or (spelled and bare) or (drawn and echo) or box
     if editor._echoAfter ~= after then
         editor._echoAfter = after
         local md = themeSpace("md", 8)
@@ -3986,6 +4077,8 @@ buildEditorControls = function(editor)
     call(editor.priceInvalid, "Hide")
     editor.price = UI.MoneyInput(editor, {
         width = 110, height = editor._press,
+        -- The coin boxes and the one box differ in width: the editor lays out again.
+        onMode = function() scheduleRefresh() end,
         onEnter = function() commitPrice(editor.price, editor, true) end,
         onChange = function(copper, valid)
             -- What the player types is theirs, in full colour.
@@ -4209,8 +4302,7 @@ local RULE_TEXT = {
     note = function()
         return label("AUC_RULES_NOTE",
             "An item's value is its market value, else its min buyout, else what you"
-            .. " last posted it at. A price you type on an item replaces these rules"
-            .. " for it.")
+            .. " last posted it at.")
     end,
 }
 
@@ -4244,6 +4336,31 @@ local function commitRule(field, value)
     return ok == true
 end
 
+-- Whether a money box is the kit's coin boxes (UI.MoneyInCoins), and the width it takes:
+-- theirs, else `single`, the one box's.
+function surface.inCoins(box)
+    return type(UI.MoneyInCoins) == "function" and UI.MoneyInCoins(box) == true
+end
+
+function surface.moneyWidth(box, single)
+    if type(UI.MoneyInputWidth) ~= "function" then return single end
+    return UI.MoneyInputWidth(box, single) or single
+end
+
+-- Each money rule's row as wide as its box, the grid laid out again where one moved.
+function surface.fitRuleBoxes(rules)
+    local grid = rules.grid
+    if type(grid) ~= "table" then return end
+    local moved = false
+    for _, pair in ipairs({ { grid.copper, rules.undercut }, { grid.silver, rules.silver } }) do
+        local row, want = pair[1], surface.moneyWidth(pair[2], 96)
+        if type(row) == "table" and row.controlWidth ~= want then
+            row.controlWidth, moved = want, true
+        end
+    end
+    if moved and type(grid.Layout) == "function" then pcall(grid.Layout, grid) end
+end
+
 -- A money rule's commit: an amount the box reads, and a change. An empty box or an
 -- unreadable one changes nothing (the box's own echo says what it cannot read).
 local function commitMoneyRule(field, box)
@@ -4258,7 +4375,7 @@ end
 function surface.ruleEcho(echo, box, copper)
     if type(echo) ~= "table" then return false end
     local painted = type(box) == "table" and box._painted or nil
-    local shown = copper ~= nil and copper ~= painted
+    local shown = copper ~= nil and copper ~= painted and not surface.inCoins(box)
     echo:SetCopper(shown and copper or nil)
     call(echo, shown and "Show" or "Hide")
     return shown
@@ -4284,11 +4401,13 @@ local function buildRulesControls(rules)
     rules.undercutEcho = UI.MoneyText(rules, { mode = "table", justify = "LEFT", pad = false })
     rules.silverEcho = UI.MoneyText(rules, { mode = "table", justify = "LEFT", pad = false })
     rules.undercut = UI.MoneyInput(rules, { width = 96, height = header,
+        onMode = function() surface.fitRuleBoxes(rules) end,
         onEnter = function() commitMoneyRule("undercut", rules.undercut) end,
         onChange = function(copper, valid)
             surface.ruleEcho(rules.undercutEcho, rules.undercut, valid and copper or nil)
         end })
     rules.silver = UI.MoneyInput(rules, { width = 96, height = header,
+        onMode = function() surface.fitRuleBoxes(rules) end,
         onEnter = function() commitMoneyRule("undercutSilver", rules.silver) end,
         onChange = function(copper, valid)
             surface.ruleEcho(rules.silverEcho, rules.silver, valid and copper or nil)
@@ -4360,9 +4479,9 @@ local function buildRulesControls(rules)
         type(rules.ceiling) == "table" and rules.ceiling.box }, 5)
     if grid ~= nil and more ~= nil then
         grid:AddRow("copper", { labelResolver = RULE_TEXT.undercut, kind = "control",
-            control = rules.undercut, controlWidth = 96 })
+            control = rules.undercut, controlWidth = surface.moneyWidth(rules.undercut, 96) })
         grid:AddRow("silver", { labelResolver = RULE_TEXT.silver, kind = "control",
-            control = rules.silver, controlWidth = 96 })
+            control = rules.silver, controlWidth = surface.moneyWidth(rules.silver, 96) })
         if rules.buyout ~= nil then
             grid:AddRow("buyout", { labelResolver = RULE_TEXT.floor, kind = "control",
                 control = rules.buyout, controlWidth = 96 })
@@ -4634,6 +4753,7 @@ local function paintRules(view)
         local box, copper, echo, caption, which = pair[1], pair[2], pair[3], pair[4], pair[5]
         local shown = applies == nil or applies == which
         if type(box) == "table" then
+            if type(UI.MoneyInputGrain) == "function" then UI.MoneyInputGrain(box, grain) end
             if shown then
                 call(box, "Show")
                 call(caption, "Show")
@@ -4654,6 +4774,7 @@ local function paintRules(view)
             end
         end
     end
+    surface.fitRuleBoxes(rules)
     -- The share of the min buyout only where the lane holds the min price to it: there it
     -- is the Min price row and the share of value stands under "At least".
     local shared = rules.buyout ~= nil and ask("AuctioningFloorOffBuyout") == true
@@ -6814,6 +6935,10 @@ local function paintEditor(view, row)
         or (estimate and estimate.unitCopper) or offered or nil
     local box = editor.price
     if type(box) == "table" then
+        -- A house that posts whole silver takes no copper box.
+        if type(UI.MoneyInputGrain) == "function" then
+            UI.MoneyInputGrain(box, ask("AHPostPriceGrain"))
+        end
         local ok, focused = pcall(function() return box:HasFocus() end)
         if not (ok and focused) and (moved or box._painted ~= shown) then
             pcall(box.SetCopper, box, shown)
@@ -6860,6 +6985,7 @@ local function paintEditor(view, row)
     local lines = surface.hideLines(editor, editorLines(width, view.mode), width, commodity)
     local line = surface.editorLine(view)
     local layoutKey = tostring(lines) .. tostring(commodity) .. tostring(line)
+        .. tostring(widthOf(editor.price))
     if view.editorLayout ~= layoutKey then
         view.editorLayout = layoutKey
         editor._line = line
@@ -6882,15 +7008,20 @@ end
 -- companion column.
 local function offerText(offer)
     local age = (ageWords(offer.ageSeconds))
+    local seen = tonumber(offer.seenCopper) ~= nil and surface.coins(offer.seenCopper) or nil
+    if seen ~= nil then
+        return BBB.FormatLabel("UI_SOURCE_AGE", "%s · %s",
+            BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", seen), age)
+    end
     local lowest, unit = tonumber(offer.lowestCopper), tonumber(offer.unitCopper)
     local listing = lowest ~= nil and surface.coins(lowest) or nil
     if listing ~= nil and unit ~= nil and unit < lowest then
-        return BBB.FormatLabel("AUC_OFFER_LINE",
+        return surface.passed(BBB.FormatLabel("AUC_OFFER_LINE",
             "no market value to compare with · lowest listing %s, less your %s undercut · %s",
-            listing, surface.coins(lowest - unit) or "", age)
+            listing, surface.coins(lowest - unit) or "", age), offer.bait)
     elseif listing ~= nil then
-        return BBB.FormatLabel("AUC_OFFER_LINE_AT",
-            "no market value to compare with · lowest listing %s · %s", listing, age)
+        return surface.passed(BBB.FormatLabel("AUC_OFFER_LINE_AT",
+            "no market value to compare with · lowest listing %s · %s", listing, age), offer.bait)
     end
     return BBB.FormatLabel("AUC_OFFER_LINE_AGE", "no market value to compare with · %s", age)
 end
@@ -6949,6 +7080,7 @@ function surface.asksText(asks, offer)
         text = BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s", listing,
             (ageWords(asks.ageSeconds)))
     end
+    if text ~= nil then text = surface.passed(text, asks.bait) end
     local max = tonumber(asks.maxCopper) ~= nil and surface.coins(asks.maxCopper) or nil
     local from = type(asks.maxFrom) == "table" and asks.maxFrom or nil
     if max ~= nil and from ~= nil then
@@ -7002,6 +7134,16 @@ function surface.variantBarText()
         "post it yourself in the auction house's Auctions tab.")
 end
 
+-- A line that names a reading's lowest listing, with what that reading passed where it
+-- passed a bait (BaitListing.lua): the lowest it names is then the first price past it.
+function surface.passed(text, bait)
+    if type(bait) ~= "table" or tonumber(bait.units) == nil or tonumber(bait.percent) == nil then
+        return text
+    end
+    return text .. " · " .. BBB.FormatLabel("AUC_BAIT_PASSED", "skipped %s listed %s%% lower",
+        tostring(bait.farUnits or bait.units), tostring(bait.percent))
+end
+
 -- The focused row's own reading, with its figures: the listing it undercuts and by how
 -- much, so the arithmetic behind the press can be checked. The row's own line stays the
 -- short form (the list's cells have no room). nil where the figure was not the lowest
@@ -7009,9 +7151,24 @@ end
 function surface.undercutLine(live)
     if type(live) ~= "table" or live.basis ~= "lowest" then return nil end
     local lowest, unit = tonumber(live.lowestCopper), tonumber(live.unitCopper)
-    if lowest == nil or unit == nil or unit >= lowest then return nil end
+    if lowest == nil or unit == nil then return nil end
+    local bait = type(live.bait) == "table" and live.bait or nil
+    if unit >= lowest then
+        -- No undercut taken off: the line is only said for what the reading passed.
+        local said = bait ~= nil and tonumber(bait.units) ~= nil and tonumber(bait.percent) ~= nil
+        local listing = said and surface.coins(lowest) or nil
+        if listing == nil then return nil end
+        return surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s",
+            listing, (ageWords(live.ageSeconds))), bait)
+    end
     local listing, under = surface.coins(lowest), surface.coins(lowest - unit)
     if listing == nil or under == nil then return nil end
+    if bait ~= nil and tonumber(bait.units) ~= nil and tonumber(bait.percent) ~= nil then
+        return BBB.FormatLabel("AUC_SOURCE_LIVE_UNDERCUT_BAIT",
+            "listing %s, less your %s undercut · skipped %s listed %s%% lower · %s",
+            listing, under, tostring(bait.farUnits or bait.units), tostring(bait.percent),
+            (ageWords(live.ageSeconds)))
+    end
     return BBB.FormatLabel("AUC_SOURCE_LIVE_UNDERCUT", "lowest listing %s, less your %s undercut · %s",
         listing, under, (ageWords(live.ageSeconds)))
 end
@@ -7024,8 +7181,8 @@ function surface.heldLine(live)
     if type(live) ~= "table" or live.basis ~= "ceiling" then return nil end
     local listing = tonumber(live.lowestCopper) ~= nil and surface.coins(live.lowestCopper) or nil
     if listing == nil then return nil end
-    local read = BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s", listing,
-        (ageWords(live.ageSeconds)))
+    local read = surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s",
+        listing, (ageWords(live.ageSeconds))), live.bait)
     local from = type(live.maxFrom) == "table" and live.maxFrom or nil
     if from ~= nil and from.kind == "market" then
         return read, BBB.FormatLabel("AUC_SOURCE_CEILING_MARKET",
@@ -8102,7 +8259,9 @@ end
 -- repaints from the lane.
 if type(BBB.OnPreferenceChanged) == "function" then
     BBB:OnPreferenceChanged(function(id)
-        if id == "auctioning.hidden" then scheduleRefresh() end
+        if id == "auctioning.hidden" or id == "sell.bait" or id == "sell.bait.percent" then
+            scheduleRefresh()
+        end
     end)
 end
 

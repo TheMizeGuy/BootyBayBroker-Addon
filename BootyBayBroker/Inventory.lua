@@ -525,7 +525,6 @@ function BBB:CaptureInventory()
         state.overflowWarned = true
         -- Bags fold first, so what the cap drops is the tail of this character's stock.
         self:Print(BBB.FormatLabel("CMD_INVENTORY_CAPPED",
-            "Inventory capped at %d unique items: the rest of"
-            .. " this character's stock was not recorded.", maxItems))
+            "Inventory capped at %d unique items: the rest was not recorded.", maxItems))
     end
 end

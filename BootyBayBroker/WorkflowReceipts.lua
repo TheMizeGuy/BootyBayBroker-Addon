@@ -921,7 +921,7 @@ end
 -- resolved against the same validated, display-ordered records, so the number read and
 -- the task acknowledged cannot drift. Every arm prints what happened and what to do next.
 -- Through BBB:WorkflowTasks, so the read-time choke applies: an expired plan offers nothing.
-function BBB:AcknowledgeWorkflowTask(indexArg)
+function BBB:AcknowledgeWorkflowTask(indexArg, shown)
     if not self.Print then return end
     -- The acknowledge attempt IS a read of the plan state.
     self:CaptureWorkflowPlanReceipts()
@@ -988,15 +988,20 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     end
     local held = peekStore(self)
     if held and alreadyAcknowledged(held, task.taskUid, task.revision) then
-        self:Print(BBB.FormatLabel("CMD_TASKS_ACK_ALREADY",
-            "Task %d is already acknowledged. /reload or log out to sync.", index))
+        if not shown then
+            self:Print(BBB.FormatLabel("CMD_TASKS_ACK_ALREADY",
+                "Task %d is already acknowledged. /reload or log out to sync.", index))
+        end
         return
     end
     local details = self:WorkflowReceiptStamps(task.taskUid, task.revision)
     local ok = details ~= nil and self:StoreWorkflowReceipt("task_acknowledged", details)
     if ok then
-        self:Print(BBB.FormatLabel("CMD_TASKS_ACK_OK",
-            "Task %d acknowledged. /reload or log out to sync.", index))
+        -- A press on the Tasks section is answered by its own row.
+        if not shown then
+            self:Print(BBB.FormatLabel("CMD_TASKS_ACK_OK",
+                "Task %d acknowledged. /reload or log out to sync.", index))
+        end
     else
         -- Reachable: a legacy plan has no sequence, a clock can fail, a store can be
         -- unreadable.

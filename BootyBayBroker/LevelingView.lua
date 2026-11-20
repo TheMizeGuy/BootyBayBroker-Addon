@@ -1,7 +1,8 @@
 -- LevelingView.lua — WoW Forever's Leveling section, the window's sidebar row under
 -- Crafting: the cheapest route found from this character's skill to the skill the player
--- chose (the cap until they choose one), one row per step in skill order, the selected
--- step's materials beneath, and two plain presses (Shop missing, Queue next step) that
+-- chose (the cap until they choose one), one row per step in skill order, the route's
+-- materials beneath (or the selected step's detail), and two plain presses (Shop missing,
+-- Queue next step) that
 -- hand off to the shopping list and the craft queue. It draws what Leveling.lua's view
 -- model holds and nothing else: no price read and no client write; its one store write is
 -- the player's target, through LevelingObserve.lua. Every figure is a figure of that
@@ -32,7 +33,7 @@ local M = {
     CHOOSER_POPUP = 200, NOTICE = 22, MARK = 14, HEADER = 22, ROW = 20,
     ROOMY_ROWS = 5, SHORT_ROWS = 3, DETAIL_LINES = 14, MATERIALS = 8, NAME_GAP = 8,
     BAR_ROOMY = 40, BAR_NARROW = 30, NAME_BYTES = 40, STEPPER = 84, STEP_GAP = 4, STEP = 5,
-    BODY_MIN = 120,
+    BODY_MIN = 120, MAT_ROWS = 8, MAT_LEAST = 3, LIST_GAP = 4,
 }
 
 local function callable(value) return type(value) == "function" end
@@ -118,8 +119,8 @@ local function paintInk(region, token)
     local theme = UI.Theme
     if type(region) ~= "table" or type(theme) ~= "table" then return end
     local r, g, b
-    if token == "warn" and callable(theme.state) then
-        local ok, state = pcall(theme.state, "warn")
+    if (token == "warn" or token == "info") and callable(theme.state) then
+        local ok, state = pcall(theme.state, token)
         if ok and type(state) == "table" then r, g, b = state.r, state.g, state.b end
     elseif callable(theme.color) then
         local ok, cr, cg, cb = pcall(theme.color, token)
@@ -166,12 +167,61 @@ function W.material(name, have, need)
     return warnGlyph() .. " " .. text, true
 end
 
--- A material's unit price before its source and age: "5s 68c each · updated 3 m ago".
-function W.each(figure)
+-- A material's unit price before its source and age: "5s 68c each · updated 3 m ago";
+-- `named` puts the figure's own name before its age ("each · min buyout · updated …").
+function W.each(figure, named)
     local each = safe(V.kit.eachText(BBB, figure)) or ""
+    local word = named and W.figureWord(figure.basis) or nil
+    if word ~= nil then
+        local age = safe(BBB:CraftFigureText(figure, true))
+        each = BBB.FormatLabel("CRAFT_FIGURE_EACH_SOURCE", "each · %s",
+            age ~= nil and (word .. " · " .. age) or word)
+    end
     local unit = inlineMoney(figure.copper)
     if unit == nil then return each end
     return unit .. " " .. each
+end
+
+-- What priced a figure, in the source words the tooltip uses.
+function W.figureWord(basis)
+    if basis == "market" then return label("UI_SOURCE_MARKET", "market value") end
+    if basis == "buyout" then return label("UI_SOURCE_MIN_BUYOUT", "min buyout") end
+    if basis == "vendor" then return label("CRAFT_FIGURE_VENDOR", "vendor") end
+    return nil
+end
+
+-- The same as a hover's label beside the figure.
+function W.figureName(basis)
+    if basis == "market" then return label("MARKET_COL_MARKET", "Market value") end
+    if basis == "buyout" then return label("MARKET_COL_BUYOUT", "Min buyout") end
+    return label("CRAFT_LEVEL_HOVER_VENDOR", "Vendor")
+end
+
+-- Whether a step's material is priced by the other auction figure than the page's rule
+-- (an exception the player set, or a figure the rule fell back to).
+function W.otherFigure(vm, entry)
+    local all = type(vm.basis) == "table" and vm.basis.all or nil
+    local basis = entry.basis or (type(entry.figure) == "table" and entry.figure.basis) or nil
+    return all ~= nil and (basis == "market" or basis == "buyout") and basis ~= all
+end
+
+-- A figure's source and age for the materials' Updated column, in the bare form the
+-- Market's Updated column takes ("19 m ago", "your scan · 19 m ago", a named player's scan);
+-- a merchant's price by its visit's bare age. None where it has no stamp.
+function W.age(figure)
+    if figure.basis ~= "vendor" then
+        if type(figure.quote) ~= "table" or not callable(BBB.PriceAgeText) then return nil end
+        local ok, text = pcall(BBB.PriceAgeText, BBB, figure.quote,
+            figure.basis == "market" and "market" or nil, true, true)
+        return ok and type(text) == "string" and text ~= "" and text or nil
+    end
+    if not (callable(BBB.CraftFigureStamp) and callable(BBB.AgeAgoText) and callable(BBB.ServerNow)) then
+        return nil
+    end
+    local at, now = BBB:CraftFigureStamp(figure), BBB:ServerNow()
+    if type(at) ~= "number" or type(now) ~= "number" or at <= 0 or now < at then return nil end
+    local ok, text = pcall(BBB.AgeAgoText, now - at)
+    return ok and type(text) == "string" and text ~= "" and text or nil
 end
 
 function W.percent(p) return math.floor((tonumber(p) or 0) * 100 + 0.5) end
@@ -677,7 +727,7 @@ local function hoverFor(vm, step)
         local text = W.material(itemName(entry.item), entry.have, entry.need)
         if vm.figures and type(entry.figure) == "table" and V.kit then
             put("pair", text, inlineMoney(entry.total))
-            put("age", W.each(entry.figure))
+            put("age", W.each(entry.figure, W.otherFigure(vm, entry)))
         else
             put("text", text)
         end
@@ -744,6 +794,8 @@ local function fillProvider(provider, vm)
     for i = #steps + 1, #provider.index do provider.index[i] = nil end
     local kit = V.kit
     local chanceWidth = kit and kit.badgeWidth(BBB, chanceWords) or nil
+    -- Status at its own words only: the materials' Priced by takes its width where its
+    -- words fit, never the other way, so the alignment never costs the steps a column.
     local statusWidth = kit and kit.badgeWidth(BBB, markWords) or nil
     -- The longest name, measured in the cells' face past the row's icon and its gap.
     local nameWidth, probe = nil, V.probe
@@ -758,6 +810,296 @@ local function fillProvider(provider, vm)
         if widest > 0 then nameWidth = math.ceil(widest) + M.ROW + 4 end
     end
     provider.columns = columnsFor(figures, chanceWidth, statusWidth, nameWidth)
+end
+
+-- ── The route's materials ───────────────────────────────────────────────────
+-- One row per item the route buys or takes from the bags, in the model's order: nothing
+-- sorts. Updated drops first, then Priced by; the figures a row multiplies out from (held
+-- over needed, spare, each, total) never drop, and the two counts are never cut: where the
+-- window is too narrow their captions give way, then the item's name. Priced by stands last, as
+-- Status does in the steps above, so Total ends where their Cost does wherever Priced by's
+-- words fit Status.
+V.MAT_COLUMNS = {
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120, sortable = false },
+    { key = "have", titleKey = "CRAFT_LEVEL_COL_HAVE_NEED", titleFallback = "Have / Need",
+        cell = "text", width = 64, sample = "999 / 999", figure = true, sortable = false },
+    { key = "spare", titleKey = "CRAFT_LEVEL_COL_SPARE", titleFallback = "Spare", cell = "text",
+        width = 36, sample = "+999", justify = "RIGHT", figure = true, sortable = false },
+    { key = "each", titleKey = "CRAFT_COL_UNIT", titleFallback = "Each", cell = "money",
+        sortable = false },
+    { key = "age", titleKey = "MARKET_COL_UPDATED", titleFallback = "Updated", cell = "text",
+        width = 52, sample = "59 m ago", priority = 3, color = "text.low", sortable = false },
+    { key = "total", titleKey = "SHOP_COL_TOTAL", titleFallback = "Total", cell = "money",
+        sortable = false },
+    { key = "basis", titleKey = "CRAFT_LEVEL_COL_PRICED_BY", titleFallback = "Priced by",
+        cell = "text", width = 64, sample = "min buyout", priority = 2, color = "text.mid",
+        sortable = false },
+}
+V.CHIP_IDS = { "market", "buyout" }
+V.BASES = { "market", "buyout", "vendor" }
+V.MERCHANT_FIRST = { "vendor", "market", "buyout" }
+V.matSets = {}
+
+-- The widest of Priced by's three words in the cells' face: the column keeps one width
+-- whichever figures price the rows, so a press never moves it.
+function V.basisNeed()
+    local probe = V.probe
+    if probe == nil then return nil end
+    local widest = 0
+    for _, basis in ipairs(V.BASES) do
+        probe:SetUntrusted(W.figureWord(basis))
+        local w = widthOf(probe)
+        if w > widest then widest = w end
+    end
+    probe:Clear()
+    return widest > 0 and (math.ceil(widest) + 2) or nil
+end
+
+-- The set one fill hands the list: Have / Need and Updated at their widest words, Priced by
+-- at its widest word or the steps' Status less the panel's inset, each money column fitted
+-- to its largest figure, the item at its longest name. Memoized like the steps' sets.
+function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spareWidth)
+    local status = nil
+    for _, column in ipairs(V.provider and V.provider.columns or {}) do
+        if column.key == "status" then status = column.width end
+    end
+    local key = tostring(haveWidth) .. ":" .. tostring(basisWidth) .. ":" .. tostring(most.each)
+        .. ":" .. tostring(most.total) .. ":" .. tostring(status) .. ":" .. tostring(nameWidth)
+        .. ":" .. tostring(ageWidth) .. ":" .. tostring(spareWidth)
+    local held = V.matSets[key]
+    if held ~= nil then return held end
+    local out = {}
+    for index = 1, #V.MAT_COLUMNS do
+        local column, wider = V.MAT_COLUMNS[index], {}
+        for k, value in pairs(column) do wider[k] = value end
+        if column.key == "item" and nameWidth ~= nil and nameWidth > column.min then
+            -- The longest name's floor, as the steps' recipe keeps: Updated, then Priced by,
+            -- give way before a name is cut.
+            wider.min = math.min(nameWidth, RECIPE_MAX)
+        elseif column.key == "have" and haveWidth ~= nil then
+            -- The counts' own width is the least the column is ever cut to.
+            wider.figure = haveWidth
+            if haveWidth > column.width then wider.width = haveWidth end
+        elseif column.key == "spare" and haveWidth ~= nil then
+            -- Measured rows: the widest margin drawn, or none, when nothing holds the column.
+            wider.figure = spareWidth
+            if spareWidth ~= nil and spareWidth > column.width then wider.width = spareWidth end
+        elseif column.key == "age" and ageWidth ~= nil and ageWidth > column.width then
+            wider.width = ageWidth
+        elseif column.key == "basis" then
+            local want = math.max(basisWidth or 0, (status or 0) - M.PAD)
+            if want > column.width then wider.width = want end
+        elseif column.key == "each" and most.each > 0 then
+            wider.figures = function() return most.each end
+        elseif column.key == "total" and most.total > 0 then
+            wider.figures = function() return most.total end
+        end
+        out[#out + 1] = wider
+    end
+    V.matSets[key] = out
+    return out
+end
+
+-- A row's id is its item, which a re-price that reorders the rows keeps.
+function V.makeMatProvider()
+    local provider = {
+        columns = V.MAT_COLUMNS,
+        cache = UI.RowCache(V.MAT_COLUMNS),
+        rows = {}, byId = {}, at = {}, index = {}, each = {}, total = {}, covered = {},
+        changed = {}, hover = {},
+    }
+
+    function provider:count() return #self.index end
+    function provider:idFor(i) return self.index[i] end
+    function provider:idIsStable() return true end
+    function provider:indexOfId(id) return self.at[id] end
+
+    -- A pooled cell takes its row's ink on every bind (rule L1 lifts the muted one).
+    local function ink(cell, token)
+        if callable(cell.SetInk) then cell:SetInk(token) else paintInk(cell, token) end
+    end
+
+    local function money(cell, value)
+        if type(value) == "number" then
+            cell:BindCopper(value)
+        elseif value == false then
+            cell:SetCopper(nil)
+        else
+            cell:SetUntrusted(nil)
+        end
+    end
+
+    function provider:bind(row, i)
+        local id = self.index[i]
+        local cells = row.cells
+        if cells == nil or id == nil then return end
+        local cache, entry = self.cache, self.byId[id]
+        -- A row the bags fully cover recedes into the muted ink.
+        local low = self.covered[id]
+        local cell = cells.item
+        if cell ~= nil and callable(cell.BindItem) then cell:BindItem(entry.item, cache:Get(id, "item")) end
+        cell = cells.basis
+        if cell ~= nil then
+            cell:SetUntrusted(cache:Get(id, "basis"))
+            -- An item priced apart from the rest stands out in the info hue.
+            if self.changed[id] then
+                ink(cell, "text.mid")
+                paintInk(cell, "info")
+            else
+                ink(cell, low and "text.low" or "text.mid")
+            end
+        end
+        cell = cells.have
+        if cell ~= nil then
+            cell:SetUntrusted(cache:Get(id, "have"))
+            ink(cell, low and "text.low" or "text.hi")
+        end
+        cell = cells.spare
+        if cell ~= nil then
+            cell:SetUntrusted(cache:Get(id, "spare"))
+            ink(cell, low and "text.low" or "text.hi")
+        end
+        cell = cells.each
+        if cell ~= nil then
+            money(cell, self.each[id])
+            ink(cell, low and "text.low" or "text.hi")
+        end
+        cell = cells.age
+        if cell ~= nil then cell:SetUntrusted(cache:Get(id, "age")) end
+        cell = cells.total
+        if cell ~= nil then money(cell, self.total[id]) end
+    end
+
+    function provider:hoverLines(id, _, write)
+        local lines = self.hover[id]
+        if lines == nil then return end
+        for index = 1, #lines, 3 do
+            local kind = lines[index]
+            if kind == "pair" then
+                write:Pair(lines[index + 1], lines[index + 2])
+            elseif kind == "age" then
+                write:Age(lines[index + 1])
+            else
+                write:Text(lines[index + 1])
+            end
+        end
+    end
+
+    function provider:RowAtOrdinal(id) return id ~= nil and self.byId[id] or nil end
+
+    function provider:OrdinalFor(item)
+        if item == nil or self.byId[item] == nil then return nil end
+        return item
+    end
+
+    return provider
+end
+
+-- One row's hover: each auction figure it holds (market value, then min buyout, the
+-- switch's own order), or its merchant's price first and then the auction figure the
+-- other rule would take, each with its source and age, and what its spare is for.
+function V.matHover(row)
+    local out = {}
+    local function put(kind, a, b)
+        if type(a) ~= "string" or a == "" then return end
+        out[#out + 1], out[#out + 2], out[#out + 3] = kind, a, b or false
+    end
+    local held = { row.figure, row.alt }
+    for _, basis in ipairs(row.basis == "vendor" and V.MERCHANT_FIRST or V.BASES) do
+        for index = 1, 2 do
+            local figure = held[index]
+            if type(figure) == "table" and figure.basis == basis then
+                put("pair", W.figureName(basis), inlineMoney(figure.copper))
+                put("age", safe(BBB:CraftFigureText(figure, true)))
+            end
+        end
+    end
+    if whole(row.spare) > 0 then
+        put("text", BBB.FormatLabel("CRAFT_LEVEL_SPARE_HOVER",
+            "%s spare for bad luck: enough in nine runs in ten.", count(row.spare)))
+    end
+    return out
+end
+
+-- Fill the materials' provider from one view model (its rows, or none): every string once.
+function V.fillMaterials(provider, vm)
+    local mats = type(vm) == "table" and vm.figures == true and type(vm.materials) == "table"
+        and vm.materials or nil
+    local rows = mats ~= nil and type(mats.rows) == "table" and mats.rows or {}
+    provider.rows = rows
+    provider.each, provider.total, provider.covered, provider.changed = {}, {}, {}, {}
+    provider.hover, provider.byId, provider.at = {}, {}, {}
+    local cache = provider.cache
+    cache:InvalidateAll()
+    local most = { each = 0, total = 0 }
+    for i = 1, #rows do
+        local row = rows[i]
+        local id = row.item
+        local name = itemName(row.item)
+        if row.oneOff == "recipe" then
+            name = BBB.FormatLabel("CRAFT_LEVEL_BUY_RECIPE", "Buy %s", name)
+        elseif row.oneOff == "station" then
+            name = BBB.FormatLabel("CRAFT_LEVEL_PLACE_STATION", "Place %s", name)
+        end
+        cache:Set(id, "item", name)
+        cache:Set(id, "have", BBB.FormatLabel("CRAFT_LEVEL_HAVE_NEED", "%s / %s", count(row.have),
+            count(row.need)))
+        provider.covered[id] = whole(row.buy) + whole(row.spare) == 0 or nil
+        if whole(row.spare) > 0 then
+            cache:Set(id, "spare", BBB.FormatLabel("CRAFT_LEVEL_SPARE_CELL", "+%s", count(row.spare)))
+        end
+        local figure = type(row.figure) == "table" and row.figure or nil
+        provider.each[id] = figure ~= nil and figure.copper or false
+        if figure ~= nil and figure.copper > most.each then most.each = figure.copper end
+        local wanted = whole(row.buy) + whole(row.spare) > 0
+        if type(row.total) == "number" then
+            provider.total[id] = row.total
+            if row.total > most.total then most.total = row.total end
+        elseif wanted then
+            provider.total[id] = false
+        end
+        local age = figure ~= nil and W.age(figure) or nil
+        if age ~= nil then cache:Set(id, "age", age) end
+        local word = figure ~= nil and W.figureWord(figure.basis) or nil
+        if word ~= nil then cache:Set(id, "basis", word) end
+        provider.changed[id] = row.changed == true or nil
+        provider.hover[id] = V.matHover(row)
+        provider.index[i], provider.byId[id], provider.at[id] = id, row, i
+    end
+    for i = #rows + 1, #provider.index do provider.index[i] = nil end
+    -- The words in the cells' face, as the steps measure their names.
+    local nameWidth, haveWidth, ageWidth, spareWidth, probe = nil, nil, nil, nil, V.probe
+    if probe ~= nil and #rows > 0 then
+        local longest, widest, oldest, margin = 0, 0, 0, 0
+        for index = 1, #rows do
+            local id = rows[index].item
+            probe:SetUntrusted(cache:Get(id, "item"))
+            local w = widthOf(probe)
+            if w > longest then longest = w end
+            probe:SetUntrusted(cache:Get(id, "have"))
+            w = widthOf(probe)
+            if w > widest then widest = w end
+            local age = cache:Get(id, "age")
+            if age ~= nil then
+                probe:SetUntrusted(age)
+                w = widthOf(probe)
+                if w > oldest then oldest = w end
+            end
+            local spare = cache:Get(id, "spare")
+            if spare ~= nil then
+                probe:SetUntrusted(spare)
+                w = widthOf(probe)
+                if w > margin then margin = w end
+            end
+        end
+        probe:Clear()
+        if longest > 0 then nameWidth = math.ceil(longest) + M.ROW + 4 end
+        if widest > 0 then haveWidth = math.ceil(widest) + 2 end
+        if oldest > 0 then ageWidth = math.ceil(oldest) + 2 end
+        if margin > 0 then spareWidth = math.ceil(margin) + 2 end
+    end
+    provider.columns = V.matColumnsFor(haveWidth, V.basisNeed(), most, nameWidth, ageWidth, spareWidth)
+    V.matCount = #rows
 end
 
 -- ── Small tooltips of the view's own ────────────────────────────────────────
@@ -1018,14 +1360,16 @@ end
 local function buildDetail(kit, pane, host)
     local panel = UI.Panel(host, {})
     if panel == nil then return nil end
-    kit.pinAcross(panel, host, M.LINE + 2 * M.PAD)
+    kit.pinAcross(panel, host, M.HEAD + 2 * M.PAD)
     panel.stack = UI.Stack(panel, { padding = M.PAD, gap = M.GAP,
         point = { { "TOPLEFT", panel, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0 } } })
     local stack = panel.stack
     if stack == nil then return nil end
     local dh = stack:Host()
-    local head = UI.Frame(dh, { height = M.LINE })
+    -- As tall as the materials' head, so the panel's title stands still when a step is
+    -- picked or let go.
+    local head = UI.Frame(dh, { height = M.HEAD })
     panel.head = head
     panel.icon = callable(UI.ItemCell) and UI.ItemCell(head, { size = kit.PANE.HEAD_ICON,
         width = kit.PANE.HEAD_ICON, showName = false, mouse = false,
@@ -1035,7 +1379,11 @@ local function buildDetail(kit, pane, host)
         point = { "RIGHT", head, "RIGHT", 0, 0 } })
     panel.title = UI.Label(head, { font = "head", color = "text.head",
         point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", head, "RIGHT", 0, 0 } } })
-    stack:Add(head, { height = M.LINE })
+    panel.all = UI.Button(head, { kind = "ghost", height = M.HEAD, fit = true,
+        key = "CRAFT_LEVEL_ALL_MATERIALS", fallback = "All materials",
+        point = { "RIGHT", head, "RIGHT", 0, 0 }, onClick = function() V.allMaterials() end })
+    setShown(panel.all, false)
+    stack:Add(head, { height = M.HEAD })
     panel.lineRows = {}
     for index = 1, M.DETAIL_LINES do
         local row = figureRow(kit, panel, dh, "line" .. index)
@@ -1043,13 +1391,84 @@ local function buildDetail(kit, pane, host)
         stack:Add(row.line, { height = M.LINE })
     end
     function panel:ContentHeight()
+        V.layDetailHead(self)
         local cap = V.detailCap(pane)
         for index = 1, #self.lineRows do
             local row = self.lineRows[index]
             setShown(row.line, row.shown == true and index <= cap)
         end
+        local height = self.stack:Reflow()
+        -- Beside a route with materials the panel keeps at least their height, so the steps
+        -- above stand still when a step is picked or let go.
+        if (V.matCount or 0) > 0 and height > 0 then
+            local rows = V.matCap(pane, 0)
+            local mats = 2 * M.PAD + M.HEAD + (rows > 0 and (M.LIST_GAP + M.HEADER + rows * M.ROW) or 0)
+            if mats > height then height = mats end
+        end
+        return height
+    end
+    return panel
+end
+
+-- The route's materials: a head naming what the switch prices (every material, or the one
+-- selected) with the switch at its right, over the list.
+V.MAT_EMPTY = { titleResolver = function() return nil end }
+
+function V.buildMaterials(kit, pane, host)
+    local panel = UI.Panel(host, {})
+    if panel == nil then return nil end
+    kit.pinAcross(panel, host, M.HEAD + 2 * M.PAD)
+    panel.stack = UI.Stack(panel, { padding = M.PAD, gap = M.GAP,
+        point = { { "TOPLEFT", panel, "TOPLEFT", 0, 0 },
+            { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0 } } })
+    local stack = panel.stack
+    if stack == nil then return nil end
+    local mh = stack:Host()
+    local head = UI.Frame(mh, { height = M.HEAD })
+    panel.head = head
+    panel.icon = callable(UI.ItemCell) and UI.ItemCell(head, { size = kit.PANE.HEAD_ICON,
+        width = kit.PANE.HEAD_ICON, showName = false, mouse = false,
+        point = { "LEFT", head, "LEFT", 0, 0 } }) or nil
+    setShown(panel.icon, false)
+    panel.title = UI.Label(head, { font = "head", color = "text.head",
+        point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", head, "RIGHT", 0, 0 } } })
+    panel.chips = callable(UI.ChipGroup) and UI.ChipGroup(head, {
+        height = M.HEAD, selected = "market", point = { "RIGHT", head, "RIGHT", 0, 0 },
+        chips = {
+            { id = "market", text = function() return label("MARKET_COL_MARKET", "Market value") end },
+            { id = "buyout", text = function() return label("MARKET_COL_BUYOUT", "Min buyout") end },
+        },
+        onSelect = function(id) V.chooseBasis(id) end,
+    }) or nil
+    if panel.chips ~= nil then
+        -- A greyed chip says why in the page's own words, which carry a name.
+        for _, id in ipairs(V.CHIP_IDS) do
+            local chip = panel.chips:Chip(id)
+            if chip ~= nil then
+                local reasonOf = chip.Reason
+                function chip:Reason()
+                    if self._levelWhy ~= nil then return self._levelWhy end
+                    return reasonOf(self)
+                end
+                chip._hintFn = function() return V.chipHint end
+            end
+        end
+        setShown(panel.chips, false)
+    end
+    stack:Add(head, { height = M.HEAD })
+    panel.list = UI.List(mh, {
+        sectionId = kit.sectionId, emptyState = V.MAT_EMPTY, selectionMode = "single",
+        onSelectionChanged = function(list) V.pickMaterial(list) end, headerOpensUp = false,
+    })
+    V.matListSpec = { height = 0, gap = M.LIST_GAP }
+    if panel.list ~= nil then stack:Add(panel.list, V.matListSpec) end
+    function panel:ContentHeight()
+        local rows = V.matCap(pane)
+        V.matListSpec.height = rows > 0 and (M.HEADER + rows * M.ROW) or 0
+        setShown(self.list, rows > 0)
         return self.stack:Reflow()
     end
+    setShown(panel, false)
     return panel
 end
 
@@ -1134,8 +1553,9 @@ local function pick(list)
     end
     local provider = V.provider
     local row = ordinal ~= nil and provider ~= nil and provider:RowAtOrdinal(ordinal) or nil
-    if row ~= nil and row.key ~= V.selected then
-        V.selected = row.key
+    -- A click on the selected step lets it go: the route's materials come back.
+    if (row ~= nil and row.key ~= V.selected) or (row == nil and V.selected ~= nil) then
+        V.selected, V.matSelected, V.auto = row and row.key or nil, nil, nil
         V.said = nil
         BBB:RefreshLevelingSection()
     end
@@ -1156,8 +1576,11 @@ local function build(pane, kit)
     if pane.list ~= nil then pane:Add(pane.list, V.listSpec) end
     pane.detail = buildDetail(kit, pane, host)
     if pane.detail ~= nil then pane:Add(pane.detail, { measure = true }) end
+    pane.materials = V.buildMaterials(kit, pane, host)
+    if pane.materials ~= nil then pane:Add(pane.materials, { measure = true }) end
     pane.bar = buildBar(kit, pane, host)
     V.provider = makeProvider()
+    V.matProvider = V.makeMatProvider()
     V.probe = UI.Label(host, { hideOnRefusal = false })
     call(V.probe, "Hide")
     kit.holdPaneForm(pane, function()
@@ -1222,7 +1645,7 @@ function V.chooseMode(pane, summary)
     local avail = height - barHeight(pane) - notice - gaps
     local foot = V.footHeight or 0
     local footCost = foot > 0 and (foot + M.GAP) or 0
-    local detailFloor = 2 * M.PAD + M.LINE + 2 * M.PITCH
+    local detailFloor = V.lowerFloor()
     local roomy = M.HEADER + M.ROOMY_ROWS * M.ROW
     local twoLines = math.max(3, breakdown)
     local twoHeight = 2 * M.PAD + M.HEAD + M.GAP + twoLines * M.LINE
@@ -1427,7 +1850,9 @@ function V.fitListFloor(pane, summaryHeight)
     local floor = M.HEADER + (V.mode == "compact" and M.SHORT_ROWS or M.ROOMY_ROWS) * M.ROW
     local height = paneHeight(pane)
     local wanted = V.detailWanted == true
+    local mats = V.materialsWanted == true
     V.detailRoom = 2
+    V.matRoom = math.min(M.MAT_LEAST, V.matCount or 0)
     if height > 0 then
         local notice = (pane.notice ~= nil and call(pane.notice, "IsShown") == true)
             and M.NOTICE or 0
@@ -1435,8 +1860,8 @@ function V.fitListFloor(pane, summaryHeight)
         local others = 1 + (notice > 0 and 1 or 0) + (barHeight(pane) > 0 and 1 or 0)
             + (summary > 0 and 1 or 0)
         local room = height - summary - notice - barHeight(pane) - (others - 1) * M.MD
+        local head = M.MD + 2 * M.PAD + M.HEAD
         if wanted then
-            local head = M.MD + 2 * M.PAD + M.LINE
             if room - head - 2 * M.PITCH >= floor then
                 room = room - head - 2 * M.PITCH
             elseif room - head >= floor then
@@ -1444,11 +1869,58 @@ function V.fitListFloor(pane, summaryHeight)
             else
                 V.detailRoom = -1
             end
+        elseif mats then
+            -- The materials give way the same: to one row, then their head and switch alone.
+            local body = M.LIST_GAP + M.HEADER
+            if room - head - body - V.matRoom * M.ROW >= floor then
+                room = room - head - body - V.matRoom * M.ROW
+            elseif room - head - body - M.ROW >= floor then
+                V.matRoom, room = 1, room - head - body - M.ROW
+            elseif room - head >= floor then
+                V.matRoom, room = 0, room - head
+            else
+                V.matRoom = -1
+            end
         end
         if room < floor then floor = math.max(M.HEADER + M.ROW, math.floor(room)) end
     end
     V.listSpec.min = floor
     if pane.detail ~= nil then setShown(pane.detail, wanted and V.detailRoom >= 0) end
+    if pane.materials ~= nil then setShown(pane.materials, mats and V.matRoom >= 0) end
+end
+
+-- The lower panel's least: the route's materials (their head, the list's header and three
+-- rows) wherever the route has any, so the card keeps its form when a step is picked or
+-- let go; else a step's head and two lines.
+function V.lowerFloor()
+    local rows = V.matCount or 0
+    if rows > 0 then
+        return 2 * M.PAD + M.HEAD + M.LIST_GAP + M.HEADER + math.min(M.MAT_LEAST, rows) * M.ROW
+    end
+    return 2 * M.PAD + M.HEAD + 2 * M.PITCH
+end
+
+-- How many material rows the pane leaves room for: never under what the list's floor left
+-- them (or `least`), never more than eight or than the route has, and three beside a
+-- compact card.
+function V.matCap(pane, least)
+    local cap = math.min(V.matCount or 0, M.MAT_ROWS)
+    local height = paneHeight(pane)
+    if height <= 0 then return cap end
+    local summary = 0
+    if pane.summary ~= nil and call(pane.summary, "IsShown") == true then
+        summary = tonumber(pane.summary.stack and pane.summary.stack:ContentHeight()) or 0
+    end
+    local notice = (pane.notice ~= nil and call(pane.notice, "IsShown") == true) and M.NOTICE or 0
+    local floor = tonumber(V.listSpec and V.listSpec.min) or (M.HEADER + M.SHORT_ROWS * M.ROW)
+    local gaps = (notice > 0 and 4 or 3) * M.MD
+    local room = math.floor((height - summary - notice - barHeight(pane) - floor - gaps
+        - (2 * M.PAD + M.HEAD + M.LIST_GAP + M.HEADER)) / M.ROW)
+    least = least or V.matRoom or 0
+    if room < least then room = least end
+    if V.mode == "compact" and room > M.MAT_LEAST then room = M.MAT_LEAST end
+    if room < cap then cap = room end
+    return cap > 0 and cap or 0
 end
 
 -- How many detail lines the pane leaves room for: never under what the list's floor left
@@ -1466,7 +1938,7 @@ function V.detailCap(pane)
     local floor = tonumber(V.listSpec and V.listSpec.min) or (M.HEADER + M.SHORT_ROWS * M.ROW)
     local gaps = (notice > 0 and 4 or 3) * M.MD
     local cap = math.floor((height - summary - notice - barHeight(pane) - floor - gaps
-        - (2 * M.PAD + M.LINE)) / M.PITCH)
+        - (2 * M.PAD + M.HEAD)) / M.PITCH)
     local least = V.detailRoom == 0 and 0 or 2
     if cap < least then cap = least end
     -- Beside a compact card the detail keeps two lines; the rest goes to the steps.
@@ -1521,12 +1993,17 @@ local function clearFigures()
         V.filled, V.filledFigures = false, nil
         call(pane.list, "SetProvider", V.provider)
     end
+    V.matFill(nil)
+    if pane.materials ~= nil then
+        pane.materials.title:SetUntrusted(nil)
+        setShown(pane.materials, false)
+    end
     V.vm = nil
     V.drawn = false
 end
 
 local function leave()
-    V.selected, V.said, V.reveal = nil, nil, true
+    V.selected, V.matSelected, V.said, V.reveal = nil, nil, nil, true
     local chooser = V.pane and V.pane.summary and V.pane.summary.chooser
     if chooser ~= nil then call(chooser, "Close") end
     clearFigures()
@@ -1934,7 +2411,7 @@ local function detailLines(vm, step)
         if figures and type(entry.figure) == "table" then
             -- The line's total in the money column, as the lines above and below hold
             -- theirs; the unit price leads its source.
-            add(text, entry.total, nil, tone, nil, W.each(entry.figure))
+            add(text, entry.total, nil, tone, nil, W.each(entry.figure, W.otherFigure(vm, entry)))
         elseif figures and not short then
             add(text, false, label("CRAFT_LEVEL_HELD_UNPRICED", "no price · you hold enough"), tone)
         elseif figures then
@@ -1983,24 +2460,44 @@ local function detailLines(vm, step)
 end
 
 local function headItem(panel, itemId)
-    local icon, title, head = panel.icon, panel.title, panel.head
+    local icon = panel.icon
     local shown = false
     if icon ~= nil then
         if itemId ~= nil then icon:BindItem(itemId) else icon:SetItem(nil) end
         shown = itemId ~= nil and call(icon, "ShowsIcon") == true
         setShown(icon, shown)
     end
-    local inset = shown and (V.kit.PANE.HEAD_ICON + 4) or 0
-    -- The meta keeps what the title leaves over 120; past that it is cut first.
-    local width = tonumber(call(head, "GetWidth")) or 0
-    local metaW = math.ceil(widthOf(panel.meta)) + 2
-    if width > 0 and metaW > width - inset - 120 - M.MD then
-        metaW = math.max(0, width - inset - 120 - M.MD)
+    panel.headInset = shown and (V.kit.PANE.HEAD_ICON + 4) or 0
+    V.layDetailHead(panel)
+end
+
+-- The detail's head from its right end: "All materials" wherever the route has materials
+-- to go back to, then the meta, then the title. Where the three do not share the line the
+-- meta gives way whole, never cut, and the title takes its room. Laid again at each
+-- reflow, so a resize holds the same rule.
+function V.layDetailHead(panel)
+    local title, meta, head = panel.title, panel.meta, panel.head
+    local inset = panel.headInset or 0
+    local all, allW = panel.all, 0
+    if all ~= nil then
+        local offered = V.detailWanted == true and (V.matCount or 0) > 0
+        setShown(all, offered)
+        if offered then allW = (tonumber(call(all, "GetWidth")) or 0) + M.MD end
     end
-    call(panel.meta, "SetWidth", metaW > 0 and metaW or 1)
+    local width = tonumber(call(head, "GetWidth")) or 0
+    local metaW = widthOf(meta)
+    metaW = metaW > 0 and (math.ceil(metaW) + 2) or 0
+    if metaW > 0 and width > 0
+        and inset + math.ceil(widthOf(title)) + 2 + M.MD + metaW + allW > width then
+        metaW = 0
+    end
+    setShown(meta, metaW > 0)
+    call(meta, "SetWidth", metaW > 0 and metaW or 1)
+    call(meta, "ClearAllPoints")
+    call(meta, "SetPoint", "RIGHT", head, "RIGHT", -allW, 0)
     call(title, "ClearAllPoints")
     call(title, "SetPoint", "LEFT", head, "LEFT", inset, 0)
-    call(title, "SetPoint", "RIGHT", head, "RIGHT", -(metaW > 2 and (metaW + M.MD) or 0), 0)
+    call(title, "SetPoint", "RIGHT", head, "RIGHT", -(allW + (metaW > 0 and (metaW + M.MD) or 0)), 0)
 end
 
 local function paintDetail(vm, step)
@@ -2193,15 +2690,17 @@ local function paintBar(vm, current, shown)
             or saidShop.buy ~= tonumber(shop.buy)) then
             V.said, V.saidShop = nil, nil
         end
-        local total = vm.figures and tonumber(shop.buy) or nil
+        -- The materials' Total column summed, a merchant's share in it.
+        local mats = type(vm.materials) == "table" and vm.materials or nil
+        local total = vm.figures and tonumber(mats ~= nil and mats.buy or shop.buy) or nil
         if total ~= nil and total <= 0 then total = nil end
         local note = V.said
         if note == nil and total ~= nil and merchant == 1 then
-            note = "· " .. label("CRAFT_LEVEL_SHOP_NOTE_MERCHANT_ONE",
-                "to buy, with a margin; 1 more from a merchant")
+            note = "· " .. label("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT_ONE",
+                "to buy, with a margin; 1 of them from a merchant")
         elseif note == nil and total ~= nil and merchant > 1 then
-            note = "· " .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_NOTE_MERCHANT",
-                "to buy, with a margin; %s more from a merchant", count(merchant))
+            note = "· " .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT",
+                "to buy, with a margin; %s of them from a merchant", count(merchant))
         elseif note == nil and total ~= nil then
             note = "· " .. label("CRAFT_LEVEL_SHOP_NOTE", "to buy, with a margin")
         end
@@ -2279,8 +2778,14 @@ local function paintList(vm, state, title, because)
     list:SetProvider(provider)
     if not route then return nil end
     -- The selection: kept by its key; else, where a new end moved the step's own end (the
-    -- key carries it), the step of the same recipe from the same skill; else the first
-    -- step that is not a gap.
+    -- key carries it), the step of the same recipe from the same skill; else none, and the
+    -- route's materials stand under the list. Where the route has none (no figures), the
+    -- first step that is not a gap stands there instead, and goes once they come back
+    -- unless the player chose a step.
+    local mats = figures and type(vm.materials) == "table"
+    local auto = V.auto ~= nil and V.selected == V.auto
+    if mats and auto then V.selected, auto = nil, false end
+    V.auto = nil
     local chosen, held = nil, V.selectedAt
     for _, step in ipairs(provider.rows) do
         if step.key == V.selected then chosen = step end
@@ -2294,12 +2799,13 @@ local function paintList(vm, state, title, because)
         end
         if chosen ~= nil then V.selected = chosen.key end
     end
-    if chosen == nil then
-        V.selected = nil
+    if chosen == nil then V.selected = nil end
+    if chosen ~= nil and auto then V.auto = chosen.key end
+    if chosen == nil and not mats then
         for _, step in ipairs(provider.rows) do
             if chosen == nil and not step.gap then chosen = step end
         end
-        if chosen ~= nil then V.selected = chosen.key end
+        if chosen ~= nil then V.selected, V.auto = chosen.key, chosen.key end
     end
     if chosen ~= nil and (held == nil or held.key ~= chosen.key) then
         V.selectedAt = { key = chosen.key, recipe = chosen.recipe, from = chosen.from,
@@ -2308,6 +2814,151 @@ local function paintList(vm, state, title, because)
     local ordinal = mirror(list, provider)
     reveal(list, provider, ordinal)
     return chosen
+end
+
+-- The materials' rows for this paint, refilled only when the model handed a new view model
+-- or the stamp moved; with no route or no figures the list holds nothing.
+function V.matFill(vm)
+    local provider, panel = V.matProvider, V.pane and V.pane.materials
+    if provider == nil or panel == nil then return end
+    local mats = type(vm) == "table" and vm.figures == true and type(vm.materials) == "table"
+    local key = mats and vm or false
+    if V.matFilled == key and V.matFilledStamp == V.stampText then return end
+    V.matFilled, V.matFilledStamp = key, V.stampText
+    V.fillMaterials(provider, mats and vm or nil)
+    call(panel.list, "SetProvider", provider)
+end
+
+-- The selected material, kept by its item: the switch is that item's while it stands.
+function V.matRow()
+    local provider = V.matProvider
+    local ordinal = provider ~= nil and provider:OrdinalFor(V.matSelected) or nil
+    return ordinal ~= nil and provider:RowAtOrdinal(ordinal) or nil
+end
+
+function V.pickMaterial(list)
+    if V.mirroring then return end
+    local ordinal
+    local ok, ids = pcall(list.Selection, list)
+    if ok and type(ids) == "table" then ordinal = ids[1] end
+    local row = ordinal ~= nil and V.matProvider:RowAtOrdinal(ordinal) or nil
+    local item = row and row.item or nil
+    if item ~= V.matSelected then
+        V.matSelected = item
+        BBB:RefreshLevelingSection()
+    end
+end
+
+-- The route's materials under the list: the rows, the head naming what the switch
+-- prices, and the switch.
+function V.paintMaterials(vm, wanted)
+    local panel = V.pane and V.pane.materials
+    if panel == nil then return end
+    if not wanted then
+        setShown(panel, false)
+        return
+    end
+    local provider, list = V.matProvider, panel.list
+    if list ~= nil then
+        setShown(list.header, true)
+        list:SetProvider(provider)
+    end
+    local row = V.matRow()
+    if row == nil then V.matSelected = nil end
+    if list ~= nil then
+        local id = provider:OrdinalFor(V.matSelected)
+        local current = list:Selection()
+        if not ((id == nil and #current == 0) or (#current == 1 and current[1] == id)) then
+            V.mirroring = true
+            pcall(list.SetSelection, list, id ~= nil and { id } or {})
+            V.mirroring = nil
+        end
+        -- A selected row a re-price moved stays in sight; the player's own scroll is left.
+        local index = id ~= nil and provider:indexOfId(id) or nil
+        if index ~= nil and (id ~= V.matRevealed or index ~= V.matRevealedAt)
+            and callable(list.VisibleRange) and callable(list.ScrollToId) then
+            local first, last = list:VisibleRange()
+            if index < (first or 0) or index > (last or 0) then pcall(list.ScrollToId, list, id) end
+        end
+        V.matRevealed, V.matRevealedAt = id, index
+    end
+    local basis = type(vm.basis) == "table" and vm.basis or nil
+    local title
+    if row ~= nil then
+        title = itemName(row.item)
+    else
+        title = label("CRAFT_LEVEL_MATERIALS_TITLE", "Materials")
+        local changed = basis ~= nil and whole(basis.changed) or 0
+        if changed > 0 then
+            title = title .. " · " .. BBB.FormatLabel("CRAFT_LEVEL_BASIS_CHANGED", "%s changed",
+                count(changed))
+        end
+    end
+    panel.title:SetUntrusted(title)
+    V.paintChips(panel, basis, row)
+    V.layMatHead(panel, row and row.item or nil)
+end
+
+-- The switch for every material (its rule lit while no item differs, neither while some
+-- do) or for the selected one (the player's own choice for it lit, whatever figure priced
+-- it; the other greyed, with why, only where pressing it could not change what prices the
+-- item, and never the rule's chip while the item is set apart, since that press takes the
+-- item back). A model with no pricing word offers none.
+function V.paintChips(panel, basis, row)
+    local chips = panel.chips
+    if chips == nil then return end
+    setShown(chips, basis ~= nil)
+    if basis == nil then return end
+    local all = basis.all == "buyout" and "buyout" or "market"
+    local lit, grey, why
+    if row ~= nil then
+        local other = all == "market" and "buyout" or "market"
+        lit = row.changed and other or all
+        if type(row.alt) ~= "table" and not row.changed then
+            grey = other
+            if row.merchant or row.basis == "vendor" then
+                why = label("CRAFT_LEVEL_BASIS_MERCHANT", "a merchant sells it for less.")
+            elseif type(row.figure) ~= "table" then
+                why = label("CRAFT_LEVEL_BASIS_UNPRICED", "nothing prices it yet.")
+            else
+                why = label("CRAFT_LEVEL_BASIS_SAME", "it has the same price either way.")
+            end
+        end
+        V.chipHint = BBB.FormatLabel("CRAFT_LEVEL_BASIS_HINT_ITEM",
+            "For %s only; click its row again for every material.", itemName(row.item))
+    else
+        lit = whole(basis.changed) == 0 and all or nil
+        V.chipHint = label("CRAFT_LEVEL_BASIS_HINT_ALL", "Prices every material by this figure.")
+    end
+    for _, id in ipairs(V.CHIP_IDS) do
+        local chip = chips:Chip(id)
+        if chip ~= nil then
+            chip._levelWhy = id == grey and why or nil
+            if id == grey then
+                chip:SetUIEnabled(false)
+            elseif not chip:IsUIEnabled() then
+                chip:SetReason(nil)
+            end
+        end
+    end
+    chips:Select(lit, true)
+end
+
+-- The head's title from the icon (a selected material's) to the switch.
+function V.layMatHead(panel, item)
+    local icon, head = panel.icon, panel.head
+    local shown = false
+    if icon ~= nil then
+        if item ~= nil then icon:BindItem(item) else icon:SetItem(nil) end
+        shown = item ~= nil and call(icon, "ShowsIcon") == true
+        setShown(icon, shown)
+    end
+    local inset = shown and (V.kit.PANE.HEAD_ICON + 4) or 0
+    local chips, right = panel.chips, 0
+    if chips ~= nil and call(chips, "IsShown") == true then right = chips:Width() + M.MD end
+    call(panel.title, "ClearAllPoints")
+    call(panel.title, "SetPoint", "LEFT", head, "LEFT", inset, 0)
+    call(panel.title, "SetPoint", "RIGHT", head, "RIGHT", -right, 0)
 end
 
 -- One paint of the section: the banner, the counts and whether a figure was drawn.
@@ -2364,8 +3015,11 @@ local function paintShown(ctx)
     end
     V.bannerText = banner
     local chosen = paintList(vm, state, title, because)
+    -- Under the list: the selected step's detail, else the route's materials.
+    V.matFill(state == "route" and vm or nil)
     if state == "route" then
         V.detailWanted = chosen ~= nil
+        V.materialsWanted = chosen == nil and (V.matCount or 0) > 0
         setShown(pane.detail, V.detailWanted)
         paintDetail(vm, chosen)
     else
@@ -2373,9 +3027,10 @@ local function paintShown(ctx)
             for _, row in ipairs(pane.detail.lineRows) do clearRow(row) end
             V.detailLines, V.detailRows = 0, nil
         end
-        V.detailWanted = false
+        V.detailWanted, V.materialsWanted = false, false
         setShown(pane.detail, false)
     end
+    V.paintMaterials(vm, V.materialsWanted)
     -- The row the player is on: a gap where the skill sits in one, and then nothing
     -- is queued, as the model's own press refuses.
     local current = state == "route" and vm.steps[1] or nil
@@ -2400,6 +3055,40 @@ local function paint(_, ctx)
 end
 
 -- ── The two presses: list edits only, nothing confirmed and no money moved ──
+
+-- The switch: every material, or the selected one. The model re-prices and works the
+-- route out again; the page meanwhile shows its working state.
+function V.chooseBasis(id)
+    local vm = V.vm
+    if vm == nil or (id ~= "market" and id ~= "buyout") then return false end
+    local row = V.matRow()
+    local done, sentence
+    if row ~= nil then
+        local code
+        done, code, sentence = ask("LevelingSetItemBasis", row.item, id)
+        if code ~= "cap" then sentence = nil end
+    elseif callable(BBB.LevelingSetLineBasis) then
+        -- The profession on the page alone: an item only another one reads keeps its word.
+        done = ask("LevelingSetLineBasis", vm.line, id)
+    else
+        done = ask("LevelingSetBasis", id)
+    end
+    -- A refusal is said where the presses say theirs, until the switch is pressed again.
+    if V.said ~= nil and V.said == V.saidBasis then V.said = nil end
+    V.saidBasis = nil
+    if done == nil and type(sentence) == "string" and sentence ~= "" then
+        V.said, V.saidBasis, V.saidQueued, V.saidShop = sentence, sentence, nil, nil
+    end
+    BBB:RefreshLevelingSection()
+    return done ~= nil
+end
+
+-- Back from a step, or a material, to every material of the route.
+function V.allMaterials()
+    V.selected, V.matSelected, V.said = nil, nil, nil
+    BBB:RefreshLevelingSection()
+    return true
+end
 
 function V.shopMissing()
     local vm = V.vm
@@ -2576,7 +3265,7 @@ end
 
 --- Select one step of the route on screen by its key and repaint, scrolling it into view.
 function BBB:SelectLevelingStep(key)
-    V.selected, V.said, V.reveal = key, nil, true
+    V.selected, V.matSelected, V.said, V.reveal, V.auto = key, nil, nil, true, nil
     self:RefreshLevelingSection()
     return true
 end
@@ -2634,7 +3323,9 @@ function BBB:RefreshLevelingSection()
     local ctx = V.ctx or {}
     V.ctx = ctx
     ctx.shown = true
-    ctx.memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo() or nil
+    -- The page's own pricing (market value by default, the player's switch over it).
+    ctx.memo = ask("LevelingQuoteMemo")
+    if ctx.memo == nil and callable(self.CraftQuoteMemo) then ctx.memo = self:CraftQuoteMemo() end
     ctx.carried = callable(self.CraftCarried) and self:CraftCarried() or nil
     local ok, banner, meta, drew = pcall(SPEC.paint, self, ctx)
     ctx.memo, ctx.carried = nil, nil

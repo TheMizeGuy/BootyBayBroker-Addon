@@ -40,8 +40,8 @@ local KEEP, KEEP_OF_EFFORT = 0.01, 0.5
 -- is offered only where it saves at least this many seconds of casting.
 local OFFER_SHARE, OFFER_FLOOR, OFFER_SECONDS = 0.03, 5000, 60
 -- The mark a stored route carries: one stored under another rule of choice, or without the
--- end it was solved for, is not followed.
-local HELD_RULE = "3;"
+-- end and the pricing it was solved for, is not followed.
+local HELD_RULE = "4;"
 -- Where the route draws on held stock (a run that needs more than is held buys the rest,
 -- or cannot finish) and the simulated mean of the cost is this much over the
 -- expected-count net, the mean is the headline, so the expected cost never understates
@@ -74,6 +74,10 @@ local EPS = 1e-9
 local USABLE = {
     known = true, trainer = true, scroll_held = true, scroll = true, unseen = true,
 }
+
+-- The route's pricing and its material rows, kept off the file's locals; `reads` holds each
+-- book line's items by the line's own table.
+local M = { auction = { buyout = true, market = true }, reads = setmetatable({}, { __mode = "k" }) }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -178,6 +182,53 @@ local function quote(item, memo)
     return nil
 end
 
+-- Every item a book line can read, usable recipe or not: the reagents, the products, the
+-- recipe items and the station items. Built once a line.
+function M.readsOf(line)
+    local reads = M.reads[line]
+    if reads ~= nil then return reads end
+    reads = {}
+    for _, r in ipairs(line.recipes) do
+        for _, g in ipairs(r.reagents or {}) do
+            local item = g.item or g[1]
+            if item ~= nil then reads[item] = true end
+        end
+        if r.output then reads[r.output.item or r.output[1]] = true end
+        if type(r.scroll) == "table" and r.scroll.item ~= nil then reads[r.scroll.item] = true end
+        if r.station ~= nil then
+            local entry = ask(BBB.LevelingBookStation, BBB, r.station)
+            if type(entry) == "table" and entry.item ~= nil then reads[entry.item] = true end
+        end
+    end
+    M.reads[line] = reads
+    return reads
+end
+
+-- The pricing a memo asks for on one book line: the word every item takes, the items of the
+-- line asked by the other figure (one the line never reads prices nothing here), and the
+-- mark a held route carries for it (the word's letter, then where items differ their count
+-- and a checksum of their sorted ids).
+function M.pricingOf(memo, line)
+    memo = type(memo) == "table" and memo or {}
+    local all = memo.basis == "market" and "market" or "buyout"
+    local except, ids, reads = {}, {}, M.readsOf(line)
+    for item, basis in pairs(type(memo.basisFor) == "table" and memo.basisFor or {}) do
+        local word = basis == "market" and "market" or "buyout"
+        if whole(item, 1) ~= nil and basis and word ~= all and reads[item] then
+            except[item] = true
+            ids[#ids + 1] = item
+        end
+    end
+    sort(ids)
+    local mark = all == "market" and "m" or "b"
+    if #ids > 0 then
+        local sum = 0
+        for _, id in ipairs(ids) do sum = (sum * 31 + id) % 2147483647 end
+        mark = mark .. ":" .. #ids .. ":" .. tostring(sum)
+    end
+    return { all = all, changed = #ids, except = except, mark = mark }
+end
+
 -- What using one held unit gives up: the larger of what a vendor pays and what it would
 -- fetch at auction after the house's cut, where an auction figure prices it; what a
 -- vendor pays alone where only a merchant's price or none does. Never above what buying
@@ -253,15 +304,22 @@ end
 
 -- ── The held route ──────────────────────────────────────────────────────────
 
--- The stored text: the mark, the end the route was solved for (`@<end>`), then its spans.
--- Answers the spans and that end, or nil for anything else.
+-- The stored text: the mark, the end the route was solved for and the pricing it was
+-- solved under (`@<end>:<pricing>`), then its spans. Answers the spans, that end and that
+-- pricing, or nil for anything else.
 local function parseHeld(text)
     if type(text) ~= "string" or text:sub(1, #HELD_RULE) ~= HELD_RULE then return nil end
-    local spans, last, endSkill = {}, nil, nil
+    local spans, last, endSkill, pricing = {}, nil, nil, nil
     for cell in text:sub(#HELD_RULE + 1):gmatch("[^,]+") do
         if endSkill == nil then
-            endSkill = whole(tonumber(cell:match("^@(%d+)$")), 1, SKILL_MAX)
-            if endSkill == nil then return nil end
+            local at, mark = cell:match("^@(%d+):(.+)$")
+            endSkill = whole(tonumber(at), 1, SKILL_MAX)
+            local count = mark and mark:match("^[mb]:(%d+):%d+$")
+            if endSkill == nil or not (mark == "m" or mark == "b"
+                or whole(tonumber(count), 1) ~= nil) then
+                return nil
+            end
+            pricing = mark
         else
             local spell, from, to = cell:match("^(%d+):(%d+):(%d+)$")
             spell, from, to = tonumber(spell), tonumber(from), tonumber(to)
@@ -274,11 +332,11 @@ local function parseHeld(text)
         end
     end
     if #spans == 0 then return nil end
-    return spans, endSkill
+    return spans, endSkill, pricing
 end
 
-local function heldText(spans, endSkill)
-    local parts = { "@" .. tostring(endSkill) }
+local function heldText(spans, endSkill, pricing)
+    local parts = { "@" .. tostring(endSkill) .. ":" .. tostring(pricing) }
     for i, span in ipairs(spans) do
         parts[i + 1] = span.recipe .. ":" .. span.from .. ":" .. span.to
     end
@@ -315,11 +373,11 @@ local function spansOf(route)
     return out
 end
 
--- Hold `spans` for the line, followed to `endSkill`: in the session always, in the store
--- with that end while it fits.
-local function hold(c, lineId, spans, endSkill)
-    c.held, c.heldEnd = spans, endSkill
-    local text = heldText(spans, endSkill)
+-- Hold `spans` for the line, followed to `endSkill` under `pricing`: in the session always,
+-- in the store with that end and pricing while it fits.
+local function hold(c, lineId, spans, endSkill, pricing)
+    c.held, c.heldEnd, c.heldPricing = spans, endSkill, pricing
+    local text = heldText(spans, endSkill, pricing)
     if text == c.heldText then return end
     c.heldText = text
     if callable(BBB.LevelingSetHeld) then
@@ -330,13 +388,13 @@ local function hold(c, lineId, spans, endSkill)
     end
 end
 
--- The held spans, read from the store with the end they were solved for (`c.heldEnd`) at a
--- session's first paint.
+-- The held spans, read from the store with the end and the pricing they were solved for
+-- (`c.heldEnd`, `c.heldPricing`) at a session's first paint.
 local function heldSpans(c, lineId)
     if c.held == nil then
         local text = ask(BBB.LevelingHeld, BBB, lineId)
-        local spans, endSkill = parseHeld(text)
-        c.held, c.heldEnd = spans or {}, endSkill
+        local spans, endSkill, pricing = parseHeld(text)
+        c.held, c.heldEnd, c.heldPricing = spans or {}, endSkill, pricing
         c.heldText = type(text) == "string" and text or nil
     end
     return c.held
@@ -420,7 +478,6 @@ local function recipeState(ctx, r)
             return "scroll_gated"
         end
         local figure = quote(scroll.item, ctx.memo)
-        ctx.basis[scroll.item] = figure and figure.basis or nil
         -- Held or not, a fresh solve reads the item's price alone: buying it is a bag change.
         learn.sig = "scroll:" .. tostring(ctx.priced and figure and figure.copper or "-")
         if carriedOf(ctx.carried, scroll.item) > 0 then
@@ -452,7 +509,6 @@ local function stationOf(ctx, key)
     local st = false
     if item ~= nil then
         local figure = quote(item, ctx.memo)
-        ctx.basis[item] = figure and figure.basis or nil
         local sig = tostring(ctx.priced and figure and figure.copper or "-")
         if carriedOf(ctx.carried, item) > 0 then
             st = { item = item, held = true, fee = 0, sig = sig }
@@ -478,9 +534,6 @@ local function buildInstance(ctx)
     local _, _, full, top = ask(BBB.LevelingTrainerVisit, BBB, ctx.lineId)
     ctx.visitFull, ctx.trainerTop = full == true, whole(tonumber(top), 0)
     ctx.info, ctx.stations, ctx.figures, ctx.itemIds, ctx.oneOffSig = {}, {}, {}, {}, {}
-    -- Where each item is bought (a merchant's figure, or the market's), read with or
-    -- without figures: Shop missing leaves a merchant's item off the auction list either way.
-    ctx.basis = {}
     for _, r in ipairs(line.recipes) do
         local state, from, fee, learn = recipeState(ctx, r)
         local station
@@ -513,7 +566,6 @@ local function buildInstance(ctx)
             local item = g.item
             if items[item] == nil then
                 local figure = quote(item, ctx.memo)
-                ctx.basis[item] = figure and figure.basis or nil
                 if not ctx.priced then figure = nil end
                 local sold = ask(BBB.LevelingBookItem, BBB, item)
                 local sell = type(sold) == "table" and tonumber(sold.sell) or 0
@@ -547,9 +599,10 @@ end
 -- What a fresh solve depends on, and the bags, as two strings. The skill and the bags are
 -- not in the first: a point gained or a material bought only trims and re-prices the held
 -- route, so a known recipe's first skill (the skill itself) is left out with them, and
--- whether a recipe item or a station item is held is in the second.
+-- whether a recipe item or a station item is held is in the second. The pricing is in the
+-- first, as the end is.
 local function signatures(ctx, instance)
-    local parts = { ctx.maxRank .. ":" .. ctx.target }
+    local parts = { ctx.maxRank .. ":" .. ctx.target .. ":" .. ctx.pricing.mark }
     local bags = {}
     for _, rec in ipairs(instance.recipes) do
         local from = rec.state == "known" and "" or rec.from
@@ -622,9 +675,10 @@ local function jobInstance(job, instance)
     return inst
 end
 
-local function newJob(lib, instance, lineId, key, sig, bagSig, skill)
+local function newJob(lib, instance, lineId, key, sig, bagSig, skill, pricing)
     local job = { kind = "solve", line = lineId, key = key, sig = sig, bagSig = bagSig,
-        skill = skill, work = 0, total = WORK_CAP, recipes = #instance.recipes, turns = 0 }
+        skill = skill, pricing = pricing, work = 0, total = WORK_CAP,
+        recipes = #instance.recipes, turns = 0 }
     local inst = jobInstance(job, instance)
     inst.workCap = WORK_CAP
     job.co = coroutine.create(function() job.route = lib.solve(inst) end)
@@ -664,7 +718,7 @@ local function slice(job)
     end
     if ok and type(job.route) == "table" then
         c.fresh, c.freshSig, c.freshBags, c.freshSkill = job.route, job.sig, job.bagSig, job.skill
-        c.freshNew, c.failed = true, nil
+        c.freshPricing, c.freshNew, c.failed = job.pricing, true, nil
     else
         c.failed = job.key
     end
@@ -718,7 +772,7 @@ end
 local function ensureJob(lib, ctx, key, sig, bagSig)
     local job = S.job
     if job ~= nil and job.kind == "solve" and job.line == ctx.lineId and job.key == key then return end
-    S.job = newJob(lib, ctx.instance, ctx.lineId, key, sig, bagSig, ctx.skill)
+    S.job = newJob(lib, ctx.instance, ctx.lineId, key, sig, bagSig, ctx.skill, ctx.pricing.mark)
 end
 
 -- The full walk a paint owes for walk key `key`, asked only where the line owes no solve:
@@ -959,45 +1013,138 @@ local function oldestOf(figures)
     return oldest
 end
 
--- What Shop missing would put on the list: what the route buys, each item with its own
--- nine-in-ten margin carried down to it (an intermediate the route makes is never on it:
--- its luck sits on the materials bought for it), less what is held now; and one of each
--- unheld recipe item and station item the route pays for. Only what a figure prices is
--- bought: an item a merchant sells cheaper is bought there and counted apart (the second
--- answer, distinct items). `haveFor(item)` counts what is held.
-local function shopRows(c, haveFor)
-    local rows, seen, merchant = {}, {}, 0
-    local eval = c.eval
-    if eval == nil then return rows, merchant end
-    local basis = c.basis or {}
-    local ids = {}
-    for item in pairs(eval.items or {}) do ids[#ids + 1] = item end
-    sort(ids)
-    for _, item in ipairs(ids) do
-        local st = eval.items[item]
-        -- Drawn from the bags or bought, at nine runs in ten, against what is held now.
-        local drawn = (st.fromStock or 0) + (st.bought or 0)
-        local short = ceilOf(drawn + Z90 * sqrt(st.boughtVar or 0) - haveFor(item))
-        if short > 0 and basis[item] == "vendor" then
-            merchant = merchant + 1
-            seen[item] = true
-        elseif short > 0 and basis[item] ~= nil then
-            rows[#rows + 1] = { itemId = item, qty = short }
-            seen[item] = true
-        end
+-- One material row: what the route takes of `item` from the bags (`have`) and still buys
+-- (`buy`), the margin past that a run with bad luck may take (`spare`), and its figure.
+function M.row(c, item, have, buy, spare, figure)
+    figure = figure or (c.figures and c.figures[item]) or nil
+    local basis = figure and figure.basis or nil
+    local qty = buy + spare
+    return { item = item, need = have + buy, have = have, buy = buy, spare = spare,
+        figure = figure, basis = basis, changed = c.except and c.except[item] or nil,
+        merchant = basis == "vendor" or nil,
+        total = (qty > 0 and figureCopper(figure)) and qty * figure.copper or nil }
+end
+
+function M.rowBefore(a, b)
+    local aBuys, bBuys = a.buy + a.spare > 0, b.buy + b.spare > 0
+    if aBuys ~= bBuys then return aBuys end
+    if aBuys then
+        local at, bt = a.total or -1, b.total or -1
+        if at ~= bt then return at > bt end
+    elseif a.need ~= b.need then
+        return a.need > b.need
     end
-    -- A recipe item that binds when picked up is never on an auction list.
-    for _, extra in ipairs(c.extras or {}) do
-        if not seen[extra.item] and not extra.bop and haveFor(extra.item) <= 0 then
-            if basis[extra.item] == "vendor" then
-                merchant = merchant + 1
-            elseif basis[extra.item] ~= nil then
-                rows[#rows + 1] = { itemId = extra.item, qty = 1 }
+    return a.item < b.item
+end
+
+-- The route's whole lines walked over the bags `haveFor(item)` counts, by the plans the
+-- steps show (`c.display`, `c.plans`): each step's lines (`lines[k]`: what its crafts take,
+-- what the bags and earlier steps left for it, what is short), and one row per item the
+-- steps take from the bags or buy, then one for each unheld recipe item and station item
+-- the route pays for, never one that binds when picked up. A line draws on the units an
+-- earlier step made before the bags, as the walk does, so a row's `have` is the bag units
+-- the route takes and its `buy` the lines' shorts; its margin is the walk's own for the item
+-- at nine runs in ten, which the bags past the route's need cover first. The page's rows and
+-- Shop missing's list are both this.
+function M.rows(c, haveFor, carried)
+    local start, bag, made, used, buy, order, lines = {}, {}, {}, {}, {}, {}, {}
+    local function held(item)
+        if start[item] == nil then
+            local n = floor((tonumber(haveFor(item)) or 0) + EPS)
+            start[item] = n > 0 and n or 0
+            bag[item] = start[item]
+        end
+        return bag[item]
+    end
+    for k in ipairs(c.display or {}) do
+        local plan = c.plans and c.plans[k]
+        if plan then
+            local out = {}
+            for i, need in ipairs(plan.needs) do
+                local item, count = need.item, need.qty
+                local fromBag, pool = held(item), made[item] or 0
+                local have = fromBag + pool
+                local fromMade = count < pool and count or pool
+                if fromBag > count - fromMade then fromBag = count - fromMade end
+                local short = count - fromBag - fromMade
+                bag[item], made[item] = bag[item] - fromBag, pool - fromMade
+                if used[item] == nil then
+                    used[item], buy[item] = 0, 0
+                    order[#order + 1] = item
+                end
+                used[item], buy[item] = used[item] + fromBag, buy[item] + short
+                out[i] = { item = item, need = count, have = have, short = short }
             end
-            seen[extra.item] = true
+            lines[k] = out
+            if plan.output then
+                made[plan.output.item] = (made[plan.output.item] or 0) + plan.output.qty
+            end
         end
     end
-    return rows, merchant
+    local rows, seen = {}, {}
+    local walked = c.eval and c.eval.items or {}
+    for _, item in ipairs(order) do
+        if used[item] + buy[item] > 0 then
+            seen[item] = true
+            local var = tonumber(walked[item] and walked[item].boughtVar) or 0
+            local margin = var > 0 and ceilOf(Z90 * sqrt(var)) or 0
+            local spare = used[item] + buy[item] + margin - start[item]
+            spare = (spare > 0 and spare or 0) - buy[item]
+            rows[#rows + 1] = M.row(c, item, used[item], buy[item], spare > 0 and spare or 0)
+        end
+    end
+    -- A one-off the route pays for is a row unless the player holds one where the craft press
+    -- counts (the bags; the bank too on the modern family): the page and Shop missing ask the
+    -- same count, so neither says to buy one already owned.
+    for _, extra in ipairs(c.extras or {}) do
+        if not seen[extra.item] and not extra.bop and haveOf(extra.item, carried) <= 0 then
+            seen[extra.item] = true
+            local row = M.row(c, extra.item, 0, 1, 0, extra.figure)
+            row.oneOff = extra.kind
+            rows[#rows + 1] = row
+        end
+    end
+    sort(rows, M.rowBefore)
+    return { rows = rows, lines = lines }
+end
+
+-- The route's materials for the view model: its rows, what buying them costs, and how many
+-- go on the auction list and how many a merchant sells.
+function M.materialsOf(rows)
+    local buy, count, merchant = 0, 0, 0
+    for _, row in ipairs(rows) do
+        buy = buy + (row.total or 0)
+        if row.buy + row.spare > 0 then
+            if row.merchant then
+                merchant = merchant + 1
+            elseif M.auction[row.basis] then
+                count = count + 1
+            end
+        end
+    end
+    return { rows = rows, buy = buy, list = { count = count, merchant = merchant } }
+end
+
+-- Each row an auction figure prices, given the item's other auction figure where it holds
+-- both, and each row a merchant prices, given the auction figure the other rule ends at
+-- where that one is cheaper than the merchant: read on a memo asking every item the other
+-- way.
+function M.alternate(ctx, rows)
+    local p = ctx.pricing
+    local flipped = {}
+    for item in pairs(p.except) do flipped[item] = p.all end
+    local memo = ask(BBB.CraftQuoteMemo, BBB, p.all ~= "market" and "market" or nil, flipped)
+    if type(memo) ~= "table" then return end
+    for _, row in ipairs(rows) do
+        local merchant = row.basis == "vendor"
+        if merchant or M.auction[row.basis] then
+            local other = ask(BBB.CraftQuote, BBB, row.item, memo, merchant)
+            if figureCopper(other) ~= nil and M.auction[other.basis] and other.basis ~= row.basis
+                and other.copper ~= row.figure.copper then
+                row.alt = other
+            end
+        end
+    end
 end
 
 local function tallyOf(lineId)
@@ -1013,6 +1160,7 @@ local function baseModel(ctx, state)
         line = ctx.lineId, name = ctx.lineName, skill = ctx.skill, maxRank = ctx.maxRank,
         cap = ctx.line.cap, target = ctx.target, targetDefault = ctx.targetDefault,
         state = state, figures = false, tally = tallyOf(ctx.lineId), queued = 0,
+        basis = { all = ctx.pricing.all, changed = ctx.pricing.changed },
     }
 end
 
@@ -1046,7 +1194,10 @@ local function planOf(ctx, span, piece)
         local n = ceilOf(need.qty)
         needs[i], use[need.item] = { item = need.item, qty = n }, n
     end
-    return { crafts = crafts, var = var, shown = shown, sides = sides, needs = needs, use = use }
+    local output = r.output and { item = r.output.item or r.output[1],
+        qty = (r.output.qty or r.output[2]) * shown } or nil
+    return { crafts = crafts, var = var, shown = shown, sides = sides, needs = needs, use = use,
+        output = output }
 end
 
 -- The route's view model from the held spans and their walk (`eval`, the solver's
@@ -1063,8 +1214,7 @@ local function routeModel(ctx, c, eval, totals)
     for k, span in ipairs(spans) do
         if not span.gap then plans[k] = planOf(ctx, span, pieces[k] or { sides = {} }) end
     end
-    local avail = {}
-    for item, it in pairs(items) do avail[item] = it.have end
+    c.plans = plans
     local steps, learned, stationed = {}, {}, {}
     local figures, extras = {}, {}
     local tentative, unseenFees, current = 0, {}, nil
@@ -1136,7 +1286,8 @@ local function routeModel(ctx, c, eval, totals)
                         level = learn.level }
                     step.marks[#step.marks + 1] = learn.held and "learn" or "scroll"
                     if not learn.held then
-                        extras[#extras + 1] = { item = learn.item, bop = learn.bop }
+                        extras[#extras + 1] = { item = learn.item, bop = learn.bop, kind = "recipe",
+                            figure = priced and learn.figure or nil }
                         if learn.figure then figures[#figures + 1] = learn.figure end
                     end
                 end
@@ -1146,7 +1297,8 @@ local function routeModel(ctx, c, eval, totals)
                 stationed[r.station] = true
                 step.station = { item = station.item, figure = priced and station.figure or nil }
                 step.marks[#step.marks + 1] = "station"
-                extras[#extras + 1] = { item = station.item }
+                extras[#extras + 1] = { item = station.item, kind = "station",
+                    figure = priced and station.figure or nil }
                 if station.figure then figures[#figures + 1] = station.figure end
             end
             -- What to make first for this step, in the order to make it: whole crafts,
@@ -1166,37 +1318,14 @@ local function routeModel(ctx, c, eval, totals)
                     if sideLearn and sideLearn.kind == "scroll" and not sideLearn.held
                         and sideInfo.state ~= "known" and not learned[side.recipe] then
                         learned[side.recipe] = true
-                        extras[#extras + 1] = { item = sideLearn.item, bop = sideLearn.bop }
+                        extras[#extras + 1] = { item = sideLearn.item, bop = sideLearn.bop,
+                            kind = "recipe", figure = priced and sideLearn.figure or nil }
                         if sideLearn.figure then figures[#figures + 1] = sideLearn.figure end
                     elseif sideLearn and sideLearn.kind == "trainer" and not sideLearn.seen
                         and sideInfo.state ~= "known" then
                         unseenFees[side.recipe] = true
                     end
                 end
-            end
-            -- What the crafts shown and their side crafts take from the bags or buy, never
-            -- what they make, against what earlier steps left in stock. The margin for an
-            -- unlucky run is Shop missing's, on the route's whole list, not a line's here.
-            step.materials = {}
-            for _, need in ipairs(plan.needs) do
-                local item, count = need.item, need.qty
-                local have = floor((avail[item] or 0) + EPS)
-                if have < 0 then have = 0 end
-                local short = count - have
-                if short < 0 then short = 0 end
-                local figure = priced and ctx.figures[item] or nil
-                -- The line's total is what is still to buy.
-                step.materials[#step.materials + 1] = { item = item, need = count, have = have,
-                    short = short, figure = figure,
-                    total = short > 0 and figureCopper(figure) and figure.copper * short or nil }
-                if figure then figures[#figures + 1] = figure end
-            end
-            -- The stock carried to later steps moves by these same lines, so a later step
-            -- holds what earlier lines made less what they used; units bought past what is
-            -- held are used up, never owed against what a later step makes.
-            for _, need in ipairs(plan.needs) do
-                local left = (avail[need.item] or 0) - need.qty
-                avail[need.item] = left > 0 and left or 0
             end
             if r.output then
                 local item, qty = r.output.item or r.output[1], r.output.qty or r.output[2]
@@ -1212,7 +1341,6 @@ local function routeModel(ctx, c, eval, totals)
                 local sell = items[item] and items[item].sell or 0
                 step.makes = { item = item, made = made, usedLater = later, left = made - later,
                     sell = sell, recoup = priced and (made - later) * sell or nil }
-                avail[item] = (avail[item] or 0) + made
             end
             local es = piece.step
             if es and piece.last and priced and es.runnerUp and type(es.marginal) == "number" then
@@ -1241,6 +1369,26 @@ local function routeModel(ctx, c, eval, totals)
         end
         steps[#steps + 1] = step
     end
+    -- What the crafts shown and their side crafts take from the bags or buy, never what they
+    -- make, against what earlier steps left in stock; a line's total is what is still to buy.
+    -- The margin for an unlucky run is on the route's rows, never a line's.
+    c.extras, c.figures, c.except = extras, ctx.figures, ctx.pricing.except
+    local walked = M.rows(c, function(item) return items[item] and items[item].have or 0 end,
+        ctx.carried)
+    for k, step in ipairs(steps) do
+        if walked.lines[k] then
+            step.materials = {}
+            for i, line in ipairs(walked.lines[k]) do
+                local figure = priced and ctx.figures[line.item] or nil
+                step.materials[i] = { item = line.item, need = line.need, have = line.have,
+                    short = line.short, figure = figure, basis = figure and figure.basis or nil,
+                    changed = ctx.pricing.except[line.item],
+                    total = line.short > 0 and figureCopper(figure) and figure.copper * line.short or nil }
+                if figure then figures[#figures + 1] = figure end
+            end
+        end
+    end
+    if priced then vm.materials = M.materialsOf(walked.rows) end
     vm.steps = steps
     vm.tentative = tentative
     local fees = 0
@@ -1271,7 +1419,6 @@ local function routeModel(ctx, c, eval, totals)
             or t.net
         vm.oldest = oldestOf(figures)
     end
-    c.extras = extras
     return vm
 end
 
@@ -1430,9 +1577,11 @@ local function meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
         local offer = offerOf(eval.totals, freshEval.totals)
         if offer ~= nil then
             offer.steps, offer.fresh, offer.held, offer.target = spans, freshEval, held, ctx.target
+            offer.pricing = ctx.pricing.mark
             c.offer = offer
         end
-        return held, eval, own and heldText(held, ctx.target) == heldText(spans, ctx.target)
+        return held, eval, own
+            and heldText(held, ctx.target, ctx.pricing.mark) == heldText(spans, ctx.target, ctx.pricing.mark)
     end
     if eval == nil and #held > 0 then
         local why = refusalWhy(ctx, ctx.instance, fresh, kind, detail)
@@ -1442,9 +1591,9 @@ local function meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
     return spans, paintWalk(lib, ctx.instance, spans, freshEval, own), own
 end
 
--- A finished fresh solve for an end no route is held for: held outright, with no offer and
--- no notice, since nothing the player followed to this end is replaced. Answers as
--- `meetFresh` does.
+-- A finished fresh solve for an end or a pricing no route is held for: held outright, with
+-- no offer and no notice, since nothing the player followed to this end is replaced.
+-- Answers as `meetFresh` does.
 local function adoptFresh(ctx, c, lib, bagSig)
     local fresh = c.fresh
     c.freshNew = false
@@ -1459,20 +1608,22 @@ end
 -- Prices, holds and fills the line's route for this paint (`ctx.priced` true): the route
 -- held for this end trimmed to the skill and walked quickly, a finished fresh solve met,
 -- and a job started in turns where one is owed: a fresh solve, else the full walk the
--- figures wait for. A route held for another end (the target or the rank trained moved) is
--- not walked or shown: the paint waits for this end's own solve, as for a first one.
--- Answers the held walk and the figures to show, or nil while there is none to show.
+-- figures wait for. A route held for another end (the target or the rank trained moved) or
+-- solved under another pricing is not walked or shown: the paint waits for this end's own
+-- solve, as for a first one. Answers the held walk and the figures to show, or nil while
+-- there is none to show.
 local function solveOrReprice(ctx, c, lib)
     local instance = ctx.instance
+    local mark = ctx.pricing.mark
     local sig, bagSig = signatures(ctx, instance)
     local stored = heldSpans(c, ctx.lineId)
-    local followed = c.heldEnd == ctx.target
+    local followed = c.heldEnd == ctx.target and c.heldPricing == mark
     if not followed then c.offer, c.notice = nil, nil end
     local held = followed and trimmed(stored, ctx.skill) or {}
     local eval, kind, detail
     if followed then
         -- The same spans over the same inputs walk the same: the last walk stands.
-        local walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target)
+        local walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target, mark)
         if c.walkKey == walkKey and c.eval ~= nil then
             eval = c.eval
         elseif #held > 0 or c.freshSig == sig then
@@ -1503,7 +1654,7 @@ local function solveOrReprice(ctx, c, lib)
     local solving = key ~= nil and c.failed ~= key
     if solving then ensureJob(lib, ctx, key, sig, bagSig) end
     if eval == nil then return nil end
-    hold(c, ctx.lineId, held, ctx.target)
+    hold(c, ctx.lineId, held, ctx.target, mark)
     -- A standing offer, re-priced here too: it goes once it no longer saves past the margins.
     if c.offer and not metNow then
         local spans = trimmed(c.offer.steps, ctx.skill)
@@ -1511,11 +1662,12 @@ local function solveOrReprice(ctx, c, lib)
         local offer = type(freshEval) == "table" and offerOf(eval.totals, freshEval.totals) or nil
         if offer ~= nil then
             offer.steps, offer.fresh, offer.held, offer.target = spans, freshEval, held, ctx.target
+            offer.pricing = mark
         end
         c.offer = offer
     end
     if c.notice and c.notice.kind == "replaced" and c.notice.at ~= ctx.skill then c.notice = nil end
-    c.walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target)
+    c.walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target, mark)
     -- A fresh solve's own full walk of the route now held is that route's spread here.
     if own then
         local t = c.fresh.totals
@@ -1568,11 +1720,14 @@ local function figuresUsable(memo)
     return ask(BBB.CraftQuotesUsable, BBB, memo) == true
 end
 
--- The route with no figure: the spans held for this end walked with every item free, for
--- the counts. No route is held for another end, and none can be solved without figures.
+-- The route with no figure: the spans held for this end and pricing walked with every item
+-- free, for the counts. No route is held for another end or pricing, and none can be
+-- solved without figures.
 local function unpricedModel(ctx, c, lib)
     local stored = heldSpans(c, ctx.lineId)
-    if c.heldEnd ~= ctx.target then return baseModel(ctx, "no_prices") end
+    if c.heldEnd ~= ctx.target or c.heldPricing ~= ctx.pricing.mark then
+        return baseModel(ctx, "no_prices")
+    end
     local held = trimmed(stored, ctx.skill)
     if #held == 0 then return baseModel(ctx, "no_prices") end
     ctx.priced = false
@@ -1580,7 +1735,7 @@ local function unpricedModel(ctx, c, lib)
     local eval = lib.evaluate(ctx.instance, trimmed(held, ctx.skill, ctx.target), true)
     if type(eval) ~= "table" then return baseModel(ctx, "no_prices") end
     c.display = displaySpans(held, ctx.skill, ctx.target, ctx.ceilings)
-    c.eval, c.basis, c.walkKey = eval, ctx.basis, nil
+    c.eval, c.walkKey = eval, nil
     local vm = routeModel(ctx, c, eval)
     vm.leftOut = { count = 0, items = {}, trainer = 0 }
     return vm
@@ -1629,8 +1784,8 @@ local function tidiedOf(c)
         or t.steps < 1 then
         return nil
     end
-    if heldText(c.held or {}, c.heldEnd)
-        ~= heldText(trimmed(spansOf(c.fresh), c.heldSkill or 0), c.fresh.target) then
+    if heldText(c.held or {}, c.heldEnd, c.heldPricing)
+        ~= heldText(trimmed(spansOf(c.fresh), c.heldSkill or 0), c.fresh.target, c.freshPricing) then
         return nil
     end
     return { steps = t.steps, cost = t.cost }
@@ -1657,7 +1812,6 @@ local function buildModel(ctx, c, lib)
         return vm
     end
     ctx.unpriced = c.leftOut and c.leftOut.bands or nil
-    c.basis = ctx.basis
     c.heldSkill = ctx.skill
     c.display = displaySpans(c.held, ctx.skill, ctx.target, ctx.ceilings)
     c.eval = eval
@@ -1667,30 +1821,14 @@ local function buildModel(ctx, c, lib)
     vm.leftOut = { count = out.count or 0, items = out.items or {}, trainer = out.trainer or 0 }
     vm.state = routeState(vm)
     if vm.state ~= "route" then
-        vm.steps, vm.totals = nil, nil
+        vm.steps, vm.totals, vm.materials = nil, nil, nil
     end
     vm.notice = noticeOf(c)
     if vm.state == "route" then vm.tidied = tidiedOf(c) end
-    local rows, merchant = shopRows(c, function(item)
-        local it = ctx.instance.items[item]
-        return it and it.have or 0
-    end)
-    local buy = 0
-    for _, row in ipairs(rows) do
-        local it = ctx.instance.items[row.itemId]
-        local price = it and it.buy
-        if price == nil then
-            for _, info in pairs(ctx.info) do
-                if info.learn and info.learn.item == row.itemId and info.learn.figure then
-                    price = info.learn.figure.copper
-                elseif info.station and info.station.item == row.itemId and info.station.figure then
-                    price = info.station.figure.copper
-                end
-            end
-        end
-        if price ~= nil then buy = buy + price * row.qty end
-    end
-    vm.shop = { short = #rows, buy = buy, merchant = merchant }
+    local m = vm.materials
+    if m ~= nil then M.alternate(ctx, m.rows) end
+    vm.shop = { short = m and m.list.count or 0, buy = m and m.buy or 0,
+        merchant = m and m.list.merchant or 0 }
     c.probe, c.usable = probeOf(ctx, eval), true
     return vm
 end
@@ -1714,12 +1852,34 @@ local function currentQueued(vm)
     return 0, 0
 end
 
+--- The quote memo the route is painted under: the player's own pricing, market value for
+--- every item unless they chose min buyout, and every item's own word.
+function BBB:LevelingQuoteMemo()
+    local all, _, items = ask(self.LevelingBasis, self)
+    local basisFor = nil
+    for item, basis in pairs(type(items) == "table" and items or {}) do
+        basisFor = basisFor or {}
+        basisFor[item] = basis
+    end
+    return ask(self.CraftQuoteMemo, self, all ~= "buyout" and "market" or nil, basisFor) or {}
+end
+
+--- Price every item by `all` from one profession's page: the items its book reads drop
+--- their own words, and every other item keeps its own. Answers whether it was written;
+--- false for a line the book does not have.
+function BBB:LevelingSetLineBasis(lineId, all)
+    local line = bookLine(lineId)
+    if line == nil then return false end
+    return ask(self.LevelingSetBasis, self, all, M.readsOf(line)) == true
+end
+
 --- The route model for one profession (`line` a book skill line id), built from this
---- paint's quote memo and bag walk: see the view design's vm. nil for a line the book or
---- this character does not have. A fresh solve starts only when what it reads changed, and
---- runs in turns while the tab shows this profession; until a first one ends the model's
---- state is "solving" with `solving = { done, total, combat, recipes }` (no `solving` where
---- that solve failed and none runs).
+--- paint's quote memo (`BBB:LevelingQuoteMemo()` where none is given), whose pricing it
+--- reads, and bag walk: see the view design's vm. nil for a line the book or this
+--- character does not have. A fresh solve starts only when what it reads changed, and runs
+--- in turns while the tab shows this profession; until a first one ends the model's state
+--- is "solving" with `solving = { done, total, combat, recipes }` (no `solving` where that
+--- solve failed and none runs).
 function BBB:LevelingViewModel(lineId, memo, carried)
     local line = bookLine(lineId)
     if line == nil then return nil end
@@ -1732,16 +1892,19 @@ function BBB:LevelingViewModel(lineId, memo, carried)
     local targetDefault = defaultEnd(skill, maxRank, line.cap)
     local target = whole(tonumber((ask(BBB.LevelingTarget, BBB, lineId))), 1, line.cap)
     if target == nil or target <= skill then target = targetDefault end
+    if type(memo) ~= "table" then memo = self:LevelingQuoteMemo() end
     local ctx = { lineId = lineId, line = line, skill = skill, maxRank = maxRank,
-        lineName = lineNameOf(lineId), target = target, targetDefault = targetDefault }
+        lineName = lineNameOf(lineId), target = target, targetDefault = targetDefault,
+        pricing = M.pricingOf(memo, line) }
     if skill >= line.cap then return baseModel(ctx, "at_cap") end
     if ctx.lineName == nil or not linesRead(ctx.lineName) then return baseModel(ctx, "unread") end
     if lib == nil then return nil end
-    if type(memo) ~= "table" then memo = ask(BBB.CraftQuoteMemo, BBB) or {} end
     if type(carried) ~= "table" then carried = ask(BBB.CraftCarried, BBB) or { byId = {} } end
     local c = cacheOf(lineId)
     S.line = lineId
+    c.memoBasis, c.memoFor = memo.basis, memo.basisFor
     if c.vm ~= nil and c.gen == generation and c.skill == skill and c.target == target
+        and c.pricing == ctx.pricing.mark
         and c.maxRank == maxRank and c.lineName == ctx.lineName
         and c.knownCount == knownCount(ctx.lineName) then
         local same = sameFigures(c, memo)
@@ -1765,7 +1928,7 @@ function BBB:LevelingViewModel(lineId, memo, carried)
     arm()
     progressInto(vm, lineId)
     c.vm, c.gen, c.skill, c.maxRank, c.lineName = vm, generation, skill, maxRank, ctx.lineName
-    c.knownCount, c.target = count, target
+    c.knownCount, c.target, c.pricing = count, target, ctx.pricing.mark
     c.ctx = { lineId = lineId, lineName = ctx.lineName, skill = skill, maxRank = maxRank,
         cap = line.cap, target = target }
     return vm
@@ -1801,7 +1964,7 @@ end
 function BBB:LevelingTakeOffer(lineId)
     local c = caches[lineId]
     if c == nil or c.offer == nil then return false end
-    hold(c, lineId, copySpans(c.offer.steps), c.offer.target)
+    hold(c, lineId, copySpans(c.offer.steps), c.offer.target, c.offer.pricing)
     c.offer, c.notice = nil, nil
     markDirty("switched", lineId)
     return true
@@ -1830,24 +1993,40 @@ local function shopRefusal(code, merchant)
         "Your shopping lists cannot be changed right now. Type /reload, then try again.")
 end
 
---- Put what the held route still needs, with a margin on each material, on the player's
---- own list named `listName`, topped up to what that list already holds, with no max
---- price. Answers the list id, the count added and how many short materials a merchant
---- sells (left off the list), or `nil, code, sentence`. Refused while the route has no
---- figure: which items it buys or makes is a choice made at prices.
+--- Put the route's material rows as the bags stand now, each at what it still buys and its
+--- margin (`buy + spare`), on the player's own list named `listName`, topped up to what
+--- that list already holds, with no max price: every row an auction figure prices. Answers
+--- the list id, the count added and how many short materials a merchant sells (left off
+--- the list), or `nil, code, sentence`. Refused while the route has no figure: which items
+--- it buys or makes is a choice made at prices.
 function BBB:LevelingShopMissing(lineId, listName)
     local c = caches[lineId]
     if c == nil or c.vm == nil or c.vm.steps == nil or c.eval == nil then
         return shopRefusal("no_route")
     end
     if c.vm.figures ~= true then return shopRefusal("no_figures") end
-    if not callable(self.ShoppingLocalAddItems) then return shopRefusal("no_lists") end
+    -- The route walked again over the bags as they stand, under the last paint's pricing:
+    -- a bag change can move what a step makes first, so the list is the next paint's rows.
     local carried = ask(self.CraftCarried, self) or { byId = {} }
+    local memo = ask(self.CraftQuoteMemo, self, c.memoBasis, c.memoFor)
+    if type(memo) == "table" then ask(self.LevelingViewModel, self, lineId, memo, carried) end
+    if c.vm == nil or c.vm.steps == nil or c.eval == nil then return shopRefusal("no_route") end
+    if c.vm.figures ~= true then return shopRefusal("no_figures") end
+    if not callable(self.ShoppingLocalAddItems) then return shopRefusal("no_lists") end
     local counted = {}
-    local rows, merchant = shopRows(c, function(item)
+    local walked = M.rows(c, function(item)
         if counted[item] == nil then counted[item] = haveOf(item, carried) end
         return counted[item]
-    end)
+    end, carried)
+    local rows, merchant = {}, 0
+    for _, row in ipairs(walked.rows) do
+        local qty = row.buy + row.spare
+        if qty > 0 and row.merchant then
+            merchant = merchant + 1
+        elseif qty > 0 and M.auction[row.basis] then
+            rows[#rows + 1] = { itemId = row.item, qty = qty }
+        end
+    end
     if #rows == 0 and merchant > 0 then return shopRefusal("merchant", merchant) end
     if #rows == 0 then return shopRefusal("none") end
     local onList = {}

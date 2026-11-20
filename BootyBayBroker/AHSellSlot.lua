@@ -430,7 +430,14 @@ end
 local function paint(frame, slot, version)
     if slot.kind ~= nil then
         showLine(frame, lineFor(slot.quote))
-    elseif slot.priorPick and priorIsAnotherVariant(frame, version, slot.prior) then
+        return
+    end
+    -- With no key on the list there are no rows to ask, and the last answer stands.
+    if field(frame, "listDisplayedItemKey") ~= nil then
+        slot.priorOther = slot.priorPick and priorIsAnotherVariant(frame, version, slot.prior)
+            or false
+    end
+    if slot.priorOther then
         showLine(frame, BBB.LocaleLabel("SELL_SLOT_OTHER",
             "BootyBayBroker · that price is another variant's"))
     else
@@ -502,11 +509,17 @@ local function evaluate(frame, pass)
             return
         end
         slot.box, slot.prior, slot.priorPick = amount, amount, amount ~= default
-        slot.kind, slot.quote = nil, nil
+        slot.kind, slot.quote, slot.priorOther = nil, nil, nil
     end
     if not enabled() or not autoPopulates()
         or shown(field(frame, "SecondaryPriceInput")) ~= false then
         hideLine()
+        return
+    end
+    -- No key on the list (Blizzard's OnHide clears it, and the Sell tab taken again searches
+    -- nothing): no reading to decide by, so the box stays as it is and its line comes back.
+    if field(frame, "listDisplayedItemKey") == nil then
+        paint(frame, slot, version)
         return
     end
     local rows = rowsReading(frame, version, false, false)

@@ -3620,7 +3620,9 @@ function grid.besideColumn(section, column)
     -- The press is fitted to its words as they measure now, whichever group asks first.
     local rules = section.auctioning and section.auctioning.rules
     if rules ~= nil then widest = math.max(widest, rules:FitWidth()) end
-    local boxes = { section.scale, section.vendor and section.vendor.gain }
+    -- A box whose words are its hover has no sentence in this column (vendorGain.besideX).
+    local vendor = section.vendor
+    local boxes = { section.scale, vendor and not vendor.noteOnHover and vendor.gain or nil }
     for i = 1, 2 do
         local w = boxes[i] ~= nil and tonumber(call(boxes[i], "GetWidth")) or nil
         if w ~= nil and w > widest then widest = w end
@@ -3739,7 +3741,8 @@ local function layoutWindowPanel(section, width)
     return y
 end
 
--- The Display group: the row height, the colour vision and the note under it.
+-- The Display group: the row height, the colour vision and the note under it, then how
+-- money is typed.
 local function layoutDisplayPanel(section, width)
     local panel = section.display
     local gapY = themeSpace("sm", 4)
@@ -3755,6 +3758,10 @@ local function layoutDisplayPanel(section, width)
     local noteX = section.colour and section.colour._x or column
     local h = placeBlock(section.access, panel, noteX, y + gapY, width)
     if h > 0 then y = y + gapY + h end
+    local entry = section.prefById and section.prefById["money.copper"]
+    if entry ~= nil and entry.shown and entry.check ~= nil then
+        y = layoutCheck(panel, entry.label, entry.check, column, width, y + gapY)
+    end
     return y
 end
 
@@ -3930,6 +3937,13 @@ end
 -- A refusal where the box has no sentence beside it: on the box's row from `x`, the row as
 -- tall as it where that is taller, wherever it folds whole there; else under the row from
 -- the box's column. Answers the foot of what it took and the row's middle.
+-- Where a refusal starts beside the box whose words are its hover: the page's sentence
+-- column, or a gutter after the box where its coin boxes reach past that.
+function vendorGain.besideX(section, column)
+    return math.max(grid.besideColumn(section, column),
+        column + (tonumber(call(section.vendor.gain, "GetWidth")) or 0) + themeSpace("lg", 12))
+end
+
 function vendorGain.placeBeside(panel, x, column, y, width)
     local status, mark = panel.gainStatus, panel.gainMark
     local rowH, gapY = grid.controlHeight(), themeSpace("sm", 4)
@@ -3951,7 +3965,8 @@ local function layoutVendorPanel(section, width)
         local middle
         local x = grid.besideColumn(section, column)
         if panel.noteOnHover and call(panel.gainStatus, "IsShown") == true then
-            y, middle = vendorGain.placeBeside(panel, x, column, y, width)
+            y, middle = vendorGain.placeBeside(panel, vendorGain.besideX(section, column), column,
+                y, width)
             placeAt(panel.gainLabel, "LEFT", panel, 0, middle)
             placeAt(panel.gain, "LEFT", panel, column, middle)
             return y
@@ -4260,6 +4275,20 @@ function grid.highlight.layout(section, width)
     return grid.placeUnder(panel.off, panel, column, y, width)
 end
 
+-- A money field that changed between three boxes and one after the page was laid out (the
+-- switch pressed while the field held the keyboard): the page is laid out again, once, on
+-- the next frame.
+function grid.moneyMode(_, _, late)
+    if not late or grid.moneyModeOwed or type(BBB.ClientAfter) ~= "function" then return end
+    grid.moneyModeOwed = BBB.ClientAfter(0, function()
+        grid.moneyModeOwed = nil
+        local win = UI.WindowFrame()
+        if type(win) == "table" and type(win.RefreshSettings) == "function" then
+            pcall(win.RefreshSettings, win)
+        end
+    end) == true or nil
+end
+
 -- The group, or nil where this client has no bag highlight or the kit cannot make one
 -- of its controls: half a group could not be used.
 function grid.highlight.build(section, canvas)
@@ -4287,9 +4316,9 @@ function grid.highlight.build(section, canvas)
         end,
     })
     panel.price = UI.MoneyInput(panel, { width = grid.FORM_CONTROL, height = height,
-        onEnter = function() H.commit(panel, "price") end })
+        onMode = grid.moneyMode, onEnter = function() H.commit(panel, "price") end })
     panel.gain = UI.MoneyInput(panel, { width = grid.FORM_CONTROL, height = height,
-        onEnter = function() H.commit(panel, "gain") end })
+        onMode = grid.moneyMode, onEnter = function() H.commit(panel, "gain") end })
     if not (panel.profile and panel.add and panel.remove and panel.name and panel.price
         and panel.gain) then
         call(panel, "Hide")
@@ -4952,8 +4981,12 @@ function grid.prefs.row(section, panel, tab, id, def)
         indent = grid.prefs.depth(def) }
     if def.kind == "toggle" then
         row.label = rowLabel(panel, def.label)
-        row.check = checkRow(panel, def.text, false,
-            function(on) grid.prefs.write(row, on) end)
+        row.check = checkRow(panel, def.text, false, function(on)
+            grid.prefs.write(row, on)
+            -- A switch whose hover says what it now does (the bag line with no window to
+            -- draw in) answers the press there.
+            if type(UI.RefreshTooltip) == "function" then UI.RefreshTooltip(row.check) end
+        end)
         if row.check then
             panel["pref:" .. id] = row.check
             grid.prefs.tip(row, row.check)
@@ -5529,6 +5562,13 @@ local function buildSettings(win, host)
         section.access = sentence(display, TEXT.access, "text.low")
         grid.prefs.addLabel(section, "general", section.density.label)
         grid.prefs.addLabel(section, "general", section.colour.label)
+        -- How every money box is typed (Preferences.lua `money.copper`), the registry's
+        -- one row in this group.
+        if type(grid.prefs.ask("PreferenceInfo", "money.copper")) == "table" then
+            display.prefRows = {}
+            grid.prefs.row(section, display, "general", "money.copper",
+                grid.prefs.ask("PreferenceInfo", "money.copper"))
+        end
     end
     section.display = display
 
@@ -5606,6 +5646,7 @@ local function buildSettings(win, host)
         grid.prefs.addLabel(section, "game", vendor.gainLabel)
         vendor.gain = UI.MoneyInput(vendor, {
             width = grid.FORM_CONTROL, height = grid.controlHeight(),
+            onMode = grid.moneyMode,
             onEnter = function() vendorGain.commit(win, vendor) end,
         })
         if vendor.gain then

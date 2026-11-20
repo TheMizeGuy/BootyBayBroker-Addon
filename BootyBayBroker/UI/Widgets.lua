@@ -1683,7 +1683,7 @@ function UI.AttachTooltip(frame, opts)
     -- while the reason resolver has nothing to say, where a tooltip would only repeat
     -- the caption the player is already pointing at.
     local reasonOnly = opts.reasonOnly == true and reasonFn ~= nil
-    local ok = pcall(wire, frame, "OnEnter", function(self)
+    local function show(self)
         local tip = _G.GameTooltip
         if type(tip) ~= "table" then return end
         if type(tip.SetOwner) ~= "function" or type(tip.AddLine) ~= "function"
@@ -1712,9 +1712,30 @@ function UI.AttachTooltip(frame, opts)
             body = label(bodyKey, bodyFallback)
         end
         pcall(drawTooltip, tip, self, head, body, reasonFn)
-    end)
+    end
+    local ok = pcall(wire, frame, "OnEnter", show)
     if not ok then return false end
+    ctl.tooltipShow = ctl.tooltipShow or setmetatable({}, { __mode = "k" })
+    ctl.tooltipShow[frame] = show
     return (pcall(wire, frame, "OnLeave", hideOurTooltip))
+end
+
+--- Draw `frame`'s hover again while it is the one on screen: a press that changed what the
+--- hover says is answered under the pointer. Answers whether it drew.
+function UI.RefreshTooltip(frame)
+    local show = ctl.tooltipShow and ctl.tooltipShow[frame]
+    local tip = _G.GameTooltip
+    if show == nil or type(tip) ~= "table" then return false end
+    local owned = false
+    if type(tip.IsOwned) == "function" then
+        local ok, answer = pcall(tip.IsOwned, tip, frame)
+        owned = ok and answer == true
+    elseif type(tip.GetOwner) == "function" then
+        local ok, owner = pcall(tip.GetOwner, tip)
+        owned = ok and owner == frame
+    end
+    if not owned then return false end
+    return (pcall(show, frame))
 end
 
 -- ── 6. UI.Button — a caption, a click, and a reason when it cannot ──────────
@@ -3323,8 +3344,9 @@ end
 -- opts: chips = { { id, text = fn | key + fallback | caption = id | untrusted = s,
 -- maxBytes } }, selected, onSelect(id), point, height (Theme.control "md"), minWidth
 -- (UI.CHIP_MIN_WIDTH), chipWidth. The build's own selection is not reported. Methods:
--- Select(id[, quiet]), Selected(), Refresh(), Layout() -> width, SetChipShown(id,
--- shown), Chip(id). `group.thumb` is the plate and `thumb._chip` the member it stands in.
+-- Select(id[, quiet]) (nil chooses none, until a press chooses one), Selected(), Refresh(),
+-- Layout() -> width, SetChipShown(id, shown), Chip(id). `group.thumb` is the plate and
+-- `thumb._chip` the member it stands in.
 UI.CHIP_MIN_WIDTH = 44
 -- How far a plate stands inside its member, in units.
 ctl.CHIP_INSET = 2
@@ -3478,6 +3500,18 @@ function UI.ChipGroup(parent, opts)
     function frame:Width() return self._width or 0 end
 
     function frame:Select(id, quiet)
+        if id == nil then
+            if self._selected == nil then return true end
+            self._selected = nil
+            ctl.seatPlate(self.thumb, nil)
+            for i = 1, #self.order do
+                local chip = self.buttons[self.order[i]]
+                chip._chipActive, chip._textToken = false, "text.mid"
+                ctl.paintChip(chip)
+            end
+            if not quiet and type(opts.onSelect) == "function" then pcall(opts.onSelect, nil) end
+            return true
+        end
         local target = self.buttons[id]
         if target == nil then return false end
         if self._selected == id then return true end
@@ -3520,7 +3554,9 @@ function UI.ChipGroup(parent, opts)
     frame:Layout()
     -- The same fallback the tab bar keeps: a stored choice this build no longer
     -- offers leaves the first member selected, never a group with none.
-    if not frame:Select(opts.selected, true) then frame:Select(frame.order[1], true) end
+    if opts.selected == nil or not frame:Select(opts.selected, true) then
+        frame:Select(frame.order[1], true)
+    end
     return frame
 end
 -- ── 11. UI.CheckBox ─────────────────────────────────────────────────────────
@@ -3770,6 +3806,9 @@ end
 function ctl.unlightField(box)
     ctl.lightField(box, false)
     call(box, "HighlightText", 0, 0)
+    -- A money field the switch could not change while it held the keyboard changes now.
+    local c = rawget(box, "_coin")
+    if c ~= nil and c.owed then ctl.coinRemode(box) end
 end
 
 -- The handler the client answers for `script` now, or nil.
@@ -10174,7 +10213,8 @@ end
 -- (`GetCopper` answers nil); an unreadable one is INVALID (`IsValid` false), never zero.
 --
 -- opts: width, height, point, copper (the starting amount), onChange(copper, valid),
--- onEnter(copper, valid), echoWidth.
+-- onEnter(copper, valid), echoWidth, goldDigits and onMode(box, coins, late) (the coin boxes,
+-- below).
 local MONEY_EXAMPLE_COPPER = 124005
 
 local function moneyExample()
@@ -10209,7 +10249,9 @@ function UI.MoneyInput(parent, opts)
         end
         self._copper, self._valid = copper, valid
         if self.echo then
-            if copper ~= nil then
+            if ctl.coinsOn(self) then
+                applyText(self.echo, nil)
+            elseif copper ~= nil then
                 local ok, icons = pcall(BBB.FormatMoneyIcons, BBB, copper)
                 applyText(self.echo, ok and icons or nil)
             elseif not valid then
@@ -10239,16 +10281,8 @@ function UI.MoneyInput(parent, opts)
     function box:SetCopper(copper)
         local text = ""
         if copper ~= nil and copper ~= false then
-            local ok, plain, _, gold, silver = pcall(BBB.FormatMoney, BBB, copper)
-            if not ok or type(plain) ~= "string" then return false end
-            text = plain
-            -- Only the three-denomination shape FormatMoney writes is trimmed; a unit
-            -- mark this pattern cannot split keeps the whole chat form, which still
-            -- parses.
-            local _, _, sd, su, cd, cu = plain:match("^(%d+)(%S*) (%d+)(%S*) (%d+)(%S*)$")
-            if cd ~= nil and gold == 0 then
-                text = (silver ~= 0) and (sd .. su .. " " .. cd .. cu) or (cd .. cu)
-            end
+            text = ctl.moneySpelling(copper)
+            if text == nil then return false end
         end
         self:SetContents(text)
         self:Reparse()
@@ -10256,9 +10290,14 @@ function UI.MoneyInput(parent, opts)
     end
 
     call(box, "SetScript", "OnTextChanged", function(self)
+        local c = self._coin
+        if c ~= nil and c.quiet then return end
+        -- Text the field itself was given (the client's SetText) goes into its coin boxes.
+        if c ~= nil and c.on and not c.forwarding then ctl.coinAdopt(self) end
         self:UpdatePlaceholder()
         local copper, valid = self:Reparse()
         if type(opts.onChange) == "function" then pcall(opts.onChange, copper, valid) end
+        if c ~= nil and c.owed and not c.on then ctl.coinRemode(self) end
     end)
     call(box, "SetScript", "OnEnterPressed", function(self)
         local copper, valid = self:Reparse()
@@ -10267,7 +10306,563 @@ function UI.MoneyInput(parent, opts)
     end)
 
     if opts.copper ~= nil then box:SetCopper(opts.copper) else box:Reparse() end
+    if ctl.coinsOffered() then ctl.coinArm(box, opts) end
     return box
+end
+
+-- The box's own spelling of an amount: FormatMoney's form with leading zero
+-- denominations dropped ("12s 0c", never "0g 12s 0c"), interior zeros kept; the parser
+-- reads every form back to the same copper. nil for an amount FormatMoney refuses.
+function ctl.moneySpelling(copper)
+    local ok, plain, _, gold, silver = pcall(BBB.FormatMoney, BBB, copper)
+    if not ok or type(plain) ~= "string" then return nil end
+    -- Only the three-denomination shape FormatMoney writes is trimmed; a unit mark this
+    -- pattern cannot split keeps the whole chat form, which still parses.
+    local _, _, sd, su, cd, cu = plain:match("^(%d+)(%S*) (%d+)(%S*) (%d+)(%S*)$")
+    if cd ~= nil and gold == 0 then
+        return (silver ~= 0) and (sd .. su .. " " .. cd .. cu) or (cd .. cu)
+    end
+    return plain
+end
+
+-- ── Coin boxes: the money field typed as gold, silver and copper ────────────
+--
+-- On Retail and WoW Forever a money field is three numeric boxes, gold, silver and
+-- copper, each followed by its coin, unless the player picked one box in copper
+-- (Settings, `money.copper`); the Classic manifests keep the one box above. The field
+-- stays the ONE EditBox its caller holds: the three are its children, its own text and
+-- well stand down, and its focus, text, colour, lock and scripts answer for the three
+-- (ctl.COIN_FACE). The caller's focus loss runs once, when the keyboard leaves the
+-- three; Tab walks them and then leaves through the field's own Tab, which a caller's
+-- chain answers. Three empty boxes are no amount; a digit in any makes the others zero.
+-- Text written into the field (SetContents, or the client's own SetText) fills the boxes
+-- with the amount it parses to, and empty text empties them. Flipping the switch re-modes
+-- every built field (UI.MoneyEntryChanged), keeping its amount; `opts.onMode(box, coins,
+-- late)` then lets its caller lay itself out again (`late`: the field changed after the
+-- switch's own press, when it was let go).
+ctl.COIN_KEYS = { "gold", "silver", "copper" }
+ctl.COIN_WHOLE = { "gold", "silver" }
+ctl.COIN_UNIT = { gold = 10000, silver = 100, copper = 1 }
+ctl.COIN_ART = {
+    gold = "Interface\\MoneyFrame\\UI-GoldIcon",
+    silver = "Interface\\MoneyFrame\\UI-SilverIcon",
+    copper = "Interface\\MoneyFrame\\UI-CopperIcon",
+}
+-- The game's gold cap, 9,999,999g.
+ctl.COIN_GOLD_DIGITS = 7
+ctl.moneyFields = setmetatable({}, { __mode = "k" })
+
+-- The clients updates reach, where FirstOpen.lua loads.
+function ctl.coinsOffered() return BBB.FIRST_OPEN == true end
+
+function ctl.coinsOn(box)
+    local c = type(box) == "table" and rawget(box, "_coin") or nil
+    return c ~= nil and c.on == true
+end
+
+-- Whether a money field built now is three boxes.
+function UI.MoneyEntryCoins()
+    if not ctl.coinsOffered() then return false end
+    if type(BBB.Preference) ~= "function" then return true end
+    local ok, single = pcall(BBB.Preference, BBB, "money.copper")
+    return not (ok and single == true)
+end
+
+-- Whether `box` (a UI.MoneyInput) is three boxes now.
+function UI.MoneyInCoins(box) return ctl.coinsOn(box) end
+
+-- The width `box` takes: its three boxes and coins where it is three boxes, else
+-- `single`, the width its caller gives the one box.
+function UI.MoneyInputWidth(box, single)
+    if not ctl.coinsOn(box) then return single end
+    return box._coin.width or single
+end
+
+-- The house's price grain (BBB:AHPostPriceGrain): over 1, the house posts whole silver
+-- and the field has no copper box; 1 or unreadable, it has one. Answers whether the field
+-- took it.
+function UI.MoneyInputGrain(box, grain)
+    local c = type(box) == "table" and rawget(box, "_coin") or nil
+    if c == nil then return false end
+    local whole = type(grain) == "number" and grain > 1
+    if c.wholeSilver ~= whole then
+        c.wholeSilver = whole
+        if c.on then
+            ctl.coinLayout(box)
+            -- Filled again for the boxes that now show: silver is written where copper went.
+            local _, focused = call(box, "HasFocus")
+            if focused ~= true then ctl.coinFill(box, box:GetCopper()) end
+        end
+    end
+    return true
+end
+
+-- Every built money field in the mode the switch now asks for.
+function UI.MoneyEntryChanged()
+    for box in pairs(ctl.moneyFields) do ctl.coinRemode(box) end
+end
+
+-- One field into the mode the switch asks for, unless the player is typing in it or its
+-- one box holds text no money reading accepts: that field is owed the change and takes it
+-- when the keyboard leaves it or its text reads again, so the switch commits nothing half
+-- typed and empties no draft.
+function ctl.coinRemode(box)
+    local c = box._coin
+    local coins = UI.MoneyEntryCoins()
+    if c.on == coins then
+        c.owed = nil
+        return
+    end
+    -- Late: after the switch's own press, whose surface has already laid itself out.
+    local late = c.owed == true
+    local _, focused = call(box, "HasFocus")
+    local held = focused == true
+    if not held and not c.on then
+        local ok, _, valid = pcall(box.Reparse, box)
+        held = not ok or valid == false
+    end
+    c.owed = held or nil
+    if held then return end
+    if coins then ctl.coinOn(box) else ctl.coinOff(box) end
+    if type(c.onMode) == "function" then pcall(c.onMode, box, coins, late) end
+end
+
+function ctl.coinArm(box, opts)
+    box._coin = { on = false, saved = {}, native = {},
+        goldDigits = tonumber(opts.goldDigits) or ctl.COIN_GOLD_DIGITS, onMode = opts.onMode }
+    ctl.moneyFields[box] = true
+    ctl.coinListen()
+    if UI.MoneyEntryCoins() then ctl.coinOn(box) end
+end
+
+-- A scale broadcast changes the faces the boxes are measured in.
+function ctl.coinListen()
+    if ctl.coinListener ~= nil or type(UI.OnThemeChange) ~= "function" then return end
+    ctl.coinListener = {
+        OnThemeChanged = function(_, kind)
+            if kind ~= nil and kind ~= "scale" then return end
+            for box in pairs(ctl.moneyFields) do
+                if box._coin.on then ctl.coinLayout(box) end
+            end
+        end,
+    }
+    UI.OnThemeChange(ctl.coinListener)
+end
+
+-- The three boxes and their coins, made the first time the field is three boxes.
+function ctl.coinBuild(box)
+    local c = box._coin
+    local _, height = call(box, "GetHeight")
+    local boxes, marks = {}, {}
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        local sub = UI.EditBox(box, { width = 32, height = tonumber(height),
+            numeric = true, maxLetters = key == "gold" and c.goldDigits or 2 })
+        local mark = sub and createTexture(box, "ARTWORK")
+        if not (sub and mark) then return false end
+        sub._coinField, sub._coinKey = box, key
+        call(sub, "SetJustifyH", "RIGHT")
+        call(sub, "SetScript", "OnEnterPressed", ctl.coinEnter)
+        call(sub, "SetScript", "OnEscapePressed", ctl.coinEscape)
+        call(sub, "SetScript", "OnTabPressed", ctl.coinTab)
+        ctl.hookScript(sub, "OnTextChanged", ctl.coinTyped)
+        ctl.hookScript(sub, "OnEditFocusGained", ctl.coinGained)
+        ctl.hookScript(sub, "OnEditFocusLost", ctl.coinLost)
+        sub._lossHandler = ctl.scriptOf(sub, "OnEditFocusLost")
+        -- The field's own hover (a tooltip a caller attached) is the three boxes'.
+        ctl.hookScript(sub, "OnEnter", ctl.coinHover)
+        ctl.hookScript(sub, "OnLeave", ctl.coinUnhover)
+        call(mark, "SetTexture", ctl.COIN_ART[key])
+        boxes[key], marks[key] = sub, mark
+    end
+    box.coins = {
+        gold = boxes.gold, silver = boxes.silver, copper = boxes.copper,
+        goldMark = marks.gold, silverMark = marks.silver, copperMark = marks.copper,
+    }
+    c.boxes, c.marks = boxes, marks
+    c.probe = UI.Label(box, { font = "body", hideOnRefusal = false }) or false
+    if c.probe then call(c.probe, "Hide") end
+    return true
+end
+
+-- A box wide enough for its widest run of digits in the box's own face, with its insets
+-- and the caret.
+function ctl.coinBoxWidth(box, digits)
+    local probe = box._coin.probe
+    local widest = 7 * digits
+    if probe then
+        widest = 0
+        for d = 0, 9 do
+            applyText(probe, string.rep(tostring(d), digits))
+            local w = UI.TextWidth(probe, 0)
+            if w > widest then widest = w end
+        end
+        -- Measured, it holds nothing: a hidden figure is still a figure on the frame tree.
+        applyText(probe, nil)
+    end
+    return math.ceil(widest) + 2 * ctl.fieldInset() + ctl.STEPPER_CARET
+end
+
+-- The boxes and coins from the field's left edge, a coin xs after its box and the next
+-- box md after the coin; the field takes their width. Answers it.
+function ctl.coinLayout(box)
+    local c = box._coin
+    local coin = UI.CoinSize()
+    local markGap, gap = themeSpace("xs", 2), themeSpace("md", 8)
+    local x = 0
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        local sub, mark = c.boxes[key], c.marks[key]
+        if key == "copper" and c.wholeSilver then
+            call(sub, "Hide")
+            call(mark, "Hide")
+        else
+            if x > 0 then x = x + gap end
+            local w = ctl.coinBoxWidth(box, key == "gold" and c.goldDigits or 2)
+            call(sub, "ClearAllPoints")
+            call(sub, "SetPoint", "TOPLEFT", box, "TOPLEFT", x, 0)
+            call(sub, "SetPoint", "BOTTOMLEFT", box, "BOTTOMLEFT", x, 0)
+            call(sub, "SetWidth", w)
+            x = x + w + markGap
+            call(mark, "SetSize", coin, coin)
+            call(mark, "ClearAllPoints")
+            call(mark, "SetPoint", "LEFT", box, "LEFT", x, 0)
+            x = x + coin
+            call(sub, "Show")
+            call(mark, "Show")
+        end
+    end
+    c.width = x
+    call(box, "SetWidth", x)
+    return x
+end
+
+-- The field as three boxes, holding the amount the one box read.
+function ctl.coinOn(box)
+    local c = box._coin
+    if c.on then return true end
+    local _, focused = call(box, "HasFocus")
+    if focused then call(box, "ClearFocus") end
+    -- Read after the keyboard left: its own commit may have changed what the box holds.
+    local ok, copper = pcall(box.Reparse, box)
+    copper = ok and copper or nil
+    if c.boxes == nil and not ctl.coinBuild(box) then return false end
+    c.pending = nil
+    local _, width = call(box, "GetWidth")
+    c.single = tonumber(width)
+    c.on = true
+    for name, fn in pairs(ctl.COIN_FACE) do
+        c.native[name] = c.native[name] or box[name]
+        c.saved[name] = rawget(box, name)
+        box[name] = fn
+    end
+    -- The field's own text, well and mouse stand down under the boxes.
+    ctl.coinFill(box, copper)
+    ctl.coinClear(box)
+    box._parsedText = nil
+    box:Reparse()
+    ctl.coinGround(box, false)
+    call(box, "EnableMouse", false)
+    call(box.placeholder, "Hide")
+    local okColor, r, g, b, a = pcall(box.GetTextColor, box)
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        local sub = c.boxes[key]
+        if okColor and type(r) == "number" then call(sub, "SetTextColor", r, g, b, a) end
+        if box._locked then sub:SetLocked(true) end
+    end
+    ctl.coinLayout(box)
+    return true
+end
+
+-- The field as the one box again, holding the amount the three read.
+function ctl.coinOff(box)
+    local c = box._coin
+    if not c.on then return true end
+    if ctl.coinFocused(box) ~= nil then box:ClearFocus() end
+    local copper = box:GetCopper()
+    c.on, c.pending = false, nil
+    for name in pairs(ctl.COIN_FACE) do box[name] = c.saved[name] end
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        call(c.boxes[key], "Hide")
+        call(c.marks[key], "Hide")
+    end
+    ctl.coinGround(box, true)
+    call(box, "EnableMouse", not box._locked)
+    if c.single ~= nil then call(box, "SetWidth", c.single) end
+    c.quiet = true
+    box._parsedText = nil
+    box:SetCopper(copper)
+    c.quiet = nil
+    box:UpdatePlaceholder()
+    return true
+end
+
+-- The field's own well (its surface, or the flat arm's ground and edge), shown or not.
+function ctl.coinGround(box, shown)
+    if box.surface ~= nil then
+        box.surface:SetShown(shown)
+        return
+    end
+    call(box.bgTexture, shown and "Show" or "Hide")
+    if shown then ctl.paintField(box) else ctl.paintBorder(box, "line.hard", 0) end
+end
+
+-- The field's own text stays empty under the boxes, so nothing of it is drawn.
+function ctl.coinClear(box)
+    local c = box._coin
+    c.quiet = true
+    applyText(box, "")
+    c.quiet = nil
+end
+
+-- The amount as the boxes hold it, spelled as the one box would; "" with all three empty.
+-- Text the client's own SetText put on the field fills the boxes first.
+function ctl.coinText(box)
+    local c = box._coin
+    local _, raw = call(box, "GetText")
+    if type(raw) == "string" and raw ~= "" and not c.quiet then ctl.coinAdopt(box) end
+    local any, total = false, 0
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        local digits = c.boxes[key]:GetContents():gsub("%D", "")
+        if digits ~= "" then
+            any = true
+            total = total + (tonumber(digits) or 0) * ctl.COIN_UNIT[key]
+        end
+    end
+    if not any then return "" end
+    return ctl.moneySpelling(total) or ""
+end
+
+-- The text the field itself holds, taken into the boxes: an amount fills them, nothing or
+-- what no money reading accepts empties them.
+function ctl.coinAdopt(box)
+    local _, raw = call(box, "GetText")
+    ctl.coinFill(box, ctl.coinParse(raw))
+    if raw ~= "" then ctl.coinClear(box) end
+end
+
+function ctl.coinParse(text)
+    if type(text) == "number" then text = tostring(text) end
+    if type(text) ~= "string" or not text:match("%S") then return nil end
+    local ok, copper = pcall(BBB.ParseMoneyText, BBB, text)
+    return ok and copper or nil
+end
+
+-- The boxes holding `copper` as its coins read: a leading zero coin empty, the lowest
+-- box always written, an inner zero kept. With no copper box the copper still sits in
+-- it, so a figure painted in reads back whole until the player types.
+function ctl.coinFill(box, copper)
+    local c = box._coin
+    local parts = { gold = "", silver = "", copper = "" }
+    if copper ~= nil then
+        local gold = math.floor(copper / 10000)
+        local silver = math.floor((copper % 10000) / 100)
+        parts.gold = gold > 0 and tostring(gold) or ""
+        parts.silver = (gold > 0 or silver > 0 or c.wholeSilver) and tostring(silver) or ""
+        parts.copper = tostring(copper % 100)
+    end
+    c.sync = true
+    -- A figure past the gold box's digits is written whole, never cut to them.
+    call(c.boxes.gold, "SetMaxLetters", math.max(c.goldDigits, #parts.gold))
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        local sub = c.boxes[key]
+        if sub:GetContents() ~= parts[key] then sub:SetContents(parts[key]) end
+    end
+    c.sync = nil
+end
+
+-- What the player typed in one box is the field's change.
+function ctl.coinTyped(sub, userInput)
+    local box = sub._coinField
+    local c = box._coin
+    if not c.on or c.sync or userInput == false then return end
+    if c.wholeSilver and sub._coinKey ~= "copper" and c.boxes.copper:GetContents() ~= "" then
+        c.sync = true
+        c.boxes.copper:SetContents("")
+        c.sync = nil
+    end
+    local fn = ctl.scriptOf(box, "OnTextChanged")
+    if fn then ctl.coinWith(c, "forwarding", fn, box, true) end
+end
+
+-- The box of the three holding the keyboard, or nil.
+function ctl.coinFocused(box)
+    local c = box._coin
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        local sub = c.boxes[key]
+        local _, focused = call(sub, "HasFocus")
+        if focused == true then return sub end
+    end
+    return nil
+end
+
+function ctl.coinOrder(box)
+    return box._coin.wholeSilver and ctl.COIN_WHOLE or ctl.COIN_KEYS
+end
+
+function ctl.shiftDown()
+    if type(_G.IsShiftKeyDown) ~= "function" then return false end
+    local ok, down = pcall(_G.IsShiftKeyDown)
+    return ok and down and true or false
+end
+
+-- Run `fn(...)` with one of the field's flags up, putting it down even when fn raises.
+function ctl.coinWith(c, flag, fn, ...)
+    c[flag] = true
+    local ok, err = pcall(fn, ...)
+    c[flag] = nil
+    if not ok then error(err, 0) end
+end
+
+function ctl.coinGained(sub)
+    sub._coinField._coin.pending = nil
+end
+
+-- A box of the three let go: the field's own loss, unless the keyboard is moving to
+-- another of the three (Tab between them, or a press on one).
+function ctl.coinLost(sub)
+    local box = sub._coinField
+    local c = box._coin
+    if not c.on or c.moving then return end
+    if not c.leaving then
+        for _, key in ipairs(ctl.coinOrder(box)) do
+            local other = c.boxes[key]
+            local _, over = call(other, "IsMouseOver")
+            local _, enabled = call(other, "IsEnabled")
+            if other ~= sub and over == true and enabled ~= false then
+                -- The client hands the pressed box the keyboard right after this.
+                c.pending = true
+                return ctl.coinSettle(box)
+            end
+        end
+    end
+    ctl.coinLeft(box)
+end
+
+function ctl.coinLeft(box)
+    local c = box._coin
+    c.pending = nil
+    local fn = ctl.scriptOf(box, "OnEditFocusLost")
+    if fn then fn(box) end
+    if c.owed then ctl.coinRemode(box) end
+end
+
+-- A press that took none of the three after all is the field's loss, a frame late.
+function ctl.coinSettle(box)
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return ctl.coinLeft(box) end
+    local ok = pcall(timer.After, 0, function()
+        if box._coin.pending and ctl.coinFocused(box) == nil then ctl.coinLeft(box) end
+    end)
+    if not ok then ctl.coinLeft(box) end
+end
+
+function ctl.coinMove(box, target)
+    ctl.coinWith(box._coin, "moving", target.SetFocus, target)
+end
+
+-- Tab walks gold, silver, copper (Shift-Tab back) and then leaves through the field's
+-- own Tab; a field nobody chained keeps it among the three.
+function ctl.coinTab(sub)
+    local box = sub._coinField
+    local c = box._coin
+    local order = ctl.coinOrder(box)
+    local at = 1
+    for i = 1, #order do
+        if order[i] == sub._coinKey then at = i end
+    end
+    local step = ctl.shiftDown() and -1 or 1
+    local key = order[at + step]
+    if key ~= nil then return ctl.coinMove(box, c.boxes[key]) end
+    local fn = ctl.scriptOf(box, "OnTabPressed")
+    if fn == nil then
+        return ctl.coinMove(box, c.boxes[order[step > 0 and 1 or #order]])
+    end
+    ctl.coinWith(c, "leaving", fn, box)
+end
+
+function ctl.coinEnter(sub)
+    local box = sub._coinField
+    local fn = ctl.scriptOf(box, "OnEnterPressed")
+    if fn then fn(box) end
+end
+
+function ctl.coinEscape(sub)
+    local box = sub._coinField
+    local fn = ctl.scriptOf(box, "OnEscapePressed")
+    if fn then fn(box) end
+end
+
+function ctl.coinHover(sub)
+    local box = sub._coinField
+    local fn = box._coin.on and ctl.scriptOf(box, "OnEnter") or nil
+    if fn then fn(box) end
+end
+
+function ctl.coinUnhover(sub)
+    local box = sub._coinField
+    local fn = box._coin.on and ctl.scriptOf(box, "OnLeave") or nil
+    if fn then fn(box) end
+end
+
+-- What the field answers for while it is three boxes; the one box's own come back when
+-- it is one box again.
+ctl.COIN_FACE = {}
+
+function ctl.COIN_FACE.GetContents(self) return ctl.coinText(self) end
+
+function ctl.COIN_FACE.SetContents(self, value)
+    ctl.coinFill(self, ctl.coinParse(value))
+    if self._coin.owed then ctl.coinRemode(self) end
+    return self:GetContents()
+end
+
+-- No hint beside three labelled boxes, the one box's example amount least of all.
+function ctl.COIN_FACE.UpdatePlaceholder(self) call(self.placeholder, "Hide") end
+
+-- A press moving the keyboard between the three has not let go.
+function ctl.COIN_FACE.HasFocus(self)
+    return ctl.coinFocused(self) ~= nil or self._coin.pending == true
+end
+
+-- The keyboard to the first box, or the last where Shift-Tab brought it here.
+function ctl.COIN_FACE.SetFocus(self)
+    if ctl.coinFocused(self) ~= nil then return end
+    local order = ctl.coinOrder(self)
+    local target = self._coin.boxes[order[ctl.shiftDown() and #order or 1]]
+    target:SetFocus()
+end
+
+function ctl.COIN_FACE.ClearFocus(self)
+    local sub = ctl.coinFocused(self)
+    if sub ~= nil then ctl.coinWith(self._coin, "leaving", sub.ClearFocus, sub) end
+end
+
+function ctl.COIN_FACE.SetTextColor(self, r, g, b, a)
+    local c = self._coin
+    if c.native.SetTextColor then pcall(c.native.SetTextColor, self, r, g, b, a) end
+    for _, key in ipairs(ctl.COIN_KEYS) do call(c.boxes[key], "SetTextColor", r, g, b, a) end
+end
+
+function ctl.COIN_FACE.SetLocked(self, locked)
+    local c = self._coin
+    local moved = c.native.SetLocked(self, locked)
+    call(self, "EnableMouse", false)
+    for _, key in ipairs(ctl.COIN_KEYS) do c.boxes[key]:SetLocked(locked) end
+    return moved
+end
+
+function ctl.COIN_FACE.IsFocusLit(self)
+    for _, key in ipairs(ctl.COIN_KEYS) do
+        if self._coin.boxes[key]._focusLit == true then return true end
+    end
+    return false
+end
+
+function ctl.COIN_FACE.IsMouseEnabled(self)
+    for _, key in ipairs(ctl.coinOrder(self)) do
+        local _, on = call(self._coin.boxes[key], "IsMouseEnabled")
+        if on == true then return true end
+    end
+    return false
 end
 
 end

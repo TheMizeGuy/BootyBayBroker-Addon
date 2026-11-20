@@ -2842,10 +2842,16 @@ end
 --- own figure, sourced and dated as the quote's leading one); `nil, nil, quote` when an
 --- open source prices neither. The one value rule: the bag total and every menu value
 --- read it, by the copper it returns, never the quote's `buyout`. `into` and `variant`
---- are ItemPriceQuote's.
-function BBB:ItemUnitValue(itemId, into, variant)
+--- are ItemPriceQuote's. `basis` "market" asks the same figures in the other order: the
+--- market value where the row's verdict supports it, else the min buyout arm as above;
+--- any other `basis` is the rule above unchanged. Either way the basis returned names
+--- the figure that priced the item.
+function BBB:ItemUnitValue(itemId, into, variant, basis)
     local quote = self:ItemPriceQuote(itemId, into, variant)
     if not quote then return nil end
+    if basis == "market" and quote.market and not quote.marketUnsupported then
+        return quote.market, "market", quote
+    end
     if quote.buyout and not quote.buyoutUnsupported then
         if not quote.buyoutFarUnder then return quote.buyout, "buyout", quote end
         if quote.buyoutLevel then return quote.buyoutLevel, "buyout", quote end

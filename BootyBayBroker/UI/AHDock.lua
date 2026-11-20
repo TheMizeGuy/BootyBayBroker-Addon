@@ -1659,7 +1659,7 @@ local SCAN_SURFACE = {
             point = anchorTop,
             onClick = function()
                 if type(BBB.StartScan) == "function" then
-                    pcall(BBB.StartScan, BBB, true)
+                    pcall(BBB.StartScan, BBB, true, true)
                 end
                 UI.ScanSurfaceRefresh()
             end,

@@ -2708,11 +2708,23 @@ local function rowModel(row)
     -- competing listing: the price that listing less the undercut would be, OFFERED for
     -- the player to take or replace (the row posts nothing until they do).
     if type(row.suggest) == "table" and positiveInt(row.suggest.unitCopper) then
-        model.suggest = {
-            unitCopper = row.suggest.unitCopper,
-            lowestCopper = row.suggest.lowestCopper,
-            ageSeconds = ageOf(row.suggest.at),
-        }
+        if row.suggest.seenAt == nil then
+            model.suggest = {
+                unitCopper = row.suggest.unitCopper,
+                lowestCopper = row.suggest.lowestCopper,
+                ageSeconds = ageOf(row.suggest.at),
+                bait = row.suggest.bait,
+            }
+        else
+            -- A last-seen offer is a delivered figure: read again at each model, behind the
+            -- delivery's own read-time chokes, and drawn only with the sighting's age.
+            local offer = steps.lastSeenOffer(BBB, row)
+            local now = offer and callable(BBB.ServerNow) and BBB:ServerNow() or nil
+            if type(now) == "number" and now == now and now >= offer.seenAt then
+                model.suggest = { unitCopper = offer.unitCopper, seenCopper = offer.seenCopper,
+                    ageSeconds = math.floor(now - offer.seenAt) }
+            end
+        end
     end
     -- A row asking over its max price: the listing its reading found, that max price and
     -- what it was measured off, so a surface can say why the row asks.
@@ -2721,6 +2733,7 @@ local function rowModel(row)
             lowestCopper = row.overMax.lowestCopper,
             maxCopper = row.overMax.maxCopper,
             ageSeconds = ageOf(row.overMax.at),
+            bait = row.overMax.bait,
             maxFrom = steps.referenceOf(BBB, row),
         }
     end
@@ -2867,8 +2880,20 @@ settleRow = function(self, row)
     end
     if attempt ~= nil and not attempt.done and attempt.taskUid == row.taskUid then return end
     local waiting = row.state == "deferred" and row.reason == "needs_price"
-    if row.state ~= "ready" and row.state ~= "skipped" and not waiting then return end
+    -- Blocked only because the price past a bait stood on a tier nobody could name
+    -- (steps.passBait): the bait setting the player moves decides it again. A press
+    -- refused for any other reason stays refused.
+    local baited = row.state == "blocked" and row.reason == "client_refused"
+        and row.snap.readScope ~= nil and row.snap.scope ~= row.snap.readScope
+    if row.state ~= "ready" and row.state ~= "skipped" and not waiting and not baited then
+        return
+    end
     if row.refKey == nil or row.refKey == referenceKeyOf(self, row) then return end
+    -- A difference latched under another bait setting names figures this one no longer
+    -- makes: it goes with the re-price, and the next press checks afresh.
+    if type(row.snap.ladder) == "table" and row.snap.baitSetting ~= steps.baitSetting() then
+        row.diff = nil
+    end
     applySnapshot(self, row, row.snap)
 end
 
@@ -3345,15 +3370,27 @@ end
 
 local function parseTerms(packed)
     if type(packed) ~= "string" then return nil end
-    local unit, stack, stacks, code, at =
-        packed:match("^(%d+),(%d+),(%d+),(%a+),(%d+)$")
+    local unit, stack, stacks, code, at, reading =
+        packed:match("^(%d+),(%d+),(%d+),(%a+),(%d+)(.*)$")
     unit, stack, stacks, at = tonumber(unit), tonumber(stack), tonumber(stacks), tonumber(at)
     if not unit or unit < 1 or unit > moneyCeiling() then return nil end
     if not stack or stack < 1 or stack > 1000 then return nil end
     if not stacks or stacks < 1 or stacks > 1000 then return nil end
     if not code or DURATION_BAND[code] == nil then return nil end
+    -- The whole reading of the house the post was priced over, where one was kept
+    -- (steps.keepReading): the competing lowest, 0 for nobody else selling, and when it
+    -- was read. An entry written before it was kept ends at `at`.
+    local lowest, readAt = nil, nil
+    if reading ~= "" then
+        lowest, readAt = reading:match("^,(%d+),(%d+)$")
+        lowest, readAt = tonumber(lowest), tonumber(readAt)
+        if not lowest or lowest > moneyCeiling() or not readAt or readAt < 1 or readAt >= 2 ^ 53 then
+            return nil
+        end
+    end
     return { unitCopper = unit, stackSize = stack, numStacks = stacks,
-        durationCode = code, at = at }
+        durationCode = code, at = at, readAt = readAt,
+        lowestCopper = (lowest ~= nil and lowest > 0) and lowest or nil }
 end
 
 -- The raw store, READ ONLY: a read never creates the table, so a player who never
@@ -3399,22 +3436,24 @@ function BBB:AHPostLastPostedAt(itemId, suffix)
     if not positiveInt(itemId) then return nil end
     local terms = steps.marketTerms(self)
     if terms == nil then return nil end
-    -- identityKey's shape, `<id>:<version>`, a version being `<suffix>` or `<level>/<suffix>`.
     local prefix, newest = tostring(itemId) .. ":", nil
     local want = suffix ~= nil and ("%.0f"):format(tonumber(suffix) or -1) or nil
     for identity, packed in pairs(terms) do
-        local version = type(identity) == "string" and identity:sub(1, #prefix) == prefix
-            and identity:sub(#prefix + 1) or nil
-        if version ~= nil and want ~= nil and version ~= want
-            and version:match("^%d+/(%d+)$") ~= want then
-            version = nil
-        end
-        if version ~= nil then
+        if steps.versionAsked(identity, prefix, want) then
             local at = (parseTerms(packed) or {}).at
             if at ~= nil and (newest == nil or at > newest) then newest = at end
         end
     end
     return newest
+end
+
+-- Whether an identity names the item `prefix` opens and, where `want` is given, that
+-- version of it. identityKey's shape, `<id>:<version>`, a version being `<suffix>` or
+-- `<level>/<suffix>`.
+function steps.versionAsked(identity, prefix, want)
+    if type(identity) ~= "string" or identity:sub(1, #prefix) ~= prefix then return false end
+    local version = identity:sub(#prefix + 1)
+    return want == nil or version == want or version:match("^%d+/(%d+)$") == want
 end
 
 -- A row's remembered terms. Saved terms of a plain item may sit under its levelled
@@ -3444,8 +3483,11 @@ local function oldestKey(map, stampOf, spare)
     return worstKey
 end
 
--- Remember what one post was made at. Answers whether it was written.
-local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, durationCode)
+-- Remember what one post was made at, and the whole reading of the house it was priced
+-- over where the lane kept one (`reading`, steps.keepReading's entry). Answers whether it
+-- was written.
+local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, durationCode,
+    reading)
     if not positiveInt(itemId) or not positiveInt(unit) or unit > moneyCeiling() then
         return false
     end
@@ -3465,8 +3507,13 @@ local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, 
     -- `%.0f`, never `%d`: PUC 5.1's `%d` casts through a C `long`, 32 bits on Windows
     -- WoW, so a price of 214,748g or more would be written negative. A string written with
     -- `%d` below 2^31 is the same digits, so it still parses.
-    entry.terms[identityKey(itemId, variant)] = ("%.0f,%.0f,%.0f,%s,%.0f")
-        :format(unit, stackSize, numStacks, durationCode, now)
+    local text = ("%.0f,%.0f,%.0f,%s,%.0f"):format(unit, stackSize, numStacks, durationCode, now)
+    if type(reading) == "table" and positiveInt(reading.at) and reading.at < 2 ^ 53
+        and (reading.lowest == nil
+            or (positiveInt(reading.lowest) and reading.lowest <= moneyCeiling())) then
+        text = text .. (",%.0f,%.0f"):format(reading.lowest or 0, reading.at)
+    end
+    entry.terms[identityKey(itemId, variant)] = text
     entry.at = now
     local perMarket = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_PER_MARKET) or 300))
     local count = 0
@@ -3491,7 +3538,104 @@ local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, 
         store[key] = nil
         held = held - 1
     end
-    return true
+    return true, text
+end
+
+-- ── This session's whole readings of the house ──────────────────────────────
+--
+-- Kept per identity and market for a surface that judges the player's own listing by one
+-- (AHPostLiveReading): the competing lowest with their own listings left out, and when it
+-- was read. Only a reading an undercut may rest on is kept (the whole listing, or nobody
+-- else selling), so a later partial one leaves the last whole one standing. The session's
+-- own; a post remembers the one it was priced over with its terms (steps.rememberPost).
+-- `ladder` is the reading's price levels where a bait can be judged over them.
+steps.readings = {}
+
+function steps.keepReading(self, row, state, lowest, scope, attested, ladder)
+    if not steps.retailOrForever(self) or not positiveInt(row.itemId) then return end
+    -- Nobody else selling is kept only where the search itself attests it (`attested`).
+    local kept = nil
+    if state == "empty" then
+        if not attested then return end
+    else
+        kept = scope == "market" and positiveInt(lowest) or nil
+        if not kept or kept > moneyCeiling() then return end
+    end
+    -- A goblin house's listings are never this market's.
+    if callable(self.IsNeutralAuctionHouse) then
+        local read, neutral = pcall(self.IsNeutralAuctionHouse, self)
+        if not read or neutral == true then return end
+    end
+    local at, market = termsNow(self), self:AHPostTermsMarketKey()
+    if not at or not market then return end
+    local readings, key = steps.readings, market .. "|" .. identityKey(row.itemId, row.variant)
+    readings[key] = { lowest = kept, at = at,
+        ladder = kept ~= nil and type(ladder) == "table" and ladder or nil }
+    local cap = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_PER_MARKET) or 300))
+    local count = 0
+    for _ in pairs(readings) do count = count + 1 end
+    while count > cap do
+        local oldest = oldestKey(readings, function(reading) return reading.at end, key)
+        if oldest == nil then break end
+        readings[oldest] = nil
+        count = count - 1
+    end
+end
+
+-- The lowest a kept reading judges by and what it passed: the first price past a bait
+-- under the setting in force, as a post is priced (steps.passBait).
+function steps.readingLowest(reading)
+    if type(reading.ladder) ~= "table" then return reading.lowest, nil end
+    local probe = { head = reading.lowest, ladder = reading.ladder }
+    steps.passBait(probe)
+    local lowest = probe.lowest
+    if probe.bait and probe.bait.wallUnread then
+        -- That price stands on a tier whose owner went unread, which may be the
+        -- account's own: a listing is judged against the first level over it that was read.
+        for _, level in ipairs(reading.ladder) do
+            if not level.unread and level.unit >= lowest then
+                lowest = level.unit
+                break
+            end
+        end
+    end
+    return lowest, steps.baitNote(probe)
+end
+
+--- The newest whole reading of the house held for `itemId` on this character's market
+--- (this session's, or the one a remembered post was priced over), as a fresh
+--- `{ lowestCopper, at, bait }`: the cheapest competing unit price with the player's own
+--- listings left out and a bait passed (nil where nobody else was selling), when it was
+--- read, in ServerNow's seconds, and what it passed (steps.baitNote's). nil where none is
+--- held. `suffix` is AHPostLastPostedAt's.
+function BBB:AHPostLiveReading(itemId, suffix)
+    if not positiveInt(itemId) or not steps.retailOrForever(self) then return nil end
+    local market = self:AHPostTermsMarketKey()
+    if not market then return nil end
+    local prefix, newest = market .. "|" .. tostring(itemId) .. ":", nil
+    local want = suffix ~= nil and ("%.0f"):format(tonumber(suffix) or -1) or nil
+    for identity, reading in pairs(steps.readings) do
+        if steps.versionAsked(identity, prefix, want)
+            and (newest == nil or reading.at > newest.at) then
+            newest = reading
+        end
+    end
+    -- The reading a remembered post was priced over outlives the session with it.
+    local terms = steps.marketTerms(self)
+    if terms ~= nil then
+        prefix = tostring(itemId) .. ":"
+        for identity, packed in pairs(terms) do
+            if steps.versionAsked(identity, prefix, want) then
+                local kept = parseTerms(packed)
+                if kept and kept.readAt and (newest == nil or kept.readAt > newest.at) then
+                    newest = { lowest = kept.lowestCopper, at = kept.readAt }
+                end
+            end
+        end
+    end
+    if newest == nil then return nil end
+    local lowest, bait = steps.readingLowest(newest)
+    return { lowestCopper = lowest, at = newest.at, bait = bait }
 end
 
 -- ── The player's own terms for a row, this session ──────────────────────────
@@ -3774,15 +3918,22 @@ end
 referenceKeyOf = function(self, row)
     local terms = localTerms[row.identity]
     if terms and positiveInt(terms.unitCopper) then return "fixed" end
+    -- The bait setting in force is part of what a kept reading was priced under
+    -- (steps.passBait): the switch or its percent moved, the row is priced again.
+    local bait = ""
+    if callable(self.BaitPercent) then
+        local ok, percent = pcall(self.BaitPercent, self)
+        bait = ":bait" .. tostring(ok and percent or nil)
+    end
     local quote, remembered = steps.rowQuote(self, row), rememberedPrice(self, row)
     local reference, kind = localReference(quote, remembered)
-    if not reference then return "none" end
+    if not reference then return "none" .. bait end
     local key = kind .. ":" .. tostring(reference)
     local buyout = quote and not quote.buyoutFarUnder and quote.buyout
     if buyout and steps.buyoutFloor(self) then
         key = key .. ":" .. tostring(buyout)
     end
-    return key
+    return key .. bait
 end
 
 -- What a bag row's floor and max price are measured off right now, for a surface that
@@ -3818,7 +3969,33 @@ local function suggestionFor(self, row, snap)
     end
     if unit < grain then unit = grain end
     if unit > moneyCeiling() then return nil end
-    return { unitCopper = unit, lowestCopper = lowest, at = snap.at }
+    return { unitCopper = unit, lowestCopper = lowest, at = snap.at,
+        bait = steps.baitNote(snap) }
+end
+
+-- The price offered to a version nothing prices where no listing gave one: the min buyout
+-- its newest sighting saw, on the house's grain and never under what a vendor pays.
+-- `{ unitCopper, seenCopper, seenAt }`, the sighting's instant in ServerNow's seconds, or
+-- nil. An offer like suggestionFor's: the row posts only what the player takes or types.
+function steps.lastSeenOffer(self, row)
+    local read = self.PriceVariantLastSeen
+    if row.priceVariant == nil or not callable(read) then return nil end
+    local ok, seen, at = pcall(read, self, row.itemId, row.priceVariant)
+    seen = ok and positiveInt(seen) or nil
+    if not seen or type(at) ~= "number" then return nil end
+    local grain = self:AHPostPriceGrain()
+    local unit = seen
+    if grain > 1 then unit = math.floor(unit / grain) * grain end
+    if self:AuctioningDefaults().vendorFloor then
+        local facts = itemFacts(row.itemId)
+        local vendor = facts and facts.sellPrice or nil
+        if vendor and unit < vendor then
+            unit = (grain > 1) and (math.ceil(vendor / grain) * grain) or vendor
+        end
+    end
+    if unit < grain then unit = grain end
+    if unit > moneyCeiling() then return nil end
+    return { unitCopper = unit, seenCopper = seen, seenAt = at }
 end
 
 -- The row's operation as a WIRE-SHAPED post block — the shape `LocalActionTask`
@@ -4670,6 +4847,16 @@ local function priceRow(self, row, ok, result, reason)
     if not ok and callable(self.AHSearchPreempted) and self:AHSearchPreempted(reason) then
         return setState(self, row, "deferred", "not_priced")
     end
+    -- Nor is a search past the item's page allowance, which read nothing: a spent budget,
+    -- as searchRow treats the visit's, never a market with nobody else selling.
+    if not ok and reason == "item_pages_spent" then
+        if row.state == "ready" and rowFresh(self, row) and self:AHPostRetailOrForever() then
+            return "budget_spent"
+        end
+        setState(self, row, "deferred", "budget_spent")
+        receipt(self, "task_blocked", row.taskUid, { reasonCode = "throttled" })
+        return
+    end
     if state == "unavailable" then
         -- A bag row keeps the reading as one that could not be taken and asks for a
         -- price (a typed price needs no lowest, applySnapshot); on the modern house the
@@ -4678,6 +4865,10 @@ local function priceRow(self, row, ok, result, reason)
         if isLocalUid(row.taskUid) then
             row.snap = { state = "unavailable", reason = reason, at = frameClock() }
             return applySnapshot(self, row, row.snap, true)
+        end
+        -- An answer that never came is no refusal either (Retail and WoW Forever).
+        if reason == "timeout" and self:AHPostRetailOrForever() then
+            return setState(self, row, "deferred", "not_priced")
         end
         setState(self, row, "blocked", "client_refused")
         -- The search's own sentence where it has one ("this item has variants the
@@ -4694,9 +4885,14 @@ local function priceRow(self, row, ok, result, reason)
     local lowest, scope, cold = lowestOf(state == "empty" and nil or result)
     row.coldRows = cold
     -- The reading, kept: a local row whose terms the player edits re-prices from it
-    -- with no second search, and at the age it was read (applySnapshot).
+    -- with no second search, and at the age it was read (applySnapshot). `head` is the
+    -- cheapest listing as read and `ladder` what a bait is judged over (steps.passBait).
     row.snap = { state = state, lowest = lowest, scope = scope, cold = cold,
-        at = frameClock(), units = steps.unitsOf(state == "empty" and nil or result) }
+        at = frameClock(), units = steps.unitsOf(state == "empty" and nil or result),
+        head = lowest, ladder = steps.ladderOf(state, scope, result) }
+    steps.keepReading(self, row, state, lowest, scope,
+        (ok == true and type(result) == "table" and result.soldOut == true)
+            or (ok ~= true and reason == "own_auction_only"), row.snap.ladder)
     applySnapshot(self, row, row.snap, true)
     -- A live price other than the quote's figure that press agreed to stops on that
     -- difference, accepted on its own press as a recomputed price is (steps.checkPrice).
@@ -4704,6 +4900,57 @@ local function priceRow(self, row, ok, result, reason)
     if recheck ~= nil and live ~= nil and live.unitCopper ~= recheck then
         stopWithDiff(self, row, "price_moved", recheck, live.unitCopper)
     end
+end
+
+-- A market reading's price levels, kept where a bait can be judged over them
+-- (BaitListing.lua, Retail and WoW Forever); nil on every other client and reading.
+function steps.ladderOf(state, scope, result)
+    if state == "empty" or scope ~= "market" or not callable(BBB.BaitLevelsOfSearchResult) then
+        return nil
+    end
+    local ok, levels = pcall(BBB.BaitLevelsOfSearchResult, BBB, result)
+    return ok and type(levels) == "table" and levels or nil
+end
+
+-- The lowest a kept reading is priced against, judged under the setting in force each
+-- time the reading is priced: the first price past a bait, else the cheapest listing as
+-- read. A bait is not the listing a post undercuts, and it rides the reading
+-- (`snap.bait`) for the surface that says what was passed. A reading with no ladder is
+-- left as it is.
+function steps.passBait(snap)
+    if type(snap.ladder) ~= "table" then return end
+    local head, bait = snap.head, nil
+    if positiveInt(head) and callable(BBB.BaitOfLevels) then
+        local ok, verdict = pcall(BBB.BaitOfLevels, BBB, snap.ladder)
+        if ok and type(verdict) == "table" and positiveInt(verdict.wallCopper)
+            and verdict.wallCopper > head then
+            bait = verdict
+        end
+    end
+    snap.lowest, snap.bait = bait and bait.wallCopper or head, bait
+    snap.baitSetting = steps.baitSetting()
+    -- The price past the bait stands on a tier whose owner went unread (it may hold the
+    -- account's own units): priced as a reading whose cheapest listing is such a tier,
+    -- which an undercut never rests on (BBB:AHPostPrice).
+    snap.readScope = snap.readScope or snap.scope
+    snap.scope = (bait and bait.wallUnread) and "owner_unknown" or snap.readScope
+end
+
+-- The bait setting in force, as one comparable value: the percent, or false where the
+-- rule is off or absent.
+function steps.baitSetting()
+    if not callable(BBB.BaitPercent) then return false end
+    local ok, percent = pcall(BBB.BaitPercent, BBB)
+    return ok and percent or false
+end
+
+-- What a surface says of the bait a reading passed: how many units, how far under, and
+-- the cheapest of them.
+function steps.baitNote(snap)
+    local bait = type(snap) == "table" and snap.bait or nil
+    if type(bait) ~= "table" then return nil end
+    return { units = bait.units, farUnits = bait.farUnits, percent = bait.percent,
+        lowCopper = bait.lowCopper }
 end
 
 -- The price a snapshot supports for this row. A price the PLAYER typed is priced
@@ -4742,6 +4989,7 @@ end
 -- new observation, so it emits no receipt and keeps the reading's own instant.
 applySnapshot = function(self, row, snap, fromSearch)
     if type(snap) ~= "table" then return end
+    steps.passBait(snap)
     local lowest, scope, cold = snap.lowest, snap.scope, snap.cold
     if isLocalUid(row.taskUid) then
         -- A local row's operation is measured off the price sources at the moment it
@@ -4758,10 +5006,12 @@ applySnapshot = function(self, row, snap, fromSearch)
                 row.sentence = unreadText()
                 -- Which of the two waits this is, for a surface that words them apart.
                 row.unread = true
+                if not action then row.suggest = steps.lastSeenOffer(self, row) end
             else
                 -- Nothing to measure a price against: the listing's own figure is
-                -- OFFERED, and the row posts only what the player takes or types.
-                row.suggest = suggestionFor(self, row, snap)
+                -- OFFERED, else the version's last-seen one, and the row posts only what
+                -- the player takes or types.
+                row.suggest = suggestionFor(self, row, snap) or steps.lastSeenOffer(self, row)
             end
             return
         end
@@ -4775,7 +5025,7 @@ applySnapshot = function(self, row, snap, fromSearch)
             -- what the player takes or types.
             setState(self, row, "deferred", "needs_price")
             row.overMax = { lowestCopper = positiveInt(lowest), at = snap.at,
-                maxCopper = positiveInt(row.action.maxUnitCopper) }
+                maxCopper = positiveInt(row.action.maxUnitCopper), bait = steps.baitNote(snap) }
             row.suggest = suggestionFor(self, row, snap)
             return
         end
@@ -4793,7 +5043,8 @@ applySnapshot = function(self, row, snap, fromSearch)
                 local max = action.maxUnitCopper
                 local over = type(max) == "number" and max < action.minUnitCopper
                 if positiveInt(lowest) or over then
-                    local figures = { lowestCopper = positiveInt(lowest),
+                    -- The line names the lowest listing: with a bait passed, the bait's own.
+                    local figures = { lowestCopper = positiveInt(snap.bait and snap.head or lowest),
                         minCopper = action.minUnitCopper, maxCopper = over and max or nil,
                         vendorCopper = not over and steps.vendorOver(self, action, lowest) or nil }
                     if not over and figures.vendorCopper == nil then
@@ -4852,8 +5103,11 @@ applySnapshot = function(self, row, snap, fromSearch)
         reference = row.action.basis,
         -- A competing listing under the player's own price: a warning the bar says,
         -- never a substitution.
-        cheaperCopper = (row.action.fixed and lowest ~= nil and lowest < price) and lowest
-            or nil,
+        cheaperCopper = (row.action.fixed and positiveInt(snap.head or lowest) ~= nil
+            and (snap.head or lowest) < price) and (snap.head or lowest) or nil,
+        -- The bait the reading passed, where the figure is the first price past it less
+        -- the undercut: how many units and how far under, for the line that says so.
+        bait = steps.baitNote(snap),
     }
     row.pricedAt = snap.at
     setState(self, row, "ready", nil)
@@ -4890,6 +5144,7 @@ local function searchRow(self, row, band, done)
     -- row took the slot from leaves the row, its reading and `pricing` to that newer one.
     row.searchSeq = (row.searchSeq or 0) + 1
     local seq = row.searchSeq
+    local kept = nil
     local started = self:AHSearch({
         itemId = row.itemId,
         -- The row's variant goes with its id, so the search's one identity rule
@@ -4918,7 +5173,7 @@ local function searchRow(self, row, band, done)
                 self:AHPostObserveRoundTrip(frameClock() - startedAt)
             end
             local superseded = row.searchSeq ~= seq and self:AHPostRetailOrForever()
-            if not superseded then priceRow(self, row, searchOk, result, searchReason) end
+            if not superseded then kept = priceRow(self, row, searchOk, result, searchReason) end
             if done then
                 if preempted then done(false, searchReason, superseded) else done(true, nil) end
             end
@@ -4929,6 +5184,8 @@ local function searchRow(self, row, band, done)
         priceRow(self, row, false, nil, "adapter_disabled")
         if done then done(true, nil) end
     end
+    -- A re-read refused over a reading it kept, said as the visit's spent budget is.
+    if kept == "budget_spent" then return false, kept end
     return true
 end
 
@@ -6046,6 +6303,9 @@ local function observeHandler(self, event, first, second)
         return
     end
     if event == "AUCTION_HOUSE_POST_ERROR" then
+        -- While the client holds the post for the second press nothing of it was sent, so
+        -- the error is another post's (the player's own in the game's sell frame).
+        if attempt.awaiting then return end
         attempt.postError = true
         -- Inside a multisell the client has not finished, an error is not the client
         -- saying the rest failed (FAILURE says that): the window waits on the
@@ -6292,6 +6552,7 @@ settleAttempt = function(self)
     end
 
     row.outcome = outcome
+    if outcome == "failed" then steps.forgetRefused(self, row) end
     -- A post the client refused after its call listed nothing, so the task-list row it
     -- was counted against owes those units again: they are not "already listed" to a
     -- later press or a rebuild (AHPostQueueBuild carries the count). Nor does it hold
@@ -6564,6 +6825,7 @@ function steps.reopenLate(self, row)
     row.showError, row.errorCode = nil, nil
     attempt = row
     steps.trackPost(row)
+    steps.rememberPost(self, row)
     local owner = rowsByUid[row.taskUid]
     if owner ~= nil and not isLocalUid(owner.taskUid) then
         notePosted(self, owner, row.quantity, row)
@@ -6572,17 +6834,56 @@ function steps.reopenLate(self, row)
     return true
 end
 
--- Remember the price, stack and duration this item was just posted at, per market
--- (`BBB:AHPostRememberedTerms`). The row's own stack shape, not the one press's: a
--- legacy row of three stacks of twenty is remembered as that, and a commodity as its
--- one collapsed quantity.
-local function rememberPost(self, row, prepared, durationCode)
+-- The price, stack and duration a post is remembered at, per market
+-- (`BBB:AHPostRememberedTerms`), taken as the post opens: the row's own stack shape, not
+-- the one press's. A legacy row of three stacks of twenty is remembered as that, and a
+-- commodity as its one collapsed quantity.
+local function termsOf(row, prepared, durationCode)
     local stack = positiveInt(row.stackSize) or prepared.stackSize
     local stacks = positiveInt(row.numStacks) or 1
     if prepared.commodity then stack, stacks = prepared.quantity, 1 end
     if stack and stack > 1000 then stack = 1000 end
-    return rememberTerms(self, row.itemId, row.variant, prepared.unitCopper, stack, stacks,
-        durationCode)
+    return { unit = prepared.unitCopper, stack = stack, stacks = stacks, duration = durationCode }
+end
+
+-- Remember a post's terms once its call has gone out, with the whole reading it was
+-- priced over where the lane kept one, and keep what they replaced: a post the server
+-- then refuses gives it back (steps.forgetRefused). A post the client is holding for a
+-- second press has sent nothing, and is remembered by the press that confirms it.
+function steps.rememberPost(self, post)
+    local terms = post.terms
+    if type(terms) ~= "table" then return false end
+    post.terms = nil
+    local market, key = self:AHPostTermsMarketKey(), identityKey(post.itemId, post.variant)
+    local held = steps.marketTerms(self)
+    local before = held and held[key] or false
+    local reading = market and steps.readings[market .. "|" .. key]
+    -- Remembered as the post was priced: past a bait under the setting in force.
+    if reading then reading = { lowest = (steps.readingLowest(reading)), at = reading.at } end
+    local ok, written = rememberTerms(self, post.itemId, post.variant, terms.unit, terms.stack,
+        terms.stacks, terms.duration, reading)
+    if ok then
+        post.remembered = { market = market, key = key, before = before, text = written,
+            terms = terms }
+    end
+    return ok
+end
+
+-- A post the server refused listed nothing: the entry it wrote goes back to what stood
+-- there, unless a later post has written it since.
+function steps.forgetRefused(self, post)
+    local kept = post.remembered
+    post.remembered = nil
+    if type(kept) ~= "table" or not callable(self.GlobalTable) then return end
+    -- Kept on the post: one the client shows listed after all is remembered again
+    -- (steps.reopenLate).
+    post.terms = kept.terms
+    local ok, store = pcall(self.GlobalTable, self, "auctioningTerms")
+    local entry = ok and type(store) == "table" and store[kept.market] or nil
+    if type(entry) == "table" and type(entry.terms) == "table"
+        and entry.terms[kept.key] == kept.text then
+        entry.terms[kept.key] = kept.before or nil
+    end
 end
 
 -- Where the difference is recorded so the surface can render it and the next click
@@ -6738,6 +7039,21 @@ end
 -- against no competing lowest (snapshotPrice).
 function steps.checkPrice(self, row, opts, press)
     local taskUid = press.taskUid
+    -- The bait setting moved since the row was priced: its reading is judged again
+    -- before the price is checked, so the press stops on the difference.
+    local snap = row.snap
+    local priced = nil
+    if type(snap) == "table" and type(snap.ladder) == "table"
+        and snap.baitSetting ~= steps.baitSetting() then
+        priced = row.live and row.live.unitCopper or nil
+        applySnapshot(self, row, snap)
+        if row.state ~= "ready" then
+            if row.state == "skipped" then
+                receipt(self, "task_skipped", taskUid, { reasonCode = row.reason })
+            end
+            return false, row.reason
+        end
+    end
     local price, priceReason = snapshotPrice(self, row, {
         state = "answered",
         lowest = row.live and row.live.lowestCopper or nil,
@@ -6758,7 +7074,9 @@ function steps.checkPrice(self, row, opts, press)
         setState(self, row, "blocked", priceReason or "validation_failed")
         return false, priceReason or "validation_failed"
     end
-    local shown = tonumber(opts.unitCopper)
+    -- A press that names no figure agreed to the one the row held before it was judged
+    -- again.
+    local shown = tonumber(opts.unitCopper) or priced
     if shown ~= nil and shown ~= price
         and not accepts(row, opts, "price_moved", shown, price) then
         return stopWithDiff(self, row, "price_moved", shown, price)
@@ -7083,6 +7401,20 @@ function BBB:AHPostConfirm(taskUid, opts)
         return false, reason, refusal
     end
 
+    -- The post the press lists is the one the row's figure was drawn for. Where the game
+    -- names the item a commodity only after the reading that sized the row (or the other
+    -- way round), the press would list another quantity than the bar shows: the row is
+    -- priced again over its reading first, and the next press lists what it then shows.
+    if (row.commodity == true) ~= (prepared.commodity == true) then
+        if press.localRow then
+            commodityVerdicts[row.identity] = prepared.commodity == true
+            syncDirty = true
+        end
+        row.commodity = prepared.commodity == true
+        applySnapshot(self, row, row.snap)
+        return false, "price_stale"
+    end
+
     local token, armReason = self:ArmAction("post", prepared)
     if not token then return false, armReason or "validation_failed" end
 
@@ -7144,6 +7476,7 @@ function BBB:AHPostConfirm(taskUid, opts)
         stamps = stamps,
         ownedBefore = ownedBefore or 0,
         at = (type(serverNow) == "number") and math.floor(serverNow) or nil,
+        terms = termsOf(row, prepared, action.durationCode),
         done = false,
     }
     armObserver(self)
@@ -7186,7 +7519,6 @@ function BBB:AHPostConfirm(taskUid, opts)
             -- instead of staying open for whatever event comes next.
             row.awaitingConfirmation = true
             row.commodity = prepared.commodity
-            rememberPost(self, row, prepared, action.durationCode)
             -- The exact tuple the client is holding the post against, for the
             -- second press to replay — never rebuilt from the row, which could have
             -- re-priced in between.
@@ -7231,8 +7563,8 @@ function BBB:AHPostConfirm(taskUid, opts)
     -- already, listed nothing.
     if not (pending.done and pending.outcome == "failed") then
         notePosted(self, row, pending.quantity, pending)
+        steps.rememberPost(self, pending)
     end
-    rememberPost(self, row, prepared, action.durationCode)
     if stillOpen() then
         attempt.depositCopper = prepared.depositCopper
         armWindowDeadline(self, pending)
@@ -7355,6 +7687,7 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
         -- What the attempt recorded where one is open: a multisell that settled short
         -- inside the call listed only what it saw.
         notePosted(self, row, pending ~= nil and pending.quantity or held.quantity, pending)
+        if pending ~= nil then steps.rememberPost(self, pending) end
     end
     -- A client that announced nothing still gets a deadline rather than an open
     -- window: silence closes at `unknown`, which is what a later reconciliation

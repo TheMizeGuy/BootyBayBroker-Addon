@@ -1118,8 +1118,7 @@ local function readModern(self, trailing)
     if unreadable and not self._ownedDecodeWarned then
         self._ownedDecodeWarned = true
         self:Print(BBB.FormatLabel("CMD_OWNED_DECODE_FAILED",
-            "The owner list reported %d auctions but none"
-            .. " could be read. Nothing was stored.", #list))
+            "Your %d auctions could not be read, so nothing was stored.", #list))
     end
     recordEntryNames(self, entries)
     self:StoreOwnedAuctions("modern", entries, trailing, {
@@ -1257,8 +1256,7 @@ local function readLegacy(self, trailing)
         -- Once per session: otherwise the lane fails silently while the desktop syncs a
         -- stale snapshot.
         self:Print(BBB.FormatLabel("CMD_OWNED_DECODE_FAILED",
-            "The owner list reported %d auctions but none"
-            .. " could be read. Nothing was stored.", num))
+            "Your %d auctions could not be read, so nothing was stored.", num))
     end
     recordEntryNames(self, entries)
     self:StoreOwnedAuctions("legacy", entries, trailing, {

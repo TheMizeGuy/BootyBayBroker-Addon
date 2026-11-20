@@ -89,7 +89,7 @@ local TEXT = {
     forAnyone = function() return label("UI_TASKS_FOR_ANYONE", "—") end,
     pick = function()
         return label("UI_TASKS_PICK",
-            "Select a task to see where to do it. Double-click one to go there.")
+            "Select a task to see where to do it.")
     end,
     titleNone = function() return label("UI_TASKS_TITLE_NONE", "No task list yet") end,
     -- A standalone install waits on no delivery, so its title says no "yet".
@@ -1123,7 +1123,7 @@ end
 
 local function acknowledge(row)
     if type(row) ~= "table" or not isNote(row.kind) then return false end
-    ask("AcknowledgeWorkflowTask", row.ordinal)
+    ask("AcknowledgeWorkflowTask", row.ordinal, true)
     BBB:TasksViewRefresh()
     return true
 end

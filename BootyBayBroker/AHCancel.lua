@@ -124,6 +124,15 @@ local function frameClock()
     return nil
 end
 
+-- The server clock's whole second, or nil where the client answers none: the instant a
+-- verdict's market was read, which a surface ages (unlike the frame clock, it is a date).
+local function serverSecond(self)
+    local ok, now = guarded(self.ServerNow, self)
+    now = ok and tonumber(now) or nil
+    if now == nil or now ~= now or now < 1 or now >= 2 ^ 53 then return nil end
+    return math.floor(now)
+end
+
 -- A COUNT the client answered with, held to the shape its uses require before any of
 -- them run: a finite, non-negative integer. The four clauses each reject a different
 -- shape, in the idiom `OwnedAuctions.lua`'s own `ownedCount` uses — a NaN is truthy
@@ -329,8 +338,12 @@ local function ownedEntry(o)
         timeLeftBand = bandOf(o.band),
         saleStatus = (tonumber(o.saleStatus) == 1) and 1 or 0,
         link = o.link,
-        -- The modern item key's suffix (an ItemNameDescription id), 0 or nil for none.
+        -- The modern item key's suffix (an ItemNameDescription id), 0 or nil for none, and
+        -- its item level: the version a gear listing is searched by (buildWorklist).
         itemSuffix = o.itemSuffix,
+        itemLevel = o.itemLevel,
+        -- A bid-only listing: the modern buyout is nilable and the legacy one reads 0.
+        noBuyout = buyout <= 0 or nil,
         -- The modern cancel addresses a value rather than a row position, so the id is
         -- carried through the shared entry: an id re-read from a list that moved could
         -- name another auction. Absent on legacy, which cancels by index.
@@ -427,6 +440,7 @@ local function readModernOwned()
                 -- matches a suffixed task by it on this house as on the legacy one.
                 link = type(row.itemLink) == "string" and row.itemLink or nil,
                 itemSuffix = tonumber(row.itemKey.itemSuffix),
+                itemLevel = tonumber(row.itemKey.itemLevel),
                 -- The collector's own derivation, seconds first, on the wire's 1..4
                 -- scale (`OwnedAuctions.lua` OwnedAuctionTimeLeftBand), so the two
                 -- readers agree and nothing downstream holds two scales. Looked up at
@@ -779,6 +793,8 @@ local function cancelVerdict(self, row, rule, item, lowest)
     if type(row) ~= "table" or type(rule) ~= "table" then return "unavailable" end
     local kind = rule.kind
     if kind == "all" then return "propose" end
+    -- The two rules that read a buyout cannot judge a listing that states none.
+    if row.noBuyout and (kind == "below_min" or kind == "undercut") then return "unavailable" end
     if kind == "below_min" then
         local floor = leafCopper(item and item.min) or leafCopper(rule.minUnitCopper)
         if floor == nil then return "above_min" end
@@ -879,6 +895,38 @@ end
 -- cancels it) and is left off. Links are read by Containers.lua's ParseItemLink, never a
 -- pattern of its own (the suffix is the seventh payload field). Each work item carries
 -- the suffix its search is asked with: the listing's own, else the key's.
+--
+-- On Retail and WoW Forever a gear listing is searched by its own version, which the item's
+-- id alone does not address: answers the house suffix (WoW Forever, 0 for plain gear, as
+-- Watch asks), the house key (Retail, where its level or suffix adds to the id, as the post
+-- lane asks) and the tag its readings and page ledger are keyed by, or nil.
+local function houseVersion(row)
+    if row.auctionId == nil or not callable(BBB.GetGameVersion) then return nil end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    if ok and version == "forever" then
+        local suffix = tonumber(row.itemSuffix) or 0
+        if suffix > 0 then
+            if not (callable(BBB.ItemSuffixBonus) and BBB:ItemSuffixBonus(row.itemId, suffix)) then
+                return nil
+            end
+        else
+            local kind = callable(BBB.ItemVersionKind) and BBB:ItemVersionKind(row.itemId) or nil
+            if kind ~= "versions" and kind ~= "plain" then return nil end
+            -- An item the house still addresses by its id alone is no equipment to it.
+            if callable(BBB.AHSearchKeyVerdict) and BBB:AHSearchKeyVerdict(row.itemId) == "proceed" then
+                return nil
+            end
+        end
+        return suffix, nil, "s" .. suffix
+    elseif ok and version == "retail" and callable(BBB.AHSearchHouseKey) then
+        local key = BBB:AHSearchHouseKey({ itemID = row.itemId, itemLevel = row.itemLevel,
+            itemSuffix = row.itemSuffix }, row.itemId)
+        if key == nil or (key.itemLevel == 0 and key.itemSuffix == 0) then return nil end
+        return nil, key, "k" .. key.itemLevel .. ":" .. key.itemSuffix
+    end
+    return nil
+end
+
 local function buildWorklist(action, rows)
     local wanted = {}
     for _, entry in ipairs(action.items or {}) do
@@ -908,7 +956,11 @@ local function buildWorklist(action, rows)
             if matched then
                 local suffixId = candidate.suffix
                 if readable then suffixId = variant end
-                work[#work + 1] = { row = row, item = candidate.entry, suffixId = suffixId }
+                local item = { row = row, item = candidate.entry, suffixId = suffixId }
+                if suffixId == nil or suffixId == 0 then
+                    item.houseSuffix, item.houseKey, item.version = houseVersion(row)
+                end
+                work[#work + 1] = item
                 break
             end
         end
@@ -995,6 +1047,9 @@ local function rebuildQueue()
             -- and a surface that read every proposal as an undercut labelled an expiring
             -- listing "undercut" (pane 1, the cancel scan's verdict column).
             ruleKind = entry.ruleKind,
+            -- The bait setting the verdict was reached under (false: none), so a pane
+            -- can tell a verdict another setting reached from its own.
+            bait = entry.bait,
             timeLeftBand = entry.timeLeftBand,
             -- A legacy row the owner list no longer accounts for, after the player
             -- asked to check its new numbers: it is never pointed at another listing,
@@ -1003,6 +1058,12 @@ local function rebuildQueue()
             -- The market behind this proposal is being read again (AHCancelRecheck):
             -- nothing cancels on it until the answer re-derives the verdict.
             rechecking = entry.rechecking and true or nil,
+            -- The listing's own auction (modern), so a pane joins a verdict to its listing
+            -- and never to a sibling alike in every other cell.
+            auctionId = entry.auctionId,
+            -- When the market reading behind the verdict was taken (serverSecond): an
+            -- instant, not a figure, so it rides on every row.
+            checkedAt = entry.verdict ~= "unavailable" and entry.checkedAt or nil,
         }
         queue[index] = model
     end
@@ -1076,12 +1137,20 @@ local function stopScan(self, reason, blocked)
     rebuildQueue()
 end
 
+-- The bait setting a reading's lowest was judged under (BaitListing.lua): a reading
+-- judged under another stands in for no search.
+local function baitSetting()
+    if not callable(BBB.BaitPercent) then return false end
+    local ok, percent = pcall(BBB.BaitPercent, BBB)
+    return ok and percent or false
+end
+
 -- One resolved item: the search's answer turned into a verdict and a risk. `known` is the
 -- lowest listing whose owner the client named. A proposal only a cold row makes is not
 -- made: an uncached owner may be this account's own alt (spec 03 `owner_unknown`), so the
 -- listing reads "could not be checked". `batch` marks a listing resolved inside a run of
 -- this visit's readings, whose queue build waits for the run's end.
-local function resolveItem(self, work, lowest, lowestAt, unavailable, known, batch)
+local function resolveItem(self, work, lowest, lowestAt, unavailable, known, batch, checkedAt)
     local verdict
     if unavailable then
         verdict = "unavailable"
@@ -1101,6 +1170,8 @@ local function resolveItem(self, work, lowest, lowestAt, unavailable, known, bat
         timeLeftBand = work.row.timeLeftBand,
         lowestCopper = lowest,
         lowestAt = lowestAt,
+        -- The bait setting the lowest was judged under (readingStale).
+        bait = baitSetting(),
         verdict = verdict,
         ruleKind = type(scan.rule) == "table" and scan.rule.kind or nil,
         riskCopper = riskOf(work.row, lowest),
@@ -1121,6 +1192,14 @@ local function resolveItem(self, work, lowest, lowestAt, unavailable, known, bat
         -- The VARIANT of the listing, carried rather than re-parsed: the worklist read
         -- it off the listing's own link (the key's where the link names none).
         variant = work.suffixId,
+        -- The version its market is searched by (houseVersion), for a re-read.
+        houseSuffix = work.houseSuffix,
+        houseKey = work.houseKey,
+        version = work.version,
+        noBuyout = work.row.noBuyout,
+        -- Only the undercut rule's verdict is decided by the market reading.
+        checkedAt = type(scan.rule) == "table" and scan.rule.kind == "undercut" and checkedAt
+            or nil,
     }
     if verdict == "propose" then scan.proposed = scan.proposed + 1 end
     if verdict == "unavailable" then scan.unavailable = scan.unavailable + 1 end
@@ -1152,17 +1231,20 @@ end
 -- stand in for a search (BBB.AH_CANCEL_READING_REUSE). Keyed by the item and the
 -- variant the search is asked with, so a reading is only ever reused for the listings
 -- the same search would have answered for.
-local function readingKeyOf(itemId, suffixId)
-    return tostring(itemId) .. ":" .. tostring(suffixId or 0)
+local function readingKeyOf(itemId, suffixId, version)
+    local key = tostring(itemId) .. ":" .. tostring(suffixId or 0)
+    if version ~= nil then key = key .. ":" .. version end
+    return key
 end
 
 local function readingKey(work)
-    return readingKeyOf(work.row.itemId, work.suffixId)
+    return readingKeyOf(work.row.itemId, work.suffixId, work.version)
 end
 
 local function freshReading(work)
     local reading = lane.readings[readingKey(work)]
     if type(reading) ~= "table" or reading.visit ~= lane.visit then return nil end
+    if reading.bait ~= baitSetting() then return nil end
     local now = frameClock()
     if now == nil or reading.at == nil then return nil end
     local age = now - reading.at
@@ -1172,10 +1254,10 @@ local function freshReading(work)
     return reading
 end
 
-local function keepReading(work, lowest, known, at)
+local function keepReading(work, lowest, known, at, checkedAt)
     if at == nil then return end
     lane.readings[readingKey(work)] = { lowest = lowest, known = known, at = at,
-        visit = lane.visit }
+        checkedAt = checkedAt, visit = lane.visit, bait = baitSetting() }
 end
 
 -- One listing's per-unit price, or nil for one that states no usable figure.
@@ -1197,6 +1279,23 @@ local function lowestOf(result)
     if type(result) ~= "table" or type(result.rows) ~= "table" then return nil, nil end
     local lowest = unitOf(result.rows[1])
     if lowest == nil then return nil, nil end
+    -- A bait under the market undercuts nobody (BaitListing.lua, Retail and WoW Forever):
+    -- the first price past it is the lowest a listing is held against.
+    if callable(BBB.BaitOfSearchResult) then
+        local ok, bait = pcall(BBB.BaitOfSearchResult, BBB, result)
+        local wall = ok and type(bait) == "table" and tonumber(bait.wallCopper) or nil
+        if wall ~= nil and wall > lowest then
+            if not bait.wallUnread then return wall, wall end
+            -- That price stands on a tier whose owner went unread: the named lowest is
+            -- the first listing at or over it whose owner the client named.
+            for _, row in ipairs(result.rows) do
+                local unit = type(row) == "table" and row.hasAllInfo ~= false and unitOf(row)
+                    or nil
+                if unit ~= nil and unit >= wall then return wall, unit end
+            end
+            return wall, nil
+        end
+    end
     for _, row in ipairs(result.rows) do
         if type(row) == "table" and row.hasAllInfo ~= false then
             local unit = unitOf(row)
@@ -1204,6 +1303,14 @@ local function lowestOf(result)
         end
     end
     return lowest, nil
+end
+
+-- A version's answer whose every row was set aside, another version's or unread: the house
+-- answered, and not with nothing, so it is no "nobody else is selling" (AHPost.lua
+-- AHPostSnapshotVerdict reads its own the same way).
+local function setAsideOnly(result)
+    if type(result) ~= "table" or lowestOf(result) ~= nil then return false end
+    return (tonumber(result.versionDropped) or 0) + (tonumber(result.versionUnread) or 0) > 0
 end
 
 -- How often a sweep waiting on the client's query gate reads it again: the
@@ -1276,7 +1383,8 @@ sweepNext = function(self, chained)
         end
         local reading = work ~= nil and freshReading(work) or nil
         if reading == nil then break end
-        resolveItem(self, work, reading.lowest, reading.at, false, reading.known, true)
+        resolveItem(self, work, reading.lowest, reading.at, false, reading.known, true,
+            reading.checkedAt)
         reused = true
         scan.index = scan.index + 1
     end
@@ -1302,8 +1410,7 @@ sweepNext = function(self, chained)
     -- ledger (`AHC_MAX_TOTAL_PAGES`) under the identity it is asked with, so one shared
     -- identity would exhaust it and read later items as an empty market. An item whose
     -- own allowance is spent is not searched: it reads "could not be checked".
-    local pageIdentity = tostring(scan.taskUid) .. "|" .. tostring(work.row.itemId)
-        .. ":" .. tostring(work.suffixId or 0)
+    local pageIdentity = tostring(scan.taskUid) .. "|" .. readingKey(work)
     local stateOk, searchState = guarded(self.AHSearchState, self)
     if stateOk and type(searchState) == "table" and type(searchState.pagesByTask) == "table"
         and (tonumber(searchState.pagesByTask[pageIdentity]) or 0)
@@ -1331,6 +1438,8 @@ sweepNext = function(self, chained)
         -- runs for a cancel too: a base-name read of a suffixed listing compares it
         -- with every version of the item, or on the legacy house with none at all.
         suffixId = work.suffixId,
+        houseSuffix = work.houseSuffix,
+        houseKey = work.houseKey,
         qty = work.row.count,
         -- P0b, the band for a run the player started: a "Buy next" or a post
         -- confirmation preempts it, while P1's refresh floor (`AHC_REFRESH_MIN`) would
@@ -1371,11 +1480,13 @@ sweepNext = function(self, chained)
                     return awaitGate(self, scan)
                 end
             end
-            if ok then
+            if ok and work.version ~= nil and setAsideOnly(result) then
+                resolveItem(self, work, nil, nil, true)
+            elseif ok then
                 local lowest, known = lowestOf(result)
-                local at = frameClock()
-                keepReading(work, lowest, known, at)
-                resolveItem(self, work, lowest, at, false, known)
+                local at, checkedAt = frameClock(), serverSecond(self)
+                keepReading(work, lowest, known, at, checkedAt)
+                resolveItem(self, work, lowest, at, false, known, false, checkedAt)
             else
                 -- A refused query is not an empty market, and `own_auction_only` is
                 -- not a refusal at all in this lane's terms: it means every listing
@@ -1386,9 +1497,9 @@ sweepNext = function(self, chained)
                 local undercut = type(scan.rule) == "table" and scan.rule.kind == "undercut"
                 if reason == "own_auction_only" then
                     -- Nobody else is selling: a reading like any other.
-                    local at = frameClock()
-                    keepReading(work, nil, nil, at)
-                    resolveItem(self, work, nil, at, false)
+                    local at, checkedAt = frameClock(), serverSecond(self)
+                    keepReading(work, nil, nil, at, checkedAt)
+                    resolveItem(self, work, nil, at, false, nil, false, checkedAt)
                 elseif reason == "item_key_ambiguous" and not undercut then
                     resolveItem(self, work, nil, frameClock(), false)
                 else
@@ -2464,6 +2575,8 @@ local function readingStale(self, entry)
     end
     if entry.unchecked then return false end
     if entry.rechecking then return true end
+    -- A lowest judged under another bait setting is not the one this setting would reach.
+    if entry.bait ~= nil and entry.bait ~= baitSetting() then return true end
     local now, at = frameClock(), tonumber(entry.lowestAt)
     if now == nil or at == nil then return false end
     return (now - at) > self:AHCancelReadingMaxAge()
@@ -2490,14 +2603,18 @@ local function settleRecheck(self, sweep, key, fine, lowest, known, at, settled)
         if callable(settled) then pcall(settled, false, flipped) end
         return
     end
+    local checkedAt = fine and at ~= nil and serverSecond(self) or nil
     for _, entry in ipairs(scan.resolved or {}) do
-        if entry.rechecking and readingKeyOf(entry.itemId, entry.variant) == key then
+        if entry.rechecking and readingKeyOf(entry.itemId, entry.variant, entry.version) == key then
             entry.rechecking = nil
             if fine then
                 local row = { unitCopper = entry.ownUnitCopper, count = entry.count,
-                    timeLeftBand = entry.timeLeftBand }
+                    timeLeftBand = entry.timeLeftBand, noBuyout = entry.noBuyout }
                 entry.lowestCopper, entry.knownCopper = lowest, known
                 entry.lowestAt, entry.unchecked = at, nil
+                entry.bait = baitSetting()
+                entry.checkedAt = type(scan.rule) == "table" and scan.rule.kind == "undercut"
+                    and checkedAt or nil
                 local was = entry.verdict
                 local verdict = verdictOver(self, entry, row)
                 if was == "propose" then scan.proposed = scan.proposed - 1 end
@@ -2511,7 +2628,8 @@ local function settleRecheck(self, sweep, key, fine, lowest, known, at, settled)
         end
     end
     if fine and at ~= nil then
-        lane.readings[key] = { lowest = lowest, known = known, at = at, visit = lane.visit }
+        lane.readings[key] = { lowest = lowest, known = known, at = at, checkedAt = checkedAt,
+            visit = lane.visit, bait = baitSetting() }
     end
     rebuildQueue()
     if callable(settled) then pcall(settled, fine and true or false, flipped) end
@@ -2532,7 +2650,7 @@ function BBB:AHCancelRecheck(taskUid, index, settled)
     local allowed, why = self:WorkflowSearchAllowed()
     if not allowed then return false, ruleRefusal(self, why) end
     local sweep = scan
-    local key = readingKeyOf(built.itemId, built.variant)
+    local key = readingKeyOf(built.itemId, built.variant, built.version)
     local pageIdentity = tostring(taskUid) .. "|" .. key
     -- The sweep's own guard: a search past the item's page allowance reads no page and
     -- answers an empty market, which is not "nobody else is selling".
@@ -2543,13 +2661,17 @@ function BBB:AHCancelRecheck(taskUid, index, settled)
         return false, "item_pages_spent"
     end
     for _, entry in ipairs(scan.resolved) do
-        if readingKeyOf(entry.itemId, entry.variant) == key then entry.rechecking = true end
+        if readingKeyOf(entry.itemId, entry.variant, entry.version) == key then
+            entry.rechecking = true
+        end
     end
     rebuildQueue()
     local handled, read = false, false
     local started, reason = self:AHSearch({
         itemId = built.itemId,
         suffixId = built.variant,
+        houseSuffix = built.houseSuffix,
+        houseKey = built.houseKey,
         qty = built.count,
         -- The band of a press's own re-price (AHPost.lua `checkFreshness`).
         band = "P0",
@@ -2559,7 +2681,8 @@ function BBB:AHCancelRecheck(taskUid, index, settled)
         onDone = function(ok, result, why2)
             if handled then return end
             handled = true
-            if ok and (tonumber(type(result) == "table" and result.pagesRead) or 0) > 0 then
+            if ok and (tonumber(type(result) == "table" and result.pagesRead) or 0) > 0
+                and not (built.version ~= nil and setAsideOnly(result)) then
                 read = true
                 local lowest, known = lowestOf(result)
                 return settleRecheck(self, sweep, key, true, lowest, known, frameClock(), settled)
@@ -3047,8 +3170,16 @@ end
 -- Is the attempt's listing gone? Compared on the identity tuple (later indices shift
 -- after a cancel), as fewer listings with the tuple than at the click, never "none
 -- left": a bulk poster's listings are identical, so one of two cancelled leaves a match.
--- The post lane counts its own listing the same way (matchingOwned).
+-- The post lane counts its own listing the same way (matchingOwned). On the modern house
+-- the listing is its auction id: gone only where a read no longer holds it, and one the
+-- read holds as sold is marked `sold`, since the owned list keeps a sale until its mail.
 local function listingGone(row)
+    if row.auctionId ~= nil then
+        if type(ownedSnapshot) ~= "table" then return false end
+        local live = liveOwned({ auctionId = row.auctionId })
+        if live ~= nil and live.saleStatus == 1 then row.sold = true end
+        return live == nil
+    end
     local now = fingerprintMatches(row.fingerprint)
     if now == nil then return false end
     return now < (tonumber(row.matchesBefore) or 1)
@@ -3161,6 +3292,11 @@ settleAttempt = function(self)
     -- another module's handler ran ahead of ours.
     if not row.cancelled and not row.gone and row.observedList then
         row.gone = listingGone(row)
+    end
+    -- A listing that sold while its cancel waited was never cancelled: it settles as the
+    -- server's ItemNotFound does, with its row off the queue.
+    if row.sold and not row.cancelled and not row.refusal then
+        row.refusal, row.blockReason = true, "item_absent"
     end
     -- A held error the server's answer never overtook: the listing still up is the
     -- cancel refused.
@@ -3312,6 +3448,8 @@ onCancelOwnedRefreshed = function(self)
             watchMoney(self, true)
             return
         end
+        settleAttempt(self)
+    elseif attempt.sold then
         settleAttempt(self)
     end
 end

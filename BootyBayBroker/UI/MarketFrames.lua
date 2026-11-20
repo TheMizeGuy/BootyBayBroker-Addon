@@ -57,28 +57,27 @@ TEXT.closedApp = function()
 end
 TEXT.closedAppLive = function()
     return label("MARKET_STATE_CLOSED_APP_NEXT_LIVE",
-        "They show here on their own within minutes while the desktop app is running.")
+        "They show here within minutes while it is running.")
 end
 TEXT.closedAppReload = function()
     return label("MARKET_STATE_CLOSED_APP_NEXT_RELOAD",
-        "They load when you /reload after the desktop app has written them.")
+        "Type /reload once it has written them.")
 end
 TEXT.closedAppScanNext = function()
     return label("MARKET_STATE_CLOSED_APP_SCAN_NEXT",
-        "They show here as soon as they arrive, or when you next scan the auction house.")
+        "They show here as they arrive, or after your next scan.")
 end
 TEXT.closedAppScanFlush = function()
-    return label("MARKET_STATE_CLOSED_APP_SCAN_FLUSH", "They arrive after your next /reload or"
-        .. " logout, or show here when you next scan the auction house.")
+    return label("MARKET_STATE_CLOSED_APP_SCAN_FLUSH",
+        "They arrive after a /reload or logout, or with your next scan.")
 end
 TEXT.closedAppPress = function()
     return label("MARKET_STATE_CLOSED_APP_NEXT_PRESS",
-        "They load when you press Reload after the desktop app has written them.")
+        "Press Reload once it has written them.")
 end
 TEXT.closedAppScanPress = function()
-    return label("MARKET_STATE_CLOSED_APP_SCAN_PRESS", "They load when you press Reload after"
-        .. " the desktop app has written them, or show here when you next scan the auction"
-        .. " house.")
+    return label("MARKET_STATE_CLOSED_APP_SCAN_PRESS",
+        "Reload once it has written them, or scan the auction house.")
 end
 TEXT.reload = function() return label("UI_STATE_RELOAD", "Reload") end
 TEXT.closedScan = function()
@@ -87,7 +86,7 @@ TEXT.closedScan = function()
 end
 TEXT.closedScanNext = function()
     return label("MARKET_STATE_CLOSED_SCAN_NEXT",
-        "Scan it at an auctioneer; the Market fills when the scan finishes.")
+        "Scan it at an auctioneer.")
 end
 TEXT.showAll = function() return label("MARKET_SHOW_ALL", "Show all") end
 TEXT.noMatchTitle = function()

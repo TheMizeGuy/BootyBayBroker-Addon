@@ -33,13 +33,21 @@ local DB_DEFAULTS = {
         -- interface sounds and three chat notices. One sub-table per surface.
         merchantdock = { enabled = true },
         bankdock = { enabled = true },
-        craftOverlay = { rows = true, detail = true },
+        craftOverlay = { rows = true, detail = true, basis = "buyout" },
         sound = { enabled = true },
         chat = { scan = true, peers = true, vendor = true, watch = true },
         -- Watch's alert sound (AHWatch.lua, WoW Forever).
         watch = { sound = true },
         -- The price in the game's own Sell slot (AHSellSlot.lua, WoW Forever).
         sellSlot = { price = true },
+        -- `copper`, every money field typed as one box in copper (Preferences.lua
+        -- `money.copper`), has NO default: unset is off, the three coin boxes.
+        moneyEntry = {},
+        -- A bait listing is passed when pricing (BaitListing.lua, Retail and WoW Forever).
+        -- `skip`, the switch, and `percent`, the step as the Settings page's choice id,
+        -- have NO default: unset reads on at 20 (Preferences.lua), and AceDB would strip a
+        -- stored value equal to a default at logout.
+        bait = {},
         -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
         -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
         -- value equal to a default at logout, losing the player's choice. `getAll` is an
@@ -287,6 +295,7 @@ function BBB:OnInitialize()
     step(self, "craft overlay", self.InitCraftOverlay)  -- CraftOverlay.lua
     -- The price in the auction house's own Sell slot (WoW Forever alone loads the file).
     step(self, "sell slot", self.InitAHSellSlot)  -- AHSellSlot.lua
+    step(self, "sell bait", self.InitAHSellBait)  -- AHSellBait.lua
     -- Realm/faction are reliable once the player logs in; record then for the helper.
     self:RegisterEvent("PLAYER_LOGIN", "RecordRealm")  -- Bridge.lua
     -- A Pandaren on the Wandering Isle is faction-NEUTRAL at PLAYER_LOGIN, and both the
@@ -1693,7 +1702,7 @@ function BBB:ScanSyncHintText()
         local ok, carries = pcall(self.ScreenExportCarriesScans, self)
         if ok and carries == true then
             return BBB.LocaleLabel("SCANMSG_CHAT_SENDING",
-                "Sending to the desktop app: keep the game in front."), true
+                "Sending: keep the game in front."), true
         end
     end
     return BBB.LocaleLabel("SCANMSG_CHAT_SAVE", "/reload to save."), false
@@ -4473,6 +4482,10 @@ function slash.arms.bags(self, arg, ctx)
         or BBB.LocaleLabel("CMD_BAGS_OFF", "Bag value line off."))
     -- Redraw: unlike a tooltip, the bag line is a standing frame.
     if self.RefreshBagValue then self:RefreshBagValue() end
+    if self.BagLineNoticeText then
+        local okNotice, notice = pcall(self.BagLineNoticeText, self)
+        if okNotice and notice then self:Print(notice) end
+    end
     return true
 end
 

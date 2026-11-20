@@ -1806,13 +1806,10 @@ function BBB:BagLineNoticeText()
         .. " to show.")
 end
 
--- Redraw on demand, for /bbb bags (Core.lua), and say so when the line it switched on has
--- no window to draw in. A trigger, not an accessor: every path runs BagValueText, so it
--- cannot produce a figure the gates refused.
+-- Redraw on demand, for /bbb bags (Core.lua) and the Settings switch. A trigger, not an
+-- accessor: every path runs BagValueText, so it cannot produce a figure the gates refused.
 function BBB:RefreshBagValue()
     if refresh then refresh(true) end
-    local notice = BBB.BagLineNoticeText(self)
-    if notice and type(self.Print) == "function" then self:Print(notice) end
 end
 
 -- The player's own sweep changed (Scanner.lua: the scan-fresh snapshot adopted, withdrawn

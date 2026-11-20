@@ -546,16 +546,6 @@ function TEXT.releaseOff()
 end
 
 -- The list's own empty view, in the two shapes an empty list can take.
-function TEXT.emptyNoLists()
-    return label("SHOP_EMPTY_NO_LISTS", "You have no shopping lists yet.")
-end
-function TEXT.emptyNoListsNext()
-    return label("SHOP_EMPTY_NO_LISTS_NEXT", "Shift-click or drag an item into the box above"
-        .. " to start a list, or press New list to name one first.")
-end
-function TEXT.emptyList()
-    return label("SHOP_EMPTY_LIST", "Nothing is on this list yet.")
-end
 function TEXT.emptyListNext()
     return label("SHOP_EMPTY_LIST_NEXT",
         "Drag an item onto the list, or shift-click one into the box above it.")
@@ -1264,6 +1254,7 @@ function BBB:ShoppingSelect(taskUid)
         -- And its press: a review standing over the task left behind is one no paint of
         -- this task can clear, and would hold the primary slot greyed.
         abandonReviews(nil, taskUid)
+        if taskUid ~= nil and own.updatedClient() then own.releaseStanding(taskUid) end
         -- A delete question asked about one list does not stand over a row of another:
         -- under "All lists" the header's presses act on the selected row's list, so
         -- the question would name one list while Delete acted on the next.
@@ -2651,7 +2642,8 @@ local function statusFor(ok, result, why)
     end
     if why == "own_auction_only" then return "own_only" end
     if why == "cap_missing" then return "needs_cap" end
-    if why == "over_cap_in_sample" or why == "over_cap_only" then
+    -- A sample that met only the player's own listings says nothing of the rest.
+    if why == "over_cap_in_sample" or why == "over_cap_only" or why == "own_only_in_sample" then
         return "partial_sample"
     end
     return "blocked"
@@ -3931,7 +3923,10 @@ own.scheduleRefresh = scheduleRefresh
 -- A repaint of its OWN on the next frame, never folded into one already pending: the
 -- server's quote is recorded by the lane's handler for this event, which a refresh queued
 -- earlier would run ahead of.
-local runQuoteRefresh = function() pcall(BBB.ShoppingRefresh, BBB) end
+local runQuoteRefresh = function()
+    own.releaseStray()
+    pcall(BBB.ShoppingRefresh, BBB)
+end
 
 local function scheduleQuoteRefresh()
     local timer = _G.C_Timer
@@ -3951,6 +3946,38 @@ local function eachButton(fn)
             fn(view, detail.buyCommodity)
         end
     end
+end
+
+-- The clients addon updates reach: the newer press behaviour stays off the Classic manifests.
+function own.updatedClient()
+    local version = ask("GetGameVersion")
+    return version == "retail" or version == "forever"
+end
+
+-- A press armed at Complete purchase for any task but `keep` hands the client its purchase
+-- back, as leaving the tab does: no press over another task could finish it. A press
+-- waiting on the game is left alone, its purchase on its way.
+function own.releaseStanding(keep)
+    eachButton(function(_, button)
+        local stage = call(button, "Stage")
+        if type(stage) ~= "number" or stage <= 1 or call(button, "Phase") ~= "armed" then
+            return
+        end
+        local ctx = call(button, "Context")
+        local owner = type(ctx) == "table" and ctx.taskUid or nil
+        if owner == keep then return end
+        -- Only the purchase this press stands over: the client's one purchase may be
+        -- another view's, for another task.
+        local quote = ask("AHBuyQuote")
+        if type(quote) == "table" and quote.taskUid == owner then ask("AHBuyCancelPurchase") end
+        call(button, "Disarm")
+    end)
+end
+
+-- A quote that landed for a task the player has since moved off, or let go of: its
+-- Complete purchase would stand in another task's slot, or on no press at all.
+function own.releaseStray()
+    if own.updatedClient() then own.releaseStanding(selected) end
 end
 
 -- Take down every standing stop over `uid` (every task when nil), or over every task but
@@ -4582,6 +4609,10 @@ function own.buildEditor(detail, block)
     end)
     editRow.cap = UI.MoneyInput(editRow, {
         width = own.CAP_BOX_WIDTH,
+        -- The coin boxes and the one box differ in width: the line lays out again.
+        onMode = function()
+            if own.scheduleRefresh ~= nil then own.scheduleRefresh() end
+        end,
         -- Enter saves the draft onto its own line; one the box cannot read stays in
         -- the box, and the hint under it says how to type an amount.
         onEnter = function()
@@ -4943,8 +4974,8 @@ function own.paintEditor(detail, task)
         -- example amount a player could read as a price — in full: the box grows to
         -- hold the words in this client's language ("aucun pour l'instant" needs 107
         -- of the 96 a 104-wide box leaves them).
-        setResolver(box.placeholder, detail._kind == "watch" and TEXT.anyPrice
-            or TEXT.noCapPlaceholder)
+        editRow._capHint = detail._kind == "watch" and TEXT.anyPrice or TEXT.noCapPlaceholder
+        setResolver(box.placeholder, editRow._capHint)
         own.fitCapBox(box, editRow[own.FIELD.cap])
         -- The saved figure goes in the box unless the player is typing in it, and
         -- only where the box does not already say it (a write to a box that holds
@@ -6107,8 +6138,12 @@ local function paintView(view)
                     paintContext(bar, itemId, tonumber(quote.quantity), nil,
                         tonumber(quote.totalCopper), task)
                 else
+                    -- The press asks for the lane's own remainder; the stock offset only
+                    -- lowers what the pane shows.
+                    local asks = own.updatedClient() and tonumber((ask("AHBuyRemaining", task)))
+                        or nil
                     paintContext(bar, itemId, own.watchFill(task, ctx)
-                        or BBB:ShoppingRemaining(task), nil, nil, task)
+                        or asks or BBB:ShoppingRemaining(task), nil, nil, task)
                 end
             elseif tonumber(target.perAuctionCopper) ~= nil then
                 -- One auction of a modern item row, at its own price, is what one press buys.

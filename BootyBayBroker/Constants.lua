@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.74.0"
+BBB.PACKAGE_VERSION = "0.76.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -463,6 +463,14 @@ BBB.HELD_VERDICT_MAX_AGE_SECONDS = 10 * 3600
 -- a reading needs to be judged. Read through StoredBound at call time.
 BBB.PRICE_LOW_OUTLIER_PERCENT = BBB.PRICE_LOW_OUTLIER_PERCENT or 20
 BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS = BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS or 10
+
+-- A bait listing (BaitListing.lua, Retail and WoW Forever): how many times the bait's units
+-- the price above it must hold, how far over that price its levels are still counted, a
+-- percent, and the least step in price grains; the step's own percent is the player's
+-- setting (Preferences.lua "sell.bait.percent").
+BBB.BAIT_WALL_RATIO = 10
+BBB.BAIT_WALL_BAND_PERCENT = 5
+BBB.BAIT_MIN_STEP_GRAINS = 3
 
 -- The in-game SHELL kill switch, here so it is readable on a build where the shell
 -- failed to load. False severs the window, the auction-house dock and the minimap

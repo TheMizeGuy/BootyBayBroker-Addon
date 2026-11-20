@@ -19,10 +19,14 @@ local STORE_VERSION = 1
 local LINES_CEILING = 16
 local TRAINER_CEILING = 400
 local HELD_CEILING = 900
+-- The items the player may price by the other figure: a file local, which AppData.lua
+-- cannot raise.
+local LEVELING_BASIS_MAX_ITEMS = 60
 
 -- The widest fields a stored entry may carry, which the budget model bills.
 local LINE_MAX = 99999
 local SPELL_MAX = 9999999
+local ITEM_MAX = 9999999
 local SKILL_MAX = 999
 local FEE_MAX = 999999999
 local EPOCH_MAX = 2 ^ 40
@@ -842,6 +846,115 @@ function BBB:LevelingSetTarget(lineId, value)
         if count >= maxLines() then return false end
     end
     map[id] = value
+    return true
+end
+
+-- ── The price basis (the player's own word) ─────────────────────────────────
+-- What the route prices its items by: market value for every item unless the player chose
+-- min buyout, and each item's own word where the player chose one. An item whose word is
+-- the one every item takes is priced as the rest, and keeps its word for when that one
+-- changes. The default stores nothing; never evicted, and an item past the cap is refused.
+
+local BASIS_WORDS = { market = true, buyout = true }
+
+-- The stored basis: the word for every item, each item's own word, and whether this file
+-- may write it (a shape it did not write is read as the default and never written over).
+local function basisOf(store)
+    local value = store ~= nil and store.basis or nil
+    if value == nil then return "market", {}, true end
+    if type(value) ~= "table" or (value.all ~= nil and value.all ~= "buyout")
+        or (value.items ~= nil and type(value.items) ~= "table") then
+        return "market", {}, false
+    end
+    local items = {}
+    for key, word in pairs(value.items or {}) do
+        local id = whole(key, 1, ITEM_MAX)
+        if id ~= nil and type(word) == "string" and BASIS_WORDS[word] then items[id] = word end
+    end
+    return value.all or "market", items, true
+end
+
+-- Drop the stored basis's empty parts, and the basis itself once nothing is left.
+local function tidyBasis(store)
+    local value = store.basis
+    if value.items ~= nil and next(value.items) == nil then value.items = nil end
+    if value.all == nil and value.items == nil then store.basis = nil end
+end
+
+--- The route's pricing: "market" or "buyout" for every item, how many items the player
+--- priced by the other figure, and every item's own word (`{ [itemId] = basis }`, a copy).
+function BBB:LevelingBasis()
+    local all, items = basisOf(BBB.LevelingStore(false))
+    local out, count = {}, 0
+    for id, word in pairs(items) do
+        out[id] = word
+        if word ~= all then count = count + 1 end
+    end
+    return all, count, out
+end
+
+--- Price every item by `all` ("market" or "buyout"), dropping every item's own word, or
+--- only the words of the items in `only` (`{ [itemId] = true }`). Answers whether it was
+--- written. Market value with no item of its own stores nothing.
+function BBB:LevelingSetBasis(all, only)
+    if type(all) ~= "string" or not BASIS_WORDS[all] then return false end
+    if only ~= nil and type(only) ~= "table" then return false end
+    local store = BBB.LevelingStore(all ~= "market")
+    if store == nil then return all == "market" end
+    local _, _, writable = basisOf(store)
+    if not writable then return false end
+    local value = store.basis
+    if only == nil or value == nil then
+        store.basis = all ~= "market" and { all = all } or nil
+        return true
+    end
+    for key in pairs(value.items or {}) do
+        local id = whole(key, 1, ITEM_MAX)
+        if id ~= nil and only[id] then value.items[key] = nil end
+    end
+    value.all = all ~= "market" and all or nil
+    tidyBasis(store)
+    return true
+end
+
+--- What one item is priced by: its own word, else the word for every item.
+function BBB:LevelingItemBasis(itemId)
+    local all, items = basisOf(BBB.LevelingStore(false))
+    local id = whole(tonumber(itemId), 1, ITEM_MAX)
+    return id ~= nil and items[id] or all
+end
+
+--- Price one item by `basis`; the word every item takes drops the item's own. Answers
+--- true, false for an item or a word it cannot store, or `nil, "cap", sentence` for a new
+--- item past LEVELING_BASIS_MAX_ITEMS, writing nothing.
+function BBB:LevelingSetItemBasis(itemId, basis)
+    local id = whole(tonumber(itemId), 1, ITEM_MAX)
+    if id == nil or type(basis) ~= "string" or not BASIS_WORDS[basis] then return false end
+    local store = BBB.LevelingStore(false)
+    local all, items, writable = basisOf(store)
+    if not writable then return false end
+    if basis == all then
+        if items[id] ~= nil then
+            store.basis.items[id] = nil
+            tidyBasis(store)
+        end
+        return true
+    end
+    if items[id] == basis then return true end
+    if items[id] == nil then
+        local count = 0
+        for _ in pairs(items) do count = count + 1 end
+        if count >= LEVELING_BASIS_MAX_ITEMS then
+            return nil, "cap", BBB.FormatLabel("CRAFT_LEVEL_BASIS_CAP",
+                "At most %d items can differ from the rest.", LEVELING_BASIS_MAX_ITEMS)
+        end
+    end
+    store = BBB.LevelingStore(true)
+    if store == nil then return false end
+    local value = store.basis or {}
+    store.basis = value
+    value.items = value.items or {}
+    value.items[id] = basis
     return true
 end
 

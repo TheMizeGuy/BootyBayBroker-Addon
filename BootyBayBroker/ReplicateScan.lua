@@ -1994,8 +1994,8 @@ local function armGateRecheck()
 end
 
 -- Put the visit's one whole-market request on the wire, or park on the throttle. Answers
--- whether anything is now in flight. `announce` is a player waiting on this call; the
--- automatic path never passes it.
+-- whether anything is now in flight. `announce` is a player waiting on this call with no
+-- surface showing the scan's state (a typed command); the automatic path never passes it.
 local function requestMarket(announce)
     if not visit or visit.requested then return true end
     -- Every send passes here, so a visit parked elsewhere and carried to a goblin house
@@ -2231,7 +2231,7 @@ end
 -- Only on a gate read open, so `requested` is cleared only where the send can go.
 local function sendParkedRequest()
     visit.requested = false
-    requestMarket(visit.manual)
+    requestMarket(visit.manual and not visit.shown)
     notifyScanState()
 end
 
@@ -2282,7 +2282,7 @@ end
 
 -- `/bbb scan` and the panel's Scan now, routed here by Scanner.lua's StartScan on a
 -- modern-house client. The automatic start is this file's AUCTION_HOUSE_SHOW listener.
-function BBB:StartReplicateScan(manual)
+function BBB:StartReplicateScan(manual, shown)
     if not replicateLaneSupported() then return end
     -- A visit older than the deadline is not in flight, whatever its timer did (the half
     -- of the bound that needs no timer). Settled silently: a fresh scan is the answer.
@@ -2292,18 +2292,20 @@ function BBB:StartReplicateScan(manual)
         -- ask for nothing more (one replicate per allowance).
         if manual then
             visit.manual = true
-            if visit.requested then
+            visit.shown = shown == true
+            if not visit.requested then
+                -- Parked on the throttle: the command is a fresh try at the gate.
+                requestMarket(not visit.shown)
+            elseif not visit.shown then
                 self:Print(BBB.LocaleLabel("SCANMSG_ALREADY_RUNNING",
                     "A scan is already running. It will report when it finishes."))
-            else
-                -- Parked on the throttle: the command is a fresh try at the gate.
-                requestMarket(true)
             end
         end
         return
     end
     if not beginVisit(manual and true or false) then return end
-    requestMarket(manual)
+    visit.shown = manual and shown == true
+    requestMarket(manual and not visit.shown)
 end
 
 -- Whether the auction house was seen to close since it last opened (Scanner.lua's

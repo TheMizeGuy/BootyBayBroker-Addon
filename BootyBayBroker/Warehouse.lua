@@ -705,7 +705,7 @@ local TEXT = {
     -- What a rule gets the player; the editor's box above says how to make one.
     emptyBecause = function()
         return label("WAREHOUSE_EMPTY_BECAUSE",
-            "A rule keeps a set number of an item in your bags: at the bank, Move all puts the rest away and fetches what is short.")
+            "A rule keeps a set number of an item in your bags.")
     end,
     addFirstRule = function() return label("WAREHOUSE_ADD_FIRST_RULE", "Add a rule") end,
     orderTip = function()
@@ -733,8 +733,7 @@ local TEXT = {
     dockTab = function() return label("WAREHOUSE_DOCK_TAB", "Warehouse") end,
     editRules = function() return label("WAREHOUSE_EDIT_RULES", "Edit rules") end,
     dockNoRules = function()
-        return label("WAREHOUSE_DOCK_NO_RULES",
-            "No warehouse rules yet. Press Edit rules to say what to keep in your bags.")
+        return label("WAREHOUSE_DOCK_NO_RULES", "No rules yet.")
     end,
     dockNothing = function()
         return label("WAREHOUSE_DOCK_NOTHING", "Your bags and bank already match your rules.")

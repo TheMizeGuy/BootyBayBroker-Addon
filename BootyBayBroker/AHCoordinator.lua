@@ -591,6 +591,9 @@ end
 --   family      the action family whose kill switch also gates it, or nil
 --   itemKey     the modern lane's correlation key ({ itemID = n, ... })
 --   exactKey    true when only an event under `itemKey`'s four cells answers it
+--   versionKey  true when an item event answers it only under `itemKey`'s item, suffix
+--               and pet species (the level is the game's to fill in); a commodity
+--               event's plain item id still answers it by that id
 --   name        the legacy lane's search text
 --   exactMatch  the legacy lane's exact-match flag
 --   page        the legacy page index
@@ -682,6 +685,7 @@ function BBB:AHRequest(spec)
         generation = generation,
         itemKey = spec.itemKey,
         exactKey = spec.exactKey == true,
+        versionKey = spec.versionKey == true,
         name = spec.name,
         exactMatch = spec.exactMatch and true or false,
         page = tonumber(spec.page) or 0,
@@ -880,6 +884,7 @@ end
 -- usable key, the read is the identity check; (3) a non-matching event is ignored; (4) a
 -- zero-row completion behind a non-matching event refuses `search_shape_unverified`.
 local KEY_CELLS = { "itemID", "itemLevel", "itemSuffix", "battlePetSpeciesID" }
+local VERSION_CELLS = { "itemSuffix", "battlePetSpeciesID" }
 
 local function keyMatches(request, payload)
     if payload == nil then return nil end          -- no usable key: fall back
@@ -900,7 +905,13 @@ local function keyMatches(request, payload)
     end
     if type(payload) ~= "table" then return nil end
     if payload.itemID == nil or wanted.itemID == nil then return nil end
-    return tonumber(payload.itemID) == tonumber(wanted.itemID)
+    if tonumber(payload.itemID) ~= tonumber(wanted.itemID) then return false end
+    if request.versionKey then
+        for _, cell in ipairs(VERSION_CELLS) do
+            if tonumber(payload[cell] or 0) ~= tonumber(wanted[cell] or 0) then return false end
+        end
+    end
+    return true
 end
 
 -- The append events (`RequestMore*SearchResults`' answers), which answer only a

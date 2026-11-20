@@ -672,6 +672,9 @@ local function warningName(warning)
         or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
 end
 
+-- The stackKeys a sold-stack line has named this session: a second sale of one says no more.
+local soldSaid = {}
+
 -- One proved sale. The visit's bookkeeping, the warning and the ledger row never hang on
 -- the store, so a full history still warns, still books the money and the dock still says
 -- what this visit sold. Answers the row's index, or nil where the store refused it.
@@ -703,9 +706,11 @@ local function recordSale(self, sale)
             visit.warnings[#visit.warnings + 1] = warning
             -- In chat only where the merchant dock, whose callout says it with the same
             -- Buyback pointer, is not on screen, and the player's chat switch lets it:
-            -- in one line for every sale a settle proves (`sayUnsaid`).
+            -- in one line for every sale a settle proves (`sayUnsaid`), once an item.
+            local said = stackKey(warning.itemId, warning.variant)
             if callable(self.Print) and not calloutOnScreen()
-                and not vendorChatSwitchedOff(self) then
+                and not vendorChatSwitchedOff(self) and not soldSaid[said] then
+                soldSaid[said] = true
                 visit.unsaid[#visit.unsaid + 1] = warning
             end
         end
@@ -2324,10 +2329,6 @@ local TEXT = {
     colAuction = function() return label("VENDOR_COL_AUCTION", "Auction now") end,
     colMerchant = function() return label("VENDOR_COL_MERCHANT", "Merchant") end,
     emptyTitle = function() return label("VENDOR_EMPTY_TITLE", "Nothing sold yet") end,
-    emptyBecause = function()
-        return label("VENDOR_EMPTY_BECAUSE",
-            "Sell something to a merchant the usual way and it is listed here, with what it would fetch on the auction house now.")
-    end,
     emptyRange = function()
         return label("VENDOR_EMPTY_RANGE", "Nothing was sold to a merchant in this range.")
     end,
@@ -2369,7 +2370,7 @@ local TEXT = {
     -- The rule in force, from its own numbers: the player sets the minimum.
     dockNothingWorth = function()
         return BBB.FormatLabel("VENDOR_DOCK_NOTHING_WORTH",
-            "Nothing in your bags would bring %d× its vendor price and at least %s more on the auction house, after its cut.",
+            "Nothing here would bring %d× its vendor price and %s more at auction, after its cut.",
             WARN_RATIO, coins(BBB, (BBB:VendorWarnMinGain())) or "?")
     end,
     dockNoPrices = function()
@@ -2883,7 +2884,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
             end,
             becauseResolver = function()
                 if pane.rangeEmpty then return TEXT.emptyRange() end
-                return TEXT.emptyBecause()
+                return ""
             end,
         },
         -- The history reads newest first, which is the order the arrow marks.

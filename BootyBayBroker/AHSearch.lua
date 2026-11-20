@@ -67,6 +67,10 @@ local REFUSALS = {
     "name_too_long_for_search",
     -- Every matching listing is the player's own.
     "own_auction_only",
+    -- Every listing read is the player's own, on a read that was not the whole listing.
+    "own_only_in_sample",
+    -- The task's page allowance for this visit was spent before a page was read.
+    "item_pages_spent",
     -- A number this file may not compute exactly, or a request with no item.
     "client_error",
     -- The kill switch, ours or the coordinator's.
@@ -620,6 +624,13 @@ function BBB:AHSearchRefusalText(reason)
     elseif reason == "own_auction_only" then
         return BBB.LocaleLabel("AH_SEARCH_OWN_ONLY",
             "every listing for this item is your own")
+    elseif reason == "own_only_in_sample" then
+        return BBB.LocaleLabel("AH_SEARCH_OWN_ONLY_IN_SAMPLE",
+            "only your own listings were read")
+    elseif reason == "item_pages_spent" then
+        return BBB.LocaleLabel("AH_SEARCH_ITEM_PAGES_SPENT",
+            "this item cannot be searched again on this visit; close and reopen the"
+            .. " auction house")
     elseif reason == "client_error" then
         return BBB.LocaleLabel("AH_SEARCH_CLIENT_ERROR",
             "the game answered with numbers this addon cannot compare exactly")
@@ -875,9 +886,26 @@ local function completeSearch(self, search)
     end
     if matched > 0 then self:AHSearchRecordShapeProof(search.generation) end
 
-    -- Every matching row is the player's own: refused rather than reported empty.
+    local numTotal = search.numTotal
+    -- `numTotal`'s scope is [H]. Absent, non-integral or SMALLER than what we
+    -- actually read are all one answer: it is not a number a sentence may quote.
+    local totalTrusted = numTotal ~= nil and numTotal >= search.rowsRead
+    local whole
+    if search.generation == "modern" then
+        -- The client's whole set, read to its last row: a read the work budget or the row
+        -- cap stopped short is a sample.
+        whole = search.hasFullResults == true and not search.budgetStopped
+            and search.rowsRead >= (tonumber(search.rowsHeld) or 0)
+    else
+        whole = totalTrusted and search.rowsRead >= numTotal
+    end
+
+    -- Every matching row is the player's own: refused rather than reported empty, and on
+    -- the modern lane said of the rows read where they were not the whole listing.
     if matched > 0 and search.ownCount == matched then
-        return finish(self, search, false, nil, "own_auction_only")
+        return finish(self, search, false, nil,
+            (whole or search.generation ~= "modern") and "own_auction_only"
+                or "own_only_in_sample")
     end
 
     local eligible, overCap, rankReason = self:AHSearchRank(rows, {
@@ -886,17 +914,7 @@ local function completeSearch(self, search)
     })
     if rankReason then return finish(self, search, false, nil, rankReason) end
 
-    local numTotal = search.numTotal
-    -- `numTotal`'s scope is [H]. Absent, non-integral or SMALLER than what we
-    -- actually read are all one answer: it is not a number a sentence may quote.
-    local totalTrusted = numTotal ~= nil and numTotal >= search.rowsRead
     local sorted = search.sortPinned and sortConfirmed(search)
-    local whole
-    if search.generation == "modern" then
-        whole = search.hasFullResults == true
-    else
-        whole = totalTrusted and search.rowsRead >= numTotal
-    end
     -- A subset speaks for the market only when it read the cheapest rows (the sort pinned
     -- and confirmed) and found some of our item among them; a sample that matched nothing
     -- proves nothing. A plan's ceiling breaks that order (a smaller stack past the window
@@ -909,19 +927,46 @@ local function completeSearch(self, search)
             break
         end
     end
-    local sampleSpeaksForTheMarket = search.sortPinned and sorted and search.matched > 0
-        and not ceilingRuledOut
+    local sampleSpeaksForTheMarket = search.sortPinned and sorted
+        and search.matched > search.ownCount and not ceilingRuledOut
     local versionDropped = tonumber(search.versionDropped) or 0
     local versionUnread = tonumber(search.versionUnread) or 0
     -- A reading whose rows were set aside as other versions did not find the market empty.
     local soldOut = #eligible == 0 and search.shapeProven
         and (whole or sampleSpeaksForTheMarket) and versionDropped == 0 and versionUnread == 0
 
+    -- The player's own buyout listings among the rows read, by unit price, cheapest first:
+    -- what stands at a price whoever holds it (BaitListing.lua). Nil where there are none.
+    local ownLevels = nil
+    do
+        local byUnit, units = {}, {}
+        for _, entry in ipairs(rows) do
+            local count = tonumber(entry.count) or 0
+            local buyout = tonumber(entry.buyoutCopper) or 0
+            local mine = entry.own and count or tonumber(entry.ownUnits) or 0
+            if mine > 0 and count > 0 and buyout > 0 then
+                local unit = math.floor(buyout / count)
+                if unit >= 1 then
+                    if byUnit[unit] == nil then units[#units + 1] = unit end
+                    byUnit[unit] = (byUnit[unit] or 0) + mine
+                end
+            end
+        end
+        if #units > 0 then
+            table.sort(units)
+            ownLevels = {}
+            for index, unit in ipairs(units) do
+                ownLevels[index] = { unit = unit, units = byUnit[unit] }
+            end
+        end
+    end
+
     local result = {
         generation = search.generation,
         itemId = search.itemId,
         commodity = search.commodity or false,
         rows = eligible,
+        ownLevels = ownLevels,
         overCap = overCap,
         matched = matched,
         rowsRead = search.rowsRead,
@@ -1101,6 +1146,11 @@ end
 local function issueLegacyPage(self, search)
     local ceiling = math.max(1, math.floor(tonumber(BBB.AHC_MAX_TOTAL_PAGES) or 20))
     if pagesSpent(search.identity) >= ceiling then
+        -- Past the allowance with nothing read: no query, and no market either.
+        if search.pagesRead == 0 then
+            finish(self, search, false, nil, "item_pages_spent")
+            return false, "item_pages_spent"
+        end
         if search.reread == nil then search.exhausted = false end
         return completeSearch(self, search)
     end
@@ -1405,6 +1455,7 @@ local function readModernRows(self, search, request)
         local ok, n = guarded(ns.GetNumItemSearchResults, search.itemKey)
         count = ok and (tonumber(n) or 0) or 0
     end
+    search.rowsHeld = count
     local startedAt = nowSeconds()
     local read = 0
     for index = 1, math.min(count, cap) do
@@ -1506,9 +1557,11 @@ local function readModernRows(self, search, request)
                     perAuctionCopper = perAuction,
                 }
                 if not own and competing ~= quantity then
-                    -- The competing units alone, at the tier's unit price (exact).
+                    -- The competing units alone, at the tier's unit price (exact), and
+                    -- beside them how many of the tier are this character's.
                     entry.count = competing
                     entry.buyoutCopper = tonumber(info.unitPrice) * competing
+                    entry.ownUnits = quantity - competing
                 end
                 if unread then entry.hasAllInfo, entry.ownerUnread = false, true end
                 if version ~= nil then
@@ -1552,6 +1605,11 @@ local function issueModernSearch(self, search)
     local watching = search.watch == true
     local ceiling = math.max(1, math.floor(tonumber(BBB.AHC_MAX_TOTAL_PAGES) or 20))
     if not watching and pagesSpent(search.identity) >= ceiling then
+        -- Past the allowance with nothing read: no query, and no market either.
+        if search.pagesRead == 0 then
+            finish(self, search, false, nil, "item_pages_spent")
+            return false, "item_pages_spent"
+        end
         return completeSearch(self, search)
     end
     local spec = {
@@ -1561,6 +1619,10 @@ local function issueModernSearch(self, search)
         itemKey = search.itemKey,
         -- A version's answer is its own key's, never another suffix's of the item.
         exactKey = search.houseSuffix ~= nil,
+        -- A held slot's key is answered under its own suffix (Retail and WoW Forever); a
+        -- commodity's event names a plain item id, matched by that id.
+        versionKey = search.houseKey ~= nil and search.commodity ~= true
+            and self:AHSearchChecksRowKeys(),
         resume = search.resume == true,
         timeout = watching and search.timeout or nil,
         __deferredOnce = true,

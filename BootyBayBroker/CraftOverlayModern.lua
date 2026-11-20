@@ -545,7 +545,7 @@ local function detailHolder(form)
     call(holder, "Hide")
     local okBlock, block = pcall(BBB.CraftOverlayDetailBlock, BBB, holder, {
         width = BLOCK_WIDTH, anchor = holder, point = "TOPLEFT",
-        relativePoint = "TOPLEFT", x = PAD, y = -PAD,
+        relativePoint = "TOPLEFT", x = PAD, y = -PAD, switch = true,
     })
     if not okBlock or type(block) ~= "table" then return nil end
     held = { holder = holder, block = block, shelf = buildShelf(holder), pad = PAD }
@@ -564,13 +564,15 @@ end
 
 -- Everything Blizzard's form is showing, as rectangles: its known parts and their
 -- words, and whatever else the client lists as its children or regions, less the
--- art the whole form wears (a background, the nine-slice) and the holder itself.
-local function occupants(form, holder, formRect)
+-- art the whole form wears (a background, the nine-slice), the holder itself and any
+-- region `skip` names (its words still count).
+local function occupants(form, holder, formRect, skip)
     local out, seen = {}, {}
     local area = (formRect.right - formRect.left) * (formRect.top - formRect.bottom)
     local function add(region)
         if type(region) ~= "table" or seen[region] or region == holder then return end
         seen[region] = true
+        if skip and skip[region] then return end
         if not isVisible(region) then return end
         local rect = rectOf(region)
         if rect == nil then return end
@@ -645,8 +647,9 @@ end
 -- Place the holder for a block `height` tall at the first free place: under Retail's
 -- quality panel, below the materials, beside them, down the form's right side, else the
 -- shelf outside the window. `reach` "named" / "inside" stops after the three named places /
--- the scan (answering nil); unmeasured, below the materials. Answers the place's name.
-local function placeHolder(form, held, height, reach)
+-- the scan (answering nil); unmeasured, below the materials. `beside` is the materials'
+-- cells' rectangles, which the block keeps clear of. Answers the place's name.
+local function placeHolder(form, held, height, reach, beside)
     local width = BLOCK_WIDTH + 2 * PAD
     local tall = height + 2 * PAD
     padHolder(held, height, PAD)
@@ -656,6 +659,7 @@ local function placeHolder(form, held, height, reach)
         local bounds = { left = formRect.left + MARGIN, right = formRect.right - MARGIN,
             top = formRect.top - MARGIN, bottom = formRect.bottom + MARGIN }
         local taken = occupants(form, held.holder, formRect)
+        for _, rect in ipairs(beside or {}) do taken[#taken + 1] = rect end
         local function try(left, top)
             local rect = { left = left, right = left + width, top = top,
                 bottom = top - tall }
@@ -725,9 +729,201 @@ end
 -- Lay `detail` and find it a place: a named place, then down the form's right side, else
 -- the shelf. The block keeps every figure's source and age wherever it lands, so a block
 -- with no room inside moves rather than shrinks. Answers the height laid and the place.
-local function fitBlock(form, held, detail)
+local function fitBlock(form, held, detail, beside)
     local height = held.block:SetDetail(detail)
-    return height, placeHolder(form, held, height)
+    return height, placeHolder(form, held, height, nil, beside)
+end
+
+-- ── The selected recipe's materials ─────────────────────────────────────────
+-- Each material's cost stands beside its own row of the game's list where every row has
+-- free room to its right, in one column that ends at the block's money column; where one
+-- has none (a second column of rows, a form not yet measured), or the cost is not whole
+-- and so names no age for them, the block lists them with each one's own source and age.
+
+-- No gap of its own: the game's row ends six units past its name's box.
+local PART_GAP = 0
+
+-- material row -> the core's cell | false
+local partCells = setmetatable({}, { __mode = "k" })
+
+local function partCell(slot)
+    local held = partCells[slot]
+    if held ~= nil then return held or nil end
+    partCells[slot] = false
+    if not callable(BBB.CraftOverlayPartCell) then return nil end
+    local ok, cell = pcall(BBB.CraftOverlayPartCell, BBB, slot)
+    if not ok or type(cell) ~= "table" then return nil end
+    partCells[slot] = cell
+    return cell
+end
+
+local function clearParts()
+    for _, cell in pairs(partCells) do
+        if cell then cell:Clear() end
+    end
+end
+
+-- The material rows the form shows, each with the items its slot takes.
+local function materialRows(form)
+    local out = {}
+    local ok, slots = call(form, "GetSlots")
+    if not ok or type(slots) ~= "table" then return out end
+    for _, slot in ipairs(slots) do
+        if type(slot) == "table" and isShown(slot) then
+            local ids = {}
+            local okSchematic, schematic = call(slot, "GetReagentSlotSchematic")
+            local reagents = okSchematic and type(schematic) == "table" and schematic.reagents
+                or nil
+            for _, reagent in ipairs(type(reagents) == "table" and reagents or {}) do
+                local id = type(reagent) == "table"
+                    and tonumber(BBB.PlainValue(reagent.itemID)) or nil
+                if id ~= nil then ids[id] = true end
+            end
+            out[#out + 1] = { slot = slot, ids = ids }
+        end
+    end
+    return out
+end
+
+-- What else stands on a material row, as rectangles: another addon can hang a figure of
+-- its own on the game's row, reaching past the row's edge to where a cell would stand.
+local function rowExtras(slot, into)
+    for _, method in ipairs({ "GetRegions", "GetChildren" }) do
+        if callable(slot[method]) then
+            local ok, list = pcall(function() return { slot[method](slot) } end)
+            for _, region in ipairs(ok and list or {}) do
+                local rect = type(region) == "table" and isVisible(region) and rectOf(region) or nil
+                if rect then into[#into + 1] = rect end
+            end
+        end
+    end
+end
+
+-- What the cells last laid said, so a repaint that changes no word measures nothing.
+local function partsKey(parts)
+    local words = {}
+    for index, model in ipairs(parts) do
+        words[index] = ("%s:%s:%s"):format(tostring(model.itemId), tostring(model.money),
+            tostring(model.each))
+    end
+    return table.concat(words, "|")
+end
+
+-- Every material matched to its row and that row measured: `{ cell, slot, rect, model }`
+-- each, or nil where one has no row, no cell or no rectangle.
+local function matchParts(rows, parts)
+    local claimed, out = {}, {}
+    for _, model in ipairs(parts) do
+        local entry = nil
+        for _, candidate in ipairs(rows) do
+            if not claimed[candidate.slot] and candidate.ids[model.itemId] then
+                entry = candidate
+                break
+            end
+        end
+        local cell = entry and partCell(entry.slot) or nil
+        local rect = cell and rectOf(entry.slot) or nil
+        if rect == nil then return nil end
+        claimed[entry.slot] = true
+        out[#out + 1] = { cell = cell, slot = entry.slot, rect = rect, model = model }
+    end
+    return out
+end
+
+-- Draw `detail`'s materials beside their rows; answers the cells' rectangles, or nil
+-- with no cell shown where they have no room there.
+local function layParts(form, held, state, detail)
+    local parts = type(detail) == "table" and detail.costed == true and detail.parts or nil
+    if type(parts) ~= "table" or #parts == 0 then
+        clearParts()
+        state.partsKey, state.parts, state.partRects = nil, nil, nil
+        return nil
+    end
+    local key = partsKey(parts)
+    if not state.dirty and state.partsKey == key and state.parts ~= nil then
+        -- The game, or another addon, can move the rows with no event this file hears (a
+        -- description that loads late): each row's place against the form says whether.
+        local formLeft, formTop = number(form, "GetLeft"), number(form, "GetTop")
+        for _, entry in ipairs(state.parts) do
+            local left, top = number(entry.slot, "GetLeft"), number(entry.slot, "GetTop")
+            if left == nil or top == nil or formLeft == nil or formTop == nil
+                or math.abs((left - formLeft) - entry.dx) > 0.5
+                or math.abs((top - formTop) - entry.dy) > 0.5 then
+                state.dirty = true
+            end
+        end
+    end
+    if not state.dirty and state.partsKey == key then
+        -- The same words in the same places: only what a hover says may have aged.
+        for index, entry in ipairs(state.parts or {}) do entry.cell:Refresh(parts[index]) end
+        return state.partRects
+    end
+    clearParts()
+    state.partsKey, state.parts, state.partRects = key, nil, nil
+    -- The cells are laid afresh, wherever the block last stood: it is placed again
+    -- round what they take now.
+    state.dirty = true
+    local formRect = rectOf(form)
+    local rows = formRect and materialRows(form) or nil
+    local laid = rows and matchParts(rows, parts) or nil
+    if laid == nil then return nil end
+    local width = 0
+    for _, entry in ipairs(laid) do
+        local needed = entry.cell:SetPart(entry.model)
+        if needed > width then width = needed end
+    end
+    local extent = reagentExtent(form)
+    -- The game's rows stand inside containers as wide as their headings, so a container
+    -- is no obstacle here: the rows themselves are, a second column of them included.
+    local containers = {}
+    for _, name in ipairs(REAGENT_PARTS) do
+        local container = part(form, name)
+        if container then containers[container] = true end
+    end
+    local taken = occupants(form, held.holder, formRect, containers)
+    for _, row in ipairs(rows) do
+        local rect = rectOf(row.slot)
+        if rect then taken[#taken + 1] = rect end
+        rowExtras(row.slot, taken)
+    end
+    local rects = {}
+    for _, entry in ipairs(laid) do
+        local left = entry.rect.right + PART_GAP
+        local right = left + width
+        if extent and extent.left + BLOCK_WIDTH > right then right = extent.left + BLOCK_WIDTH end
+        local middle = (entry.rect.top + entry.rect.bottom) / 2
+        local half = entry.cell:Height() / 2
+        local rect = { left = left, right = right, top = middle + half, bottom = middle - half }
+        local free = rect.right <= formRect.right - MARGIN
+        for _, other in ipairs(taken) do
+            if free and overlaps(rect, other) then free = false end
+        end
+        if not free then
+            for _, shown in ipairs(laid) do shown.cell:Clear() end
+            return nil
+        end
+        entry.width = right - left
+        rects[#rects + 1] = rect
+    end
+    for _, entry in ipairs(laid) do
+        entry.cell:Place(entry.slot, PART_GAP, entry.width)
+        entry.dx, entry.dy = entry.rect.left - formRect.left, entry.rect.top - formRect.top
+    end
+    state.parts, state.partRects = laid, rects
+    return rects
+end
+
+-- The cells' rectangles as they stand now: the stored ones are where they were laid, and
+-- the window may have moved since.
+local function cellRects(state, laid)
+    if laid == nil then return nil end
+    local out = {}
+    for _, entry in ipairs(state.parts or {}) do
+        local rect = rectOf(entry.cell.frame)
+        if rect == nil then return laid end
+        out[#out + 1] = rect
+    end
+    return out
 end
 
 -- The recipe level the form shows, read through the form's own getter (Retail's
@@ -751,13 +947,16 @@ local function paintForm(form)
         local record = readRecipe(state.recipeID, state.recipeID and formLevel(form) or nil)
         if record then detail = paint:Detail(record, paint:Math(record)) end
     end
+    local beside = layParts(form, held, state, detail)
+    if detail ~= nil and beside == nil then paint:PartLines(detail) end
     local height = held.block:SetDetail(detail)
     if height > 0 then
-        if state.dirty or state.height ~= height or state.where == nil then
-            height, state.where = fitBlock(form, held, detail)
+        if state.dirty or state.height ~= height or state.where == nil
+            or state.beside ~= (beside ~= nil) then
+            height, state.where = fitBlock(form, held, detail, cellRects(state, beside))
             state.dirty = false
         end
-        state.height = height
+        state.height, state.beside = height, beside ~= nil
         call(held.holder, "Show")
     else
         state.height = 0
@@ -767,6 +966,52 @@ local function paintForm(form)
         paint:Finish(held.block.frame, function() paintForm(form) end)
     elseif callable(BBB.CraftOverlayStandDown) then
         BBB:CraftOverlayStandDown(held.block.frame)
+    end
+end
+
+-- One repaint of the form on the next frame, whatever number asked for it in this one: an
+-- allocation is reported while Blizzard's quality dialog still stands over the rows, and
+-- the dialog hides only after its callback returns.
+local formPending = setmetatable({}, { __mode = "k" })
+
+local function scheduleForm(form)
+    formState(form).dirty = true
+    if formPending[form] then return end
+    local timers = rawget(_G, "C_Timer")
+    local after = type(timers) == "table" and timers.After or nil
+    if not callable(after) then
+        pcall(paintForm, form)
+        return
+    end
+    formPending[form] = true
+    local ok = pcall(after, 0, function()
+        formPending[form] = nil
+        if isVisible(form) then pcall(paintForm, form) end
+    end)
+    if not ok then
+        formPending[form] = nil
+        pcall(paintForm, form)
+    end
+end
+
+-- The game fills a recipe's description after Init where its data was not cached, and
+-- lays the form out again with no event this file hears: the form is laid again shortly
+-- after each Init, twice, for the recipe it then shows.
+local SETTLE_AFTER = { 0.5, 2 }
+
+local function settleForm(form)
+    local timers = rawget(_G, "C_Timer")
+    local after = type(timers) == "table" and timers.After or nil
+    if not callable(after) then return end
+    local state = formState(form)
+    state.settle = (state.settle or 0) + 1
+    local turn = state.settle
+    for _, delay in ipairs(SETTLE_AFTER) do
+        pcall(after, delay, function()
+            if state.settle ~= turn or not isVisible(form) then return end
+            state.dirty = true
+            pcall(paintForm, form)
+        end)
     end
 end
 
@@ -800,8 +1045,14 @@ local function onFormResized(form)
     local state = forms[form]
     local held = holders[form]
     if not state or not held or state.height <= 0 then return end
-    state.height, state.where = fitBlock(form, held, held.block.detail)
-    state.dirty = false
+    -- Where no material figure is drawn the block is only placed again, as it was.
+    if BBB.FIRST_OPEN ~= true then
+        state.height, state.where = fitBlock(form, held, held.block.detail)
+        state.dirty = false
+        return
+    end
+    state.dirty = true
+    paintForm(form)
 end
 
 -- ── Hooks ───────────────────────────────────────────────────────────────────
@@ -844,8 +1095,15 @@ local function hookForm(form)
     if hooked[form] then return true end
     local hook = rawget(_G, "hooksecurefunc")
     if not callable(hook) or not callable(form.Init) then return false end
+    -- Contained: a fault of ours never surfaces inside Blizzard's own Init. Another addon's
+    -- post-hook may run after this one and draw on the rows, so the form is laid once
+    -- more on the next frame.
     local ok = pcall(hook, form, "Init", function(self, info, isRecraftOverride)
-        onFormInit(self, info, isRecraftOverride)
+        pcall(onFormInit, self, info, isRecraftOverride)
+        if BBB.FIRST_OPEN == true and type(info) == "table" then
+            pcall(scheduleForm, self)
+            pcall(settleForm, self)
+        end
     end)
     if not ok then return false end
     hooked[form] = true
@@ -853,18 +1111,25 @@ local function hookForm(form)
         "AllocationsModified")
     if event ~= nil and callable(form.RegisterCallback) then
         pcall(form.RegisterCallback, form, event, function()
-            formState(form).dirty = true
-            paintForm(form)
+            if BBB.FIRST_OPEN == true then
+                pcall(scheduleForm, form)
+            else
+                formState(form).dirty = true
+                pcall(paintForm, form)
+            end
         end, {})
     end
     if callable(form.HookScript) then
         pcall(form.HookScript, form, "OnSizeChanged", function(self)
-            onFormResized(self)
+            pcall(onFormResized, self)
         end)
     end
     -- The recipe already on the form, where the window was open before the hook.
     local okInfo, info = call(form, "GetRecipeInfo")
-    if okInfo and type(info) == "table" then onFormInit(form, info, nil) end
+    if okInfo and type(info) == "table" then
+        pcall(onFormInit, form, info, nil)
+        if BBB.FIRST_OPEN == true then pcall(scheduleForm, form) end
+    end
     return true
 end
 
@@ -878,7 +1143,9 @@ local function hookPage(page, box, form)
         if type(box) == "table" and hooked[box] then schedulePass(box) end
         if type(form) == "table" and hooked[form] then
             formState(form).dirty = true
-            paintForm(form)
+            pcall(paintForm, form)
+            -- Once more when the page's layout has settled: a lay refused now stays so.
+            if BBB.FIRST_OPEN == true then pcall(scheduleForm, form) end
         end
     end)
     if not ok then return false end

@@ -426,6 +426,10 @@ local function armNames(self)
             if next(pendingNames) == nil then disarmNames() end
             -- One repaint for the whole burst.
             scheduleRefresh()
+            -- The profession window names the same materials.
+            if BBB.FIRST_OPEN == true and callable(BBB.CraftOverlayNamesArrived) then
+                pcall(BBB.CraftOverlayNamesArrived, BBB)
+            end
         end)
         nameFrame = frame
     end
@@ -5364,8 +5368,7 @@ function BBB:CraftNeedsStateText(rows, queueRows)
                 "Open your profession windows once so the game lists what your queue takes.")
         end
         return label("CRAFT_NEEDS_EMPTY",
-            "Queue a recipe and what it takes shows here: what you have, what is short,"
-            .. " and what that costs.")
+            "Queue a recipe to see what it takes.")
     end
     local short = 0
     for index = 1, count do

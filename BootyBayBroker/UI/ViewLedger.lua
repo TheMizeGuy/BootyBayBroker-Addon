@@ -608,12 +608,6 @@ function TEXT.emptyFilterText()
     return label("UI_LEDGER_EMPTY_FILTER", "No row in this range matches the search.")
 end
 
-function TEXT.emptyNextText()
-    return label("UI_LEDGER_EMPTY_NEXT",
-        "Sales appear when you open your mailbox; purchases, posts and cancels appear when you make"
-        .. " them with BootyBayBroker.")
-end
-
 -- Recording on and nowhere for a row to land (Ledger.lua `BBB:LedgerDestination`): an
 -- install the desktop app wrote once, whose settings are not loaded now. Never standalone.
 function TEXT.notRecordingTitle()
@@ -626,10 +620,14 @@ function TEXT.notRecordingText()
         .. " interface.")
 end
 
+-- Under the "Not recording here" title, which says the rest.
+function TEXT.notRecordingUntilText()
+    return label("UI_LEDGER_UNRECORDED_UNTIL", "Until the desktop app's next sync and a reload.")
+end
+
 function TEXT.notRecordingNextText()
     return label("UI_LEDGER_UNRECORDED_NEXT",
-        "Leave sold auctions' mail in your mailbox until then: a sale is recorded from its"
-        .. " mail.")
+        "Leave sale mail in your mailbox until then.")
 end
 
 -- ── Where the money arithmetic lives ────────────────────────────────────────
@@ -3635,7 +3633,7 @@ local function emptyModel()
         becauseResolver = function()
             local kind = emptyKind()
             if kind == "unreadable" then return TEXT.storeUnreadableText() end
-            if kind == "unrecorded" then return TEXT.notRecordingText() end
+            if kind == "unrecorded" then return TEXT.notRecordingUntilText() end
             if kind == "store" then
                 local because = shell and shell.becauseResolver or nil
                 if type(because) == "function" then return because() end
@@ -3646,7 +3644,6 @@ local function emptyModel()
         end,
         nextResolver = function()
             local kind = emptyKind()
-            if kind == "store" then return TEXT.emptyNextText() end
             if kind == "unrecorded" then return TEXT.notRecordingNextText() end
             if kind == "search" and type(UI.ListNoMatchNext) == "function" then
                 return UI.ListNoMatchNext()

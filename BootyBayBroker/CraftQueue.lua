@@ -1115,12 +1115,17 @@ end
 -- has closed by a later one the memo breaks and the paint shows no figure at all (the
 -- Bags.lua rule: a total mixing two sources is wrong in sum).
 
---- A fresh memo for one paint.
-function BBB:CraftQuoteMemo()
-    return { figures = {}, reads = 0, open = nil, closed = false, broken = false }
+--- A fresh memo for one paint. `basis` "market" prices the paint's items by market value
+--- first (`BBB:ItemUnitValue`'s `basis`); `basisFor`, a table of item id to "market" or
+--- "buyout", decides one item's over it. Neither given, every item takes the value rule.
+function BBB:CraftQuoteMemo(basis, basisFor)
+    return { figures = {}, reads = 0, open = nil, closed = false, broken = false,
+        basis = basis == "market" and "market" or nil,
+        basisFor = type(basisFor) == "table" and basisFor or nil }
 end
 
--- The market half: the owner's value rule, one read per item per memo.
+-- The market half: the owner's value rule in the order the memo asks for this item, one
+-- read per item per memo.
 local function marketFigure(self, memo, itemId)
     local held = memo.figures[itemId]
     if held ~= nil then return held or nil end
@@ -1129,7 +1134,8 @@ local function marketFigure(self, memo, itemId)
         memo.figures[itemId] = false
         return nil
     end
-    local ok, copper, basis, quote = pcall(self.ItemUnitValue, self, itemId)
+    local lead = memo.basisFor and memo.basisFor[itemId] or memo.basis
+    local ok, copper, basis, quote = pcall(self.ItemUnitValue, self, itemId, nil, nil, lead)
     if not ok then copper, basis, quote = nil, nil, nil end
     memo.reads = memo.reads + 1
     if quote == nil then

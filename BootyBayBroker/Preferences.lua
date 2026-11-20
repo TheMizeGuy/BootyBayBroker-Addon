@@ -232,6 +232,22 @@ end
 
 -- General: sound and chat. The window's own settings register from UI/Window.lua.
 
+-- Every money field the player types in (UI.MoneyInput) is gold, silver and copper boxes
+-- on Retail and WoW Forever, where FirstOpen.lua loads; on, each is one box read as
+-- before. The page draws it in its Display group; every built field follows at once.
+declare({
+    id = "money.copper", page = "general", group = "display", kind = "toggle", default = false,
+    offered = function(self)
+        return self.FIRST_OPEN == true and self:ProfileTable("moneyEntry") ~= nil
+    end,
+    apply = function(self)
+        local UI = self.UI
+        if type(UI) == "table" and callable(UI.MoneyEntryChanged) then UI.MoneyEntryChanged() end
+    end,
+    label = function() return label("PREF_MONEY_COPPER_LABEL", "Price entry") end,
+    text = function() return label("PREF_MONEY_COPPER", "One box, in copper") end,
+}, cell("moneyEntry", "copper", true))
+
 declare({
     id = "sound", page = "general", group = "sound", kind = "toggle", default = true,
     label = function() return label("PREF_SOUND_LABEL", "Sounds") end,
@@ -561,8 +577,11 @@ declare({
     label = function() return label("PREF_BAGS_LABEL", "Value") end,
     text = function() return label("PREF_BAGS", "Show the bag value line") end,
     hint = function()
-        return label("PREF_BAGS_HINT",
+        local hint = label("PREF_BAGS_HINT",
             "One line on the bag window: what the items in your bags would sell for.")
+        local ok, notice = pcall(BBB.BagLineNoticeText, BBB)
+        if ok and type(notice) == "string" then return hint .. " " .. notice end
+        return hint
     end,
 }, cell("bags", "enabled", true))
 
@@ -631,6 +650,34 @@ declare({
         return label("PREF_CRAFT_DETAIL", "Show the cost and profit table")
     end,
 }, cell("craftOverlay", "detail", true))
+
+-- Whether the profession window's figures are priced by market value rather than min
+-- buyout (CraftOverlay.lua's basis), on the clients whose window draws the choice: Retail
+-- and WoW Forever. The window's own switch writes this cell through SetPreference. On the
+-- table's line: the In game tab has no row to spare.
+declare({
+    id = "craft.market", page = "game", group = "professions", kind = "toggle",
+    default = false, beside = "craft.detail", apply = overlayRepaint,
+    offered = function(self) return BBB.FIRST_OPEN == true and overlayOffered(self) end,
+    read = function(self)
+        local t = self:ProfileTable("craftOverlay")
+        if not t then return nil end
+        return t.basis == "market"
+    end,
+    write = function(self, on)
+        local t = self:ProfileTable("craftOverlay")
+        if not t then return false end
+        t.basis = on and "market" or "buyout"
+        return true
+    end,
+    label = function() return label("CRAFT_OVERLAY_BASIS", "Priced by") end,
+    text = function() return label("PREF_CRAFT_MARKET", "By market value") end,
+    hint = function()
+        return label("PREF_CRAFT_MARKET_HINT",
+            "Prices the profession window's cost, sale and profit by market value, where an"
+            .. " item has one, instead of min buyout.")
+    end,
+})
 
 -- The panels beside a vendor and the bank (UI/AHDock.lua). Off takes the panel and its
 -- tab away; on brings them back at once where that window is open.
@@ -811,3 +858,52 @@ declare({
             .. " is kept.")
     end,
 }, cell("sellSlot", "price"))
+
+-- A bait listing, a few cheap units far under a price that holds many times as many, is
+-- passed when the game's Sell tab and Post next price, and is no undercut of a listing
+-- (BaitListing.lua, Retail and WoW Forever). Off, the cheapest listing prices as before.
+declare({
+    id = "sell.bait", page = "auction", group = "sell", kind = "toggle", default = true,
+    offered = function(self)
+        return answers(self, "BaitOffered") and self:ProfileTable("bait") ~= nil
+    end,
+    label = function() return label("PREF_SELL_BAIT_LABEL", "Bait listings") end,
+    text = function()
+        return label("PREF_SELL_BAIT", "Skip a few units far under the next price")
+    end,
+    hint = function()
+        return label("PREF_SELL_BAIT_HINT",
+            "Where the next price holds ten times as many, the Sell tab and Post both price"
+            .. " by it. A price you type or pick is kept.")
+    end,
+}, cell("bait", "skip"))
+
+local BAIT_PERCENTS = { "10", "15", "20", "25", "30", "40", "50" }
+
+declare({
+    id = "sell.bait.percent", page = "auction", group = "sell", kind = "choice", default = "20",
+    needs = "sell.bait",
+    offered = function(self) return self:PreferenceOffered("sell.bait") end,
+    read = function(self)
+        local t = self:ProfileTable("bait")
+        if not t then return nil end
+        for _, percent in ipairs(BAIT_PERCENTS) do
+            if t.percent == percent then return percent end
+        end
+        return "20"
+    end,
+    write = function(self, percent)
+        local t = self:ProfileTable("bait")
+        if not t then return false end
+        t.percent = percent
+        return true
+    end,
+    choices = function()
+        local choices = {}
+        for i, percent in ipairs(BAIT_PERCENTS) do
+            choices[i] = { id = percent, text = percent .. "%" }
+        end
+        return choices
+    end,
+    label = function() return label("PREF_SELL_BAIT_PERCENT_LABEL", "How far under") end,
+})

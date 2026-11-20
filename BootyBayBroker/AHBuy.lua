@@ -218,6 +218,12 @@ local function guarded(fn, ...)
     return true, value
 end
 
+-- The clients addon updates reach: the lane's newer guards stay off the Classic manifests.
+local function updatedClient(self)
+    local ok, version = guarded(self.GetGameVersion, self)
+    return ok and (version == "retail" or version == "forever")
+end
+
 local function productSafe(a, b)
     local ceiling = tonumber(BBB.MAX_EXACT_PRODUCT) or 2 ^ 53
     local left, right = tonumber(a) or 0, tonumber(b) or 0
@@ -1054,6 +1060,12 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.LocaleLabel("AH_BUY_QUOTE_EXPIRED",
             "that quote expired; start the purchase again")
     elseif reason == "listing_rechecking" then
+        -- A quote under the estimate is read again too, and is not "above" it.
+        local was = type(detail) == "table" and tonumber(detail.was) or nil
+        local now = type(detail) == "table" and tonumber(detail.now) or nil
+        if was ~= nil and now ~= nil and now < was then
+            return BBB.LocaleLabel("AH_POST_DEFER_PRICE_STALE", "re-checking the price")
+        end
         return BBB.LocaleLabel("AH_BUY_LISTING_RECHECKING",
             "the price is above what your search showed; checking the listings again")
     elseif reason == "quantity_changed" then
@@ -2616,6 +2628,13 @@ settleAttempt = function(self)
     return outcome
 end
 
+--- PLAYER_LOGOUT, which a /reload fires too, through the Collectors fan-out ahead of the
+--- saved-data budget: an attempt whose window is still open rests unconfirmed, so the next
+--- session holds its line rather than offering it again.
+function BBB:OnAHBuyLogout()
+    if attemptOutstanding() then settleAttempt(self) end
+end
+
 --- What the last closed observation window concluded, as a fresh record.
 function BBB:AHBuyOutcome()
     if lastOutcome == nil then return nil end
@@ -2699,6 +2718,9 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         done = false,
     }
     armObserver(self, watch)
+    if updatedClient(self) and callable(self.AddEventListener) then
+        pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnAHBuyLogout")
+    end
 
     -- The pending-action token, set immediately before the protected call so the
     -- global `ADDON_ACTION_*` events can be attributed to THIS call and to nothing
@@ -2913,18 +2935,40 @@ local function capBreach(standing)
     return nil
 end
 
+-- The recheck standing for the quote the purchase holds NOW, or nil: one made for an
+-- earlier figure says nothing about this one.
+local function recheckFor(standing)
+    local quote = standing and standing.quote
+    local held = standing and standing.recheck
+    if not quote or type(held) ~= "table" or held.total ~= quote.totalCopper then
+        return nil
+    end
+    return held
+end
+
 -- Check 8b's per-unit half, which no figure the server sends can prove: the `{ field,
 -- was, now }` of a quote above what N costs over the units the search rows show at or
 -- under the cap, and the refusal word, or nil where the rows explain the quote (a blended
 -- total under `cap x N` can still include units above the cap). `proven` is the confirm's
--- own solve; the read-time arm re-solves only for a quote above the click-1 estimate.
--- Both hold the quote to the larger of the click-1 estimate (what the player agreed to)
--- and the fresh solve, so a cheaper row refresh is not a moved listing.
+-- own solve; the read-time arm re-solves only for a quote that differs from the click-1
+-- estimate. A quote above it is held to the larger of the estimate (what the player
+-- agreed to) and the fresh solve, so a cheaper row refresh is not a moved listing. One
+-- below it is paid only over rows read after it, where the frozen-N solve finds every unit
+-- at or under the cap and adds up to at least the quote: a cheaper blend can still hold a
+-- unit far over the cap, and rows that add up to less than the quote do not explain it.
 local function unprovenFill(self, standing, proven)
     local quote = standing and standing.quote
     if not quote then return nil end
     local estimate = tonumber(standing.estimateCopper)
-    if estimate ~= nil and quote.totalCopper <= estimate then return nil end
+    if estimate ~= nil and quote.totalCopper < estimate and updatedClient(self) then
+        local held = recheckFor(standing)
+        if held == nil or held.state ~= "answered" then
+            return { field = "quoteTotal", was = estimate, now = quote.totalCopper },
+                "listing_moved"
+        end
+    elseif estimate ~= nil and quote.totalCopper <= estimate then
+        return nil
+    end
     if proven == nil then
         local cap = tonumber(standing.capCopper)
         local solved, reason, detail = nil, "client_error", nil
@@ -2943,12 +2987,12 @@ end
 -- ── The recheck: read the rows again before handing a rise back ─────────────
 --
 -- `unprovenFill` proves a rise only over the rows the client holds, which may simply be
--- older than the quote. So before a rise is handed back the lane asks the client to
--- re-read that item's rows (`RefreshCommoditySearchResults`, one throttled message on the
--- coordinator's budget), once per quoted figure, holding the purchase under
--- `listing_rechecking`; the next press is judged against the answer. A read, never a
--- press. With no refresh, a spent budget or no answer, the rise is handed back as
--- `listing_moved`.
+-- older than the quote. So before a rise is handed back, and before a quote under the
+-- estimate is paid at all, the lane asks the client to re-read that item's rows
+-- (`RefreshCommoditySearchResults`, one throttled message on the coordinator's budget),
+-- once per quoted figure, holding the purchase under `listing_rechecking`; the next press
+-- is judged against the answer. A read, never a press. With no refresh, a spent budget or
+-- no answer, either quote is handed back as `listing_moved`.
 
 -- The surfaces that paint a standing purchase, told that its state moved on an event
 -- they do not hear, through their published refresh method (the coordinator's
@@ -2956,17 +3000,6 @@ end
 local function announcePurchase(self)
     local fn = self.ShoppingRefresh
     if callable(fn) then pcall(fn, self) end
-end
-
--- The recheck standing for the quote the purchase holds NOW, or nil: one made for an
--- earlier figure says nothing about this one.
-local function recheckFor(standing)
-    local quote = standing and standing.quote
-    local held = standing and standing.recheck
-    if not quote or type(held) ~= "table" or held.total ~= quote.totalCopper then
-        return nil
-    end
-    return held
 end
 
 -- Whether the standing quote waits on a re-read of the rows: asked for, or waiting for
@@ -3006,9 +3039,10 @@ local function sendRecheck(self, standing, held)
     if not sent and held.state == "requested" then held.state = "failed" end
 end
 
--- Ask for a recheck of the standing quote if it needs one: above the figure the
--- player agreed to, inside both caps (a breach is a breach whatever the rows say),
--- above what the rows the client holds show N costing, and not already asked about.
+-- Ask for a recheck of the standing quote if it needs one: under the click-1 estimate,
+-- or above the figure the player agreed to, inside both caps (a breach is a breach
+-- whatever the rows say) and above what the rows the client holds show N costing; and not
+-- already asked about.
 -- Run on the quote's own event, never on a read.
 local function maybeRecheck(self)
     local standing = purchase

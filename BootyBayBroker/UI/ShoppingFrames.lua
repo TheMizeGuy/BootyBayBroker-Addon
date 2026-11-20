@@ -578,6 +578,12 @@ own.CAP_BOX_WIDTH = 104
 function own.fitCapBox(box, row)
     local placeholder = box and box.placeholder
     if placeholder == nil then return end
+    -- Coin boxes draw no hint: the field is as wide as its three boxes and coins.
+    if type(UI.MoneyInCoins) == "function" and UI.MoneyInCoins(box) then
+        local coins = UI.MoneyInputWidth(box, own.CAP_BOX_WIDTH)
+        if type(row) == "table" and row.controlWidth ~= coins then row.controlWidth = coins end
+        return
+    end
     local boxWidth = frameWidth(box, own.CAP_BOX_WIDTH)
     -- The room beside the words, off their anchors: their own width is not resolved
     -- before the box is first placed.
@@ -607,7 +613,9 @@ function own.echo(editRow, copper)
     local saved = isLocal(row) and row.capCopper or nil
     local drafting = own.capDraftBox ~= nil and own.capDraftBox == editRow.cap
         and copper ~= saved
-    if drafting and copper ~= nil then
+    -- Coin boxes say the amount themselves.
+    if drafting and copper ~= nil
+        and not (type(UI.MoneyInCoins) == "function" and UI.MoneyInCoins(editRow.cap)) then
         echo:SetCopper(copper)
         call(echo, "Show")
     else
@@ -627,7 +635,13 @@ function own.paintCapSource(editRow, task)
     local source = editRow and editRow.capSource
     if source == nil then return end
     if not isLocal(task) or task.capCopper == nil then
-        clearLabel(source)
+        -- Coin boxes draw no hint: the words an empty box showed stand on this line.
+        if isLocal(task) and editRow._capHint ~= nil and type(UI.MoneyInCoins) == "function"
+            and UI.MoneyInCoins(editRow.cap) then
+            setResolver(source, editRow._capHint)
+        else
+            clearLabel(source)
+        end
         return
     end
     local age = task.capSetAt and ask("ScanAgeText", task.capSetAt) or nil
@@ -1598,12 +1612,11 @@ local function emptyListModel(view)
     end
     -- What to do IN GAME, for an empty list (no list of the player's own, or one with
     -- nothing on it); never the shell's shared next step that points at the site.
-    model.becauseResolver = function()
-        if #own.lists() == 0 then return TEXT.emptyNoLists() end
-        return TEXT.emptyList()
-    end
+    -- The title says the list is empty; the line under it is the one way to fill it.
+    model.becauseResolver = function() return "" end
+    -- With no list, the box above says how to start one in its own placeholder.
     model.nextResolver = function()
-        if #own.lists() == 0 then return TEXT.emptyNoListsNext() end
+        if #own.lists() == 0 then return "" end
         return TEXT.emptyListNext()
     end
     -- With no list at all, the next step is also a press: the header's New list.

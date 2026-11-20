@@ -437,12 +437,12 @@ end
 function BBB:LogisticsIgnoredRefusalText(word)
     if word == "full" then
         return BBB.FormatLabel("LOGISTICS_SKIP_FULL",
-            "this market's skip list already holds %d items; stop skipping one first with /bbb logistics unskip.",
+            "this market's skip list is full (%d items): /bbb logistics unskip frees a place.",
             math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200)))
     end
     if word == "markets_full" then
         return BBB.FormatLabel("LOGISTICS_SKIP_MARKETS_FULL",
-            "skip lists are already kept for %d markets; clear one with /bbb logistics unskip all while playing on that market.",
+            "%d markets already keep a skip list: /bbb logistics unskip all on one of them frees a place.",
             math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED_MARKETS) or 16)))
     end
     return nil
@@ -1055,53 +1055,30 @@ local STATE_TEXT = {
 
 -- No list on screen, by why: an install the desktop app never wrote waits on no
 -- delivery and is asked to sync nothing; an expired list comes back with the app's next
--- fetch. Destroy has no list of the player's own, so its sentences say what the section
--- does, and where its Reload press stands, what a reload brings.
--- The ways this client destroys a stack, in words: only the methods its own spell data
--- holds (DestroyAdapter.lua `DestroyMethodsOffered`).
-function S.destroyHow(self)
-    local offered, methods = {}, nil
-    if type(self.DestroyMethodsOffered) == "function" then
-        local ok, answer = pcall(self.DestroyMethodsOffered, self)
-        if ok and type(answer) == "table" then methods = answer end
-    end
-    -- A build without the adapter keeps every method, as the sentence always said.
-    for _, method in ipairs(methods or { "disenchant", "prospect", "mill" }) do
-        offered[method] = true
-    end
-    if offered.mill then
-        return label("LOGISTICS_DESTROY_HOW_ALL", "disenchant, mill or prospect")
-    elseif offered.prospect then
-        return label("LOGISTICS_DESTROY_HOW_PROSPECT", "disenchant or prospect")
-    end
-    return label("LOGISTICS_DESTROY_HOW_DISENCHANT", "disenchant")
-end
+-- fetch. Destroy has no list of the player's own, so its sentence says where one comes
+-- from.
 
 function S.noPlanText(self, sectionId, status)
     local destroy = sectionId == "destroy"
     if S.standalone(self) then
         if destroy then
             return BBB.FormatLabel("LOGISTICS_DESTROY_STANDALONE",
-                "Task lists from the desktop app put stacks to %s here, one at a time. On your own, cast the spell from your spellbook.",
-                S.destroyHow(self))
+                "Task lists from the desktop app fill this. On your own, cast from your spellbook.")
         end
         return label("LOGISTICS_STATE_NO_PLAN_THIS_COMPUTER",
             "No task list on this computer. Task lists come from the desktop app.")
     end
     if status == "expired" then
         return label("LOGISTICS_STATE_PLAN_EXPIRED",
-            "Your task list has expired. The next one from the desktop app can load on its own, or"
-            .. " right away after a reload.")
+            "Your task list has expired.")
     end
     if destroy and status == "none" then
         return BBB.FormatLabel("LOGISTICS_DESTROY_NO_PLAN_RELOAD",
-            "Stacks to %s appear here, one at a time, once the desktop app delivers a task list; a reload loads it at once.",
-            S.destroyHow(self))
+            "A task list from the desktop app fills this.")
     end
     if destroy then
         return BBB.FormatLabel("LOGISTICS_DESTROY_NO_PLAN",
-            "Stacks a task list marks to %s appear here, one at a time, once the desktop app delivers one.",
-            S.destroyHow(self))
+            "A task list from the desktop app fills this.")
     end
     return label("LOGISTICS_STATE_NO_PLAN_NONE",
         "Rows from a task list appear here once the desktop app delivers one.")

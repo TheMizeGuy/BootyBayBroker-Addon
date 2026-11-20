@@ -2216,15 +2216,16 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
     notifyScanState()
 end
 
-function BBB:StartScan(manual)
-    -- Default (no argument) is manual: /bbb scan and the existing test surface.
+function BBB:StartScan(manual, shown)
+    -- Default (no argument) is manual: /bbb scan and the existing test surface. `shown` is
+    -- a press on a surface that draws the scan's state, which chat then does not repeat.
     local isManual = manual ~= false
     -- A replicate-lane client routes rather than refuses: this method is the manual entry
     -- for /bbb scan and the panel's button. ReplicateScan.lua asks the same
     -- ScanSweepAllowed seam; the automatic start never comes through here there.
     if replicateLane() then
         if type(self.StartReplicateScan) == "function" then
-            return self:StartReplicateScan(isManual)
+            return self:StartReplicateScan(isManual, shown)
         end
         return
     end

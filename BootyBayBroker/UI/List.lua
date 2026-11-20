@@ -2549,7 +2549,7 @@ local function columnsEqual(a, b)
             or left.rank ~= right.rank or left.sample ~= right.sample
             or left.lead ~= right.lead or left.inset ~= right.inset
             or left.wantW ~= right.wantW or left.yields ~= right.yields
-            or left.held ~= right.held then
+            or left.held ~= right.held or left.figure ~= right.figure then
             return false
         end
     end
@@ -2884,6 +2884,9 @@ end
 --   yields     true: where the column stands only by shrinking a fixed column under its
 --              width, it drops rather than cut a flex column's words (`want`) that stand
 --              whole without it.
+--   figure     true, or a width: a word column whose words are a count ("12 / 124").
+--              The last resort never cuts it (true), or never under that width, the one
+--              its counts need, so its caption gives way and its digits never do.
 --   priority   the older drop rule: 1 (the default) never drops; a higher number
 --              drops first.
 --   inset, lead, color   room before the column; `lead = false` to give up the
@@ -2981,6 +2984,7 @@ local function normalizeColumns(columns, iconSize, tight)
                 inset = (tonumber(column.inset) or 0) > 0 and tonumber(column.inset) or nil,
                 color = type(column.color) == "string" and column.color or nil,
                 yields = column.yields == true or nil,
+                figure = column.figure == true or positive(column.figure) or nil,
                 hint = type(column.hint) == "function" and column.hint or nil,
             }
             -- The figure lead is every column's (UI.ListColumnLead); an explicit
@@ -3389,10 +3393,12 @@ local function cutWords(columns, deficit)
     for i = #columns, 1, -1 do
         if deficit <= 0 then break end
         local column = columns[i]
-        local figure = column.cell == "money" or column.cell == "num"
+        local figure = column.cell == "money" or column.cell == "num" or column.figure == true
         if column.shown and not figure
             and (column.flex or column.cell == "text" or column.cell == "item") then
-            local room = column.w - LAST_RESORT_WIDTH
+            local least = tonumber(column.figure) or LAST_RESORT_WIDTH
+            if least < LAST_RESORT_WIDTH then least = LAST_RESORT_WIDTH end
+            local room = column.w - least
             if room > 0 then
                 local cut = room < deficit and room or deficit
                 column.w = column.w - cut

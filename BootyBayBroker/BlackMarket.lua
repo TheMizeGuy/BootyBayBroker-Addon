@@ -182,8 +182,7 @@ function BBB:OnBlackMarketItemUpdate()
             self._bmahDecodeWarned = true
             -- Through the locale table: the player's only account of this failure.
             self:Print(BBB.FormatLabel("CMD_BMAH_DECODE_FAILED",
-                "The Black Market reported %d listings but none"
-                .. " could be read. Nothing was stored.", num))
+                "The Black Market's %d listings could not be read, so nothing was stored.", num))
         end
         return
     end
@@ -286,18 +285,16 @@ function BBB:OnBlackMarketItemUpdate()
     -- The key set needs its own eviction; listings are capped per key.
     self:PruneBmahKeys(key)
     -- One line per market key per session, after the write: the event re-fires on every
-    -- bid, so per-event printing would nag. The budget records what was announced, so a
-    -- provisional "0 listings" line is upgraded once by the stocked capture behind it.
+    -- bid, so per-event printing would nag. An empty read says nothing: the stocked
+    -- capture behind it is the line.
     local announced = self._bmahCaptureAnnounced
     if type(announced) ~= "table" then
         announced = {}
         self._bmahCaptureAnnounced = announced
     end
     local n = #listings
-    local level = n > 0 and "stocked" or "empty"
-    local already = announced[key]
-    if not already or (already == "empty" and level == "stocked") then
-        announced[key] = level
+    if n > 0 and not announced[key] then
+        announced[key] = true
         local phrase = n == 1
             and BBB.FormatLabel("CMD_BMAH_LISTINGS_ONE", "%d listing", n)
             or BBB.FormatLabel("CMD_BMAH_LISTINGS_MANY", "%d listings", n)

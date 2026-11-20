@@ -759,10 +759,10 @@ end
 function shared.rulesetRefusalText(read)
     if read then
         return BBB.FormatLabel("SCANMSG_RULESET",
-            "Not saved: this character's WoW Forever ruleset is not confirmed (%s read).", read)
+            "Not saved: this character's ruleset is not confirmed (%s read).", read)
     end
     return BBB.LocaleLabel("SCANMSG_RULESET_BARE",
-        "Not saved: this character's WoW Forever ruleset is not confirmed.")
+        "Not saved: this character's ruleset is not confirmed.")
 end
 
 -- Both finishers report through here, so "captured but not stored" is never announced as
@@ -802,8 +802,7 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
             "Not saved: the game gave no server time (%s read).", captured))
     else
         BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY",
-            "Not saved: this character's realm or faction could not be read (%s read).",
-            captured))
+            "Not saved: realm or faction could not be read (%s read).", captured))
     end
 end
 
