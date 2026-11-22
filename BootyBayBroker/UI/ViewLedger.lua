@@ -332,16 +332,10 @@ function TEXT.breakdownHintText()
     return label("UI_LEDGER_BREAKDOWN_HINT", "Click a row to see that item on its own.")
 end
 
-function TEXT.drilledHintText()
-    return label("UI_LEDGER_DRILLED_HINT",
-        "Showing one item. Click its row again, or clear the filter above, to see every row.")
-end
-
--- The same, after a drill from another section: no row here is selected, so a click
--- would only select one, and the filter is the one press out.
-function TEXT.drilledChipHintText()
-    return label("UI_LEDGER_DRILLED_HINT_CHIP",
-        "Showing one item. Clear the filter above to see every row.")
+-- Over the tiles while one item is drilled: they still total every item in the range,
+-- which the item's own panel under the list does not.
+function TEXT.drilledScopeText()
+    return label("UI_LEDGER_SCOPE_DRILLED", "Totals for every item in this range.")
 end
 
 -- The drill-in's filter chip: the item's name and a close mark, and its hover.
@@ -434,12 +428,12 @@ end
 function TEXT.localKeptText(rows, capacity, days)
     if rows == 1 then
         return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_ONE",
-            "%d row of %d kept on this computer. Rows older than %d days are removed; a"
-            .. " full ledger never removes rows to make room.", rows, capacity, days)
+            "%d row of %d kept on this computer. Rows older than %d days are removed.",
+            rows, capacity, days)
     end
     return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_MANY",
-        "%d rows of %d kept on this computer. Rows older than %d days are removed; a"
-        .. " full ledger never removes rows to make room.", rows, capacity, days)
+        "%d rows of %d kept on this computer. Rows older than %d days are removed.",
+        rows, capacity, days)
 end
 
 function TEXT.localFullText(count)
@@ -454,9 +448,7 @@ function TEXT.localFullText(count)
 end
 
 function TEXT.standaloneText()
-    return label("UI_LEDGER_FOOTER_STANDALONE",
-        "Running without the desktop app: transactions are"
-        .. " recorded on this computer, and nothing is shared.")
+    return label("UI_LEDGER_FOOTER_STANDALONE", "Running without the desktop app: nothing is shared.")
 end
 
 -- Once a desktop app connects, what standalone mode recorded stays as history beside
@@ -1776,6 +1768,8 @@ local function paintItemPanel()
         clear(panel.name)
         clear(panel.noSales)
         call(panel.icon, "Hide")
+        call(panel.itemHover, "SetItem", nil)
+        call(panel.nameHover, "SetItem", nil)
         for i = 1, #panel.rows do
             clear(panel.rows[i].name)
             clear(panel.rows[i].value)
@@ -1799,6 +1793,8 @@ local function paintItemPanel()
         drawn = ok and shown == true
     end
     call(panel.icon, drawn and "Show" or "Hide")
+    call(panel.itemHover, "SetItem", drawn and iconId or nil)
+    call(panel.nameHover, "SetItem", iconId)
     view.inkName(panel.name, quality)
     clear(panel.noSales)
     local size = faceSize("num")
@@ -1863,28 +1859,33 @@ function view.paintFigures()
     paintCharacterPanel()
 end
 
--- The line under the list: how to open the breakdown, or how to leave it while one item is
--- drilled. Counted over the rows the list SHOWS (a search may have narrowed them to none).
+-- The line under the list: how to open the breakdown, while a row is on screen to click.
+-- Drilled, it says nothing: the filter chip above is the way out. Counted over the rows
+-- the list SHOWS (a search may have narrowed them to none).
 local function paintHint()
     local hint = view.hint
     if hint == nil then return false end
     local rows = view.provider ~= nil and view.provider:count() or 0
     view.hintRows = rows > 0
-    if drilledItem() ~= nil then
-        local list, selected = view.list, false
-        if list ~= nil and type(list.Selection) == "function" then
-            local ok, ids = pcall(list.Selection, list)
-            selected = ok and type(ids) == "table" and ids[1] ~= nil
-        end
-        -- "Click its row again" only while its row is on screen to click.
-        put(hint, "SetResolver", (selected and rows > 0) and TEXT.drilledHintText
-            or TEXT.drilledChipHintText)
-    elseif rows > 0 then
+    if drilledItem() == nil and rows > 0 then
         put(hint, "SetResolver", TEXT.breakdownHintText)
     else
         clear(hint)
     end
     return true
+end
+
+-- The line over the tiles: whose record, or, while one item is drilled, that the tiles
+-- still total every item. A file holding another character's rows says so drilled too:
+-- the tiles' totals take those rows in.
+function view.paintScope()
+    local header = view.header
+    if header == nil then return end
+    local resolver = view.mixed and TEXT.scopeSharedText
+        or (drilledItem() ~= nil and TEXT.drilledScopeText or TEXT.scopeText)
+    if view.scopeResolver == resolver then return end
+    view.scopeResolver = resolver
+    call(header, "SetHint", resolver)
 end
 
 -- ── The full local store's clear press ──────────────────────────────────────
@@ -2698,9 +2699,19 @@ local function layoutItemPanel(panel, width)
     local okIcon, iconVisible = call(panel.icon, "IsShown")
     local iconShown = okIcon and iconVisible == true
     local headX = pad + (iconShown and (ITEM_ICON + sm) or 0)
-    setWidth(panel.name, inner - (headX - pad))
-    setWidth(panel.title, inner - (headX - pad))
-    local nameH = textHeight(panel.name, 0)
+    local room = inner - (headX - pad)
+    -- The name's box is its words, up to the room a long one wraps in: what answers for
+    -- the name (nameHover) stands over them and never over the blank beside them.
+    -- A client with no unbounded measure answers a string's width cut to its box.
+    if type(panel.name) == "table" and type(panel.name.GetUnboundedStringWidth) ~= "function" then
+        setWidth(panel.name, room)
+    end
+    local nameW = math.max(1, math.min(math.ceil(textWidth(panel.name)) + 2, room))
+    setWidth(panel.name, nameW)
+    setWidth(panel.title, room)
+    -- The range line a hair under the name, so its ascenders never meet the name's
+    -- descenders.
+    local nameH = textHeight(panel.name, 0) + themeSpace("xs", 2)
     local headH = nameH + textHeight(panel.title, 14)
     -- The two lines stand on the icon's middle.
     local top = pad
@@ -2711,6 +2722,10 @@ local function layoutItemPanel(panel, width)
     place(panel.icon, "TOPLEFT", panel, pad, pad)
     place(panel.name, "TOPLEFT", panel, headX, top)
     place(panel.title, "TOPLEFT", panel, headX, top + nameH)
+    place(panel.itemHover, "TOPLEFT", panel, pad, pad)
+    place(panel.nameHover, "TOPLEFT", panel, headX, top)
+    setWidth(panel.nameHover, nameW)
+    setHeight(panel.nameHover, math.max(1, textHeight(panel.name, 0)))
     return view.layItemGrids(panel, width, pad + headH + themeSpace("xs", 2),
         valueColumn(inner)) + pad
 end
@@ -3013,6 +3028,7 @@ end
 local function paintDrill()
     paintItemPanel()
     paintHint()
+    view.paintScope()
     paintMeta()
     paintFilter()
 end
@@ -3097,10 +3113,7 @@ function BBB:RefreshLedgerView()
     end
     view.rangeRows = ranged
     local mixed, names = keepWho(ranged)
-    if view.header ~= nil and view.mixed ~= mixed then
-        view.mixed = mixed
-        call(view.header, "SetHint", mixed and TEXT.scopeSharedText or TEXT.scopeText)
-    end
+    view.mixed = mixed
     local namesMoved = not sameKinds(names, view.whoNames)
     view.whoNames = names
 
@@ -3466,8 +3479,18 @@ local function buildItemPanel(parent)
     })
     if panel == nil then return nil end
     local pad = themeSpace("md", 8)
+    -- The item's tooltip over its art and its name; the art is the hover's child, so no
+    -- control stands beside it over one spot.
+    if type(UI.ItemHover) == "function" then
+        panel.itemHover = UI.ItemHover(panel, { width = ITEM_ICON, height = ITEM_ICON,
+            point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad } })
+        -- And over the name's own words: the range line under them stands beside the art,
+        -- so one box over both would answer over it too.
+        panel.nameHover = UI.ItemHover(panel, { width = 1, height = 1,
+            point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad } })
+    end
     if type(UI.ItemCell) == "function" then
-        panel.icon = UI.ItemCell(panel, { size = ITEM_ICON, showName = false,
+        panel.icon = UI.ItemCell(panel.itemHover or panel, { size = ITEM_ICON, showName = false,
             width = ITEM_ICON, height = ITEM_ICON,
             mouse = false, point = { "TOPLEFT", panel, "TOPLEFT", pad, -pad } })
         call(panel.icon, "Hide")
@@ -3710,6 +3733,7 @@ local function buildHeader(container)
     if header == nil then return nil end
     header._ledgerBand = 0
     container.header, view.header = header, header
+    view.scopeResolver = nil
     container.heading, container.meta, container.scope = header.title, header.meta, header.hint
     view.chips = buildChips(header)
     container.chips = view.chips

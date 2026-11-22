@@ -16,7 +16,7 @@ local _, BBB = ...
 -- it, and a public index would let a read skip currentBucket's read-time expiry check.
 -- No other shipped file may even name it (test_locales' INDEX_INTERNALS). Every read is
 -- public and answers only through that check: the per-item reads, PriceVariantLastSeen,
--- and PricedItemIds and PriceVariantIds, which answer ids alone.
+-- PriceMarketByDay, and PricedItemIds and PriceVariantIds, which answer ids alone.
 local priceIndex = {}
 
 -- Price chunks the desktop wrote, still undecoded, under the literal key it used
@@ -57,6 +57,11 @@ local MAX_DELIVERY_LEAD_SECONDS = 300
 -- A refused prime falls through to a live computation; the memo is never the truth.
 local sessionDataKey
 local pricePoolEligible = false
+
+-- Whether this session's price settle has run under a resolved identity (SettlePrices),
+-- so the realm's chunk has had the addon's own read. A ruleset reset clears it until the
+-- settle that follows.
+local pricesSettled = false
 
 local function primeDataKey(self)
     if not self:GetUploadRealmName() then return nil end
@@ -122,6 +127,7 @@ end
 function BBB:ResetPriceIdentity()
     sessionDataKey = nil
     pricePoolEligible = false
+    pricesSettled = false
 end
 
 -- The write-time ruleset check every persisted key goes through (the realm registry, the
@@ -251,7 +257,13 @@ local function applyPrices(key, payload)
         if itemId and itemId == itemId then index[itemId] = row end
     end
     local variants, variantMemo, lastSeen, lastSeenMemo = nil, nil, nil, nil
+    local byDay, byDayEnd = nil, nil
     if payload.deliveryMode == "continuous" and payload.gameVersion == "forever" then
+        if type(payload.marketByDay) == "table" then
+            byDay, byDayEnd = payload.marketByDay, payload.marketByDayEnd
+        elseif payload.marketByDay == nil and priceIndex[key] then
+            byDay, byDayEnd = priceIndex[key].marketByDay, priceIndex[key].marketByDayEnd
+        end
         if type(payload.variants) == "table" then
             variants, variantMemo = payload.variants, {}
             if type(payload.variantsLastSeen) == "table" then
@@ -289,6 +301,11 @@ local function applyPrices(key, payload)
         -- the vendor warning, which they may raise and never clear.
         variantsLastSeen = lastSeen,
         lastSeenMemo = lastSeenMemo,
+        -- Its market value by day, one string an item and the UTC day number of every
+        -- line's newest cell, kept as delivered: PriceMarketByDay decodes one item's line
+        -- when that item is read. A payload with no table keeps the resident one.
+        marketByDay = byDay,
+        marketByDayEnd = byDayEnd,
         -- The delivery window, unvalidated here: checked at read time (currentBucket),
         -- because a bucket decoded once is read for hours.
         expiresAt = payload.expiresAt,
@@ -1677,11 +1694,12 @@ end
 -- use if SettlePrices never ran. THE ONE READ-ELIGIBILITY AND EXPIRY CHOKE POINT:
 -- every delivered-price route reaches the index through here (HasPrices, GetPriceRow,
 -- GetField and the money accessors, PriceWindowExpiresAt/Text, PriceSurfaceExpiresAt,
--- ItemPriceQuote and ItemUnitValue through GetPriceRow, PricedItemIds, PriceVariantIds and
--- PriceVariantLastSeen; test_entitlement's every_price_surface_inherits_the_one_expiry_check
--- enumerates them),
--- so pool and window checks live here, never at a surface. Only the current realm's
--- chunk is decoded. An expired bucket stays resident but unreadable.
+-- ItemPriceQuote and ItemUnitValue through GetPriceRow, PricedItemIds, PriceVariantIds,
+-- PriceVariantLastSeen, PriceMarketByDay and PriceMarketByDayHeld; test_entitlement's
+-- every_price_surface_inherits_the_one_expiry_check enumerates them, and
+-- test_market_by_day holds the last two), so pool and window checks live here, never at a
+-- surface. Only the current realm's chunk is decoded. An expired bucket stays resident
+-- but unreadable.
 local function currentBucket(self)
     -- The kill switch here at the choke, before the pool memo (which caches success).
     if not priceDeliveryEnabled(self) then return nil end
@@ -1839,6 +1857,7 @@ function BBB:SettlePrices()
     -- while realm, region, faction or build is unread matches nothing the desktop wrote,
     -- and wiping then would discard every chunk for the session.
     if not key then return end
+    pricesSettled = true
     -- On WoW Forever this realm's other-ruleset twin survives: a ruleset corrected after
     -- login re-settles under it (Core.lua ResetRulesetIdentity). At most one string.
     local twin, held
@@ -1848,6 +1867,14 @@ function BBB:SettlePrices()
     end
     pendingPrices = {}
     if held ~= nil then pendingPrices[twin] = held end
+end
+
+--- Whether a read of this realm's prices now decodes nothing: this session's settle has run
+--- under a resolved identity and no chunk waits undecoded under the realm's key. For a
+--- caller that must never be the read that decodes a chunk, and so reports one that does
+--- not load (API.lua). Reads no index, bucket or snapshot.
+function BBB:PricesSettled()
+    return pricesSettled and sessionDataKey ~= nil and pendingPrices[sessionDataKey] == nil
 end
 
 -- ── A PRICES chunk handed over as a TABLE (the paste lane) ───────────────────
@@ -2237,12 +2264,90 @@ function BBB:PriceVariantIds(itemId, into)
     return n
 end
 
+-- Whether a bucket's market value by day ends on a day its delivery could carry: a whole UTC
+-- day number closed before the day of the chunk's own fetch, and no earlier than the first
+-- UTC day of 2020 (day 18262). No WoW Forever market history predates it, and each of a
+-- line's fourteen days then reads as a positive time on every client's date().
+local function lineEndCarried(bucket)
+    local endDay, fetched = bucket.marketByDayEnd, bucket.downloadTime
+    return validSafeInteger(endDay) and validSafeInteger(fetched) and endDay >= 18262
+        and endDay < math.floor(fetched / 86400)
+end
+
+--- BBB:PriceMarketByDay(itemId[, into]) -> series, endDay
+--- One item's delivered market value per UTC day on WoW Forever, for the Market's
+--- selected-item band: `series` holds days 1 to 14 oldest first, each whole copper or nil
+--- for a day with none, and `endDay` is the UTC day number (days since 1970-01-01) of day
+--- 14, the chunk's own, never the clock's. `into`, a caller-owned table, is emptied and
+--- filled in place of a new one. nil behind every read-time choke (currentBucket), on a
+--- finite chunk, off WoW Forever, for an item with no base row or in UNPRICEABLE_ITEM_IDS,
+--- and for a line or end day out of form. Display only: no quote, total, mark, sort or
+--- other decision reads it.
+function BBB:PriceMarketByDay(itemId, into)
+    if type(into) == "table" then emptied(into) end
+    if not listableItemId(itemId) then return nil end
+    local ok, bucket = pcall(currentBucket, self)
+    if not ok or type(bucket) ~= "table" or bucket.rows[itemId] == nil
+        or not continuousDelivery(self, bucket) then
+        return nil
+    end
+    local lines, endDay = bucket.marketByDay, bucket.marketByDayEnd
+    local text = type(lines) == "table" and rawget(lines, itemId) or nil
+    -- The helper's form: fourteen cells of digits and commas, at most 237 characters, the
+    -- last day one the delivery could carry (lineEndCarried).
+    if type(text) ~= "string" or #text > 237 or string.find(text, "[^%d,]")
+        or not lineEndCarried(bucket) then
+        return nil
+    end
+    local series = type(into) == "table" and into or {}
+    local day, present, pos = 0, 0, 1
+    repeat
+        local stop = string.find(text, ",", pos, true)
+        local cell = string.sub(text, pos, (stop or #text + 1) - 1)
+        day = day + 1
+        if day > 14 then return emptied(series) end
+        if cell ~= "" then
+            -- A leading zero (0 included) is no form the helper writes.
+            local copper = string.byte(cell, 1) ~= 48 and tonumber(cell) or nil
+            if not copper or copper > MAX_COPPER then return emptied(series) end
+            series[day] = copper
+            present = present + 1
+        end
+        pos = (stop or #text) + 1
+    until not stop
+    if day ~= 14 or present < 3 then return emptied(series) end
+    return series, endDay
+end
+
+--- BBB:PriceMarketByDayHeld() -> boolean
+--- Whether the current realm's delivery holds a line PriceMarketByDay could answer: behind
+--- the same chokes (currentBucket, a continuous chunk on WoW Forever, an end day closed
+--- before the chunk's own fetch) with at least one entry in its table. It names no item and
+--- no figure: the Market's band holds room for a line by it.
+function BBB:PriceMarketByDayHeld()
+    local ok, bucket = pcall(currentBucket, self)
+    if not ok or type(bucket) ~= "table" or not continuousDelivery(self, bucket) then
+        return false
+    end
+    local lines = bucket.marketByDay
+    return type(lines) == "table" and next(lines) ~= nil and lineEndCarried(bucket) or false
+end
+
 -- When the current realm's delivered prices were observed, or nil: the stamp a peer ask
 -- names as "what I already hold" (PeerPrices.lua). A stamp, never a figure.
 function BBB:DeliveredObservedAt()
     local bucket = currentBucket(self)
     if not bucket then return nil end
     return deliveredStamp(self, bucket)
+end
+
+--- Whether the current realm's delivered prices carry the sold per day estimate at all: the
+--- column, never any row's figure, for a list that lays its column once a visit. False behind
+--- every read-time choke (currentBucket).
+function BBB:SalesEstimatesHeld()
+    local ok, bucket = pcall(currentBucket, self)
+    if not ok or type(bucket) ~= "table" or type(bucket.fieldCol) ~= "table" then return false end
+    return bucket.fieldCol.soldPerDay ~= nil
 end
 
 -- Value of a named column for an item on the current realm, or nil.
@@ -2363,9 +2468,9 @@ end
 -- The delivered columns a quote reads, by column NAME, the LAST occurrence winning (the
 -- bucket's own rule, so two surfaces cannot read two cells), in one pass: the market
 -- value, the auction count, the confidence, the value flags and the last-seen buyout; and,
--- into `trend` where one is handed, the six sales and trend columns, by name.
+-- into `trend` where one is handed, the seven sales and trend columns, by name.
 local TREND_COLUMNS = { soldPerDay = true, soldPerDayLow = true, soldPerDayHigh = true,
-    trend1d = true, trend3d = true, trend7d = true }
+    soldPerDayTier = true, trend1d = true, trend3d = true, trend7d = true }
 
 local function quoteColumns(fields, trend)
     local market, auctions, confidence, flags, seen
@@ -2581,10 +2686,11 @@ end
 ---   under it and the delivered row's own verdict would not refuse the level as a min
 ---   buyout: what the item is worth in the min buyout's place, dated as the sweep is. Never
 ---   `buyoutLevel` on a peer-led quote, whose leading figure is dated as the peer's;
---- * `soldPerDay`, `soldPerDayLow`, `soldPerDayHigh`, `trend1d`, `trend3d`, `trend7d` — the
----   delivered row's sales and trend cells where they are numbers, dated as `auctions` is;
----   display only, worded by SalesTrendRows (which holds what draws), and no total, mark,
----   sort or decision reads them;
+--- * `soldPerDay`, `soldPerDayLow`, `soldPerDayHigh`, `soldPerDayTier`, `trend1d`, `trend3d`,
+---   `trend7d` — the delivered row's sales and trend cells where they are numbers, dated as
+---   `auctions` is; display only, worded by SalesTrendRows and, for a list row,
+---   SoldPerDayCell (which hold what draws), and no price, total, mark, sort or decision
+---   reads them;
 --- * `lastSeen` — that row's last-seen buyout in copper, only where the tooltip draws its
 ---   last-seen line: the verdict, a figure of at least one copper, a confidence above
 ---   zero, no buyout leading, a market value, and the row's own stamp at or before now;
@@ -2617,6 +2723,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.auctions, quote.rowSource, quote.rowAsOf, quote.lastSeen = nil, nil, nil, nil
         quote.notListed = false
         quote.soldPerDay, quote.soldPerDayLow, quote.soldPerDayHigh = nil, nil, nil
+        quote.soldPerDayTier = nil
         quote.trend1d, quote.trend3d, quote.trend7d = nil, nil, nil
         quote.variantExact = variantExact == true
         quote.ownBuyout, quote.ownFromScan, quote.ownSource, quote.ownAsOf = nil, false, nil, nil

@@ -607,6 +607,13 @@ local MECHANISM_DEFAULTS = {
     destroy = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
 }
 
+-- A client's own reading, consulted apart from the table above: WoW Forever has one house,
+-- and the owner's own client ran both plain presses there (his saved record holds them, with
+-- a booked purchase). Retail has no such reading.
+local CLIENT_MECHANISM_DEFAULTS = {
+    forever = { buy = MECHANISM_INSECURE, post = MECHANISM_INSECURE },
+}
+
 -- ONE STORE, AND IT IS THE REGISTRY'S: this half reads and writes the record through
 -- `BBB:StoredActionMechanism` / `BBB:RememberActionMechanism` /
 -- `BBB:DegradeActionMechanism` (Actions.lua), so an adapter's degrade and the button
@@ -655,10 +662,15 @@ end
 
 -- The shipped default for a family on THIS client, with no stored record consulted.
 function UI.MechanismDefault(family, generation)
-    if generation == nil then generation = currentGeneration() end
+    local running = currentGeneration()
+    if generation == nil then generation = running end
     local row = type(family) == "string" and MECHANISM_DEFAULTS[family] or nil
-    if not row then return MECHANISM_GUIDED end
-    return row[generation] or MECHANISM_GUIDED
+    local byGeneration = row and row[generation] or nil
+    if byGeneration == nil then return MECHANISM_GUIDED end
+    -- A client's own reading answers for the house it runs, never for another.
+    if generation ~= running then return byGeneration end
+    local client = CLIENT_MECHANISM_DEFAULTS[registryAnswer("GetGameVersion") or ""]
+    return client and client[family] or byGeneration
 end
 
 -- The `tryMechanism` the registry declares for a family, or nil where it declares
@@ -749,7 +761,13 @@ end
 -- refused press was armed for.
 function UI.DegradeMechanism(family, reason, taskUid)
     if type(reason) ~= "string" then reason = "refused_by_client" end
-    local degraded = registryAnswer("DegradeActionMechanism", family, reason) and true or false
+    -- On Retail and WoW Forever a lane that degraded the family inside the refused call
+    -- already moved the record: it is not degraded twice, and the surface still rebuilds.
+    local version = registryAnswer("GetGameVersion")
+    local degraded = (reason == "refused_by_client" and (version == "retail" or version == "forever")
+        and registryAnswer("StoredActionMechanism", family) == MECHANISM_GUIDED)
+        or registryAnswer("DegradeActionMechanism", family, reason)
+    degraded = degraded and true or false
     if degraded and reason == "refused_by_client" and type(family) == "string" then
         confirmKit.refusals[family] = { task = taskUid }
     end
@@ -2006,6 +2024,8 @@ function UI.ActionBar(parent, opts)
     -- whether the context line stands on a row of its own.
     frame._hug = false
     frame._fixed = false
+    frame._keepLine = false
+    frame._keepLineSnug = false
     frame._contextUp = false
     frame._tertiaries = {}
     -- The figures' money form, the context line's first rung (LayoutContext): spaced until
@@ -2021,6 +2041,9 @@ function UI.ActionBar(parent, opts)
     -- figure whole, the item's name cut there, rather than losing the figure beside the
     -- presses.
     frame._figureRow = opts.figureRow == true
+    -- `opts.splitName`: on Retail and WoW Forever a name neither row holds whole beside its
+    -- figures stands whole on the line's own row, its figures on the press row (splitLine).
+    frame._splitName = opts.splitName == true
     -- `opts.labelFigures`: a whole-silver total may drop its zero copper coin where that
     -- alone keeps its "total" beside the name's floor.
     frame._labelFigures = opts.labelFigures == true
@@ -2224,8 +2247,21 @@ function UI.ActionBar(parent, opts)
         local shares = said and self._stateShares == true and self._pressesDown
         local zone = rowHeight + self._sentenceExtra
         local rows = diff > 0 or not self._row1Folded or self._pressesDown or self._contextUp
+        -- A bar that keeps its line (SetKeepLine) stands the zone's row while it holds one; the
+        -- snug form gives that room back with the rest, unless the line is kept there too.
+        local kept = self._keepLine == true and (not snug or self._keepLineSnug == true) and rows
+            and not shares
+        -- The quiet presses' row kept while none stands on it (SetContextRow). Beside a line on a
+        -- row of its own it is kept only once the bar has stood on all three rows under this ask,
+        -- so a bar that never needs the third row is no taller for it, and one that did never
+        -- gives it back as its presses come and go.
+        if self._quietKept == true and self._pressesDown and self._contextUp then
+            self._tallSeen = true
+        end
+        local quiet = self._pressesDown or (self._quietKept == true and rows
+            and (not self._contextUp or self._tallSeen == true))
         local y, stateTop, ruleAt = 0, 0, nil
-        if said and not shares then
+        if (said and not shares) or kept then
             y = zone
             if rows then ruleAt, y = zone, zone + between end
         elseif rows then
@@ -2236,7 +2272,7 @@ function UI.ActionBar(parent, opts)
         local contextTop = y
         if self._contextUp then y = y + rowHeight + between end
         local row2Top = y
-        if self._pressesDown then
+        if quiet then
             y = y + rowHeight
             if shares then
                 stateTop, y = row2Top, y + self._sentenceExtra
@@ -2776,7 +2812,12 @@ function UI.ActionBar(parent, opts)
             end
         end
         local x = 0
+        -- Where each part stands on the line, for a line split across two rows (Layout).
+        local at = self._lineAt or {}
+        for element in pairs(at) do at[element] = nil end
+        self._lineAt = at
         local function place(element, w)
+            at[element] = x
             call(element, "ClearAllPoints")
             call(element, "SetPoint", "LEFT", context, "LEFT", x, 0)
             call(element, "SetWidth", w)
@@ -2789,6 +2830,7 @@ function UI.ActionBar(parent, opts)
                 if element._contextKept then
                     if handle == "contextItem" then
                         local drawn = fitName(self, element, itemWidth, whole)
+                        at[element] = x
                         call(element, "ClearAllPoints")
                         call(element, "SetPoint", "LEFT", context, "LEFT", x, 0)
                         element:SetCellWidth(drawn)
@@ -2939,7 +2981,14 @@ function UI.ActionBar(parent, opts)
     -- the confirm machinery can write on it, and the word it wears.
     local function measurePrimary(self, width, asPlain)
         local button = self._primary
-        if button == nil or (guidedPrimary(self) and not asPlain) then return 0 end
+        -- A bar holding its primary's place (HoldPrimaryPlace) keeps the empty slot at the
+        -- width its family's press takes while another press stands beside it, so that press
+        -- never moves into it; with none, the bar's words take the room.
+        if button == nil and not (self._holdPrimary and self._slotMembers ~= nil
+            and (self._secondary ~= nil or #self._tertiaries > 0)) then
+            return 0
+        end
+        if button ~= nil and guidedPrimary(self) and not asPlain then return 0 end
         local floor, ceiling = slotBounds(self, width, self._primaryNatural)
         local need
         if self._slotMembers ~= nil then
@@ -2975,12 +3024,16 @@ function UI.ActionBar(parent, opts)
     end
 
     -- The tertiaries, placed across their slot left to right at the widths they were
-    -- fitted to (SetTertiary). A press that cannot move (combat) keeps its place.
-    local function placeTertiaries(self)
+    -- fitted to (SetTertiary), or with `whole` at their whole captions up to the press
+    -- maximum, within `room` where one is given. A press that cannot move (combat) keeps
+    -- its place.
+    local function placeTertiaries(self, room, whole)
         local x = 0
         for i = 1, #self._tertiaries do
             local button = self._tertiaries[i]
-            local w = self._tertiaryWidths[i] or ownWidth(button) or 100
+            local w = (whole and self._tertiaryWhole[i]) or self._tertiaryWidths[i]
+                or ownWidth(button) or 100
+            if room ~= nil and x + w > room then w = math.max(1, room - x) end
             if movable(button) then
                 call(button, "ClearAllPoints")
                 call(button, "SetPoint", "TOPLEFT", slots.tertiary, "TOPLEFT", x, 0)
@@ -3001,6 +3054,41 @@ function UI.ActionBar(parent, opts)
         return (total ~= nil and total._contextKept == true)
             or (unit ~= nil and unit._contextKept == true)
     end
+    -- ON RETAIL AND WOW FOREVER A NAME NEITHER ROW HOLDS WHOLE BESIDE ITS FIGURES is split: the
+    -- name alone on the line's own row, its figures on the press row in the room the presses
+    -- leave (`room`). Lays the figures there and answers how wide they draw, or nil where the
+    -- name does not hold that row whole or its figures do not stand whole in that room.
+    local function splitLine(self, width, room)
+        local version = registryAnswer("GetGameVersion")
+        local item, note = self.contextItem, self.contextNote
+        if not self._splitName or (version ~= "retail" and version ~= "forever")
+            or width == nil or room == nil
+            or item == nil or not item._contextShown or (note ~= nil and note._contextShown)
+            or itemNeed(self, false) > width then
+            return nil
+        end
+        item._contextShown = false
+        local drawn = self:LayoutContext(room) - gap
+        item._contextShown = true
+        if not self._contextFigures or drawn <= 0 then return nil end
+        for element, x in pairs(self._lineAt or {}) do
+            call(element, "ClearAllPoints")
+            call(element, "SetPoint", "LEFT", self.row1, "LEFT", x, 0)
+        end
+        -- The line's slot spans both rows, so each part stands inside it.
+        call(context, "ClearAllPoints")
+        call(context, "SetPoint", "TOPLEFT", self.contextRow, "TOPLEFT", 0, 0)
+        call(context, "SetPoint", "BOTTOMRIGHT", self.row1, "BOTTOMRIGHT", 0, 0)
+        local whole = itemNeed(self, false)
+        fitName(self, item, whole, whole)
+        call(item, "ClearAllPoints")
+        call(item, "SetPoint", "LEFT", self.contextRow, "LEFT", 0, 0)
+        item:SetCellWidth(whole)
+        call(item, "Show")
+        item._contextKept = true
+        return drawn
+    end
+
     local function layLine(self, width, slotWidth)
         self:LayoutContext(width)
         if width == nil or slotWidth == nil or slotWidth <= width
@@ -3043,6 +3131,8 @@ function UI.ActionBar(parent, opts)
             and not self._snug and width ~= nil and contextLive(self)
             and (self._primary ~= nil or self._secondary ~= nil or #self._tertiaries > 0)
         local presses, leftmost, downWidth, tryDown, tryWidth
+        -- The figures' width while the line is split across two rows (splitNeed), else nil.
+        local split = nil
         for pass = 1, 2 do
             -- The secondary at its caption's width within its ceiling, from its declared
             -- width (read before the bar anchored it); it stands against the primary's
@@ -3065,16 +3155,31 @@ function UI.ActionBar(parent, opts)
                 tryWidth = measurePrimary(self, width, true)
                 primaryWidth = tryWidth
             end
+            -- Beside a primary's place held empty (HoldPrimaryPlace), a secondary that
+            -- confirms nothing (SetSecondary's `mayDrop`) whose whole caption that place
+            -- leaves too little room takes row 2 at its whole width, so it is neither cut
+            -- nor moved into the held place.
+            local secondaryDown = false
             if secondaryWidth > 0 and width ~= nil then
                 local room = width - primaryWidth - (primaryWidth > 0 and gap or 0)
-                if secondaryWidth > room then secondaryWidth = math.max(0, room) end
+                local whole = (self._holdPrimary and self._primary == nil and self._secondaryDrops)
+                    and fitWidth(self._secondary, self._secondaryNatural, UI.ACTION_BAR_PRESS_MAX)
+                    or nil
+                if whole ~= nil and whole > room then
+                    secondaryDown = true
+                    secondaryWidth = math.min(whole, width)
+                elseif secondaryWidth > room then
+                    secondaryWidth = math.max(0, room)
+                end
             end
             if self.diffPanel ~= nil then
                 self.diffPanel:AlignReview((not guided and primaryWidth > 0) and primaryWidth or nil)
             end
             -- Each word held inside its press, whatever width it was given (the try press's
             -- once its row is decided, below).
-            if primaryWidth > 0 then boundCaption(barPressOf(self._primary), primaryWidth) end
+            if primaryWidth > 0 and self._primary ~= nil then
+                boundCaption(barPressOf(self._primary), primaryWidth)
+            end
             if self._secondary ~= nil then boundCaption(self._secondary, secondaryWidth) end
             local tertiaryWidth = placeTertiaries(self)
 
@@ -3094,16 +3199,18 @@ function UI.ActionBar(parent, opts)
                 if primaryWidth > 0 then presses, leftmost = primaryWidth, slots.primary end
             end
 
-            -- Secondary, to the primary's left.
+            -- Secondary, to the primary's left, or at the head of row 2.
             call(slots.secondary, "ClearAllPoints")
-            if leftmost ~= nil then
+            if secondaryDown then
+                call(slots.secondary, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT", 0, 0)
+            elseif leftmost ~= nil then
                 call(slots.secondary, "SetPoint", "TOPRIGHT", leftmost, "TOPLEFT", -gap, 0)
             else
                 call(slots.secondary, "SetPoint", "TOPRIGHT", self.row1, "TOPRIGHT", 0, 0)
             end
             call(slots.secondary, "SetWidth", secondaryWidth > 0 and secondaryWidth or 1)
             call(slots.secondary, secondaryWidth > 0 and "Show" or "Hide")
-            if secondaryWidth > 0 then
+            if secondaryWidth > 0 and not secondaryDown then
                 presses = presses + (leftmost and gap or 0) + secondaryWidth
                 leftmost = slots.secondary
             end
@@ -3116,6 +3223,7 @@ function UI.ActionBar(parent, opts)
             -- Only a line that carries the task's numbers reserves room: with no live
             -- context the presses keep row 1 for as long as they fit it.
             local reserve = (contextLive(self) and not up) and (contextMinimum(self) + gutter) or 0
+            if split ~= nil then reserve = split + gutter end
             tryDown = false
             if at == "beside" and tryWidth > 0 and width ~= nil then
                 local after = presses + (leftmost and gap or 0) + tryWidth
@@ -3165,10 +3273,21 @@ function UI.ActionBar(parent, opts)
             -- already went down to row 2, which they follow).
             local withTertiaries = presses + (tertiaryWidth > 0
                 and ((leftmost and gap or 0) + tertiaryWidth) or 0)
-            local onRow1 = not tryDown and (width == nil or tertiaryWidth == 0
+            local onRow1 = not tryDown and not secondaryDown and (width == nil or tertiaryWidth == 0
                 or (width - withTertiaries) >= reserve)
+            -- On row 2 the tertiaries take their whole captions up to the press maximum, as
+            -- the try press does there, within what the presses before them leave: never
+            -- past the bar. Retail and WoW Forever; the Classic manifests draw as before.
+            local version = registryAnswer("GetGameVersion")
+            if not onRow1 and tertiaryWidth > 0 and width ~= nil
+                and (version == "retail" or version == "forever") then
+                local before = (secondaryDown and (secondaryWidth + gap) or 0)
+                    + (tryDown and (tryWidth + gap) or 0)
+                tertiaryWidth = placeTertiaries(self, math.max(1, width - before), true)
+            end
             downWidth = 0
-            if tryDown then downWidth = tryWidth end
+            if secondaryDown then downWidth = secondaryWidth end
+            if tryDown then downWidth = downWidth + (downWidth > 0 and gap or 0) + tryWidth end
             if not onRow1 and tertiaryWidth > 0 then
                 downWidth = downWidth + (downWidth > 0 and gap or 0) + tertiaryWidth
             end
@@ -3186,8 +3305,9 @@ function UI.ActionBar(parent, opts)
                     leftmost = slots.tertiary
                 end
             else
-                call(slots.tertiary, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT",
-                    tryDown and (tryWidth + gap) or 0, 0)
+                local after = (secondaryDown and (secondaryWidth + gap) or 0)
+                    + (tryDown and (tryWidth + gap) or 0)
+                call(slots.tertiary, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT", after, 0)
             end
             call(slots.tertiary, tertiaryWidth > 0 and "Show" or "Hide")
 
@@ -3212,15 +3332,33 @@ function UI.ActionBar(parent, opts)
                     if leftmost ~= nil then slotWidth = width - presses - gap end
                 end
             end
+            if split ~= nil and width - presses - gutter >= split
+                and splitLine(self, width, width - presses - gutter) ~= nil then
+                break
+            end
+            split = nil
             layLine(self, contextWidth, slotWidth)
+            -- On the row the host asked for, a line cut there splits where its figures stand
+            -- whole beside the presses as they are; the bar is no taller for it.
+            if up and pass == 1 and width ~= nil and presses > 0 and not self._contextWhole
+                and contextLive(self)
+                and not (self._figureRow and self._contextFigures) then
+                if splitLine(self, width, width - presses - gutter) == nil then
+                    layLine(self, contextWidth, slotWidth)
+                end
+                break
+            end
             if pass == 2 or up or not self._hug or self._fixed or self._snug or width == nil
                 or presses == 0 or self._contextWhole or not contextLive(self) then
                 break
             end
             self:LayoutContext(width)
             if not (self._contextWhole or (self._figureRow and self._contextFigures)) then
-                layLine(self, contextWidth, slotWidth)
-                break
+                split = splitLine(self, width, width - presses - gutter)
+                if split == nil then
+                    layLine(self, contextWidth, slotWidth)
+                    break
+                end
             end
             up = true
         end
@@ -3413,6 +3551,25 @@ function UI.ActionBar(parent, opts)
         return self:Layout()
     end
 
+    -- THE KEPT LINE, for a hugging bar whose states come and go while its press is worked:
+    -- the state zone keeps its one row whenever the bar holds a row, said or not, so a
+    -- one-line state that comes or goes moves nothing (the reserved form's rule, over the
+    -- presses). `snug` keeps that row in the snug form too (SetSnug). The host asked, so it is
+    -- not told the height.
+    function frame:SetKeepLine(on, snug)
+        on = on == true
+        snug = on and snug == true
+        if self._keepLine == on and self._keepLineSnug == snug then return false end
+        self._keepLine, self._keepLineSnug = on, snug
+        local telling = self._tellingHost
+        self._tellingHost = true
+        reheight(self)
+        self._tellingHost = telling
+        return true
+    end
+
+    function frame:KeepsLine() return self._keepLine == true end
+
     -- Put the state zone above the presses (`on`) or back under them, for a host that
     -- reads the state first and keeps its presses at the bar's foot.
     function frame:SetStateOnTop(on)
@@ -3462,6 +3619,21 @@ function UI.ActionBar(parent, opts)
         return true
     end
 
+    -- Whether the try press takes the primary's slot (opts.tryAtPrimary), said by the mount
+    -- where one mount has the room for it and another does not. The host asked, so it is not
+    -- told the height. Answers whether it moved.
+    function frame:SetTryAtPrimary(on)
+        on = on == true
+        if self._tryAtPrimary == on then return false end
+        self._tryAtPrimary = on
+        local telling = self._tellingHost
+        self._tellingHost = true
+        self:Layout()
+        reheight(self)
+        self._tellingHost = telling
+        return true
+    end
+
     -- THE LINE ON A ROW OF ITS OWN, asked by the mount and never by a state: in the hugging
     -- form outside a fixed pane, a bar holding its line stands it over the press row in
     -- every state, so no state draws it beside the presses because a short line fits there.
@@ -3470,7 +3642,9 @@ function UI.ActionBar(parent, opts)
     -- the primary's slot, the widest secondary and the widest of each tertiary place stand
     -- on one press row together at the bar's width; nil gives it up. Answers whether taken.
     -- The slot is the family's (SetPrimaryFamily) inside measurePrimary's floor and ceiling,
-    -- whichever press stands now, or none: no state moves the answer.
+    -- whichever press stands now, or none: no state moves the answer. Where a `set` is named and
+    -- does not stand on one row, the row its quiet presses take over the press row is kept in
+    -- every state instead, while none stands on it, so the bar is no taller either way.
     function frame:SetContextRow(set)
         local width, on = self._w, false
         if type(set) == "table" and type(width) == "number" and width > 0 then
@@ -3498,8 +3672,13 @@ function UI.ActionBar(parent, opts)
             end
             on = need <= width
         end
-        if (self._contextRowAsked == true) == on then return on end
+        local quiet = type(set) == "table" and type(width) == "number" and width > 0 and not on
+        if (self._contextRowAsked == true) == on and (self._quietKept == true) == quiet then
+            return on
+        end
         self._contextRowAsked = on
+        self._quietKept = quiet
+        self._tallSeen = nil
         local telling = self._tellingHost
         self._tellingHost = true
         self:Layout()
@@ -3566,6 +3745,15 @@ function UI.ActionBar(parent, opts)
         self._slotNeed = nil
         return self:Layout()
     end
+    -- Whether the primary's slot keeps its place and width with no press in it: a press
+    -- offered beside it then never stands where the primary does.
+    function frame:HoldPrimaryPlace(on)
+        on = on == true or nil
+        if self._holdPrimary == on then return false end
+        self._holdPrimary = on
+        return self:Layout()
+    end
+
     -- The width the primary's slot stands at now, for a press beside the bar.
     function frame:PrimarySlotWidth()
         return measurePrimary(self, self._w)
@@ -3574,12 +3762,16 @@ function UI.ActionBar(parent, opts)
     -- The secondary's OWN width is read before it is anchored across its slot
     -- (`mount`, item 9a), and kept: a press still anchored from an earlier mount
     -- would otherwise answer the slot's width, 1 px after SetSecondary(nil).
-    function frame:SetSecondary(button)
+    -- `how.mayDrop`: the press confirms nothing, so it may take row 2 beside a held
+    -- primary place; a press a player confirms with keeps row 1 in every state.
+    function frame:SetSecondary(button, how)
         local previous = self._secondary
         if previous ~= nil and previous ~= button and movable(previous) then
             call(previous, "Hide")
         end
         self._secondary = type(button) == "table" and button or nil
+        self._secondaryDrops = self._secondary ~= nil and type(how) == "table"
+            and how.mayDrop == true
         if self._secondary == nil then
             self._secondaryNatural = nil
         else
@@ -3597,6 +3789,7 @@ function UI.ActionBar(parent, opts)
         end
         self._tertiaries = {}
         self._tertiaryWidths = {}
+        self._tertiaryWhole = {}
         if type(buttons) == "table" then
             for i = 1, #buttons do
                 local button = buttons[i]
@@ -3607,12 +3800,15 @@ function UI.ActionBar(parent, opts)
                     if movable(button) then call(button, "ClearAllPoints") end
                     self._tertiaryWidths[index] = fitWidth(button, ownWidth(button) or 100,
                         UI.ACTION_BAR_TERTIARY_MAX)
+                    self._tertiaryWhole[index] = fitWidth(button, ownWidth(button) or 100,
+                        UI.ACTION_BAR_PRESS_MAX)
                 end
             end
         end
         return self:Layout()
     end
     frame._tertiaryWidths = {}
+    frame._tertiaryWhole = {}
 
     -- The context: `{ item, qtyResolver, unit, total, noteResolver }`, every field
     -- optional. Numbers only the current task carries; this bar reads no price.
@@ -3776,8 +3972,10 @@ function UI.ActionBar(parent, opts)
             end
             self._register = register
             if self.badge then
+                -- `model.mark`: a surface's own mark for its word (UI.Badge's SetState).
                 self.badge:SetState(register, nil, nil,
-                    (kind == "done" and register == "ok") and "done" or nil)
+                    ((kind == "done" and register == "ok") and "done")
+                        or (model and model.mark) or nil)
             end
             paintZone(self)
         end
@@ -4016,6 +4214,7 @@ end
 -- timer acts when it passes.
 function confirmKit.dwell(st)
     st.heldAt = frameNow()
+    if type(confirmKit.armSettleDraw) == "function" then confirmKit.armSettleDraw(st) end
 end
 
 function confirmKit.dwelling(st)
@@ -4066,6 +4265,46 @@ function confirmKit.handedOn(st)
     return now ~= nil and (now - shown.at) < UI.CONFIRM_SETTLE_SECONDS
 end
 
+-- WHAT A PRESS ACTS ON STANDS BEFORE A CLICK ACTS (a press built with `opts.figuresOf`): every
+-- arm holds every click until it has stood UI.CONFIRM_SETTLE_SECONDS, whatever armed it and
+-- whatever the press rested in before (idle, an ended action, its stale or stopped form), save
+-- two: the arm the player's own pick of the task made (`ctx.picked`) acts at once, and the same
+-- figures armed again over the arm that stands keep the instant they first stood. `was` is the
+-- phase the arm left.
+function confirmKit.noteStood(st, was, ctx)
+    local key = nil
+    if type(st.figuresOf) == "function" then
+        local ok, value = pcall(st.figuresOf, ctx)
+        if ok and value ~= nil then key = tostring(value) end
+    end
+    if key == nil then
+        st.stood = nil
+        return
+    end
+    local stood = st.stood
+    if ctx.picked == true then
+        st.stood = { key = key, at = -math.huge }
+        return
+    end
+    if was == "armed" and stood ~= nil and stood.key == key then return end
+    st.stood = { key = key, at = frameNow() }
+end
+
+function confirmKit.standing(st)
+    local stood = st.stood
+    if stood == nil or st.phase ~= "armed" or stood.at == nil then return false end
+    local now = frameNow()
+    return now ~= nil and (now - stood.at) < UI.CONFIRM_SETTLE_SECONDS
+end
+
+-- Whether `family`'s try press moved it up inside the settle time. A surface's own presses
+-- beside the primary ask: the row that click re-laid can stand one of them where it
+-- landed, and the second click of a double-click acts on none.
+function UI.ConfirmJustClimbed(family)
+    local at, now = confirmKit.climbed[family], frameNow()
+    return at ~= nil and now ~= nil and (now - at) < UI.CONFIRM_SETTLE_SECONDS
+end
+
 -- Is this family's kill switch off? Answers the reason id the press greys with, or
 -- false. The website's switch for this addon release is read first, so the press names
 -- it. D-H's registry is not on every build — it lands with the action adapters — so
@@ -4112,8 +4351,15 @@ end
 local function refusalIsOurs(row, calls)
     if type(row) ~= "table" or row.addon ~= ADDON_NAME then return false end
     if type(calls) ~= "table" then return false end
+    -- The record keeps a call name cut to its token length, so each name is cut the same.
+    local cut = BBB.ProtectionActionToken
     for i = 1, #calls do
-        if calls[i] == row.action then return true end
+        local name = calls[i]
+        if type(cut) == "function" then
+            local ok, held = pcall(cut, BBB, name)
+            if ok and held ~= nil then name = held end
+        end
+        if name == row.action then return true end
     end
     return false
 end
@@ -4193,9 +4439,9 @@ local function clearDiff(st)
     end
 end
 
-local function emitOutcome(st, ctx, result, code)
+local function emitOutcome(st, ctx, result, code, refusedBy)
     if type(st.outcome) ~= "function" then return false end
-    return (pcall(st.outcome, ctx, result, code))
+    return (pcall(st.outcome, ctx, result, code, refusedBy))
 end
 
 -- One registry sentence resolver, asked by name. Answers nil on a build whose
@@ -4387,6 +4633,14 @@ end
 -- latch and the surface arms it again: a press that does nothing must not look live.
 function confirmKit.holdUnknown(button, st)
     restoreCaption(button, st)
+    local own = st.unknownHold
+    if own ~= nil then
+        local ok, key, text = pcall(own)
+        if ok and type(key) == "string" then
+            confirmKit.holdPress(button, st, key, text)
+            return
+        end
+    end
     confirmKit.holdPress(button, st, "UI_CONFIRM_UNKNOWN_LATCH", UI.UnknownLatchText())
 end
 
@@ -4407,6 +4661,246 @@ local function armTimer(seconds, fn)
     return (pcall(timer.After, seconds, fn))
 end
 
+-- ── A press drawn not ready ─────────────────────────────────────────────────
+--
+-- A press that would do nothing on a click is drawn greyed, so no click is ever taken by a
+-- press that looks ready: one its surface holds (frame:SetNotReady), and, for a press built
+-- with `opts.drawSettle`, one inside a settle of its own (the shown instant its context
+-- carries, its own dwell, a press the try press brought back). A repaint-only timer draws
+-- it ready when the settle ends; nothing acts.
+confirmKit.NOT_READY_KEY = "UI_CONFIRM_NOT_READY"
+
+function UI.NotReadyText()
+    return label("UI_CONFIRM_NOT_READY", "ready in a moment.")
+end
+
+function confirmKit.drawsSettle(st)
+    local own = st.drawSettle
+    if type(own) == "function" then
+        local ok, on = pcall(own)
+        return ok and on == true
+    end
+    return own == true
+end
+
+-- Seconds left of the longest settle this press stands inside, 0 for none.
+function confirmKit.settleLeft(st)
+    local now = frameNow()
+    if now == nil then return 0 end
+    local settle = UI.CONFIRM_SETTLE_SECONDS
+    local left = 0
+    local function from(at)
+        at = tonumber(at)
+        if at ~= nil and at + settle - now > left then left = at + settle - now end
+    end
+    if type(st.ctx) == "table" then from(st.ctx.shownAt) end
+    from(st.heldAt)
+    if st.shown ~= nil then from(st.shown.at) end
+    if st.stood ~= nil and st.phase == "armed" then from(st.stood.at) end
+    return left
+end
+
+-- Whether the press is drawn not ready now: its surface's hold, or a drawn settle whose
+-- timer stands (without a timer the click's own checks hold it, as on every press).
+function confirmKit.notReady(st)
+    if st.notReady then return true end
+    return st.settleToken ~= nil and confirmKit.settleLeft(st) > 0
+end
+
+-- Draw the press as it now is: what it was last asked for, unless it is not ready.
+function confirmKit.applyReady(button, st)
+    if st.wantEnabled ~= false then
+        button:SetUIEnabled(true)
+    elseif confirmKit.notReady(st) and button:Reason() == nil then
+        button._reasonKey, button._reasonFallback = confirmKit.NOT_READY_KEY, UI.NotReadyText()
+    end
+end
+
+function confirmKit.armSettleDraw(st)
+    if not confirmKit.drawsSettle(st) then return end
+    local left = confirmKit.settleLeft(st)
+    if left <= 0 then
+        -- An arm that stands no settle lets go of the one an earlier arm drew.
+        if st.settleToken ~= nil then
+            st.settleToken = nil
+            confirmKit.applyReady(st.button, st)
+        end
+        return
+    end
+    local token = {}
+    st.settleToken = token
+    if not armTimer(left, function()
+        if st.settleToken ~= token then return end
+        st.settleToken = nil
+        if confirmKit.settleLeft(st) > 0 then return confirmKit.armSettleDraw(st) end
+        confirmKit.applyReady(st.button, st)
+    end) then
+        st.settleToken = nil
+        return
+    end
+    confirmKit.applyReady(st.button, st)
+end
+
+-- The age past which this press's context is stale: its own bound where it passes one
+-- (`opts.freshnessMax`), else UI.CONFIRM_FRESHNESS_MAX.
+function confirmKit.freshnessMax(st)
+    local own = st.freshnessMax
+    if type(own) == "function" then
+        local ok, seconds = pcall(own)
+        own = ok and seconds or nil
+    end
+    own = tonumber(own)
+    if own ~= nil and own == own and own > 0 then return own end
+    return UI.CONFIRM_FRESHNESS_MAX
+end
+
+-- ── Press timings (Retail and WoW Forever) ──────────────────────────────────
+--
+-- What the player's own client says about Post, Buy next and Cancel next this session, kept
+-- in memory alone (never the saved file, an export, an upload or the strip; a /reload starts
+-- it over) and read through UI.PressTimings. Per family: the clicks the kit acted on; the
+-- seconds from each to the next press of the family drawn ready in view, the last PRESS_RING
+-- of them; the mouse-downs on a greyed press; and the clicks the game refused or its shut
+-- gate turned away. A wait the house's close, the surface leaving view, a refusal or the
+-- player's pick of another row ends measures nothing of the game and is let go.
+confirmKit.TIMED = { post = true, buy = true, cancel = true }
+confirmKit.TIMED_ORDER = { "post", "buy", "cancel" }
+confirmKit.PRESS_RING = 200
+confirmKit.GATE_SHUT = { client_busy = true, throttle_not_ready = true }
+confirmKit.timings = {}
+-- By family while its wait stands: the instant of the click that opened it, and its task.
+confirmKit.waitingSince, confirmKit.waitTask = {}, {}
+
+--- Whether this client keeps press timings: Retail and WoW Forever, read at the call.
+function UI.PressTimingsOn()
+    local fn = BBB.AHVisitUncounted
+    if type(fn) ~= "function" then return false end
+    local ok, on = pcall(fn, BBB)
+    return ok and on == true
+end
+
+function confirmKit.tally(family)
+    local row = confirmKit.timings[family]
+    if row == nil then
+        row = { presses = 0, greyed = 0, refused = 0, waits = {}, nextWait = 1 }
+        confirmKit.timings[family] = row
+    end
+    return row
+end
+
+-- The row a wait was opened on: the refusal's identity, and the listing where a surface's rows
+-- share one task (the Undercuts tab's sweep).
+function confirmKit.waitKey(ctx)
+    local key = confirmKit.refusalKey(ctx)
+    if type(ctx) == "table" and ctx.index ~= nil then
+        return tostring(key) .. "\1" .. tostring(ctx.index)
+    end
+    return key
+end
+
+-- A click whose call reached the game, met its shut gate or waits on it: counted, a shut
+-- gate's refusal of it too, and its wait opened. A click the call refused before the game
+-- (funds, a changed quote, a locked slot) measures nothing of the game. The house's close
+-- ends a wait wherever the press stands, so the press hears it from its first counted click.
+function confirmKit.notePress(st, ctx, performed, code, waits)
+    local family = st.family
+    if not confirmKit.TIMED[family] or not UI.PressTimingsOn() then return end
+    local gate = performed == false and confirmKit.GATE_SHUT[code]
+    if performed == false and not gate and waits ~= true then return end
+    local row = confirmKit.tally(family)
+    row.presses = row.presses + 1
+    if gate then row.refused = row.refused + 1 end
+    confirmKit.waitingSince[family] = frameNow()
+    confirmKit.waitTask[family] = confirmKit.waitKey(ctx)
+    local button = st.button
+    if not st.hearsClose and type(button.RegisterEvent) == "function" then
+        st.hearsClose = true
+        local seen, held = call(button, "IsEventRegistered", "AUCTION_HOUSE_CLOSED")
+        if not (seen and held) then pcall(button.RegisterEvent, button, "AUCTION_HOUSE_CLOSED") end
+    end
+end
+
+function confirmKit.dropWait(family)
+    if family ~= nil then confirmKit.waitingSince[family] = nil end
+end
+
+-- The game refused a click of this family: counted, and the press comes back only on the
+-- player's own move, so its wait is let go.
+function confirmKit.noteRefused(st)
+    if not confirmKit.TIMED[st.family] or not UI.PressTimingsOn() then return end
+    local row = confirmKit.tally(st.family)
+    row.refused = row.refused + 1
+    confirmKit.dropWait(st.family)
+end
+
+-- A press of a family whose wait stands, drawn ready (enabled, armed, in view): the wait ends
+-- here. Not inside one of the kit's own re-arms (`st.arming`), whose last step decides how
+-- the press is drawn.
+function confirmKit.noteDrawn(button, st)
+    local family = st.family
+    local since = family ~= nil and confirmKit.waitingSince[family] or nil
+    if since == nil or st.arming or st.phase ~= "armed" or not button:IsUIEnabled() then return end
+    local seen, visible = call(button, "IsVisible")
+    if not (seen and visible == true) then return end
+    confirmKit.waitingSince[family] = nil
+    local now = frameNow()
+    if now == nil or not UI.PressTimingsOn() then return end
+    local row = confirmKit.tally(family)
+    row.waits[row.nextWait] = now - since
+    row.nextWait = row.nextWait % confirmKit.PRESS_RING + 1
+end
+
+-- A mouse-down the client delivered to a greyed press of a timed family.
+function confirmKit.onPressDown(button)
+    local st = confirmState[button]
+    if st == nil or not confirmKit.TIMED[st.family] or button:IsUIEnabled() then return end
+    if not UI.PressTimingsOn() then return end
+    local row = confirmKit.tally(st.family)
+    row.greyed = row.greyed + 1
+end
+
+-- A press hidden while the frame it stands in is out of view: its surface left the screen.
+-- One hidden while that frame stands is another press taking its place there.
+function confirmKit.onPressHidden(button)
+    local st = confirmState[button]
+    if st == nil or st.family == nil or confirmKit.waitingSince[st.family] == nil then return end
+    local _, parent = call(button, "GetParent")
+    local seen, visible = call(parent, "IsVisible")
+    if seen and visible == true then return end
+    confirmKit.dropWait(st.family)
+end
+
+--- This session's presses by family (`post`, `buy`, `cancel`), as plain numbers: the
+--- presses, the clicks while greyed, the refused clicks, how many waits are kept and their
+--- median and worst in seconds (nil with none). Empty where no timings are kept.
+function UI.PressTimings()
+    local out = {}
+    if not UI.PressTimingsOn() then return out end
+    for _, family in ipairs(confirmKit.TIMED_ORDER) do
+        local row = confirmKit.timings[family]
+        if row ~= nil then
+            local waits = {}
+            for i = 1, #row.waits do waits[i] = row.waits[i] end
+            table.sort(waits)
+            local count, median = #waits, nil
+            if count > 0 then
+                local middle = math.floor((count + 1) / 2)
+                median = count % 2 == 1 and waits[middle]
+                    or (waits[middle] + waits[middle + 1]) / 2
+            end
+            out[family] = { presses = row.presses, greyed = row.greyed, refused = row.refused,
+                waits = count, median = median, worst = waits[count] }
+        end
+    end
+    return out
+end
+
+--- Clears this session's press timings and any wait standing.
+function UI.ResetPressTimings()
+    confirmKit.timings, confirmKit.waitingSince, confirmKit.waitTask = {}, {}, {}
+    return true
+end
+
 -- Which kind a failure renders as: a refusal the client attributed to us is
 -- `refused`; a call that was MADE and then raised is `unknown` (nobody knows whether
 -- the client acted, and "stood down" would invite a second press); everything else
@@ -4424,6 +4918,9 @@ local FAILURE_KINDS = {
 local function settle(button, st, result, code, model)
     if st.phase == "done" or st.phase == "idle" then return false end
     local ctx = st.ctx
+    -- The client's own refusal event the probe attributed, handed to the surface beside it.
+    local refusedBy = st.refusedBy
+    st.refusedBy = nil
     -- The game was handed this action: a failure now is its outcome, not a stand-down.
     local handed = st.phase == "pending" or st.phase == "blizzard_confirm"
     bumpGeneration(st)
@@ -4441,6 +4938,7 @@ local function settle(button, st, result, code, model)
     end
     local mechanismMoved = false
     if code == "refused_by_client" then
+        confirmKit.noteRefused(st)
         -- The family degrades and STAYS degraded: the player asks for the button
         -- back through the try affordance, and never by clicking the same refusal
         -- again.
@@ -4501,7 +4999,7 @@ local function settle(button, st, result, code, model)
     if viewWaiting(st) then pcall(st.stateView.Set, st.stateView, "empty", nil) end
     releaseTask(st)
     st.ctx = nil
-    emitOutcome(st, ctx, result, code)
+    emitOutcome(st, ctx, result, code, refusedBy)
     -- THE DEGRADE REACHES THE SURFACE, LAST: this control read its mechanism at build,
     -- so the surface remounts its confirm control from here, after the record and the
     -- receipt are written (the remount replaces the frame this call stands on).
@@ -4542,6 +5040,7 @@ local function probeRefusal(button, st, generation)
     end
     -- The press the game blocked, by the words the player read on it.
     local caption = confirmKit.ownCaptionText(st)
+    st.refusedBy = row.event
     settle(button, st, "failed", "refused_by_client", {
         becauseResolver = function() return UI.RefusedBecauseText(caption) end,
         nextResolver = UI.RefusedNext,
@@ -4626,9 +5125,35 @@ local function enterPending(button, st, stage)
     -- wait is the player's from this instant, not from the deadline's first look.
     if blizzardConfirmVisible() then
         enterAsk(st)
-    else
-        renderState(st, "pending")
+        return
     end
+    local quiet = confirmKit.quietWait(st)
+    if quiet == nil then
+        renderState(st, "pending")
+        return
+    end
+    -- A QUIET WAIT: the press shows it, the bar says nothing over it, and once it has lasted
+    -- `quiet` seconds the bar names it by its title alone, on one line.
+    renderState(st, "ready")
+    armTimer(quiet, function()
+        if st.generation ~= generation or st.phase ~= "pending" then return end
+        renderState(st, "pending", confirmKit.QUIET_NAMED)
+    end)
+end
+
+-- The words a quiet wait is named in once it has lasted: the pending title, no sentence.
+confirmKit.QUIET_NAMED = { becauseResolver = function() return "" end }
+
+-- The seconds this press's waits stand quiet (`opts.quietWait`), or nil for none.
+function confirmKit.quietWait(st)
+    local wait = st.quietWait
+    if type(wait) == "function" then
+        local ok, seconds = pcall(wait)
+        wait = ok and seconds or nil
+    end
+    wait = tonumber(wait)
+    if wait ~= nil and wait == wait and wait >= 0 then return wait end
+    return nil
 end
 
 -- The review state's model: the title names what changed, the sentence says why.
@@ -4742,12 +5267,20 @@ local function onStageEvent(button, st, generation, event, ...)
     -- The last stage is settled by the surface that OBSERVES the action.
     if not stageAwaits(stage, event) then return false end
     if st.stageIndex >= #st.stages then return false end
+    -- The answer re-arms the press where the click that asked for it landed (2b), unless
+    -- the stage says it shows exactly the figures that click acted on (`stage.stands`).
+    local stood = false
+    if type(stage.stands) == "function" then
+        local okStood, same = pcall(stage.stands, st.ctx, event, ...)
+        stood = okStood and same == true
+    end
     bumpGeneration(st)
     st.stageIndex = st.stageIndex + 1
     st.phase = "armed"
-    -- The answer re-arms the press where the click that asked for it landed (2b).
-    if type(st.ctx) == "table" then st.ctx.shownAt = frameNow() end
+    st.arming = true
+    if type(st.ctx) == "table" and not stood then st.ctx.shownAt = frameNow() end
     if type(button.SetUIEnabled) == "function" then button:SetUIEnabled(true) end
+    confirmKit.armSettleDraw(st)
     setCaption(button, "COMPLETE_PURCHASE")
     st.captionId = "COMPLETE_PURCHASE"
     renderState(st, "ready")
@@ -4760,6 +5293,8 @@ local function onStageEvent(button, st, generation, event, ...)
             enterReview(button, st, diff)
         end
     end
+    st.arming = nil
+    confirmKit.noteDrawn(button, st)
     return true
 end
 
@@ -4841,6 +5376,8 @@ local function onConfirmClick(button)
     --    UI.CONFIRM_SETTLE_SECONDS, staged or not. A click before that does NOTHING, and
     --    no timer acts later.
     if confirmKit.dwelling(st) then return false end
+    --    And the kit's own: what an armed press acts on has stood (confirmKit.noteStood).
+    if confirmKit.standing(st) then return false end
 
     -- 3. Combat. Fail-OPEN: the client's own protection is the enforcement and this
     --    only buys a better message.
@@ -4860,7 +5397,7 @@ local function onConfirmClick(button)
     local asOf = tonumber(ctx.asOf) or st.armedAt
     local now = frameNow()
     if not confirmKit.liveInputs(st, ctx) and asOf ~= nil and now ~= nil
-        and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
+        and (now - asOf) > confirmKit.freshnessMax(st) then
         confirmKit.sound("press")
         button:SetStale()
         -- A refresh that re-arms inside this click changed what the press shows (2c).
@@ -4909,8 +5446,16 @@ local function onConfirmClick(button)
     end
     st.attemptedAt = frameNow()
     emitOutcome(st, ctx, "attempted", nil)
-    local performed, code, quoteDiff = perform(ctx)
+    local performed, code, quoteDiff, waits = perform(ctx)
+    confirmKit.notePress(st, ctx, performed, code, waits)
     if performed == false then
+        -- A PERFORM THAT WAITS ON THE GAME (its fourth answer): nothing was spent, the
+        -- action stands at its stage, and the press is drawn not ready until its surface
+        -- lets it go.
+        if waits == true then
+            button:SetNotReady(true)
+            return false
+        end
         -- THE ONE REFUSAL THAT LEAVES THE ACTION STANDING: `quote_changed` refused
         -- BEFORE the money call because the price moved, so the press HOLDS its stage
         -- and shows the difference (the lane's own, as the third value); the next press
@@ -5253,9 +5798,31 @@ function UI.ConfirmButton(parent, opts)
         -- live and stops on any change, so the age of the context it was armed with
         -- proves nothing more: no stale presentation at the arm or the click.
         freshnessFromRevalidate = opts.freshnessFromRevalidate == true,
+        -- `opts.freshnessMax`: this press's own freshness bound, seconds or a function
+        -- answering them (nil for the kit's), read at the arm and the click.
+        freshnessMax = opts.freshnessMax,
+        -- `opts.drawSettle`: true, or a function answering it, for a press drawn not ready
+        -- while a settle of its own stands (confirmKit.armSettleDraw).
+        drawSettle = opts.drawSettle,
+        -- `opts.quietWait`: seconds, or a function answering them (nil for none), a wait on
+        -- the game stands drawn on the press alone before its bar names it (enterPending).
+        quietWait = opts.quietWait,
+        -- `opts.unknownHold()`: the surface's own hover for a press held on an unconfirmed
+        -- outcome, as a locale key and its text, or nil for the kit's (holdUnknown).
+        unknownHold = type(opts.unknownHold) == "function" and opts.unknownHold or nil,
+        -- `opts.figuresOf(ctx)`: what a click on this context acts on, as one value, or nil
+        -- for none to hold (confirmKit.noteStood).
+        figuresOf = type(opts.figuresOf) == "function" and opts.figuresOf or nil,
         generation = 0, phase = "idle", stageIndex = 1,
     }
     confirmState[frame] = st
+    -- Press timings: a greyed press's mouse-down and its surface leaving view, on the two
+    -- clients that keep them.
+    if confirmKit.TIMED[opts.family] and UI.PressTimingsOn()
+        and type(frame.HookScript) == "function" then
+        pcall(frame.HookScript, frame, "OnMouseDown", confirmKit.onPressDown)
+        pcall(frame.HookScript, frame, "OnHide", confirmKit.onPressHidden)
+    end
 
     -- ENABLING GOES THROUGH THE CONFIRM STATE. A press greyed for a fight stays greyed
     -- until the fight ends (PLAYER_REGEN_ENABLED clears `st.fight`), whoever asks; a
@@ -5264,6 +5831,8 @@ function UI.ConfirmButton(parent, opts)
     -- why. A stopped press's caption follows whether it is offered (syncStopCaption).
     local plainSetUIEnabled = frame.SetUIEnabled
     function frame:SetUIEnabled(enabled)
+        -- What was last asked, which a press drawn not ready gets back when it is ready.
+        st.wantEnabled = enabled and true or false
         if enabled and st.fight and inCombat() then
             -- No client call on a press that is already greyed.
             if self:IsUIEnabled() then plainSetUIEnabled(self, false) end
@@ -5271,9 +5840,33 @@ function UI.ConfirmButton(parent, opts)
             confirmKit.syncStopCaption(self, st, false)
             return false
         end
+        if enabled and confirmKit.notReady(st) then
+            if self:IsUIEnabled() then plainSetUIEnabled(self, false) end
+            if self:Reason() == nil then
+                self._reasonKey, self._reasonFallback = confirmKit.NOT_READY_KEY,
+                    UI.NotReadyText()
+            end
+            confirmKit.syncStopCaption(self, st, false)
+            return false
+        end
+        if not enabled and self._reasonKey == confirmKit.NOT_READY_KEY then
+            self._reasonKey, self._reasonFallback = nil, nil
+        end
         local result = plainSetUIEnabled(self, enabled)
         confirmKit.syncStopCaption(self, st, enabled and true or false)
+        if enabled then confirmKit.noteDrawn(self, st) end
         return result
+    end
+
+    -- DRAWN NOT READY BY ITS SURFACE: while `on`, an enable this press is asked for greys
+    -- it under its own caption, saying so on its hover, and letting go gives back whatever
+    -- was last asked. Only the drawing moves; no click is taken or made.
+    function frame:SetNotReady(on)
+        on = on and true or nil
+        if st.notReady == on then return false end
+        st.notReady = on
+        confirmKit.applyReady(self, st)
+        return true
     end
 
     if opts.caption ~= nil then setCaption(frame, opts.caption) end
@@ -5330,6 +5923,7 @@ function UI.ConfirmButton(parent, opts)
             st.fight = nil
             if st.ctx ~= nil and st.phase ~= "done" and st.phase ~= "pending"
                 and st.phase ~= "blizzard_confirm" then
+                st.arming = true
                 self:SetReason(nil)
                 -- A press held by its own state stays held after the fight.
                 if st.hold ~= nil then self:SetReason(st.hold.key, st.hold.text) end
@@ -5345,6 +5939,8 @@ function UI.ConfirmButton(parent, opts)
                 else
                     restoreCaption(self, st)
                 end
+                st.arming = nil
+                confirmKit.noteDrawn(self, st)
             end
             -- The combat line comes down with the fight, where this press put it.
             local bar = st.actionBar
@@ -5354,6 +5950,8 @@ function UI.ConfirmButton(parent, opts)
             end
             return
         end
+        -- The house closed: no wait of this press's family measures the game any more.
+        if event == "AUCTION_HOUSE_CLOSED" then confirmKit.dropWait(st.family) end
         onStageEvent(self, st, st.generation, event, ...)
     end)
 
@@ -5372,6 +5970,7 @@ function UI.ConfirmButton(parent, opts)
         if st.phase == "pending" or st.phase == "blizzard_confirm" then
             return false, "in_flight"
         end
+        local was = st.phase
         local uid = ctx.taskUid
         if st.phase == "review" and st.reviewDiff ~= nil and uid ~= nil
             and uid == st.taskUid then
@@ -5401,8 +6000,16 @@ function UI.ConfirmButton(parent, opts)
         if uid ~= nil then armedByTask[uid] = self end
         clearDiff(st)
         st.hold = nil
+        -- The player's pick of another row ends the wait the last click opened: `ctx.picked`,
+        -- or `ctx.playerPick` from a surface whose pick still stands the dwell.
+        if (ctx.picked == true or ctx.playerPick == true)
+            and confirmKit.waitKey(ctx) ~= confirmKit.waitTask[st.family] then
+            confirmKit.dropWait(st.family)
+        end
+        st.arming = true
         self:SetReason(nil)
         if UI.IsUnknownLatched(uid) then
+            st.arming = nil
             st.phase = "review"
             confirmKit.holdUnknown(self, st)
             renderState(st, "unknown")
@@ -5411,13 +6018,16 @@ function UI.ConfirmButton(parent, opts)
         local asOf = tonumber(ctx.asOf)
         local now = frameNow()
         if not confirmKit.liveInputs(st, ctx) and asOf ~= nil and now ~= nil
-            and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
+            and (now - asOf) > confirmKit.freshnessMax(st) then
+            st.arming = nil
             self:SetStale()
             return true, "stale"
         end
         st.phase = "armed"
+        confirmKit.noteStood(st, was, ctx)
         restoreCaption(self, st)
         renderState(st, "ready")
+        confirmKit.armSettleDraw(st)
         -- An arm in a fight stays greyed under the combat line; the fight's end gives
         -- it back as ever.
         if inCombat() then
@@ -5425,6 +6035,8 @@ function UI.ConfirmButton(parent, opts)
             self:SetReason("IN_COMBAT")
             renderState(st, "combat")
         end
+        st.arming = nil
+        confirmKit.noteDrawn(self, st)
         if type(st.describe) == "function" then pcall(st.describe, ctx) end
         return true
     end
@@ -5550,7 +6162,7 @@ end
 -- stopped is the mouse's to decide.
 confirmKit.KEY_CAPTIONS = { buy = "BUY_NEXT", post = "POST_NEXT", cancel = "CANCEL_NEXT" }
 
-function confirmKit.keyPressable(button, st)
+function confirmKit.keyPressable(button, st, notReady)
     local caption = confirmKit.KEY_CAPTIONS[st.family]
     if caption == nil or st.captionId ~= caption or st.mechanism ~= MECHANISM_INSECURE then
         return false
@@ -5566,7 +6178,11 @@ function confirmKit.keyPressable(button, st)
     if type(panel) == "table" and type(panel.Diff) == "function" and panel:Diff() ~= nil then
         return false
     end
-    if type(button.IsUIEnabled) ~= "function" or not button:IsUIEnabled() then return false end
+    if type(button.IsUIEnabled) ~= "function" then return false end
+    -- `notReady`: a press its surface draws not ready, and nothing else greys, counts too.
+    if not button:IsUIEnabled() and not (notReady and st.notReady and st.wantEnabled ~= false) then
+        return false
+    end
     local seen, visible = call(button, "IsVisible")
     if not (seen and visible == true) then return false end
     local read, text = call(button, "GetText")
@@ -5591,6 +6207,33 @@ function confirmKit.wheelBound()
     return wheel(pcall(bound, "BBB_PRESS_AUCTION_BAR", true))
 end
 
+-- A listing Watch found is never bought through a key the wheel shares, and the player is
+-- told why once for the listing. Answers whether the wheel shares the key.
+function confirmKit.wheelRule(dwell)
+    if not confirmKit.wheelBound() then return false end
+    if type(dwell) == "table" and not dwell.wheelSaid and type(BBB.Print) == "function" then
+        dwell.wheelSaid = true
+        pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY",
+            "The mouse wheel shares your auction bar key: click Buy next."))
+    end
+    return true
+end
+
+-- Over a listing Watch found whose press its surface draws not ready (its dwell, a shut
+-- gate), the key buys nothing and moves no dwell: it is the player answering the listing,
+-- unless the wheel shares the key.
+function confirmKit.keyOverHeldWatch()
+    local held = nil
+    for button, st in pairs(confirmState) do
+        if confirmKit.keyPressable(button, st, true) and type(st.ctx) == "table"
+            and type(st.ctx.watchDwell) == "table" then
+            if held ~= nil then return end
+            held = st.ctx.watchDwell
+        end
+    end
+    if held ~= nil and not confirmKit.wheelRule(held) then held.pressedAt = frameNow() end
+end
+
 -- Press the one plain auction press on screen; answers whether one was pressed.
 -- `watchOnly` presses it only over a listing Watch found.
 function UI.PressAuctionBar(watchOnly)
@@ -5601,22 +6244,35 @@ function UI.PressAuctionBar(watchOnly)
             found = button
         end
     end
-    if found == nil then return false end
-    -- A listing Watch found is never bought through a key the wheel shares, and the player
-    -- is told why once for the listing.
+    if found == nil then
+        confirmKit.keyOverHeldWatch()
+        return false
+    end
     local foundState = confirmState[found]
     local dwell = type(foundState.ctx) == "table" and foundState.ctx.watchDwell or nil
     if watchOnly and dwell == nil then return false end
-    if dwell ~= nil and confirmKit.wheelBound() then
-        if type(dwell) == "table" and not dwell.wheelSaid and type(BBB.Print) == "function" then
-            dwell.wheelSaid = true
-            pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY",
-                "The mouse wheel shares your auction bar key: click Buy next."))
-        end
-        return false
-    end
+    if dwell ~= nil and confirmKit.wheelRule(dwell) then return false end
     local ok, handler = call(found, "GetScript", "OnClick")
     if not ok or type(handler) ~= "function" then return false end
     handler(found, "LeftButton", false)
     return true
+end
+
+-- The phases in which a press stands offered, or acts.
+confirmKit.OFFERED_PHASES = { armed = true, stale = true, review = true, pending = true,
+    blizzard_confirm = true }
+
+--- Whether a press of a family `families` names (`{ buy = true, ... }`) stands offered
+--- or acting on screen anywhere the addon draws one, the guided row included: an armed
+--- press holds its task in `armedByTask`, one a task.
+function UI.ConfirmPressOnOffer(families)
+    if type(families) ~= "table" then return false end
+    for _, button in pairs(armedByTask) do
+        local st = confirmState[button]
+        if st ~= nil and families[st.family] == true and confirmKit.OFFERED_PHASES[st.phase] then
+            local seen, visible = call(button, "IsVisible")
+            if seen and BBB.PlainValue(visible) == true then return true end
+        end
+    end
+    return false
 end

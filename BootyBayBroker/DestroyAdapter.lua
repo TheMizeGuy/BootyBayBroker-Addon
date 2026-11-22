@@ -1513,8 +1513,7 @@ local REFUSAL_TEXT = {
     end,
     mechanic_unavailable = function()
         return label("DESTROY_REFUSAL_MECHANIC_UNAVAILABLE",
-            "the game offers no way to do that from a"
-            .. " button; destroy it yourself.")
+            "no button can do this; do it yourself.")
     end,
     no_pending_cast = function()
         return label("DESTROY_REFUSAL_NO_PENDING_CAST",

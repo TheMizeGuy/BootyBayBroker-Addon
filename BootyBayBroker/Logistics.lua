@@ -1711,11 +1711,12 @@ local DETAIL = {
 }
 local PRESS_WIDTH = { skip = 164, undo = 172 }
 
--- ── The two sections with a tab of their own ────────────────────────────────
--- Warehouse and Vendor work with no plan: each has a tab bar with the plan's list (the
--- Moves tab; the Task list tab while a plan carries vendor tasks) and a local tab that
--- Warehouse.lua / VendorHistory.lua build, since those show prices and this file shows
--- none. A tabbed section never pins the state view, which would hide the tab bar.
+-- ── The sections with a tab of their own ────────────────────────────────────
+-- Warehouse and Vendor work with no plan, and so does Destroy where its pane's file loads:
+-- each has a tab bar with the plan's list (the Moves tab; the Task list tab while a plan
+-- carries the section's tasks) and a local tab that Warehouse.lua, VendorHistory.lua or
+-- UI/DestroyLocalFrame.lua build, since those show prices and this file shows none. A
+-- tabbed section never pins the state view, which would hide the tab bar.
 local TAB_ROW_HEIGHT = 22
 local TABBED_TAB_WIDTH = 96
 local TABBED = {
@@ -1730,14 +1731,36 @@ local TABBED = {
         keys = { history = "VENDOR_TAB_HISTORY", plan = "VENDOR_TAB_TASKS" },
         captions = { history = "tabHistory", plan = "tabPlan" },
         textMethod = "VendorHistoryText", builder = "VendorHistoryBuildPane",
+        countText = function(count)
+            return BBB.FormatLabel("VENDOR_TAB_TASKS_COUNT", "Task list (%d)", count)
+        end,
+    },
+    destroy = {
+        order = { "bags", "plan" }, plan = "plan", localTab = "bags",
+        keys = { bags = "DESTROY_TAB_BAGS", plan = "DESTROY_TAB_TASKS" },
+        captions = { bags = "tabBags", plan = "tabPlan" },
+        textMethod = "DestroyLocalText", builder = "DestroyLocalBuildPane",
+        countText = function(count)
+            return BBB.FormatLabel("DESTROY_TAB_TASKS_COUNT", "Task list (%d)", count)
+        end,
     },
 }
 
+-- A section's tab entry, or nil where it has none or its local tab's builder did not load
+-- (the Classic manifests list no Destroy pane, so their Destroy page is untabbed).
+function S.tabbed(sectionId)
+    local entry = TABBED[sectionId]
+    if entry == nil or type(BBB[entry.builder]) ~= "function" then return nil end
+    return entry
+end
+
 -- Whether a tabbed section offers its plan tab: the Warehouse's Moves tab always
 -- (the rules feed it), the Vendor's Task list only while the plan carries a row.
-local function planTabOffered(sectionId, rows)
+local function planTabOffered(self, sectionId, rows)
     if sectionId == "warehouse" then return true end
-    return type(rows) == "table" and #rows > 0
+    if type(rows) == "table" and #rows > 0 then return true end
+    -- A Destroy task list that lapsed keeps its tab, which says so and offers Reload.
+    return sectionId == "destroy" and S.planLapsed(self)
 end
 
 -- Which tab a tabbed section shows: the player's own choice while it is offered, and
@@ -1745,9 +1768,9 @@ end
 -- with no rule and no move to make, which is where their first rule is made.
 -- `pending` is the rows still to do (`S.pendingRows`), which the Task list tab counts.
 local function resolveTab(self, view, rows, pending)
-    local tabbed = TABBED[view.sectionId]
+    local tabbed = S.tabbed(view.sectionId)
     if tabbed == nil then return nil end
-    local offered = planTabOffered(view.sectionId, rows)
+    local offered = planTabOffered(self, view.sectionId, rows)
     if view.sectionId == "warehouse" then
         if view.tab == nil then
             local ruled = hasLocalRules(self)
@@ -1755,21 +1778,26 @@ local function resolveTab(self, view, rows, pending)
                 or tabbed.localTab
         end
     elseif view.tab == nil or not view.tabPicked then
-        -- The Vendor's History, unless a task-list row can be worked at the merchant open
-        -- now and the player has not picked a tab themselves.
+        -- The Vendor's History or the Destroy page's Bags, unless a task-list row can be
+        -- worked now and the player has not picked a tab themselves.
         view.tab = (offered and S.workableNow(self, rows)) and tabbed.plan or tabbed.localTab
     end
     if view.tab == tabbed.plan and not offered then view.tab = tabbed.localTab end
-    -- The Vendor's Task list tab counts the rows still to do, never a done or skipped one.
-    if view.sectionId == "vendor" and view.tabs ~= nil then
-        local count = tonumber(pending) or 0
+    -- A Task list tab counts the rows still to do, never a done or skipped one.
+    if tabbed.countText ~= nil and view.tabs ~= nil then
+        -- A lapsed list's tab counts nothing: it carries the tab's own name.
+        local lapsed = offered and (type(rows) ~= "table" or #rows == 0)
+        local count = lapsed and "lapsed" or (tonumber(pending) or 0)
         local buttons = view.tabs.tabs
         local button = type(buttons) == "table" and buttons[tabbed.plan] or nil
         if button ~= nil and view.planCount ~= count and type(button.SetWords) == "function" then
             view.planCount = count
-            button:SetWords(function()
-                return BBB.FormatLabel("VENDOR_TAB_TASKS_COUNT", "Task list (%d)", count)
-            end)
+            local countText = tabbed.countText
+            if lapsed then
+                button:SetWords(function() return ask(self, tabbed.textMethod, tabbed.captions.plan) end)
+            else
+                button:SetWords(function() return countText(count) end)
+            end
             call(view.tabs, "Layout")
         end
     end
@@ -1792,7 +1820,7 @@ end
 -- Show the panes (and the search box) of the tab on screen, and mirror it onto the bar
 -- without re-entering the selection handler. The plan's box shows only while its list does.
 local function applyTab(view)
-    local tabbed = TABBED[view.sectionId]
+    local tabbed = S.tabbed(view.sectionId)
     if tabbed == nil then return end
     local onPlan = view.tab == tabbed.plan
     call(view.planStack, onPlan and "Show" or "Hide")
@@ -1838,10 +1866,45 @@ function S.fightingNow()
     return S.fighting or S.inCombat()
 end
 
--- The Warehouse banner, where the rules say more than the plan's state: how many moves
--- are ready and the press that makes them, or the window they wait on. Nil leaves the
--- state's own sentence; false says nothing (a run is working). A replacing state is the
--- plan pane's own state view's to say.
+-- Whether the task list is missing because it lapsed, on an install the desktop app writes.
+function S.planLapsed(self)
+    local snapshot, status = planSnapshot(self)
+    return snapshot == nil and status == "expired" and not S.standalone(self)
+end
+
+-- A missing task list's state, as the shell's state view and the Destroy page's Task list
+-- tab draw it: why, and Reload where the desktop app delivers lists. A fight greys Reload
+-- and the line says to reload once it ends (`S.syncReloadPins`).
+function S.noPlanModel(self, sectionId, state, detail, total)
+    local reloads = state == "no-plan" and (detail == "expired" or detail == "none")
+        and not S.standalone(self)
+    local model = { becauseResolver = function()
+        local said = self:LogisticsStateText(sectionId, state, detail, total)
+        if reloads and said ~= nil and S.fightingNow() then
+            said = said .. " " .. label("LOGISTICS_RELOAD_AFTER_FIGHT",
+                "In combat: reload once the fight ends.")
+        end
+        return said
+    end }
+    if sectionId == "destroy" and state ~= "loading" then
+        model.titleResolver = S.destroyNone
+    end
+    if reloads then
+        model.action = {
+            captionResolver = function() return label("LOGISTICS_RELOAD", "Reload") end,
+            onClick = function()
+                if S.fightingNow() then return end
+                ask(self, "RequestSync")
+            end,
+            reason = S.fightingNow() and "IN_COMBAT" or nil,
+        }
+    end
+    return model, reloads
+end
+
+-- The Warehouse banner, where the rules say more than the plan's state: the window the
+-- moves wait on, or what Stop does while a run works. Nil leaves the state's own sentence;
+-- false says nothing. A replacing state is the plan pane's own state view's to say.
 local function warehouseBanner(self, state, rows, runSteps)
     -- A shut bank is said one way whether the moves are the rules' or the task
     -- list's: how many wait on it.
@@ -1854,7 +1917,7 @@ local function warehouseBanner(self, state, rows, runSteps)
             "Open your bank to make these %d moves.", count)
     end
     -- Whenever Move all is the press, whoever's moves it runs (the rules', the task
-    -- list's or both), the banner says to press it; the header and the foot count them.
+    -- list's or both), the press beside the list is the whole of it: the banner is quiet.
     do
         if (state == "ready" or state == "not-verified") and runMode() then
             -- While a run works the bar says how far it got; the banner keeps its line (so
@@ -1867,9 +1930,7 @@ local function warehouseBanner(self, state, rows, runSteps)
             -- A fight greys Move all and the bar says when it returns; quiet here.
             if S.inCombat() then return false end
             local steps = runSteps and runSteps() or ask(self, "WarehouseRunSteps")
-            if type(steps) == "table" and #steps > 0 then
-                return label("LOGISTICS_WAREHOUSE_READY_PRESS", "Ready. Press Move all.")
-            end
+            if type(steps) == "table" and #steps > 0 then return false end
         end
     end
     return nil
@@ -1930,6 +1991,9 @@ function S.planStateModel(self, sectionId, state, detail, total)
             action = editRules,
         }
     end
+    if sectionId == "destroy" and state == "no-plan" then
+        return STATE_VARIANT[state], (S.noPlanModel(self, sectionId, state, detail, total))
+    end
     local titleResolver = S.PLAN_STATE_TITLE[state]
     if state == "no-plan" and S.standalone(self) then
         titleResolver = function() return label("UI_TASKS_TITLE_STANDALONE", "No task list") end
@@ -1946,11 +2010,15 @@ end
 function S.paintPlanState(self, view, state, detail, total)
     local pane = view.planState
     if pane == nil then return end
+    view.planReloadPin = nil
     if state == nil then
         call(pane, "Hide")
         return
     end
     local variant, model = S.planStateModel(self, view.sectionId, state, detail, total)
+    if type(model) == "table" and model.action ~= nil then
+        view.planReloadPin = { variant = variant, model = model }
+    end
     if pane:Set(variant, model) then call(pane, "Show") end
 end
 
@@ -4662,7 +4730,7 @@ function BBB:RefreshLogisticsSection(sectionId)
     local snapshot = planSnapshot(self)
     local sequence = snapshot and snapshot.planSequence or nil
     local pending = S.pendingRows(self, rows, sequence)
-    local tabbed = TABBED[sectionId]
+    local tabbed = S.tabbed(sectionId)
     if tabbed then
         resolveTab(self, view, rows, pending)
         applyTab(view)
@@ -4778,30 +4846,8 @@ function BBB:RefreshLogisticsSection(sectionId)
             -- press (none on a standalone install, nor before the game's clock answers).
             -- In a fight it is greyed and the line under it says so, until the fight
             -- ends (`S.syncReloadPins`).
-            local reloads = state == "no-plan" and (detail == "expired" or detail == "none")
-                and not S.standalone(self)
-            local model = { becauseResolver = function()
-                local said = self:LogisticsStateText(sectionId, state, detail, total)
-                if reloads and said ~= nil and S.fightingNow() then
-                    said = said .. " " .. label("LOGISTICS_RELOAD_AFTER_FIGHT",
-                        "In combat: reload once the fight ends.")
-                end
-                return said
-            end }
-            if sectionId == "destroy" and state ~= "loading" then
-                model.titleResolver = S.destroyNone
-            end
-            if reloads then
-                model.action = {
-                    captionResolver = function() return label("LOGISTICS_RELOAD", "Reload") end,
-                    onClick = function()
-                        if S.fightingNow() then return end
-                        ask(self, "RequestSync")
-                    end,
-                    reason = S.fightingNow() and "IN_COMBAT" or nil,
-                }
-                view.reloadPin = { variant = variant, model = model }
-            end
+            local model, reloads = S.noPlanModel(self, sectionId, state, detail, total)
+            if reloads then view.reloadPin = { variant = variant, model = model } end
             pcall(win.SetSectionState, win, sectionId, variant, model)
         elseif type(win.ClearSectionState) == "function" then
             pcall(win.ClearSectionState, win, sectionId)
@@ -4931,12 +4977,12 @@ function S.repickClicked(self, view, list, ordinal)
 end
 
 --- Turn a tabbed section to one of its tabs ("moves"/"rules" on the Warehouse,
---- "history"/"plan" on the Vendor) and repaint it. The bank dock's "Edit rules" press
+--- "history"/"plan" on the Vendor, "bags"/"plan" on Destroy) and repaint it. The bank dock's "Edit rules" press
 --- reaches the Rules tab through this. Answers whether the tab exists. `opts.hold`: the
 --- tab holds only while the section stays on screen (the merchant dock's press), and
 --- the section's own choice, or the player's own pick, is back once it is left.
 function BBB:SelectLogisticsTab(sectionId, tab, opts)
-    local tabbed = TABBED[sectionId]
+    local tabbed = S.tabbed(sectionId)
     local view = views[sectionId]
     if tabbed == nil or view == nil then return false end
     local known = false
@@ -5398,6 +5444,11 @@ function S.syncReloadPins()
             pin.model.action.reason = reason
             pcall(win.SetSectionState, win, sectionId, pin.variant, pin.model)
         end
+        local planPin = view and view.planReloadPin or nil
+        if planPin ~= nil and view.planState ~= nil and planPin.model.action.reason ~= reason then
+            planPin.model.action.reason = reason
+            if view.planState:Set(planPin.variant, planPin.model) then call(view.planState, "Show") end
+        end
     end
 end
 
@@ -5466,10 +5517,11 @@ local function buildSection(self, sectionId, container, win)
     container.titleRow = titleRow
     container.heading, view.heading = titleRow.title, titleRow.title
 
-    -- A TABBED section (the Warehouse and the Vendor) puts a tab row under the title
-    -- and a BODY that fills the rest; the plan's banner, list, detail and bar go in a
-    -- pane of their own inside it, beside the local tab another file builds.
-    local tabbed = TABBED[sectionId]
+    -- A TABBED section (the Warehouse, the Vendor, and Destroy where its pane loads) puts a
+    -- tab row under the title and a BODY that fills the rest; the plan's banner, list,
+    -- detail and bar go in a pane of their own inside it, beside the local tab another
+    -- file builds.
+    local tabbed = S.tabbed(sectionId)
     local planParent = stack
     local searchSlot = titleRow.slots and titleRow.slots.search or titleRow
     local searchParent, searchPoint = searchSlot, { "LEFT", searchSlot, "LEFT", 0, 0 }
@@ -5489,7 +5541,7 @@ local function buildSection(self, sectionId, container, win)
             container.tabs = UI.TabBar(tabRow, {
                 tabs = tabs, tabWidth = TABBED_TAB_WIDTH, fit = true,
                 width = #tabs * TABBED_TAB_WIDTH + (#tabs - 1) * 4,
-                selected = view.tab or (sectionId == "vendor" and tabbed.localTab or nil),
+                selected = view.tab or (sectionId ~= "warehouse" and tabbed.localTab or nil),
                 point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
                 onSelect = function(id)
                     if view.mirroringTab then return end

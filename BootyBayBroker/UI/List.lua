@@ -986,16 +986,75 @@ function rowTooltip.onItem(tip, data)
         return
     end
     local ok, row = pcall(tip.GetOwner, tip)
+    if ok then row = BBB.PlainValue(row) end
     if not ok or type(row) ~= "table" or rawget(row, "_settingTip")
         or not rawget(row, "_hovered") or not rawget(row, "_tooltipShown") then
         return
     end
     local list, cell = rawget(row, "_list"), rawget(row, "_itemCell")
-    if type(list) ~= "table" or list._provider == nil or type(cell) ~= "table" then return end
-    local id = type(data) == "table" and data.id or nil
-    if row._id == nil or (id ~= nil and id ~= cell._itemId) then return end
+    if type(list) ~= "table" or list._provider == nil then return end
+    local shown = rawget(row, "_hoverItemId")
+    if shown == nil then
+        if type(cell) ~= "table" then return end
+        shown = cell._itemId
+    end
+    -- An item the client will not name is not known to be the row's: nothing is added.
+    data = BBB.PlainValue(data)
+    local id = nil
+    if type(data) == "table" then
+        local held = data.id
+        id = BBB.PlainValue(held)
+        if held ~= nil and id == nil then return end
+    end
+    if row._id == nil or (id ~= nil and id ~= shown) then return end
     showHoverLines(list, row, tip, true)
     addCutText(list, row, tip)
+end
+
+-- The item a row is about where it draws no item cell (a task's title names it): the
+-- provider's `hoverItem(id, index)`, an item id, a link or an item string, read per hover.
+function rowTooltip.providerItem(list, row)
+    local provider = list._provider
+    if provider == nil or type(provider.hoverItem) ~= "function" or row._id == nil then
+        return nil
+    end
+    local ok, item = pcall(provider.hoverItem, provider, row._id, row._index)
+    if not ok then return nil end
+    local id = tonumber(item)
+    if id ~= nil then return id, nil end
+    if type(item) == "string" then
+        id = tonumber(item:match("item:(%d+)"))
+        if id ~= nil then return id, item end
+    end
+    return nil
+end
+
+-- A client answer, or nil where the client hands it back as a secret.
+function rowTooltip.plain(value) return BBB.PlainValue(value) end
+
+-- A bare list's rows are listed, weakly, where Tooltip.lua reads the tooltip's owner.
+function rowTooltip.bare(row)
+    local owners = BBB.TooltipBareOwners
+    if owners == nil then
+        owners = setmetatable({}, { __mode = "k" })
+        BBB.TooltipBareOwners = owners
+    end
+    owners[row] = true
+end
+
+-- The whole link of the item a row's provider names, for the chat box and the dressing
+-- room, where the client answers one.
+function rowTooltip.providerLink(list, row)
+    local id, link = rowTooltip.providerItem(list, row)
+    if id == nil then return nil end
+    return rowTooltip.whole(link or id)
+end
+
+-- A version's item string as the whole link the client's router takes (UI/Widgets.lua).
+function rowTooltip.whole(item)
+    if type(UI.WholeItemLink) == "function" then return UI.WholeItemLink(item) end
+    if type(item) == "string" and item:find("|H", 1, true) then return item end
+    return nil
 end
 
 function rowTooltip.arm()
@@ -2075,6 +2134,7 @@ local function positionHeaders(list)
                 end
             else
                 local x, w = column.x or 0, column.w or column.width
+                if column.headAtInset then x, w = x - column.inset, w + column.inset end
                 if header._columnX ~= x or header._columnShown ~= true then
                     header._columnX = x
                     call(header, "ClearAllPoints")
@@ -2098,6 +2158,7 @@ local function positionHeaders(list)
     -- words that reach its gap: a left caption's words start at its column and a right
     -- one's end at its column, so between two of a side it stands at the gap's far end
     -- from them, and between a figure and a word (the figure lead's wider gap) midway.
+    -- A gap ends at the head's own left, which a `headAtInset` column moved.
     local previous, previousBefore = nil, nil
     for i = 1, #list._headers do
         local header = list._headers[i]
@@ -2107,7 +2168,7 @@ local function positionHeaders(list)
             if previous ~= nil then
                 local pc = previous._column
                 local prevRight = (pc.x or 0) + (pc.w or pc.width or 0)
-                local gap = (column.x or 0) - prevRight
+                local gap = (header._columnX or column.x or 0) - prevRight
                 if gap < 0 then gap = 0 end
                 local leftWords = not UI.ListColumnRightAligned(column)
                 local rightWords = UI.ListColumnRightAligned(pc)
@@ -2548,7 +2609,9 @@ local function columnsEqual(a, b)
             or left.lo ~= right.lo or left.hi ~= right.hi
             or left.rank ~= right.rank or left.sample ~= right.sample
             or left.lead ~= right.lead or left.inset ~= right.inset
+            or left.headAtInset ~= right.headAtInset
             or left.wantW ~= right.wantW or left.yields ~= right.yields
+            or left.shrinksFirst ~= right.shrinksFirst
             or left.held ~= right.held or left.figure ~= right.figure then
             return false
         end
@@ -2712,6 +2775,19 @@ local function wantWidth(column)
     return column.wantW + (column.wantIcon or 0)
 end
 
+-- A column's measure under its caller's `hold`: never under the widest that measure has
+-- taken while the caller keeps the same table. `kind` names the measure (a money form's
+-- width, a sampled width, a floor).
+local function heldMeasure(column, kind, value)
+    local hold = column.hold
+    if hold == nil or type(value) ~= "number" then return value end
+    local slot = column.key .. "\1" .. kind
+    local held = hold[slot]
+    if type(held) == "number" and held > value then return held end
+    hold[slot] = value
+    return value
+end
+
 -- The measured width within the column's floor (`width`) and ceiling (`maxWidth`). A money
 -- column's sample can only widen it: the money measurement is its floor and wins over any
 -- ceiling (a narrower money cell loses denominations).
@@ -2726,7 +2802,7 @@ local function sampledWidth(column, iconSize)
         local whole = measuredMoneyWidth()
         if width < whole then width = whole end
     end
-    return width
+    return heldMeasure(column, "sample", width)
 end
 
 -- A money column declaring `figures`: the largest amount its rows draw in the money form
@@ -2752,8 +2828,8 @@ local function figuresWidth(column, tight)
     local caption = textWidthIn("small", captionText(column))
     if caption > 0 and column.sortable then caption = caption + SORT_ARROW_ROOM end
     if caption > need then need = caption end
-    if need <= 0 then return DEFAULT_COLUMN_WIDTH end
-    return math.ceil(need + MEASURE_SLACK)
+    local width = need > 0 and math.ceil(need + MEASURE_SLACK) or DEFAULT_COLUMN_WIDTH
+    return heldMeasure(column, tight == true and "compact" or "spaced", width)
 end
 
 -- A column's floor from what its rows hold now (`floorSample`, read as `sample` is): its
@@ -2771,7 +2847,7 @@ local function sampledFloor(column, iconSize)
     if least ~= nil and column.floorCap ~= nil and least > column.floorCap then
         least = column.floorCap
     end
-    return least
+    return heldMeasure(column, "floor", least)
 end
 
 -- A MEASURED COLUMN FOLLOWS THE MEASUREMENT: on a scale broadcast (the legibility floor can
@@ -2867,6 +2943,10 @@ end
 --              floor, never under a `minWidth` it states (and on a flex column never over
 --              its `min`), so a column sized for every value it can hold shrinks to the
 --              ones it shows before another column drops.
+--   hold       a table the caller keeps: while it is the same one, every measure the list
+--              takes of the column (its figures in each money form, its sample, its
+--              floor) is never less than the widest it has taken, so rows whose words or
+--              figures shrink move no column. A fresh table measures afresh.
 --   want       the widest words a column's rows hold now, read as `sample` is: never a
 --              floor, but the room its words keep from what is decoration (a fixed column
 --              that may shrink below them keeps them from the coins' spaces). The money
@@ -2881,6 +2961,9 @@ end
 --              width), and its `minWidth` the floor after.
 --   dropOrder  n: when the width runs out this column drops n-th (1 first), before
 --              any column that only states a `priority`.
+--   shrinksFirst  true: a fixed column whose room past its floor holds no words (its floor
+--              is its rows' own words), so where fixed columns must shrink it gives that
+--              room before any other one shrinks toward a floor that cuts words.
 --   yields     true: where the column stands only by shrinking a fixed column under its
 --              width, it drops rather than cut a flex column's words (`want`) that stand
 --              whole without it.
@@ -2892,6 +2975,8 @@ end
 --   inset, lead, color   room before the column; `lead = false` to give up the
 --              figure lead every column takes after a right-aligned figure
 --              (UI.LIST_FIGURE_LEAD); and "text.low" for the L1 repaint.
+--   headAtInset  true: the head starts where the inset does, over the mark the cells
+--              draw there, not at the words after it. A right-aligned column ignores it.
 --
 -- Nothing is laid past the list's edge (layoutColumns' last resort). settleBounds derives
 -- a column's floor (`lo`) and ceiling (`hi`, nil for none) when a set is handed over and
@@ -2984,13 +3069,21 @@ local function normalizeColumns(columns, iconSize, tight)
                 inset = (tonumber(column.inset) or 0) > 0 and tonumber(column.inset) or nil,
                 color = type(column.color) == "string" and column.color or nil,
                 yields = column.yields == true or nil,
+                shrinksFirst = column.shrinksFirst == true or nil,
                 figure = column.figure == true or positive(column.figure) or nil,
-                hint = type(column.hint) == "function" and column.hint or nil,
+                hint = type(column.hint) == "function" and column.hint
+                    or (type(UI.ColumnHint) == "function" and UI.ColumnHint(column.titleId))
+                    or nil,
+                hold = type(column.hold) == "table" and column.hold or nil,
             }
             -- The figure lead is every column's (UI.ListColumnLead); an explicit
             -- `lead` either way is carried, since a column with an inset takes the
             -- lead only when it asks for it.
             if type(column.lead) == "boolean" then entry.lead = column.lead end
+            if column.headAtInset == true and entry.inset ~= nil
+                and not UI.ListColumnRightAligned(entry) then
+                entry.headAtInset = true
+            end
             -- The lowest drop rank still shown that holds its shrinking back.
             local after = column.shrinksAfterDrops
             if after == true then
@@ -3548,13 +3641,30 @@ local function fitColumns(list, columns, tails, width, held)
             local deficit = need - available
             if slack >= deficit then
                 -- Fixed columns that may shrink give the deficit back in proportion
-                -- to what each can give, floored so the sum never overshoots.
-                local keep = 1 - deficit / slack
+                -- to what each can give, floored so the sum never overshoots: those that
+                -- shrink first (`shrinksFirst`) before the rest.
+                local first = 0
+                for i = 1, #columns do
+                    local column = columns[i]
+                    local least = column.shown and column.shrinksFirst
+                        and shrinkFloor(columns, column) or nil
+                    if least ~= nil and column.width > least then
+                        first = first + (column.width - least)
+                    end
+                end
+                local early = first < deficit and first or deficit
+                local rest = deficit - early
                 squeezed = true
                 for i = 1, #columns do
                     local column = columns[i]
                     local least = column.shown and shrinkFloor(columns, column) or nil
                     if least ~= nil and column.width > least then
+                        local keep
+                        if column.shrinksFirst then
+                            keep = 1 - early / first
+                        else
+                            keep = 1 - rest / (slack - first)
+                        end
                         column.w = least + floor((column.width - least) * keep)
                     end
                 end
@@ -3616,14 +3726,10 @@ local function wordsCut(columns)
     return false
 end
 
-local function layoutColumns(list)
-    local columns = list._columns
-    if columns == nil then return false end
-    local tails = list._tails
-    local width = listWidth(list)
+-- Which of `columns` stand at `width`, each laid (fitColumns). A `yields` column standing only
+-- by a fixed column's shrink gives way where the words are cut beside it and whole without it.
+local function fitShown(list, columns, tails, width)
     local squeezed = fitColumns(list, columns, tails, width, nil)
-    -- A `yields` column standing only by a fixed column's shrink gives way where the words
-    -- are cut beside it and whole without it.
     if squeezed and wordsCut(columns) then
         local held = nil
         for i = 1, #columns do
@@ -3634,6 +3740,33 @@ local function layoutColumns(list)
             if wordsCut(columns) then fitColumns(list, columns, tails, width, nil) end
         end
     end
+end
+
+--- The keys `declared` would show in `list` at its width now, in the money form the list would
+--- draw it in, laid as a set handed over is laid; nothing on the list moves. A caller that holds
+--- its columns' measures asks it before handing a set over. nil with no width.
+function UI.ListShownFor(list, declared)
+    local width = type(list) == "table" and listWidth(list) or nil
+    if type(declared) ~= "table" or width == nil then return nil end
+    local iconSize = iconSizeFor(list)
+    local set = normalizeColumns(declared, iconSize, list._tightMoney)
+    local tight = list._moneyHold == true or UI.ListMoneyTightFor(
+        fillMoneyNeeds(set, list._tightMoney == true, {}), width, width - searchReserve(list))
+    if tight ~= (list._tightMoney == true) then set = normalizeColumns(declared, iconSize, tight) end
+    fitShown(list, set, {}, width)
+    local shown = {}
+    for i = 1, #set do
+        if set[i].shown then shown[set[i].key] = true end
+    end
+    return shown
+end
+
+local function layoutColumns(list)
+    local columns = list._columns
+    if columns == nil then return false end
+    local tails = list._tails
+    local width = listWidth(list)
+    fitShown(list, columns, tails, width)
     local x = UI.LIST_LEFT_GUTTER
     local dropped = 0
     local previous = nil
@@ -3873,8 +4006,10 @@ function UI.List(parent, opts)
     end
     frame._hover = opts.hover ~= false
     -- `opts.itemHover = false`: a row's hover shows only its cut-short text and the
-    -- provider's own lines, never the item's tooltip.
+    -- provider's own lines, never the item's tooltip. `"bare"`: the item's tooltip with
+    -- none of the addon's own rows on it (a list that must not read as a price lookup).
     frame._itemHover = opts.itemHover ~= false
+    frame._itemBare = opts.itemHover == "bare"
     frame._zebra = opts.zebra ~= false
     frame._declaredWidth = tonumber(opts.width)
     frame._selectionMode = opts.selectionMode or "single"
@@ -3884,6 +4019,9 @@ function UI.List(parent, opts)
     -- `opts.onContext(id, index, row)`: a right-click on a row picks that row (never lets
     -- one go) and then calls it, for a list that offers a menu over its rows.
     frame._onContext = type(opts.onContext) == "function" and opts.onContext or nil
+    -- `opts.keepsPick(id)`: answering true, a click on the row already picked keeps it picked
+    -- and changes nothing, as the game's own lists do, rather than letting it go.
+    frame._keepsPick = type(opts.keepsPick) == "function" and opts.keepsPick or nil
     frame._density = opts.density
     frame._subline = opts.subline == true
     -- The order every new provider starts in, with its arrow (applyDeclaredSort).
@@ -3924,18 +4062,28 @@ function UI.List(parent, opts)
     frame._onRowClick = function(row, button)
         local list = row._list
         if list == nil then return end
-        local cell = row._itemCell
-        local link = cell ~= nil and type(cell.ItemLink) == "function" and cell:ItemLink() or nil
         local modified, router = _G.IsModifiedClick, _G.HandleModifiedItemClick
-        if link ~= nil and type(modified) == "function" then
+        if type(modified) == "function" then
             local okLink, chat = pcall(modified, "CHATLINK")
             local okDress, dress = pcall(modified, "DRESSUP")
             if (okLink and chat) or (okDress and dress) then
-                -- The click is the link's whatever the router answers: the client's
-                -- inserter answers false wherever no chat line took the link, after a
-                -- box of ours took it and picked its item.
-                if type(router) == "function" then pcall(router, link) end
-                return
+                -- The row's item is read only for a modified click: its own cell's link,
+                -- else the item its provider names.
+                local cell = row._itemCell
+                local link = cell ~= nil and type(cell.ItemLink) == "function"
+                    and cell:ItemLink() or nil
+                if link == nil and list._itemHover then
+                    link = rowTooltip.providerLink(list, row)
+                elseif link ~= nil then
+                    link = rowTooltip.whole(link)
+                end
+                if link ~= nil then
+                    -- The click is the link's whatever the router answers: the client's
+                    -- inserter answers false wherever no chat line took the link, after
+                    -- a box of ours took it and picked its item.
+                    if type(router) == "function" then pcall(router, link) end
+                    return
+                end
             end
         end
         if row._id == nil then return end
@@ -3950,6 +4098,10 @@ function UI.List(parent, opts)
             end
             pcall(list._onContext, row._id, row._index, row)
             return
+        end
+        if list._keepsPick ~= nil and list._selected[row._id] ~= nil then
+            local ok, keep = pcall(list._keepsPick, row._id)
+            if ok and keep == true then return end
         end
         list:ToggleSelection(row._id)
     end
@@ -3968,6 +4120,11 @@ function UI.List(parent, opts)
         local cell = list._itemHover and row._itemCell or nil
         local link = cell ~= nil and type(cell.ItemLink) == "function" and cell:ItemLink() or nil
         local id = cell ~= nil and cell._itemId or nil
+        row._hoverItemId = nil
+        if link == nil and id == nil and list._itemHover then
+            id, link = rowTooltip.providerItem(list, row)
+            row._hoverItemId = id
+        end
         if link == nil and id == nil then
             -- NO ITEM TO SHOW: the row carries the whole text of every cell the
             -- client cut short instead — a task's title standing in for an item the
@@ -3983,6 +4140,7 @@ function UI.List(parent, opts)
             return
         end
         rowTooltip.arm()
+        if list._itemBare then rowTooltip.bare(row) end
         pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT")
         local shown = false
         row._settingTip = true
@@ -4012,7 +4170,10 @@ function UI.List(parent, opts)
         if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
         if type(tip.GetOwner) == "function" then
             local ok, owner = pcall(tip.GetOwner, tip)
-            if ok and owner ~= nil and owner ~= row then return end
+            if ok and owner ~= nil then
+                owner = rowTooltip.plain(owner)
+                if owner == nil or owner ~= row then return end
+            end
         end
         pcall(tip.Hide, tip)
     end

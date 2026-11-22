@@ -54,18 +54,20 @@ local function overlayParts(addon)
     return rows, detail
 end
 
--- What the window's figures are priced by: "market" where the player chose market value
--- on a client that offers the choice, else "buyout", the value rule as it stands.
+-- What the window's figures are priced by on a client that offers the choice: the
+-- player's stored "buyout" stands, and anything else is market value, the default. A
+-- section that cannot be read, and every other client, keep "buyout", the value rule.
 local function readBasis(addon)
     local section = addon:ProfileTable("craftOverlay")
-    return type(section) == "table" and section.basis or nil
+    if type(section) ~= "table" then return nil, false end
+    return section.basis, true
 end
 
 local function overlayBasis(addon)
     if BBB.FIRST_OPEN ~= true or not callable(addon.ProfileTable) then return "buyout" end
-    local ok, basis = pcall(readBasis, addon)
-    if ok and basis == "market" then return "market" end
-    return "buyout"
+    local ok, basis, readable = pcall(readBasis, addon)
+    if not ok or not readable or basis == "buyout" then return "buyout" end
+    return "market"
 end
 
 --- What the profession window's figures are priced by: "buyout" or "market".
@@ -233,9 +235,9 @@ end
 -- The oldest price behind a sum: the line's words ("oldest price: …"), the source and
 -- age alone, and when that price was seen: the last two are what two lines are
 -- compared by when the block lays them (Block:SetDetail).
-local function oldestWords(sums)
+local function oldestWords(sums, still)
     if not callable(BBB.CraftOldestText) then return nil, nil, nil end
-    local ok, text, age, stamp = pcall(BBB.CraftOldestText, BBB, sums)
+    local ok, text, age, stamp = pcall(BBB.CraftOldestText, BBB, sums, still)
     if ok and type(text) == "string" and text ~= "" then
         return text, type(age) == "string" and age or text, tonumber(stamp)
     end
@@ -368,11 +370,12 @@ function Paint:Cell(result)
     else
         text = BBB.FormatLabel("CRAFT_OVERLAY_CELL_COST", "cost %s", money)
     end
+    -- The row's hover is filled once on entering and never ticks, so its age is still.
     local source
     if tone == "cost" then
-        source = oldestWords({ parts = result.parts })
+        source = oldestWords({ parts = result.parts }, true)
     else
-        source = oldestWords(result)
+        source = oldestWords(result, true)
     end
     if not self.detail and (type(source) ~= "string" or source == "") then return nil end
     self.drew = true
@@ -639,6 +642,7 @@ function Paint:PartLines(detail)
             source = source and (source .. " · " .. unknown) or unknown
         end
         table.insert(detail.lines, at + offset, { kind = "part", label = part.label,
+            item = part.itemId,
             copper = part.copper, money = part.money, missing = part.missing,
             source = source, age = source, stamp = part.stamp,
             tone = part.missing and "muted" or "value", indent = true })
@@ -961,6 +965,13 @@ function Part:SetPart(model)
     paintTone(self.value, model.missing and "muted" or "value")
     call(self.each, "SetText", model.each or "")
     paintTone(self.each, "source")
+    -- One line alone stands level with the row's name; two share the cell's height.
+    call(self.value, "ClearAllPoints")
+    if (model.each or "") == "" then
+        call(self.value, "SetPoint", "RIGHT", self.frame, "RIGHT", 0, 0)
+    else
+        call(self.value, "SetPoint", "TOPRIGHT", self.frame, "TOPRIGHT", 0, -PART.INSET)
+    end
     self.model = model
     return math.ceil(math.max(stringWidth(self.value), stringWidth(self.each)))
 end
@@ -1039,6 +1050,8 @@ end
 
 local BLOCK = {
     WIDTH = 280, TITLE = 16, LINE = 14, SOURCE = 12, INDENT = 10, GAP = 6, SLOTS = 24,
+    -- How far a source line rises into its figure's line, so it reads as that figure's.
+    LIFT = 2,
 }
 
 -- The basis switch at the block's foot: two choices of the block's own, each a press as
@@ -1104,11 +1117,23 @@ function Block:Slot(index)
     return slot
 end
 
+-- A listed material's line answers the pointer with that material's tooltip, over its
+-- label: the block names the material itself there, away from the game's own row.
+local function lineItem(block, slot, item)
+    if slot.hover == nil then
+        if item == nil or not callable(UI.ItemHover) then return end
+        slot.hover = UI.ItemHover(block.frame, { clicks = false }) or false
+        if slot.hover then call(slot.hover, "SetAllPoints", slot.label) end
+    end
+    if slot.hover then slot.hover:SetItem(item) end
+end
+
 local function hideSlot(slot)
     for _, key in ipairs({ "label", "value", "source", "note" }) do
         call(slot[key], "SetText", "")
         call(slot[key], "Hide")
     end
+    if slot.hover then slot.hover:SetItem(nil) end
 end
 
 local function put(text, frame, x, y, width)
@@ -1160,7 +1185,7 @@ local function layFigure(block, slot, line, y, bare, row)
     if not bare and type(line.source) == "string" and line.source ~= "" then
         call(slot.source, "SetText", line.source)
         paintTone(slot.source, "source")
-        put(slot.source, block.frame, BLOCK.INDENT + inset, y - lineHeight,
+        put(slot.source, block.frame, BLOCK.INDENT + inset, y - lineHeight + BLOCK.LIFT,
             width - BLOCK.INDENT - inset)
         -- As tall as it folds to, and never under the one line it always had.
         local sourceHeight = textHeight(slot.source, BLOCK.SOURCE)
@@ -1179,7 +1204,7 @@ local function layNote(block, slot, line, y)
     paintTone(slot.note, line.tone)
     put(slot.note, block.frame, 0, y, block.width)
     for _, key in ipairs({ "label", "value", "source" }) do call(slot[key], "Hide") end
-    return textHeight(slot.note, BLOCK.LINE)
+    return math.max(textHeight(slot.note, BLOCK.LINE), BLOCK.LINE)
 end
 
 local function syncBasis(control, basis)
@@ -1354,6 +1379,7 @@ function Block:SetDetail(detail)
         else
             height = layFigure(self, slot, line, y, repeated)
         end
+        lineItem(self, slot, line.kind == "part" and line.item or nil)
         if hasSource then lastAge, lastStamp = age, stamp end
         y = y - height
     end

@@ -4149,6 +4149,21 @@ function R.release()
     R.equipRead = false
 end
 
+-- The selected item's market value by day for its band, and whether this realm's delivery
+-- holds any line, so the band holds room for one only where one can draw. Display only:
+-- no row, order, filter or figure of the model reads either.
+function M.byDay(id, into)
+    if type(into) ~= "table" then return nil end
+    local ok, series, endDay = pcall(BBB.PriceMarketByDay, BBB, id, into)
+    if not ok then return nil end
+    return series, endDay
+end
+
+function M.byDayHeld()
+    local ok, held = pcall(BBB.PriceMarketByDayHeld, BBB)
+    return ok and held == true
+end
+
 -- ── The seam UI/MarketFrames.lua takes ──────────────────────────────────────
 
 BBB._marketShared = {
@@ -4162,6 +4177,8 @@ BBB._marketShared = {
     footprint = M.footprint,
     namesPending = W.namesPending,
     detailQuote = M.detailQuote,
+    byDay = M.byDay,
+    byDayHeld = M.byDayHeld,
     counts = M.counts,
     idAt = M.idAt,
     qualityOf = M.qualityOf,

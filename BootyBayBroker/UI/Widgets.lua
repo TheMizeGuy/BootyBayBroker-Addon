@@ -250,6 +250,17 @@ local COLUMN_LABELS = {
     STATE = function() return label("UI_COL_STATE", "State") end,
     TASK = function() return label("UI_COL_TASK", "Task") end,
     NUM = function() return label("UI_COL_NUM", "No.") end,
+    -- The lists' sold per day column: a short head, the tooltip's term on its hover
+    -- (COLUMN_HINTS).
+    SOLD = function() return label("UI_COL_SOLD", "Sold/day") end,
+}
+
+-- A column head's hover by the same ids, where the head is a short form of a longer term:
+-- UI.List takes it for a column that declares this id and no hover of its own.
+local COLUMN_HINTS = {
+    SOLD = function()
+        return UI.OpenOnCapital(label("TOOLTIP_SOLD_PER_DAY", "est. sold per day"))
+    end,
 }
 
 -- The header text for a column id, or nil for an id this build does not ship. nil
@@ -259,6 +270,11 @@ function UI.ColumnLabel(id)
     local entry = type(id) == "string" and COLUMN_LABELS[id] or nil
     if not entry then return nil end
     return entry()
+end
+
+-- The hover resolver of a column id (a function answering its words), or nil.
+function UI.ColumnHint(id)
+    return type(id) == "string" and COLUMN_HINTS[id] or nil
 end
 
 local BUTTON_CAPTIONS = {
@@ -1657,9 +1673,44 @@ local function hideOurTooltip(owner)
     if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
     if type(tip.GetOwner) == "function" then
         local ok, current = pcall(tip.GetOwner, tip)
-        if ok and current ~= nil and current ~= owner then return end
+        -- An owner the client will not name is not ours to hide.
+        if ok and current ~= nil then
+            current = BBB.PlainValue(current)
+            if current == nil or current ~= owner then return end
+        end
     end
     pcall(tip.Hide, tip)
+end
+
+-- Whether the shared tooltip is up and `owner`'s.
+function ctl.ownsTip(owner)
+    local tip = _G.GameTooltip
+    if type(tip) ~= "table" or type(tip.GetOwner) ~= "function"
+        or type(tip.IsShown) ~= "function" then
+        return false
+    end
+    local okShown, shown = pcall(tip.IsShown, tip)
+    if not okShown or BBB.PlainValue(shown) ~= true then return false end
+    local ok, current = pcall(tip.GetOwner, tip)
+    return ok and BBB.PlainValue(current) == owner
+end
+
+-- An item's tooltip owned by `owner`: by its link where one is held (a version's own),
+-- else by its id. Answers whether the client took it.
+function ctl.itemTip(owner, id, link)
+    local tip = _G.GameTooltip
+    if id == nil or type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return false end
+    pcall(tip.SetOwner, tip, owner, "ANCHOR_RIGHT")
+    local shown = false
+    if link ~= nil and type(tip.SetHyperlink) == "function" then
+        shown = pcall(tip.SetHyperlink, tip, link)
+    end
+    if not shown and type(tip.SetItemByID) == "function" then
+        shown = pcall(tip.SetItemByID, tip, id)
+    end
+    if not shown then return false end
+    if type(tip.Show) == "function" then pcall(tip.Show, tip) end
+    return true
 end
 
 function UI.AttachTooltip(frame, opts)
@@ -1787,6 +1838,25 @@ ctl.EDGE_OFF = { flat = "line.soft" }
 ctl.OFF_FILL = "fill.disabled"
 ctl.OFF_TEXT = "text.disabled"
 ctl.OFF_ALPHA = 0.7
+-- The kinds whose greyed press recedes whole to OFF_ALPHA. A ghost or flat press has no
+-- ground to step down to. On Retail and WoW Forever a greyed secondary or danger press
+-- recedes with them: on its greyed plate at full strength it read brighter than the receded
+-- ghost beside it. The primary keeps full strength: its greyed edge (accent.muted) still
+-- marks the slot the next action lands in.
+ctl.RECEDES = { ghost = true, flat = true }
+ctl.RECEDES_FILLED = { secondary = true, danger = true }
+
+function ctl.recedes(kind)
+    return ctl.RECEDES[kind] == true
+        or (BBB.FIRST_OPEN == true and ctl.RECEDES_FILLED[kind] == true)
+end
+
+-- `was`: the kind a press just left, which may have receded it.
+function ctl.recedeGreyed(press, was)
+    local recedes = ctl.recedes(press._kind)
+    if not recedes and not (was ~= nil and ctl.recedes(was)) then return end
+    call(press, "SetAlpha", (recedes and press._uiEnabled == false) and ctl.OFF_ALPHA or 1)
+end
 
 -- THE SQUARE GROUNDS of a shapeless press (flat, or a ghost built as a row): bg.hover
 -- under the pointer and bg.active while held, both UNDER the selection marks a caller
@@ -2281,7 +2351,14 @@ function UI.Button(parent, opts)
     function frame:Reason()
         if self._reasonId ~= nil then return UI.ReasonText(self._reasonId) end
         if self._reasonKey ~= nil then
-            return label(self._reasonKey, self._reasonFallback)
+            -- A reason with figures of its own hands its sentence's resolver as the fallback.
+            local fallback = self._reasonFallback
+            if type(fallback) == "function" then
+                local ok, text = pcall(fallback)
+                if ok and type(text) == "string" then return text end
+                fallback = nil
+            end
+            return label(self._reasonKey, fallback)
         end
         return nil
     end
@@ -2307,10 +2384,7 @@ function UI.Button(parent, opts)
         -- Latched: the confirm machinery calls this on every stage.
         if self._groundEnabled ~= enabled then
             self._groundEnabled = enabled
-            -- A dead ghost or flat press has no ground to step down to, so the whole
-            -- press recedes: its text.disabled caption alone sits too near its live
-            -- text.mid.
-            if not self._filled then call(self, "SetAlpha", enabled and 1 or ctl.OFF_ALPHA) end
+            ctl.recedeGreyed(self)
             if self._filled and self.surface == nil then ctl.flatPlate(self, self._kind) end
             -- An edge a caller drew on a shapeless press (a dropdown's field).
             if self._edge ~= nil then
@@ -2335,10 +2409,12 @@ function UI.Button(parent, opts)
         if type(nextKind) ~= "string" or not ctl.KINDS[nextKind] then return false end
         if self._kind == nextKind then return true end
         if self._native or not self._filled or not BUTTON_FILL[nextKind] then return false end
+        local was = self._kind
         if self.surface == nil and self.bgTexture ~= nil then
             self._kind = nextKind
             ctl.flatPlate(self, nextKind)
             if not self._ownInk then self._textToken = BUTTON_TEXT[nextKind] or "text.hi" end
+            ctl.recedeGreyed(self, was)
             ctl.repaintPress(self)
             return true
         end
@@ -2353,6 +2429,7 @@ function UI.Button(parent, opts)
         self._kind, self._material = nextKind, name
         -- The caption's ink follows the kind unless the caller named its own.
         if not self._ownInk then self._textToken = BUTTON_TEXT[nextKind] or "text.hi" end
+        ctl.recedeGreyed(self, was)
         ctl.repaintPress(self)
         return true
     end
@@ -4811,6 +4888,16 @@ function ctl.choiceEnter(row)
         row.wash:Show()
     end
     ctl.inkChoice(row)
+    -- A choice that is an item (`item` on its spec: an id, a link or an item string)
+    -- answers with the item's tooltip, which names it whole.
+    local spec = row._spec or row._item
+    local item = type(spec) == "table" and spec.item or nil
+    if item ~= nil then
+        local link = type(item) == "string" and item or nil
+        local id = tonumber(item) or (link ~= nil and tonumber(link:match("item:(%d+)"))) or nil
+        row._itemTip = ctl.itemTip(row, id, link) or nil
+        if row._itemTip then return end
+    end
     if not ctl.choiceCut(row) then return end
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
@@ -4822,6 +4909,10 @@ end
 
 function ctl.choiceLeave(row)
     row._hovered = nil
+    if row._itemTip then
+        row._itemTip = nil
+        hideOurTooltip(row)
+    end
     if row.wash ~= nil then row.wash:Hide() end
     ctl.inkChoice(row)
 end
@@ -6841,6 +6932,11 @@ local STATUS = {
 -- The vocabulary's ids, in the order a legend lists them.
 UI.STATUS_IDS = { "ready", "queued", "waiting", "blocked", "attention", "done", "skipped" }
 
+-- A MARK OF ITS OWN for a surface's word in a status's tone that is not that status,
+-- named where SetState takes a status id: a note to read is info beside Waiting, under
+-- lines of text, so a column tells the two apart without the word. ASCII beside it.
+local OWN_MARKS = { toRead = { glyph = "=", glyphName = "menu" } }
+
 -- The theme state (tone) a status id renders in, or nil for an id this build does
 -- not ship.
 function UI.StatusState(id)
@@ -6873,11 +6969,13 @@ end
 
 function UI.Badge(parent, opts)
     opts = options(opts) or {}
+    local baseHeight = opts.height or themeRow("compact", 16)
     local frame = UI.Frame(parent, {
-        width = opts.width, height = opts.height or themeRow("compact", 16),
+        width = opts.width, height = baseHeight,
         point = opts.point, bg = opts.bg,
     })
     if not frame then return nil end
+    frame._baseHeight, frame._fitHeight = baseHeight, baseHeight
     local xs = themeSpace("xs", 2)
     frame.glyph = UI.Label(frame, {
         font = "body", width = UI.BADGE_GLYPH_SLOT, justify = "CENTER",
@@ -6979,8 +7077,11 @@ function UI.Badge(parent, opts)
         local last = word and self.text or self.glyph or self
         local lastPoint = (last == self) and "LEFT" or "RIGHT"
         if self.count then
+            -- After a word the count stands a word's gap off, so "Ready 2" never reads
+            -- "Ready2"; after the mark alone it keeps the mark's gap.
             call(self.count, "ClearAllPoints")
-            call(self.count, "SetPoint", "LEFT", last, lastPoint, xs, 0)
+            call(self.count, "SetPoint", "LEFT", last, lastPoint,
+                word and themeSpace("sm", 4) or xs, 0)
             if count then last, lastPoint = self.count, "RIGHT" end
         end
         if self.reason then
@@ -6993,7 +7094,8 @@ function UI.Badge(parent, opts)
     end
 
     -- `statusId`, one of UI.STATUS_IDS, draws that status's own mark under a word a surface
-    -- resolves itself (the Auctioning queue's "Skipped" wears the kit's ">").
+    -- resolves itself (the Auctioning queue's "Skipped" wears the kit's ">"); an OWN_MARKS
+    -- id draws that mark.
     function frame:SetState(state, key, fallback, statusId)
         if self._status == nil and self._state == state and self._key == key
             and self._statusId == statusId then
@@ -7016,9 +7118,11 @@ function UI.Badge(parent, opts)
         local hadStatus = self._status ~= nil
         self._status, self._statusReason = nil, nil
         self._state, self._key, self._statusId = state, key, statusId
-        ctl.markText(self.glyph, statusId and UI.StatusGlyph(statusId) or stateGlyph(state))
-        ctl.showStateMark(self.glyphMark, self.glyph,
-            statusId and UI.StatusGlyphName(statusId) or UI.StateGlyphName(state))
+        local own = statusId ~= nil and OWN_MARKS[statusId] or nil
+        ctl.markText(self.glyph, own and own.glyph
+            or (statusId and UI.StatusGlyph(statusId)) or stateGlyph(state))
+        ctl.showStateMark(self.glyphMark, self.glyph, own and own.glyphName
+            or (statusId and UI.StatusGlyphName(statusId)) or UI.StateGlyphName(state))
         if self.text then
             -- No word CLEARS the word region and leaves it shown: a caller that writes
             -- its own word afterwards (the Tasks State column) must find it visible, and
@@ -7113,7 +7217,8 @@ function UI.Badge(parent, opts)
         local width = UI.BADGE_GLYPH_SLOT
         if hasText(self.text) then width = width + xs + UI.TextWidth(self.text, 0) end
         if self._count ~= nil and hasText(self.count) then
-            width = width + xs + UI.TextWidth(self.count, 0)
+            width = width + (hasText(self.text) and themeSpace("sm", 4) or xs)
+                + UI.TextWidth(self.count, 0)
         end
         if self._reason ~= nil and hasText(self.reason) then
             width = width + themeSpace("sm", 4) + UI.TextWidth(self.reason, 0)
@@ -7156,6 +7261,30 @@ function UI.Badge(parent, opts)
         return self._lead or 0
     end
 
+    -- THE PILL GROWS WITH THE COUNT'S LINE: below the legible floor the count's type steps
+    -- up (Theme.fontSize) and its line outgrew the badge's own height, so the figure stood
+    -- over the pill's top. The pill takes what the step added to that line, keeping the
+    -- room it gives the count at its own step; its own height again with no count.
+    local function fitHeight(self)
+        local height = self._baseHeight
+        local theme = themeTable()
+        if self._count ~= nil and self.count ~= nil and type(height) == "number"
+            and theme and type(theme.fontSize) == "function"
+            and type(theme.nominalFontSize) == "function" then
+            local stepped, asked = theme.fontSize(self._font), theme.nominalFontSize(self._font)
+            if type(stepped) == "number" and type(asked) == "number" and stepped > asked then
+                local line = lineHeightOf(self.count, self._font)
+                height = math.ceil(height + line * (stepped - asked) / stepped - 0.01)
+            end
+        end
+        if type(height) == "number" and self._fitHeight ~= height then
+            self._fitHeight = height
+            call(self, "SetHeight", height)
+            -- The round ends are cut to half the height.
+            if self.pill ~= nil and type(self.pill.Recut) == "function" then self.pill:Recut() end
+        end
+    end
+
     -- A count after the word (or the mark), in text.mid, not the state's hue: on a
     -- selected or hovered row `danger` and `info` fall under the 4.5:1 a figure needs
     -- (rule L2). The mark carries the hue. nil clears it.
@@ -7171,6 +7300,7 @@ function UI.Badge(parent, opts)
             fitLead(self)
             placeTail(self)
             if self._baseWidth ~= nil then call(self, "SetWidth", self._baseWidth) end
+            fitHeight(self)
             return true
         end
         if self.count == nil then
@@ -7187,6 +7317,7 @@ function UI.Badge(parent, opts)
         if type(BBB.GroupDigits) == "function" then digits = BBB.GroupDigits(digits) end
         applyText(self.count, digits)
         placeTail(self)
+        fitHeight(self)
         -- A badge built to a width (a nav row's 14) grows to hold its count, so the
         -- figure is inside the frame it belongs to rather than hanging past its edge.
         if self._baseWidth ~= nil then
@@ -7202,8 +7333,9 @@ function UI.Badge(parent, opts)
     function frame:WordColor() return self._wordColor end
 
     -- The theme broadcast: a colour-vision change repaints the hue of the state
-    -- already on screen.
+    -- already on screen; a scale change re-dresses the count, whose line the pill follows.
     function frame:OnThemeChanged(kind)
+        if kind == nil or kind == "scale" then fitHeight(self) end
         if kind ~= nil and kind ~= "colour" then return end
         paintHues(self)
     end
@@ -7752,6 +7884,24 @@ function UI.ItemName(id, onArrive)
     return nil
 end
 
+--- The whole link the chat box and the dressing room take, for an item id, a link or an
+--- item string (a version's): what is no link yet is resolved through the client, a
+--- version the client cannot answer for as its item's, and nil where it answers neither.
+function UI.WholeItemLink(item)
+    if item == nil then return nil end
+    local text = type(item) == "string"
+    if text and item:find("|H", 1, true) then return item end
+    local _, link = itemInfo(item)
+    if type(link) == "string" then return link end
+    -- A version the client cannot answer for yet links as its item, never as raw text.
+    local id = text and tonumber(item:match("item:(%d+)")) or nil
+    if id ~= nil then
+        _, link = itemInfo(id)
+        if type(link) == "string" then return link end
+    end
+    return nil
+end
+
 -- opts.mouse = false keeps the cell off the mouse: a list row owns the mouse (its
 -- selection click, double-click and tooltip) and routes the modified click itself.
 --
@@ -8179,7 +8329,8 @@ function UI.ItemCell(parent, opts)
     end
 
     call(frame, "SetScript", "OnClick", function(self, ...)
-        local link = self._interactive and self:ItemLink() or nil
+        -- A version's item string shows its tooltip; the router takes its whole link.
+        local link = self._interactive and UI.WholeItemLink(self:ItemLink()) or nil
         if link ~= nil and type(_G.HandleModifiedItemClick) == "function" then
             local ok, handled = pcall(_G.HandleModifiedItemClick, link)
             if ok and handled then return end
@@ -8210,6 +8361,79 @@ function UI.ItemCell(parent, opts)
     end)
 
     if opts.item ~= nil then frame:SetItem(opts.item, opts.itemQuality) end
+    return frame
+end
+
+-- ── 18b. UI.ItemHover — an item's tooltip where the item is drawn outside a cell ──
+--
+-- A pane's heading (the item's art beside a title in the caller's own words), a material's
+-- line: the item is on screen, so the pointer over it answers as it does over a cell, with
+-- the item's tooltip and the modified click (shift links it, ctrl dresses). One frame over
+-- what `opts.point` names, on screen only while it holds an item. It paints nothing and is
+-- no control: art it covers (a head's item cell, built off the mouse) is made its child,
+-- so the two never stand as siblings over one spot.
+--
+-- hover:SetItem(item): an item id, or a link or item string (a version's own tooltip);
+-- nil puts the hover away. `opts.clicks = false` takes the pointer alone, for a hover
+-- inside the game's own window: a click there falls through to what is under it.
+function UI.ItemHover(parent, opts)
+    opts = options(opts) or {}
+    local frame = UI.Frame(parent, { width = opts.width, height = opts.height, point = opts.point })
+    if not frame then return nil end
+    frame._hoversItem = true
+    call(frame, "EnableMouse", true)
+    if opts.clicks == false then call(frame, "SetMouseClickEnabled", false) end
+
+    function frame:SetItem(item)
+        local id, link = tonumber(item), nil
+        if id == nil and type(item) == "string" then
+            id = tonumber(item:match("item:(%d+)"))
+            if id ~= nil then link = item end
+        end
+        local changed = self._itemId ~= id or self._link ~= link
+        self._itemId, self._link = id, link
+        call(self, id ~= nil and "Show" or "Hide")
+        -- The pointer may be resting on it: its tooltip follows the item, or goes with it.
+        if id == nil then
+            self._over = nil
+            hideOurTooltip(self)
+        elseif changed and self._over and ctl.ownsTip(self) then
+            ctl.itemTip(self, id, link or self:ItemLink())
+        end
+        return id ~= nil
+    end
+
+    function frame:ItemLink()
+        if self._itemId == nil then return nil end
+        return UI.WholeItemLink(self._link or self._itemId)
+    end
+
+    -- The left button let go over the hover with a link modifier held, nothing else.
+    call(frame, "SetScript", "OnMouseUp", function(self, button, inside)
+        if (button ~= nil and button ~= "LeftButton") or inside == false then return end
+        local modified, router = _G.IsModifiedClick, _G.HandleModifiedItemClick
+        if type(modified) ~= "function" or type(router) ~= "function" then return end
+        local okLink, chat = pcall(modified, "CHATLINK")
+        local okDress, dress = pcall(modified, "DRESSUP")
+        if not ((okLink and chat) or (okDress and dress)) then return end
+        local link = self:ItemLink()
+        if link ~= nil then pcall(router, link) end
+    end)
+
+    call(frame, "SetScript", "OnEnter", function(self)
+        self._over = true
+        ctl.itemTip(self, self._itemId, self._link or self:ItemLink())
+    end)
+
+    -- A hover put away under the pointer hears no leave on every client.
+    local function left(self)
+        self._over = nil
+        hideOurTooltip(self)
+    end
+    call(frame, "SetScript", "OnLeave", left)
+    call(frame, "SetScript", "OnHide", left)
+
+    frame:SetItem(opts.item)
     return frame
 end
 
@@ -9210,7 +9434,11 @@ end
 -- where laying every wider gap at the stack's own gap (or `yieldGap`) ends a scroll, the
 -- gaps take it (`stack:GapsYielded()`), so a page holds its words before its spacing;
 -- `gapsYield = "always"`: wherever the page runs past its frame, scroll or not, so a
--- page that scrolls shows as much of itself as it can.
+-- page that scrolls shows as much of itself as it can. `yieldDeeper = n` beside it: where the
+-- yielded gaps still leave a scroll, up to n deeper levels in turn, the first that ends it
+-- kept: from level 2 the padding above and below the children takes the yielded gap too, and
+-- `stack:YieldDepth()` (0 at rest, 1 with the gaps yielded) tells a child how far its own
+-- spacing may yield.
 UI.STACK_WHEEL_ROWS = 3
 
 local function spaceValue(token, fallback)
@@ -9256,6 +9484,8 @@ function UI.Stack(parent, opts)
     frame._gapsYield = frame._scroll and (opts.gapsYield == true or opts.gapsYield == "always")
         and opts.gapsYield or nil
     frame._yieldGap = spaceValue(opts.yieldGap or frame._gap, frame._gap)
+    frame._yieldDeeper = frame._gapsYield ~= nil and tonumber(opts.yieldDeeper) or 0
+    frame._depth = 0
 
     if frame._scroll then
         frame.scrollFrame = createFrame("ScrollFrame", frame)
@@ -9381,6 +9611,7 @@ function UI.Stack(parent, opts)
     local function pass(self)
         local host = self:Host()
         local pad = self._padding
+        local padY = self._depth >= 2 and math.min(pad, self._yieldGap) or pad
         local rightInset = pad
         local height = self:Height()
         local width = self:Width()
@@ -9435,7 +9666,7 @@ function UI.Stack(parent, opts)
         local spare = 0
         if fillEntry ~= nil and fillEntry.h ~= nil then
             local floor = tonumber(fillEntry.spec.min) or 0
-            local remainder = height - 2 * pad - used - gaps
+            local remainder = height - 2 * padY - used - gaps
             if remainder < floor then remainder = floor end
             fillEntry.h = remainder
             local need = fillEntry.spec.fit and ctl.stackNeed(fillEntry.child) or nil
@@ -9450,7 +9681,7 @@ function UI.Stack(parent, opts)
         end
         -- Pass 2: place them. The space a fitted child left goes above the first pinned
         -- child, or after the last.
-        local y, first = pad, true
+        local y, first = padY, true
         for i = 1, #entries do
             local entry = entries[i]
             local h = entry.h
@@ -9481,7 +9712,7 @@ function UI.Stack(parent, opts)
                 place(self, host, entry.child, y, 0, rightInset)
             end
         end
-        local content = y + pad
+        local content = y + padY
         if first then content = 0 end
         self._contentHeight = content
         return content
@@ -9526,6 +9757,27 @@ function UI.Stack(parent, opts)
     function frame:ScrollBand() return self._band end
 
     function frame:GapsYielded() return self._tight == true end
+    function frame:YieldDepth() return self._depth end
+
+    -- Where a child of this stack starts on its canvas, or nil before it is placed.
+    function frame:ChildTop(child)
+        if type(child) ~= "table" or child._stackOwner ~= self then return nil end
+        return child._stackTop
+    end
+
+    -- The least scroll that brings the canvas from `top` to `bottom` into view: all of it
+    -- where it fits, else its top. Answers whether the page moved.
+    function frame:Reveal(top, bottom)
+        if not self._scroll or type(top) ~= "number" then return false end
+        local offset = self._scrollOffset or 0
+        local want = offset
+        if type(bottom) == "number" and bottom > offset + self:Height() then
+            want = bottom - self:Height()
+        end
+        if top < want then want = top end
+        if math.abs(want - offset) < 0.01 then return false end
+        return self:ScrollTo(want)
+    end
 
     -- How far the content runs past the frame, in whole units, BOTH ENDS ROUNDED THE
     -- SAME WAY, so content that exactly fits a fractional frame draws no one-unit
@@ -9540,13 +9792,23 @@ function UI.Stack(parent, opts)
     -- where the content runs past the frame and laying every wider gap at the stack's own
     -- ends that, the gaps take it; where it scrolls either way, they keep their width.
     local function settle(self, height)
-        self._tight = false
+        self._tight, self._depth = false, 0
         local content = pass(self)
         if not self._gapsYield or overrun(content, height) <= 0 then return content end
-        self._tight = true
+        self._tight, self._depth = true, 1
         local tight = pass(self)
+        for depth = 2, 1 + self._yieldDeeper do
+            if overrun(tight, height) <= 0 then break end
+            self._depth = depth
+            local deeper = pass(self)
+            if overrun(deeper, height) <= 0 then return deeper end
+        end
+        if self._depth > 1 then
+            self._depth = 1
+            tight = pass(self)
+        end
         if overrun(tight, height) <= 0 or self._gapsYield == "always" then return tight end
-        self._tight = false
+        self._tight, self._depth = false, 0
         return pass(self)
     end
 
@@ -10835,7 +11097,10 @@ end
 
 function ctl.COIN_FACE.ClearFocus(self)
     local sub = ctl.coinFocused(self)
-    if sub ~= nil then ctl.coinWith(self._coin, "leaving", sub.ClearFocus, sub) end
+    if sub ~= nil then return ctl.coinWith(self._coin, "leaving", sub.ClearFocus, sub) end
+    -- Let go while a press hands the keyboard between the three: the field's loss runs now,
+    -- for the text it holds now, not a frame later.
+    if self._coin.pending then ctl.coinLeft(self) end
 end
 
 function ctl.COIN_FACE.SetTextColor(self, r, g, b, a)
@@ -10958,12 +11223,35 @@ function ctl.stepperHold(button, elapsed)
     button._holdWait = wait
 end
 
+-- The figure a stepper's box shows, where it reads as one inside the stepper's range: what a
+-- step starts from. A figure out of the range is no figure, as an unreadable one is.
+function ctl.stepperShown(stepper)
+    local box = stepper and stepper.box
+    if box == nil then return nil end
+    local _, text = call(box, "GetContents")
+    local value = tonumber(text)
+    if value == nil or value ~= value then return nil end
+    value = math.floor(value)
+    if type(stepper.Range) == "function" then
+        local low, high = stepper:Range()
+        if (low ~= nil and value < low) or (high ~= nil and value > high) then return nil end
+    end
+    return value
+end
+
 -- A figure typed into the box is the value a press steps from: the box lets go of the
--- keyboard first, and its focus loss commits what it holds.
+-- keyboard first, and its focus loss commits what it holds. Whatever that commit did, the
+-- figure the box shows is the one stepped from. A box holding no figure shows the value again
+-- first, so letting go commits nothing and the step starts from the value.
 function ctl.stepperTyped(stepper)
     local box = stepper and stepper.box
+    if box ~= nil and ctl.stepperShown(stepper) == nil then
+        stepper:SetValue(stepper:GetValue(), true)
+    end
     local _, focused = call(box, "HasFocus")
     if focused then call(box, "ClearFocus") end
+    local shown = ctl.stepperShown(stepper)
+    if shown ~= nil and shown ~= stepper:GetValue() then stepper:SetValue(shown) end
 end
 
 -- The mouse going down on an end: the step, its sound, and the repeat armed.
@@ -11139,11 +11427,12 @@ function UI.Stepper(parent, opts)
         return tostring(value)
     end
 
-    -- Each end is offered while a step that way would move the value; a locked stepper
-    -- leaves both greyed with the lock's reason.
+    -- Each end is offered while a step that way would move the value the box shows (the
+    -- figure typed into it, else the value); a locked stepper leaves both greyed with the
+    -- lock's reason.
     local function offerEnds(self)
         if self._locked then return end
-        local value = self._value or low
+        local value = ctl.stepperShown(self) or self._value or low
         local atLow = value <= low
         local atHigh = high ~= nil and value >= high
         if self.minus and self._atLow ~= atLow then
@@ -11157,6 +11446,8 @@ function UI.Stepper(parent, opts)
     end
 
     function frame:GetValue() return self._value end
+
+    function frame:Range() return low, high end
 
     function frame:SetValue(value, quiet)
         local clamped = clamp(value) or self._value or low
@@ -11267,6 +11558,7 @@ function UI.Stepper(parent, opts)
         end
         -- Hooked, so the box's own focus edge still goes out when it lets go.
         ctl.hookScript(frame.box, "OnEditFocusLost", commit)
+        ctl.hookScript(frame.box, "OnTextChanged", function() offerEnds(frame) end)
     end
 
     ctl.hookScript(frame, "OnSizeChanged", ctl.stepperFit)
@@ -11326,24 +11618,152 @@ function ctl.chatLineOpen()
     if type(read) ~= "function" then read = _G.ChatEdit_GetActiveWindow end
     if type(read) ~= "function" then return false end
     local ok, line = pcall(read)
-    return not ok or line ~= nil
+    if not ok then return true end
+    -- A line the client keeps secret is a line it will not name: still open.
+    if BBB.PlainValue(line) == nil then return type(line) ~= "nil" end
+    return true
 end
 
 -- The focused search box that takes links (UI.SearchBox's onLink) shows the item's
 -- name through its own sanitized setter and hands the item on.
 function ctl.searchLink(link)
     local box = ctl.linkSearch
-    if box == nil then return end
+    if box == nil then return false end
     local ok, focused = call(box, "HasFocus")
-    if not (ok and focused == true) or ctl.chatLineOpen() then return end
+    if not (ok and focused == true) or ctl.chatLineOpen() then return false end
+    return ctl.handLink(box, link)
+end
+
+-- The item of `link` handed to a search box that takes links: its name shown through the
+-- box's own sanitized setter, then the item. Answers whether it was handed over.
+function ctl.handLink(box, link)
     local id, name = linkItemId(link), ctl.linkName(link)
-    if id == nil or name == nil then return end
+    if id == nil or name == nil then return false end
     -- Marked delivered before the set too: the client's SetText fires OnTextChanged, which
     -- delivers at once where there is no timer.
     box._delivered = name
     name = box:SetContents(name)
     box._delivered = box:Query()
     pcall(box._onLink, id, link, name)
+    return true
+end
+
+-- Search boxes that take a shift-clicked link with no click on them first, in the order they
+-- were registered, each while its `inView` answers true and it is on screen
+-- (UI.TakeLinksInView).
+ctl.linkSinks = {}
+
+-- The edit box holding the keyboard: nil where none does, false where the client will not
+-- say (no answer, or a secret one).
+function ctl.keyboardHolder()
+    local current = rawget(_G, "GetCurrentKeyBoardFocus")
+    if type(current) ~= "function" then return nil end
+    local ok, holder = pcall(current)
+    if not ok then return false end
+    if type(holder) == "nil" then return nil end
+    return BBB.PlainValue(holder) or false
+end
+
+-- Whether the game's own auction house shows one of its Buy pages, where its own search box
+-- takes the link (AuctionHouseFrameMixin:SetSearchText). A shown house whose page cannot be
+-- read counts as one: the link is never taken twice.
+function ctl.houseTakesLinks()
+    local frame = rawget(_G, "AuctionHouseFrame")
+    local modes = rawget(_G, "AuctionHouseFrameDisplayMode")
+    if type(frame) ~= "table" or type(modes) ~= "table" then return false end
+    local okShown, visible = call(frame, "IsVisible")
+    if not okShown or BBB.PlainValue(visible) ~= true then return false end
+    local ok, mode = pcall(function()
+        if type(frame.GetDisplayMode) == "function" then return frame:GetDisplayMode() end
+        return frame.displayMode
+    end)
+    if not ok then return true end
+    if type(mode) == "nil" then return false end
+    mode = BBB.PlainValue(mode)
+    if mode == nil then return true end
+    local okModes, buy = pcall(function()
+        return mode == modes.Buy or mode == modes.ItemBuy or mode == modes.WoWTokenBuy
+            or mode == modes.CommoditiesBuy
+    end)
+    return not okModes or buy == true
+end
+
+-- Whether a merchant's window is up, where a shift-click buys or splits a stack: the game's
+-- gesture there is left whole, and a window that cannot be read counts as up.
+function ctl.merchantOpen()
+    local frame = rawget(_G, "MerchantFrame")
+    if type(frame) ~= "table" then return false end
+    local ok, visible = call(frame, "IsVisible")
+    if not ok then return true end
+    visible = BBB.PlainValue(visible)
+    return visible == nil or visible == true
+end
+
+-- Whether `holder`, the box holding the keyboard, is one of `sink`'s surface's own.
+function ctl.sinkOwns(sink, holder)
+    if holder == sink.box then return true end
+    if type(sink.owns) ~= "function" then return false end
+    local ok, mine = pcall(sink.owns, holder)
+    return ok and mine == true
+end
+
+-- Whether the game's split-stack window stands shown, read and nothing more: a window that
+-- cannot be read counts as not shown.
+function ctl.splitShown()
+    local frame = rawget(_G, "StackSplitFrame")
+    if type(frame) ~= "table" then return false end
+    local ok, shown = call(frame, "IsShown")
+    return ok and BBB.PlainValue(shown) == true
+end
+
+-- A link no box of ours held the keyboard for: where no chat line is open, the game's own
+-- auction house search does not take it and no merchant's window is up, the sink on screen
+-- whose surface is in view takes it: the one whose surface holds the keyboard, else, with no
+-- edit box holding it, the first. A shift-click on a stack in the bags opens the game's
+-- split-stack window after the inserter returns, so the link is handed over on the next frame,
+-- and not at all where that click opened the window: the click was a split (a window up
+-- before it is the player's and counts for nothing). The window is never touched.
+function ctl.sinkLink(link)
+    link = BBB.PlainValue(link)
+    if type(link) ~= "string" or ctl.chatLineOpen() or ctl.houseTakesLinks()
+        or ctl.merchantOpen() then
+        return false
+    end
+    local holder = ctl.keyboardHolder()
+    if holder == false then return false end
+    for _, sink in ipairs(ctl.linkSinks) do
+        local okShown, visible = call(sink.box, "IsVisible")
+        local okView, wanted = pcall(sink.inView)
+        if okShown and BBB.PlainValue(visible) == true and okView and wanted == true
+            and (holder == nil or ctl.sinkOwns(sink, holder)) then
+            local box, before = sink.box, ctl.splitShown()
+            local deferred = type(BBB.ClientAfter) == "function" and BBB.ClientAfter(0, function()
+                if not before and ctl.splitShown() then return end
+                local okNow, still = call(box, "IsVisible")
+                if okNow and BBB.PlainValue(still) == true then ctl.handLink(box, link) end
+            end)
+            if deferred then return true end
+            return ctl.handLink(box, link)
+        end
+    end
+    return false
+end
+
+--- A search box built with `onLink` takes a shift-clicked link while `inView()` answers true
+--- and it is on screen, with no click on it first, and while the keyboard is held by no edit
+--- box or by one `owns(box)` answers true for (the surface's own fields).
+function UI.TakeLinksInView(box, inView, owns)
+    if type(box) ~= "table" or type(box._onLink) ~= "function" or type(inView) ~= "function" then
+        return false
+    end
+    local entry = { box = box, inView = inView, owns = type(owns) == "function" and owns or nil }
+    local slot = #ctl.linkSinks + 1
+    for index, sink in ipairs(ctl.linkSinks) do
+        if sink.box == box then slot = index end
+    end
+    ctl.linkSinks[slot] = entry
+    ctl.hookLinkInsert()
+    return true
 end
 
 local function onInsertedLink(link)
@@ -11359,7 +11779,7 @@ local function onInsertedLink(link)
             return
         end
     end
-    ctl.searchLink(link)
+    if not ctl.searchLink(link) then ctl.sinkLink(link) end
 end
 
 -- Post-hook the client's link inserter, each name once per session. The namespace
@@ -12350,12 +12770,13 @@ end
 do
 -- ── UI.ShortDate / UI.WhenText — one short stamp ────────────────────────────
 --
---   UI.ShortDate(at)       "Oct 12" in the player's language: each month is a locale
---                          key holding the whole short date, day included
+--   UI.ShortDate(at, prefix)  "Oct 12" in the player's language: each month is a locale
+--                          key holding the whole short date, day included; `prefix` "!"
+--                          reads a UTC day
 --   UI.WhenText(at, now)   the clock for a stamp from today; the short date and the
 --                          clock for another day; the short date and the year for
 --                          another year
--- Local time (the Dashboard keeps its own UTC table). `date()` is feature-detected and
+-- Local time unless `prefix` is "!" (the Dashboard keeps its own UTC table). `date()` is feature-detected and
 -- pcall'd; each answers nil where the stamp cannot be read. `now` is the caller's
 -- (BBB:ServerNow), so a test and a surface agree on what "today" is.
 local MONTH_DAY = {
@@ -12387,9 +12808,9 @@ function UI.DayText(at, prefix)
     return day and tostring(day) or nil
 end
 
-function UI.ShortDate(at)
-    local month = tonumber(formatDate("%m", at))
-    local day = UI.DayText(at)
+function UI.ShortDate(at, prefix)
+    local month = tonumber(formatDate((prefix or "") .. "%m", at))
+    local day = UI.DayText(at, prefix)
     local render = month and MONTH_DAY[month]
     if render == nil or day == nil then return nil end
     local ok, text = pcall(render, day)

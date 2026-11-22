@@ -30,10 +30,13 @@ local DB_DEFAULTS = {
         bags = { enabled = true },
         -- The Settings page's switches with no command of their own (Preferences.lua):
         -- the vendor's and the bank's panels, the profession window's two parts, the
-        -- interface sounds and three chat notices. One sub-table per surface.
+        -- interface sounds and three chat notices. One sub-table per surface. The
+        -- profession window's `basis` has NO default: unset reads market value where the
+        -- window offers the choice (CraftOverlay.lua), and AceDB would strip a stored value
+        -- equal to a default at logout, losing the player's choice.
         merchantdock = { enabled = true },
         bankdock = { enabled = true },
-        craftOverlay = { rows = true, detail = true, basis = "buyout" },
+        craftOverlay = { rows = true, detail = true },
         sound = { enabled = true },
         chat = { scan = true, peers = true, vendor = true, watch = true },
         -- Watch's alert sound (AHWatch.lua, WoW Forever).
@@ -57,9 +60,11 @@ local DB_DEFAULTS = {
         -- The auctioning menu's local default operation, edited in the Auctioning
         -- section's Posting rules panel and validated by AHPost.lua's
         -- AuctioningDefaults, which falls back to these values. AceDB strips a value
-        -- equal to its default at logout, so an untouched operation costs nothing.
+        -- equal to its default at logout, so an untouched operation costs nothing. The
+        -- two undercuts have NO default here: AuctioningDefaults answers theirs per
+        -- client, and a typed one equal to a default would be stripped at logout.
         auctioning = {
-            undercut = 1, undercutSilver = 100, durationCode = "medium",
+            durationCode = "medium",
             floorPercent = 50, buyoutPercent = 95, ceilingPercent = 300, vendorFloor = true,
         },
     },
@@ -70,6 +75,9 @@ local DB_DEFAULTS = {
         -- never read by the helper. Declared so AceDB's logout sweep manages it (see
         -- `locations`); cleared with the exports by a market revocation.
         localScanPrices = {},
+        -- The Scan tab's page-by-page readings (BrowseWalk.lua), for the item tooltip alone;
+        -- never read by the helper. Cleared with the local store by a market revocation.
+        pageScan = {},
         -- Realm registry: which region/realm/faction/version this account plays, so
         -- the desktop helper pulls the right price keys. Written on PLAYER_LOGIN.
         realms = {},
@@ -99,6 +107,7 @@ function BBB:ApplyCollectionPolicy()
         self.db.global.exports = {}
         -- A revocation closes the scan-fresh source too.
         self.db.global.localScanPrices = {}
+        self.db.global.pageScan = {}
         self.db.global.bmah = {}
         -- The realm registry is market-lane data (it plans which price keys to pull).
         self.db.global.realms = {}
@@ -288,6 +297,7 @@ function BBB:OnInitialize()
     self:RegisterChatCommand("bbb", "OnSlashCommand")
     self:RegisterChatCommand("bootybay", "OnSlashCommand")
     step(self, "tooltip", self.InitTooltip)      -- Tooltip.lua
+    step(self, "crate tooltip", self.InitWaylaidTooltip)  -- WaylaidTooltip.lua (WoW Forever alone loads it)
     -- Price surfaces, not collectors: every flavor, gates read at call time, so never
     -- behind OnEnable's consent branches.
     step(self, "bags", self.InitBags)            -- Bags.lua
@@ -1216,6 +1226,18 @@ function BBB:ListingPhrase(n)
     return BBB.FormatLabel("STATUS_LISTING_MANY", "%s listings", grouped)
 end
 
+-- "N item(s)" by the same rule, for the counts that are items rather than listings (the
+-- Scan tab's page-by-page read).
+function BBB:ItemCountPhrase(n)
+    local count = shareCount(n)
+    if not count then return nil end
+    local grouped = groupDigits(count)
+    if count == 1 then
+        return BBB.FormatLabel("ITEM_COUNT_ONE", "%s item", grouped)
+    end
+    return BBB.FormatLabel("ITEM_COUNT", "%s items", grouped)
+end
+
 -- ONE LINE FOR THE LAST AUCTION-HOUSE VISIT, off Scanner.lua's fixed-shape record at
 -- `db.global.scanner.lastVisit`: how long the player stayed, what the crawl got through
 -- and what became of the whole-market download, for a diagnosis made hours later. nil
@@ -1720,7 +1742,13 @@ function BBB:ScanCaptureText(outcome)
     local rows = shareCount(outcome.rows)
     if not rows or rows == 0 then return nil end
     local captured = self:ListingPhrase(rows)
-    local hint, sending = self:ScanSyncHintText()
+    local hint, sending
+    if outcome.origin == "foreign" then
+        -- Another addon's answer, kept on this computer alone: no strip carries it.
+        hint, sending = BBB.LocaleLabel("SCANMSG_CHAT_SAVE", "/reload to save."), false
+    else
+        hint, sending = self:ScanSyncHintText()
+    end
     if capturedEverything(outcome) then
         return BBB.FormatLabel("SCANMSG_CAPTURE_COMPLETE", "Scan complete: %s. %s", captured, hint)
     end
@@ -2368,11 +2396,11 @@ local function ledgerLines(self)
         local capacity = countOf(state.localCapacity or state.capacity)
         lines[#lines + 1] = rows == 1
             and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_ONE",
-                "%d row of %d kept on this computer. Rows older than %d days are removed; a"
-                .. " full ledger never removes rows to make room.", rows, capacity, days)
+                "%d row of %d kept on this computer. Rows older than %d days are removed.",
+                rows, capacity, days)
             or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_MANY",
-                "%d rows of %d kept on this computer. Rows older than %d days are removed; a"
-                .. " full ledger never removes rows to make room.", rows, capacity, days)
+                "%d rows of %d kept on this computer. Rows older than %d days are removed.",
+                rows, capacity, days)
         -- The one loss a full local store has: the rows it refused.
         local refused = countOf(state.localRefused)
         if refused > 0 then
@@ -2493,8 +2521,7 @@ local function ledgerLines(self)
     if standalone then
         if state.enabled == true then
             lines[#lines + 1] = BBB.LocaleLabel("UI_LEDGER_FOOTER_STANDALONE",
-                "Running without the desktop app: transactions are"
-                .. " recorded on this computer, and nothing is shared.")
+                "Running without the desktop app: nothing is shared.")
         end
         return lines
     end
@@ -3750,6 +3777,12 @@ function slash.helpBlock(self, ctx, all)
     -- Unconditional, like its arm: every row reads what this client can answer.
     commands[#commands + 1] = { "perf", BBB.LocaleLabel("CMD_HELP_MEANING_PERF",
         "what this addon costs the game right now: memory, frame time, frames and saved data") }
+    -- The press timings' own condition: Retail and WoW Forever (slash.pressesKept).
+    if slash.pressesKept() then
+        commands[#commands + 1] = { "presses", BBB.LocaleLabel("CMD_HELP_MEANING_PRESSES",
+            "how long Post, Buy next and Cancel next took to come back this session; /bbb"
+            .. " presses reset clears it") }
+    end
     -- The two display switches sit last before `help`, against the input box, where a
     -- default chat frame still shows them after the block. The tooltip arm's own
     -- condition: priceLinesReachable (never the live window) and its readable
@@ -3774,6 +3807,12 @@ function slash.helpBlock(self, ctx, all)
     if type(BBB.BagSpaceToggle) == "function" then
         commands[#commands + 1] = { "space", BBB.LocaleLabel("CMD_HELP_MEANING_SPACE",
             "what costs least to give up when your bags are full") }
+    end
+    -- The loot session frame's: its frame loaded (Retail and WoW Forever) and the session
+    -- not switched off.
+    if type(BBB.LootSessionToggle) == "function" and BBB.LOOT_SESSION_ENABLED ~= false then
+        commands[#commands + 1] = { "loot", BBB.LocaleLabel("CMD_HELP_MEANING_LOOT",
+            "what you looted this session, its worth and gold per hour") }
     end
     -- Unconditional and last: a player told their input is not a command needs
     -- somewhere to go.
@@ -3974,6 +4013,15 @@ function slash.arms.space(self, arg, ctx)
     if arg ~= "" or type(BBB.BagSpaceToggle) ~= "function" then return false end
     local ok, done = pcall(BBB.BagSpaceToggle)
     return ok and done ~= false
+end
+
+-- The loot session frame (UI/LootSessionFrame.lua, Retail and WoW Forever only): shown
+-- or hidden, answered on the frame alone. Where the frame did not load, or the session
+-- is switched off, the word is not a command.
+function slash.arms.loot(self, arg, ctx)
+    if arg ~= "" or type(BBB.LootSessionToggle) ~= "function" then return false end
+    local ok, done = pcall(BBB.LootSessionToggle)
+    return ok and done == true
 end
 
 -- The first place the two lists part, in the client's words (sanitized), else why none
@@ -4992,6 +5040,73 @@ function slash.arms.perf(self, arg)
         local ok, text = pcall(slash[name], self)
         -- The hanging indent is layout.
         if ok and type(text) == "string" then self:Print("  " .. text) end
+    end
+    return true
+end
+
+-- ── /bbb presses: how long the auction presses took to come back ───────────
+-- UI/Confirm.lua keeps the counts in memory for this session on Retail and WoW Forever; this
+-- reads them, one line a family the player pressed, and `reset` clears them. Where they are
+-- not kept, the word is not a command.
+
+-- Each family with the caption its press wears, in the bar's order.
+slash.PRESS_FAMILIES = { { "post", "POST_NEXT" }, { "buy", "BUY_NEXT" }, { "cancel", "CANCEL_NEXT" } }
+
+function slash.pressesKept()
+    local ui = BBB.UI
+    if type(ui) ~= "table" or type(ui.PressTimingsOn) ~= "function"
+        or type(ui.PressTimings) ~= "function" then
+        return false
+    end
+    local ok, on = pcall(ui.PressTimingsOn)
+    return ok and on == true
+end
+
+-- Seconds to one decimal, in the client's decimal mark.
+function slash.pressSeconds(seconds)
+    local tenths = math.floor(seconds * 10 + 0.5)
+    local mark = rawget(_G, "DECIMAL_SEPERATOR")
+    if type(mark) ~= "string" or mark == "" or #mark > 4 or mark:find("%d") then mark = "." end
+    return ("%d%s%d"):format(math.floor(tenths / 10), mark, tenths % 10)
+end
+
+function slash.pressesLine(name, row)
+    local presses, greyed = tonumber(row.presses) or 0, tonumber(row.greyed) or 0
+    local refused = tonumber(row.refused) or 0
+    local median, worst = tonumber(row.median), tonumber(row.worst)
+    if median == nil or worst == nil then
+        return BBB.FormatLabel("CMD_PRESSES_LINE_UNTIMED",
+            "%s — presses: %d · clicks while greyed: %d · refused: %d", name, presses, greyed,
+            refused)
+    end
+    return BBB.FormatLabel("CMD_PRESSES_LINE",
+        "%s — presses: %d · ready again in %s s (median), %s s (worst) · clicks while greyed:"
+        .. " %d · refused: %d", name, presses, slash.pressSeconds(median),
+        slash.pressSeconds(worst), greyed, refused)
+end
+
+function slash.arms.presses(self, arg)
+    if not slash.pressesKept() then return false end
+    local ui = BBB.UI
+    if arg == "reset" and type(ui.ResetPressTimings) == "function" then
+        pcall(ui.ResetPressTimings)
+        self:Print(BBB.LocaleLabel("CMD_PRESSES_CLEARED", "Press timings cleared."))
+        return true
+    end
+    if arg ~= "" then return false end
+    local ok, timings = pcall(ui.PressTimings)
+    if not ok or type(timings) ~= "table" then timings = {} end
+    local said = false
+    for _, family in ipairs(slash.PRESS_FAMILIES) do
+        local row = timings[family[1]]
+        if type(row) == "table" and ((tonumber(row.presses) or 0) > 0
+            or (tonumber(row.greyed) or 0) > 0 or (tonumber(row.refused) or 0) > 0) then
+            self:Print(slash.pressesLine(ui.ConfirmCaption(family[2]) or family[1], row))
+            said = true
+        end
+    end
+    if not said then
+        self:Print(BBB.LocaleLabel("CMD_PRESSES_NONE", "No presses recorded this session."))
     end
     return true
 end

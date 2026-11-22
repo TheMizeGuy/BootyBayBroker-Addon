@@ -185,16 +185,19 @@ local function installScanPrices(map, key, envelope, owned)
 end
 
 -- Take the sweep's map as the live source only where StoreExport wrote, reading the
--- stamp back off the envelope, from the store the write chose (standalone or export).
+-- stamp back off the envelope: the one the write hands back (a local write on an install
+-- that uploads), else the one in the store the write chose (standalone or export).
 -- `writtenKey`, where the caller has it, must be this client's own market: a neutral
 -- goblin house's sweep (`<Realm>-Neutral`) prices no tooltip, bag line, menu or peer.
-local function adoptScanPrices(holder, stored, writtenKey)
+local function adoptScanPrices(holder, stored, writtenKey, writtenEnvelope)
     if not stored then return end
     local key = scanExportKey()
     if not key then return end
     if writtenKey ~= nil and writtenKey ~= key then return end
-    local store = localStoreOnly() and LOCAL_SCAN_STORE or nil
-    local envelope = currentEnvelope(key, store)
+    local envelope = writtenEnvelope
+    if type(envelope) ~= "table" then
+        envelope = currentEnvelope(key, localStoreOnly() and LOCAL_SCAN_STORE or nil)
+    end
     installScanPrices(holder and holder.priceMap, key, envelope, holder and holder.owned)
     notifyScanSnapshotChanged(scanPriceMap and key or nil, scanPriceMap and envelope or nil)
 end
@@ -202,6 +205,44 @@ end
 -- Set when the login rebuild refused because identity had not resolved yet, and
 -- consumed by the FIRST read after that. See rebuildScanPrices.
 local scanRebuildPending = false
+
+-- The prices an envelope on disk holds, or nil where it prices nothing. A Retail summary
+-- is held to the own scan's truth rule again here (ScanStore.lua ownScanPriceable), so a
+-- summary on disk can price no item one figure cannot describe.
+local function pricesOf(envelope)
+    local okVersion, version = pcall(BBB.GetGameVersion, BBB)
+    local judged = envelope.gameVersion == "retail" or (okVersion and version == "retail")
+    local reader = judged and itemClassReader() or nil
+    local function record(prices, id, unit)
+        if judged and not ownScanPriceable(id, reader) then return end
+        recordScanPrice(prices, id, unit)
+    end
+    -- Prefer the summary (about 1,300 pairs, not 40,000 rows), bounded like the rows; when
+    -- it yields nothing usable the rows are read instead. Packed pairs are anchored like
+    -- the row reader. An empty summary is an answer, not corruption: the sweep priced
+    -- nothing, or its rows are a slice that must not become slice minimums.
+    local packedSummary = envelope.priceSummaryPacked
+    if type(packedSummary) == "table" then
+        if next(packedSummary) == nil then return nil end
+        local fromSummary = {}
+        eachPackedPair(packedSummary, function(id, unit) record(fromSummary, id, unit) end)
+        if next(fromSummary) ~= nil then return fromSummary end
+    end
+    local summary = envelope.priceSummary
+    if type(summary) == "table" then
+        if next(summary) == nil then return nil end
+        local fromSummary = {}
+        for id, unit in pairs(summary) do record(fromSummary, id, unit) end
+        if next(fromSummary) ~= nil then return fromSummary end
+    end
+    -- Through the one iterator, every shape alike; only cells 1 and 3 price a tooltip, and
+    -- the row cap is re-applied.
+    local prices = {}
+    for itemId, _, unitBuyout in exportRows(envelope, scanMaxRows()) do
+        record(prices, itemId, unitBuyout)
+    end
+    return prices
+end
 
 -- Rebuild the snapshot from disk once, at OnEnable, so a /reload keeps the source (the row
 -- cap is re-applied). `armRetry` (the login call) keeps a lazy rebuild armed until
@@ -225,42 +266,7 @@ local function rebuildScanPrices(armRetry)
         envelope = held
     end
     if not envelope then return end
-    -- A Retail summary is held to the own scan's truth rule again here (ScanStore.lua
-    -- ownScanPriceable), so a summary on disk can price no item one figure cannot describe.
-    local okVersion, version = pcall(BBB.GetGameVersion, BBB)
-    local judged = envelope.gameVersion == "retail" or (okVersion and version == "retail")
-    local reader = judged and itemClassReader() or nil
-    local function record(prices, id, unit)
-        if judged and not ownScanPriceable(id, reader) then return end
-        recordScanPrice(prices, id, unit)
-    end
-    -- Prefer the summary (about 1,300 pairs, not 40,000 rows), bounded like the rows; when
-    -- it yields nothing usable the rows are read instead. Packed pairs are anchored like
-    -- the row reader. An empty summary is an answer, not corruption: the sweep priced
-    -- nothing, or its rows are a slice that must not become slice minimums.
-    local packedSummary = envelope.priceSummaryPacked
-    if type(packedSummary) == "table" then
-        if next(packedSummary) == nil then return end
-        local fromSummary = {}
-        eachPackedPair(packedSummary, function(id, unit) record(fromSummary, id, unit) end)
-        installScanPrices(fromSummary, key, envelope)
-        if scanPriceMap then return end
-    end
-    local summary = envelope.priceSummary
-    if type(summary) == "table" then
-        if next(summary) == nil then return end
-        local fromSummary = {}
-        for id, unit in pairs(summary) do record(fromSummary, id, unit) end
-        installScanPrices(fromSummary, key, envelope)
-        if scanPriceMap then return end
-    end
-    -- Through the one iterator, every shape alike; only cells 1 and 3 price a tooltip, and
-    -- the row cap is re-applied.
-    local prices = {}
-    for itemId, _, unitBuyout in exportRows(envelope, scanMaxRows()) do
-        record(prices, itemId, unitBuyout)
-    end
-    installScanPrices(prices, key, envelope)
+    installScanPrices(pricesOf(envelope), key, envelope)
 end
 
 -- Whether no delivered window exists to agree with: a standalone install, or a market
@@ -273,6 +279,48 @@ local function noDeliveredWindow()
     local okLocal, sweepsLocally = pcall(BBB.LocalSweepOnlyMarket, BBB,
         scanPriceKey:match("^(.-)/"))
     return okLocal and sweepsLocally == true
+end
+
+-- The window rules over `envelope`'s own stamp: the stamp, the instant the source stops
+-- answering (nil where it never does) and whether it is open-ended, or nil where the
+-- source is closed.
+local function envelopeWindow(envelope)
+    local at = envelope.scannedAt
+    if type(at) ~= "number" or at <= 0 or at >= 2 ^ 53 or at ~= math.floor(at) then
+        return nil
+    end
+    -- The generation, refused only when both sides state one and they differ (an account
+    -- transition without a revocation); a missing one is the ordinary older shape.
+    local stamped = envelope.collectionGeneration
+    if stamped ~= nil then
+        local current = BBB:CollectionGeneration()
+        if current ~= nil and current ~= stamped then return nil end
+    end
+    local now = BBB:ServerNow()
+    -- NaN gets its own clause: the window arms below are refusal-form, and every
+    -- comparison against NaN is false, so a NaN clock would open the source forever.
+    if type(now) ~= "number" or now ~= now or now <= 0 then return nil end
+    if at > now then return nil end
+    -- The window is read first, on every edition: its zero is the source's escape hatch,
+    -- Forever included. Unreadable is the shipped default, never zero.
+    local window = BBB.StoredBound(BBB.SCAN_PRICE_WINDOW_SECONDS, 3 * 60 * 60)
+    if type(window) ~= "number" or window ~= window or window <= 0 then return nil end
+    -- Forever's own completed snapshot stays a source until replaced or closed by consent,
+    -- generation, identity or the clock. Both the client and the envelope must say
+    -- Forever, so a copied Classic export cannot become open-ended.
+    local continuous = false
+    if envelope.gameVersion == "forever" and type(BBB.GetGameVersion) == "function" then
+        local ok, version = pcall(BBB.GetGameVersion, BBB)
+        continuous = ok and version == "forever"
+    end
+    if continuous then return at, nil, true end
+    -- A ceiling too, which StoredBound cannot supply: a replaced AppData.lua could set a
+    -- window of 1e12. Seven days matches the desktop's sanity bound on a delivered chunk.
+    -- With no delivered window to agree with, the ceiling alone bounds the source.
+    local ceiling = scanPriceWindowMax()
+    if window > ceiling or noDeliveredWindow() then window = ceiling end
+    if now - at >= window then return nil end
+    return at, at + window, false
 end
 
 -- The read-eligibility and window choke for this source: every accessor, and Bridge's
@@ -302,43 +350,10 @@ local function openScanPrices()
     end
     if not envelope then return nil end
     if not rawequal(envelope, scanPriceEnvelope) then return nil end
-    local at = scanPriceAt
-    if at ~= envelope.scannedAt then return nil end
-    if type(at) ~= "number" or at <= 0 or at >= 2 ^ 53 or at ~= math.floor(at) then
-        return nil
-    end
-    -- The generation, refused only when both sides state one and they differ (an account
-    -- transition without a revocation); a missing one is the ordinary older shape.
-    local stamped = envelope.collectionGeneration
-    if stamped ~= nil then
-        local current = BBB:CollectionGeneration()
-        if current ~= nil and current ~= stamped then return nil end
-    end
-    local now = BBB:ServerNow()
-    -- NaN gets its own clause: the window arms below are refusal-form, and every
-    -- comparison against NaN is false, so a NaN clock would open the source forever.
-    if type(now) ~= "number" or now ~= now or now <= 0 then return nil end
-    if at > now then return nil end
-    -- The window is read first, on every edition: its zero is the source's escape hatch,
-    -- Forever included. Unreadable is the shipped default, never zero.
-    local window = BBB.StoredBound(BBB.SCAN_PRICE_WINDOW_SECONDS, 3 * 60 * 60)
-    if type(window) ~= "number" or window ~= window or window <= 0 then return nil end
-    -- Forever's own completed snapshot stays a source until replaced or closed by consent,
-    -- generation, identity or the clock. Both the client and the envelope must say
-    -- Forever, so a copied Classic export cannot become open-ended.
-    local continuous = false
-    if envelope.gameVersion == "forever" and type(BBB.GetGameVersion) == "function" then
-        local ok, version = pcall(BBB.GetGameVersion, BBB)
-        continuous = ok and version == "forever"
-    end
-    if continuous then return scanPriceMap, at, nil, true, true end
-    -- A ceiling too, which StoredBound cannot supply: a replaced AppData.lua could set a
-    -- window of 1e12. Seven days matches the desktop's sanity bound on a delivered chunk.
-    -- With no delivered window to agree with, the ceiling alone bounds the source.
-    local ceiling = scanPriceWindowMax()
-    if window > ceiling or noDeliveredWindow() then window = ceiling end
-    if now - at >= window then return nil end
-    return scanPriceMap, at, at + window, true, false
+    if scanPriceAt ~= envelope.scannedAt then return nil end
+    local at, endsAt, continuous = envelopeWindow(envelope)
+    if not at then return nil end
+    return scanPriceMap, at, endsAt, true, continuous
 end
 
 -- This device's last banked sweep's lowest unit buyout for `itemId`, its stamp and the
@@ -383,16 +398,32 @@ function BBB:ScanPriceIds(into, n)
 end
 
 -- The peer lane's one read (PeerPrices.lua): a copy of the open snapshot's map, stamp, key
--- and game version, or the key alone with none open. `stampOnly` skips the copy.
+-- and game version, or the key alone with none open. Another addon's answer (an envelope
+-- with an `origin`) is never this client's to hand on: while it is the open snapshot, the
+-- upload export of the player's own last sweep is offered in its place, under the same
+-- window rules. `stampOnly` skips the copy.
 function BBB:ScanSnapshotForPeers(stampOnly)
     local key = scanExportKey()
     local prices, at = openScanPrices()
     if not prices or not key or key ~= scanPriceKey or type(scanPriceEnvelope) ~= "table" then
         return nil, nil, key, nil
     end
-    local version = scanPriceEnvelope.gameVersion
+    local envelope = scanPriceEnvelope
+    if envelope.origin ~= nil then
+        envelope = currentEnvelope(key)
+        if type(envelope) ~= "table" or envelope.origin ~= nil then return nil, nil, key, nil end
+        at = envelopeWindow(envelope)
+        if not at then return nil, nil, key, nil end
+        prices = nil
+    end
+    local version = envelope.gameVersion
     if type(version) ~= "string" then return nil, nil, key, nil end
     if stampOnly then return nil, at, key, version end
+    if not prices then
+        local copy = pricesOf(envelope)
+        if not copy or next(copy) == nil then return nil, nil, key, nil end
+        return copy, at, key, version
+    end
     local copy = {}
     for itemId, unitBuyout in pairs(prices) do copy[itemId] = unitBuyout end
     return copy, at, key, version

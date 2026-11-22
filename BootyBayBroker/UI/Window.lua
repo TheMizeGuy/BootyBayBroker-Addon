@@ -248,6 +248,12 @@ local TEXT = {
             "Press Ctrl+C (Cmd+C on a Mac) to copy the address, then paste it into your"
             .. " browser.")
     end,
+    -- The Help tab's row for reporting a problem; its press reads the address it opens,
+    -- which is the same in every language.
+    report = function() return label("UI_SETTINGS_REPORT", "Report a problem") end,
+    feedbackAddress = function()
+        return (tostring(BBB.FEEDBACK_URL or ""):gsub("^%a+://", ""))
+    end,
     settingsWindow = function() return label("UI_SETTINGS_WINDOW", "Window") end,
     settingsDisplay = function() return label("UI_SETTINGS_DISPLAY", "Display") end,
     scale = function() return label("UI_SETTINGS_SCALE", "Scale") end,
@@ -361,6 +367,14 @@ local TEXT = {
         return label("UI_SETTINGS_VENDOR_NOTE", "The panel beside a vendor names a carried"
             .. " item only when the auction house would pay at least this much more for it,"
             .. " after its cut.")
+    end,
+    -- The Watch deals group (WoW Forever): the least a vendor must pay over a listing's price
+    -- for Watch's Deals mode to show it (AHWatchDeals.lua's setting), typed as money.
+    dealsHeading = function() return label("UI_SETTINGS_DEALS_HEADING", "Watch deals") end,
+    dealGain = function() return label("UI_SETTINGS_DEALS_GAIN", "Minimum profit") end,
+    dealNote = function()
+        return label("UI_SETTINGS_DEALS_NOTE",
+            "A deal is a listing a vendor pays at least this much more for than it costs.")
     end,
     -- The Bag highlight group: the player's profiles for the marks on carried items
     -- (BagHighlight.lua), each a name and two amounts typed as money.
@@ -2896,10 +2910,11 @@ function website.build()
                     frame.title and 0 or -pad, top } },
         -- Any edit puts the address back, so a stray key cannot change what is copied.
         onChange = function(text)
-            if text == BBB.WEBSITE_URL then return end
+            local address = website.address or BBB.WEBSITE_URL
+            if text == address then return end
             local box = website.frame and website.frame.box
             if box == nil then return end
-            box:SetContents(BBB.WEBSITE_URL)
+            box:SetContents(address)
             website.select()
         end,
     })
@@ -2929,20 +2944,21 @@ function website.build()
     return frame
 end
 
--- Opens the popup with the address in its box, focused and selected. Truthy only
--- when the popup is on screen.
-function UI.ShowWebsiteAddress()
+-- Opens the popup with `address` (the website's own when none is given) in its box,
+-- focused and selected. Truthy only when the popup is on screen.
+function UI.ShowWebsiteAddress(address)
     if not UI.ShellEnabled() then return false end
     if website.frame == nil then website.frame = website.build() end
     local frame = website.frame
     if frame == nil then return false end
+    website.address = type(address) == "string" and address or BBB.WEBSITE_URL
     website.registerEscape()
     if frame.title then frame.title:Refresh() end
     if frame.hint then frame.hint:Refresh() end
     local shown = (call(frame, "Show")) and true or false
     if not shown then return false end
     call(frame, "Raise")
-    if frame.box then frame.box:SetContents(BBB.WEBSITE_URL) end
+    if frame.box then frame.box:SetContents(website.address) end
     website.select()
     return true
 end
@@ -3365,7 +3381,7 @@ grid.SETTINGS_TABS = {
     { id = "game", page = "game",
       groups = { "tooltip", "bags", "professions", "panels", "vendor" } },
     { id = "auction", page = "auction",
-      groups = { "scan", "share", "house", "sell", "auctioning", "highlight" } },
+      groups = { "scan", "share", "house", "sell", "auctioning", "highlight", "deals" } },
     { id = "help", groups = { "help" } },
 }
 
@@ -3630,10 +3646,19 @@ function grid.besideColumn(section, column)
     return column + widest + themeSpace("lg", 12)
 end
 
+-- How far the page's spacing yields this pass (UI.Stack `YieldDepth`): 0 at rest.
+function grid.yieldDepth(stack)
+    if type(stack) ~= "table" or type(stack.YieldDepth) ~= "function" then return 0 end
+    return tonumber(stack:YieldDepth()) or 0
+end
+
 -- A group's rule and heading row; answers where its first row starts. The heading row
 -- is a header row tall, a step under the controls it names.
 function grid.groupHead(panel)
-    local y = panel._ruled and themeSpace("md", 8) or 0
+    local y = 0
+    if panel._ruled then
+        y = grid.yieldDepth(panel._stack) >= 2 and themeSpace("sm", 4) or themeSpace("md", 8)
+    end
     local rowH = themeRow("header", 22)
     placeAt(panel.heading, "LEFT", panel, 0, y + rowH / 2)
     return y + rowH
@@ -3824,6 +3849,39 @@ function grid.placeRefusal(panel, status, mark, column, y, width)
     return y + gapY + said
 end
 
+-- Where a region a group's layout placed stands in that group: its top and foot measured
+-- from the group's top, read back from its first anchor (placeAt's LEFT, placeBlock's
+-- TOPLEFT); nil where it has none.
+function grid.placedBand(region)
+    if type(region) ~= "table" or type(region.GetPoint) ~= "function" then return nil end
+    local ok, point, _, _, _, y = pcall(region.GetPoint, region, 1)
+    if not ok or type(y) ~= "number" then return nil end
+    local h = type(region.ContentHeight) == "function" and tonumber(region:ContentHeight())
+        or tonumber(call(region, "GetHeight")) or 0
+    if point == "LEFT" then return -y - h / 2, -y + h / 2 end
+    return -y, -y + h
+end
+
+-- On Retail and WoW Forever, the page brought to a refusal just said and the control it was
+-- said for, where the page's scroll left them out of view: it stands where the player caused it.
+function grid.revealSaid(section, panel, ...)
+    if BBB.FIRST_OPEN ~= true or type(section) ~= "table"
+        or type(section.Reveal) ~= "function" then
+        return false
+    end
+    local origin = section:ChildTop(panel)
+    if origin == nil then return false end
+    local top, foot
+    for i = 1, select("#", ...) do
+        local a, b = grid.placedBand((select(i, ...)))
+        if a ~= nil then
+            top, foot = math.min(top or a, a), math.max(foot or b, b)
+        end
+    end
+    if top == nil then return false end
+    return section:Reveal(origin + top, origin + foot)
+end
+
 -- THE VENDOR PANEL, built only where VendorHistory.lua publishes the setting
 -- (`BBB:VendorWarnMinGain`, `BBB:SetVendorWarnMinGain`): the money box in the label
 -- column with what the amount decides beside it (on Retail and WoW Forever on hover
@@ -3861,6 +3919,7 @@ function vendorGain.say(win, panel, text)
     local settings = win and win._sections and win._sections.settings
     if type(settings) == "table" and type(settings.Reflow) == "function" then
         pcall(settings.Reflow, settings)
+        if said then grid.revealSaid(settings, panel, panel.gain, status) end
     end
 end
 
@@ -3944,8 +4003,8 @@ function vendorGain.besideX(section, column)
         column + (tonumber(call(section.vendor.gain, "GetWidth")) or 0) + themeSpace("lg", 12))
 end
 
-function vendorGain.placeBeside(panel, x, column, y, width)
-    local status, mark = panel.gainStatus, panel.gainMark
+function vendorGain.placeBeside(panel, x, column, y, width, status, mark)
+    if status == nil then status, mark = panel.gainStatus, panel.gainMark end
     local rowH, gapY = grid.controlHeight(), themeSpace("sm", 4)
     local lead = mark ~= nil and (grid.BADGE_WIDTH + gapY) or 0
     local h = placeBlock(status, panel, x + lead, y, width)
@@ -3976,6 +4035,145 @@ local function layoutVendorPanel(section, width)
         placeAt(panel.gain, "LEFT", panel, column, middle)
     end
     return grid.placeRefusal(panel, panel.gainStatus, panel.gainMark, column, y, width)
+end
+
+-- THE WATCH DEALS GROUP, built where AHWatchDeals.lua loaded (WoW Forever) and shown while
+-- Deals can run: its minimum profit in one money box, what the amount decides on hover, and
+-- beside the box what the last entry could not do. The Vendor group's line under its box
+-- serves this one too (`vendorGain.say`, `vendorGain.placeBeside`).
+grid.deals = {}
+
+function grid.deals.offered()
+    if type(BBB.WatchDealsMinProfit) ~= "function"
+        or type(BBB.SetWatchDealsMinProfit) ~= "function" then
+        return false
+    end
+    if BBB.AHW_ENABLED == false or BBB.AHW_DEALS_ENABLED == false then return false end
+    -- Deals runs in the pane inside the house's own window alone.
+    return type(UI.AHPane) == "table" and UI.WindowState().dockMount ~= "companion"
+end
+
+function grid.deals.current()
+    local ok, copper = pcall(BBB.WatchDealsMinProfit, BBB)
+    if ok and type(copper) == "number" then return copper end
+    return nil
+end
+
+function grid.deals.fill(panel)
+    panel.gainPainting = true
+    pcall(panel.gain.SetCopper, panel.gain, grid.deals.current())
+    panel.gainPainting = nil
+end
+
+-- Enter, or leaving the box, as the Vendor group's (`vendorGain.commit`): an amount it reads
+-- that differs from the one in force goes to the setting through the registry; what the box
+-- cannot read, and an amount the setting refused, stay with the reason beside it.
+function grid.deals.commit(win, panel)
+    local box = panel and panel.gain
+    if box == nil or panel.gainPainting or panel._offered ~= true then return false end
+    local copper, valid = box:Reparse()
+    if not valid then
+        vendorGain.say(win, panel, grid.moneyUnreadable())
+        return false
+    end
+    if copper == nil or copper == grid.deals.current() then
+        panel.gainRefused = nil
+        vendorGain.say(win, panel, nil)
+        if copper == nil then grid.deals.fill(panel) end
+        return false
+    end
+    if copper == panel.gainRefused then return false end
+    local ok, done, refusal = pcall(BBB.SetPreference, BBB, "watch.deals.profit", copper)
+    if ok and done == true then
+        panel.gainRefused = nil
+        vendorGain.say(win, panel, nil)
+        win:RefreshSettings()
+        return true
+    end
+    panel.gainRefused = copper
+    vendorGain.say(win, panel, type(refusal) == "string" and refusal
+        or label("AUC_DEFAULT_REFUSED_INVALID",
+            "That is not a value this setting takes. Nothing was changed."))
+    return false
+end
+
+-- The group as the setting stands: its words while offered and none while not, and the box
+-- reading back the amount in force unless the player is typing in it.
+function grid.deals.paint(win, panel)
+    local shown = grid.deals.offered()
+    if panel._offered ~= shown then
+        panel._offered = shown
+        -- A group may be built with no heading of its own.
+        local heading = panel.heading
+        if shown then
+            if heading ~= nil then heading:SetResolver(TEXT.dealsHeading) end
+            panel.gainLabel:SetResolver(TEXT.dealGain)
+        else
+            if heading ~= nil then heading:Clear() end
+            panel.gainLabel:Clear()
+            panel.gainRefused = nil
+            vendorGain.say(nil, panel, nil)
+            pcall(panel.gain.SetCopper, panel.gain, nil)
+        end
+    end
+    if not shown or call(panel.gain, "HasFocus") == true then return shown end
+    grid.deals.fill(panel)
+    panel.gainRefused = nil
+    if call(panel.gainStatus, "IsShown") == true then vendorGain.say(win, panel, nil) end
+    return true
+end
+
+function grid.deals.layout(section, width)
+    local panel = section.deals
+    local column = labelColumn(section)
+    local y = grid.groupHead(panel)
+    if call(panel.gainStatus, "IsShown") ~= true then
+        return layoutRow(panel, panel.gainLabel, panel.gain, column, y)
+    end
+    local x = math.max(grid.besideColumn(section, column),
+        column + (tonumber(call(panel.gain, "GetWidth")) or 0) + themeSpace("lg", 12))
+    local middle
+    y, middle = vendorGain.placeBeside(panel, x, column, y, width)
+    placeAt(panel.gainLabel, "LEFT", panel, 0, middle)
+    placeAt(panel.gain, "LEFT", panel, column, middle)
+    return y
+end
+
+-- The group, or nil where this client has no Deals or the kit cannot make its box.
+function grid.deals.build(win, section, canvas)
+    if type(BBB.WatchDealsMinProfit) ~= "function" then return nil end
+    local panel = titledPanel(canvas, TEXT.dealsHeading)
+    if not panel then return nil end
+    panel.gainLabel = rowLabel(panel, TEXT.dealGain)
+    panel.gain = UI.MoneyInput(panel, {
+        width = grid.FORM_CONTROL, height = grid.controlHeight(),
+        onMode = grid.moneyMode, onEnter = function() grid.deals.commit(win, panel) end,
+    })
+    if not (panel.gainLabel and panel.gain) then
+        call(panel, "Hide")
+        return nil
+    end
+    grid.prefs.addLabel(section, "auction", panel.gainLabel)
+    call(panel.gain.echo, "Hide")
+    panel.gain.echo = nil
+    call(panel.gain, "HookScript", "OnEditFocusLost", function() grid.deals.commit(win, panel) end)
+    if type(UI.AttachTooltip) == "function" then
+        UI.AttachTooltip(panel.gain, { captionFn = TEXT.dealGain, bodyFn = TEXT.dealNote })
+    end
+    panel.gainStatus = sentence(panel, nil, "text.hi")
+    if panel.gainStatus then
+        call(panel.gainStatus, "Hide")
+        if type(UI.Badge) == "function" then
+            panel.gainMark = UI.Badge(panel, { width = grid.BADGE_WIDTH })
+        end
+        if panel.gainMark then
+            panel.gainMark:SetState("danger")
+            call(panel.gainMark, "Hide")
+        end
+    end
+    function panel:ContentHeight() return grid.deals.layout(section, settingsWidth(section)) end
+    grid.deals.paint(win, panel)
+    return panel
 end
 
 -- THE BAG HIGHLIGHT GROUP, built only where BagHighlight.lua loaded (Retail and WoW
@@ -4047,6 +4245,7 @@ function grid.highlight.say(panel, at, text)
     grid.highlight.said(panel, at, text)
     local section = panel._section
     if type(section.Reflow) == "function" then pcall(section.Reflow, section) end
+    if panel._saidAt ~= nil then grid.revealSaid(section, panel, panel[at], panel.status) end
 end
 
 -- One box reading back what the profile holds; an entry kept in it goes.
@@ -4236,6 +4435,24 @@ function grid.highlight.placeSaid(panel, at, column, y, width)
     return grid.placeRefusal(panel, panel.status, panel.mark, column, y, width)
 end
 
+-- One box's row and what its last entry could not do: under the row, or, where the page
+-- yields its deepest (UI.Stack `yieldDeeper`), beside the box wherever it folds whole there,
+-- as the Vendor box's refusal stands. Answers the foot of what it took.
+function grid.highlight.layoutBox(section, panel, kind, column, y, width)
+    local box, words = panel[kind], panel[kind .. "Label"]
+    if panel._saidAt ~= kind or grid.yieldDepth(section) < 3 then
+        y = layoutRow(panel, words, box, column, y)
+        return grid.highlight.placeSaid(panel, kind, column, y, width)
+    end
+    local x = math.max(grid.besideColumn(section, column),
+        column + (tonumber(call(box, "GetWidth")) or 0) + themeSpace("lg", 12))
+    local foot, middle = vendorGain.placeBeside(panel, x, column, y, width, panel.status,
+        panel.mark)
+    placeAt(words, "LEFT", panel, 0, middle)
+    placeAt(box, "LEFT", panel, column, middle)
+    return foot
+end
+
 function grid.highlight.layout(section, width)
     local H = grid.highlight
     local panel = section.highlight
@@ -4265,9 +4482,7 @@ function grid.highlight.layout(section, width)
     placeAt(panel.remove, "LEFT", panel, x + addW + gapX, y + rowH / 2)
     y = H.placeSaid(panel, "profile", column, y + rowH, width)
     for i = 1, #H.BOXES do
-        local kind = H.BOXES[i]
-        y = layoutRow(panel, panel[kind .. "Label"], panel[kind], column, y + gapY)
-        y = H.placeSaid(panel, kind, column, y, width)
+        y = H.layoutBox(section, panel, H.BOXES[i], column, y + gapY, width)
     end
     -- The rule, and the line for the switch being off, in the control column under the
     -- amounts they are about.
@@ -4428,7 +4643,9 @@ function grid.hidden.paint(panel)
     local items, picked = {}, nil
     for i = #list, 1, -1 do
         local entry = list[i]
-        items[#items + 1] = { id = entry.identity, untrusted = grid.hidden.name(entry) }
+        items[#items + 1] = { id = entry.identity, untrusted = grid.hidden.name(entry),
+            item = grid.prefs.ask("ItemVersionString", entry.itemId, entry.suffix)
+                or entry.itemId }
         if entry.identity == panel._hiddenPick then picked = entry.identity end
     end
     drop:SetItems(items, picked or (items[1] and items[1].id))
@@ -4584,6 +4801,26 @@ function grid.layoutHelpRows(panel, valueX, width, y, pad)
     return y
 end
 
+-- The row that offers the feedback address, under the command list: its label at the
+-- group's edge, its press in the meanings' column or just after the label where that is
+-- wider, or on a line of its own where the group cannot hold both. Answers its foot.
+function grid.layoutReportRow(panel, valueX, width, y)
+    local press = panel.report
+    if press == nil then return y end
+    local rowH = grid.controlHeight()
+    local gapY = themeSpace("sm", 4)
+    y = y + gapY
+    local labelW = panel.reportLabel and math.ceil(UI.TextWidth(panel.reportLabel, 0)) or 0
+    local x = math.max(valueX, labelW + themeSpace("lg", 12))
+    placeAt(panel.reportLabel, "LEFT", panel, 0, y + rowH / 2)
+    if x + press:FitWidth() > width then
+        x = 0
+        y = y + rowH + gapY
+    end
+    placeAt(press, "LEFT", panel, x, y + rowH / 2)
+    return y + rowH
+end
+
 -- Whether a shown meaning is wider than `room` on one line.
 function grid.helpFolds(panel, room)
     for _, name in ipairs(HELP_ROWS) do
@@ -4622,6 +4859,7 @@ local function layoutHelpPanel(section, width)
         valueX = pad + math.ceil(keyWidth) + pad
     end
     y = grid.layoutHelpRows(panel, valueX, width, y, pad)
+    y = grid.layoutReportRow(panel, valueX, width, y)
 
     if panel.without and call(panel.without, "IsShown") == true then
         y = y + gapY
@@ -4729,6 +4967,24 @@ local function buildHelpRows(help)
             if ok and type(band) == "table" then help[name .. "Band"] = band end
         end
     end
+end
+
+-- On Retail and WoW Forever, where to report a problem: its label and a press reading the
+-- feedback address, which opens it in the website's copy box.
+function grid.buildReportRow(help)
+    if BBB.FIRST_OPEN ~= true or type(BBB.FEEDBACK_URL) ~= "string" then return end
+    local press = UI.Button(help, {
+        kind = "secondary", fit = true, height = grid.controlHeight(),
+        -- It sounds only when the address opens.
+        sound = false,
+        onClick = function()
+            if UI.ShowWebsiteAddress(BBB.FEEDBACK_URL) then grid.sound("press") end
+        end,
+    })
+    if press == nil then return end
+    press:SetWords(TEXT.feedbackAddress)
+    help.report = press
+    help.reportLabel = rowLabel(help, TEXT.report)
 end
 
 -- The Auction house window group: where the lists open at the auction house (the mount
@@ -5092,12 +5348,13 @@ function grid.prefs.paint(row)
 end
 
 -- A switch declared `beside` another stands on that switch's line, a gutter after its
--- words, where the line has room, its label standing down; else on a row of its own under
--- its label. `line` is that switch's line as placed this pass. Answers whether it did.
-function grid.prefs.beside(panel, row, line, step, right)
+-- words or at `at` where that is further right, where the line has room, its label
+-- standing down; else on a row of its own under its label. `line` is that switch's line as
+-- placed this pass. Answers whether it did.
+function grid.prefs.beside(panel, row, line, step, right, at)
     if row.def.beside == nil or row.check == nil then return false end
     local w = line ~= nil and row.check:Measure() or 0
-    local x = line ~= nil and line.right + step or 0
+    local x = line ~= nil and math.max(line.right + step, at or 0) or 0
     if line == nil or x + w > right then
         call(row.label, "Show")
         return false
@@ -5109,6 +5366,42 @@ function grid.prefs.beside(panel, row, line, step, right)
     return true
 end
 
+-- THE SECOND COLUMN: on the shown tab, a switch that is the one other switch on its line
+-- stands at one x, a gutter after the widest such line, wherever it still fits there; a
+-- line of three or more keeps its own gutters. Answers { [row] = x }.
+function grid.prefs.secondColumn(section, column, step, right)
+    local rows, lines = section.prefRows, {}
+    for i = 1, #rows do
+        local row = rows[i]
+        if row.shown and row.check ~= nil and (row.tab == section.tab or section.tabs == nil) then
+            local beside = row.def.beside
+            if beside == nil then
+                lines[row.id] = { host = row, count = 0 }
+            elseif lines[beside] ~= nil then
+                local line = lines[beside]
+                line.count, line.second = line.count + 1, row
+            end
+        end
+    end
+    local x = nil
+    for _, line in pairs(lines) do
+        if line.count == 1 then
+            local host = line.host
+            local at = column + host.indent * step
+            local own = host.check:Measure()
+            if at + own > right then own = math.max(right - at, UI.WINDOW_HIT_TARGET) end
+            if x == nil or at + own + step > x then x = at + own + step end
+        end
+    end
+    local out = {}
+    for _, line in pairs(lines) do
+        if line.count == 1 and x + line.second.check:Measure() <= right then
+            out[line.second] = x
+        end
+    end
+    return out
+end
+
 -- A registry group's rows down the label column: a dependent switch one step in from
 -- the control column for each switch it hangs under, a choice's hint under its track.
 -- Answers the group's height.
@@ -5118,9 +5411,11 @@ function grid.prefs.layout(section, panel, width)
     local step = themeSpace("lg", 12)
     local y = grid.groupHead(panel)
     local placed, lines = 0, {}
+    local aligned = grid.prefs.secondColumn(section, column, step, width)
     for i = 1, #panel.prefRows do
         local row = panel.prefRows[i]
-        if row.shown and not grid.prefs.beside(panel, row, lines[row.def.beside], step, width) then
+        if row.shown and not grid.prefs.beside(panel, row, lines[row.def.beside], step, width,
+            aligned[row]) then
             if placed > 0 then y = y + gapY end
             placed = placed + 1
             if row.check ~= nil then
@@ -5165,7 +5460,7 @@ function grid.prefs.showGroups(section)
                 local shown = (all or tab.id == section.tab) and panel._offered ~= false
                 call(panel, shown and "Show" or "Hide")
                 if shown then
-                    panel._ruled = not first
+                    panel._ruled, panel._stack = not first, section
                     if panel.rule ~= nil then call(panel.rule, first and "Hide" or "Show") end
                     first = false
                 end
@@ -5219,8 +5514,10 @@ end
 function grid.prefs.restore(win, section)
     local page = grid.prefs.page(section.tab)
     if page == nil then return false end
-    local box = section.vendor and section.vendor.gain
-    if box ~= nil and call(box, "HasFocus") == true then call(box, "ClearFocus") end
+    for _, owner in ipairs({ section.vendor or false, section.deals or false }) do
+        local box = owner and owner.gain
+        if box and call(box, "HasFocus") == true then call(box, "ClearFocus") end
+    end
     local was = grid.prefs.quiet
     grid.prefs.quiet = true
     local _, refusals = grid.prefs.ask("ResetPreferences", page)
@@ -5323,6 +5620,7 @@ grid.prefs.OWN = {
     ["window.colour"] = function(section) return section.colour and section.colour.group end,
     ["window.dock"] = function(section) return section.dock and section.dock.group end,
     ["vendor.gain"] = function(section) return section.vendor and section.vendor.gain end,
+    ["watch.deals.profit"] = function(section) return section.deals and section.deals.gain end,
 }
 
 -- The control the page gives registry entry `id`, or nil.
@@ -5433,6 +5731,20 @@ function grid.prefs.register()
             return copper == self:VendorWarnMinGainDefault()
         end,
     })
+    BBB:RegisterPreference({
+        id = "watch.deals.profit", page = "auction", group = "deals", kind = "money",
+        label = TEXT.dealGain,
+        offered = function() return grid.deals.offered() end,
+        default = function(self) return self:WatchDealsMinProfitDefault() end,
+        read = function() return grid.deals.current() end,
+        write = function(self, copper)
+            local done, _, refusal = self:SetWatchDealsMinProfit(copper)
+            if done == true then return true end
+            return false, refusal
+        end,
+        reset = function(self) return self:ResetWatchDealsMinProfit() == true end,
+        atDefault = function(self) return select(2, self:WatchDealsMinProfit()) == true end,
+    })
 end
 
 if type(BBB.RegisterPreference) == "function" then grid.prefs.register() end
@@ -5472,10 +5784,13 @@ local function buildSettings(win, host)
     -- lip and its round corners.
     local inset = themeSpace("sm", 4)
     -- A page taller than its window lays its groups at the sm gap: the spacing never
-    -- pushes a line out of view (UI.Stack `gapsYield`).
+    -- pushes a line out of view (UI.Stack `gapsYield`). On Retail and WoW Forever, where
+    -- that still leaves a scroll, the page's padding and each rule's gap yield too, then a
+    -- box's refusal leaves its own line (`yieldDeeper`: grid.groupHead,
+    -- grid.highlight.layoutBox).
     local section = UI.Stack(page, {
         scroll = true, gap = "md", padding = "md", scrollBand = "auto",
-        gapsYield = "always", yieldGap = "sm",
+        gapsYield = "always", yieldGap = "sm", yieldDeeper = BBB.FIRST_OPEN == true and 2 or 0,
         point = { { "TOPLEFT", page, "TOPLEFT", inset, -inset / 2 },
                   { "BOTTOMRIGHT", page, "BOTTOMRIGHT", -inset, inset / 2 } },
     })
@@ -5688,6 +6003,7 @@ local function buildSettings(win, host)
     end
     section.vendor = vendor
     section.highlight = grid.highlight.build(section, canvas)
+    section.deals = grid.deals.build(win, section, canvas)
 
     -- ── The help group: how to reach this window, and what this client does
     -- without. Titled as help, because that is what its standing lines are; the
@@ -5696,6 +6012,7 @@ local function buildSettings(win, host)
     local help = titledPanel(canvas, TEXT.help)
     if help then
         buildHelpRows(help)
+        grid.buildReportRow(help)
         help.without = UI.Label(help, { font = "body", color = "text.head" })
         -- STATED, NOT SILENT. A client with no UISpecialFrames closes this window by
         -- its button alone, a client with no `Minimap` has no minimap button, and a
@@ -6207,6 +6524,7 @@ local function buildWindow()
         if panel.dock then panel.dock:Choose(st.dockMount) end
         if panel.vendor then vendorGain.paint(self, panel.vendor) end
         if panel.highlight then grid.highlight.paint(panel.highlight) end
+        if panel.deals then grid.deals.paint(self, panel.deals) end
         if panel.auctioning then grid.hidden.paint(panel.auctioning) end
         -- The reset press follows the mount in force: a window to move, or none.
         if panel.dockReset then

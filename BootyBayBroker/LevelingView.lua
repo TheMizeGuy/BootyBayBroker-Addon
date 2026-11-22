@@ -23,7 +23,7 @@ local label = BBB.LocaleLabel
 -- only which profession and step are on screen and what the last press said.
 local V = {
     line = nil, selected = nil, reveal = true, said = nil, shown = false, drawn = false,
-    mode = "two", vm = nil, filled = nil, filledFigures = nil, tight = false,
+    mode = "two", vm = nil, filled = nil, filledFigures = nil, tight = false, where = {},
 }
 
 -- The pane's measures, from Crafting's own (PANE, DETAIL) and the theme's tokens.
@@ -1371,14 +1371,11 @@ local function buildDetail(kit, pane, host)
     -- picked or let go.
     local head = UI.Frame(dh, { height = M.HEAD })
     panel.head = head
-    panel.icon = callable(UI.ItemCell) and UI.ItemCell(head, { size = kit.PANE.HEAD_ICON,
-        width = kit.PANE.HEAD_ICON, showName = false, mouse = false,
-        point = { "LEFT", head, "LEFT", 0, 0 } }) or nil
-    setShown(panel.icon, false)
     panel.meta = UI.Label(head, { font = "small", color = "text.mid", justify = "RIGHT",
         point = { "RIGHT", head, "RIGHT", 0, 0 } })
     panel.title = UI.Label(head, { font = "head", color = "text.head",
         point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", head, "RIGHT", 0, 0 } } })
+    panel.hover, panel.icon = V.headArt(kit, head, panel.title)
     panel.all = UI.Button(head, { kind = "ghost", height = M.HEAD, fit = true,
         key = "CRAFT_LEVEL_ALL_MATERIALS", fallback = "All materials",
         point = { "RIGHT", head, "RIGHT", 0, 0 }, onClick = function() V.allMaterials() end })
@@ -1387,11 +1384,18 @@ local function buildDetail(kit, pane, host)
     panel.lineRows = {}
     for index = 1, M.DETAIL_LINES do
         local row = figureRow(kit, panel, dh, "line" .. index)
+        -- A line that names one item answers over its name with that item's tooltip.
+        row.hover = callable(UI.ItemHover) and UI.ItemHover(row.line, { height = M.LINE,
+            point = { { "LEFT", row.name, "LEFT", 0, 0 }, { "RIGHT", row.name, "RIGHT", 0, 0 } } })
+            or nil
+        panel["line" .. index .. "Hover"] = row.hover
         panel.lineRows[index] = row
         stack:Add(row.line, { height = M.LINE })
     end
+    panel.where = V.buildWhere(kit, dh)
     function panel:ContentHeight()
         V.layDetailHead(self)
+        V.fitWhere(self.where)
         local cap = V.detailCap(pane)
         for index = 1, #self.lineRows do
             local row = self.lineRows[index]
@@ -1410,6 +1414,18 @@ local function buildDetail(kit, pane, host)
     return panel
 end
 
+-- A head's item, its art and its title, answers a hover with the item's tooltip up to the
+-- title's right edge, so the presses beyond it keep their own. The art is the hover's child.
+function V.headArt(kit, head, title)
+    local hover = callable(UI.ItemHover) and UI.ItemHover(head, { height = M.HEAD,
+        point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", title, "RIGHT", 0, 0 } } }) or nil
+    local icon = callable(UI.ItemCell) and UI.ItemCell(hover or head, { size = kit.PANE.HEAD_ICON,
+        width = kit.PANE.HEAD_ICON, showName = false, mouse = false,
+        point = { "LEFT", head, "LEFT", 0, 0 } }) or nil
+    setShown(icon, false)
+    return hover, icon
+end
+
 -- The route's materials: a head naming what the switch prices (every material, or the one
 -- selected) with the switch at its right, over the list.
 V.MAT_EMPTY = { titleResolver = function() return nil end }
@@ -1426,12 +1442,9 @@ function V.buildMaterials(kit, pane, host)
     local mh = stack:Host()
     local head = UI.Frame(mh, { height = M.HEAD })
     panel.head = head
-    panel.icon = callable(UI.ItemCell) and UI.ItemCell(head, { size = kit.PANE.HEAD_ICON,
-        width = kit.PANE.HEAD_ICON, showName = false, mouse = false,
-        point = { "LEFT", head, "LEFT", 0, 0 } }) or nil
-    setShown(panel.icon, false)
     panel.title = UI.Label(head, { font = "head", color = "text.head",
         point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", head, "RIGHT", 0, 0 } } })
+    panel.hover, panel.icon = V.headArt(kit, head, panel.title)
     panel.chips = callable(UI.ChipGroup) and UI.ChipGroup(head, {
         height = M.HEAD, selected = "market", point = { "RIGHT", head, "RIGHT", 0, 0 },
         chips = {
@@ -1557,6 +1570,7 @@ local function pick(list)
     if (row ~= nil and row.key ~= V.selected) or (row == nil and V.selected ~= nil) then
         V.selected, V.matSelected, V.auto = row and row.key or nil, nil, nil
         V.said = nil
+        if row == nil then V.holdWhere(nil, nil) end
         BBB:RefreshLevelingSection()
     end
 end
@@ -1590,6 +1604,14 @@ local function build(pane, kit)
         }) == true
     end)
     V.noteFn = function() return V.note end
+    -- A text size changed under the page: one repaint lays the trip press and the words
+    -- beside it in the new face. Held on V: the broadcast keeps its listeners weakly.
+    if V.themeListener == nil and callable(UI.OnThemeChange) then
+        V.themeListener = { OnThemeChanged = function(_, kind)
+            if (kind == nil or kind == "scale") and V.shown then V.schedule() end
+        end }
+        pcall(UI.OnThemeChange, V.themeListener)
+    end
     V.barContext = {}
     -- A solve runs its turns only while this section shows its profession on screen.
     ask("LevelingOnScreen", function()
@@ -1626,18 +1648,24 @@ function V.chooseMode(pane, summary)
     local width = tonumber(call(pane, "Width")) or 0
     local inner = width - 2 * M.PAD
     local rows = summary.rows
-    local nameNeed, moneyNeed = 0, 0
+    local leftNeed, rightNeed, moneyNeed = 0, 0, 0
     for _, key in ipairs({ "expected", "ninety", "buy", "stock", "back" }) do
         if key ~= "stock" or V.stockShown then
             local w = widthOf(rows[key].name)
-            if w > nameNeed then nameNeed = w end
+            if (key == "expected" or key == "ninety") and w > leftNeed then leftNeed = w end
+            if key ~= "expected" and key ~= "ninety" and w > rightNeed then rightNeed = w end
         end
     end
     local breakdown = 2 + (V.stockShown and 1 or 0) + (V.feeNoteShown and 1 or 0)
     if callable(UI.MoneyColumnWidth) then moneyNeed = UI.MoneyColumnWidth(V.tight) end
     local floor = V.kit and V.kit.PANE.NAME_WIDTH or 0
-    local column = math.max(math.ceil(nameNeed) + 4, floor) + M.NAME_GAP + moneyNeed
-    local twoFit = inner <= 0 or 2 * column + M.COLUMN_GAP <= inner
+    -- Each column as the wide form lays it: the left at its own names (and the stamp under
+    -- them), the right at the breakdown's.
+    local left = math.max(math.ceil(leftNeed) + 4, floor) + M.NAME_GAP + moneyNeed
+    left = math.max(left, math.ceil(widthOf(summary.stamp)))
+    local right = math.ceil(rightNeed) + 4 + M.NAME_GAP + moneyNeed
+    if V.feeNoteShown then right = math.max(right, math.ceil(widthOf(rows.feeNote.name))) end
+    local twoFit = inner <= 0 or left + M.COLUMN_GAP + right <= inner
     local height = paneHeight(pane)
     if height <= 0 then return twoFit and "two" or "tall" end
     local notice = (pane.notice ~= nil and call(pane.notice, "IsShown") == true) and M.NOTICE or 0
@@ -1664,6 +1692,7 @@ function V.layoutSummary(pane)
     if summary == nil then return end
     local rows = summary.rows
     local figures = V.figuresOn
+    summary.stamp:SetUntrusted(V.stampText)
     local mode = figures and V.chooseMode(pane, summary) or V.mode
     V.mode = mode
     local left, right = summary.left, summary.right
@@ -1943,6 +1972,13 @@ function V.detailCap(pane)
     if cap < least then cap = least end
     -- Beside a compact card the detail keeps two lines; the rest goes to the steps.
     if V.mode == "compact" and cap > 2 then cap = 2 end
+    -- Beside a route with materials the panel keeps their height anyway (ContentHeight),
+    -- so the lines that height holds cost the steps nothing.
+    if (V.matCount or 0) > 0 and V.detailRoom ~= 0 and not V.detailCut then
+        local rows = V.matCap(pane, 0)
+        local held = rows > 0 and math.floor((M.LIST_GAP + M.HEADER + rows * M.ROW) / M.PITCH) or 0
+        if held > cap then cap = held end
+    end
     if cap > lines then cap = lines end
     return cap
 end
@@ -1963,6 +1999,7 @@ end
 
 local function clearRow(row)
     if row == nil then return end
+    if row.hover ~= nil then row.hover:SetItem(nil) end
     if row.name then row.name:SetUntrusted(nil) end
     if row.value then row.value:SetUntrusted(nil) end
     if row.source then row.source:SetUntrusted(nil) end
@@ -1985,6 +2022,8 @@ local function clearFigures()
         for _, row in ipairs(detail.lineRows) do clearRow(row) end
         detail.title:SetUntrusted(nil)
         detail.meta:SetUntrusted(nil)
+        V.headItem(detail, nil)
+        V.placeWhere(detail, nil)
     end
     if pane.notice ~= nil and pane.notice.text ~= nil then pane.notice.text:Clear() end
     V.setContext(pane.bar, nil, nil)
@@ -1996,6 +2035,7 @@ local function clearFigures()
     V.matFill(nil)
     if pane.materials ~= nil then
         pane.materials.title:SetUntrusted(nil)
+        V.layMatHead(pane.materials, nil)
         setShown(pane.materials, false)
     end
     V.vm = nil
@@ -2004,6 +2044,8 @@ end
 
 local function leave()
     V.selected, V.matSelected, V.said, V.reveal = nil, nil, nil, true
+    -- The selection goes, and the trainer's place with it: selecting the step again asks.
+    V.holdWhere(nil, nil)
     local chooser = V.pane and V.pane.summary and V.pane.summary.chooser
     if chooser ~= nil then call(chooser, "Close") end
     clearFigures()
@@ -2286,6 +2328,7 @@ local function paintNotice(vm)
                 V.noticeSeen = held
                 V.reveal = true
                 V.selected = nil
+                V.holdWhere(nil, nil)
             end
         end
     end
@@ -2310,6 +2353,142 @@ local function paintNotice(vm)
 end
 V.noticeResolver = function() return V.noticeText end
 
+-- ── Where the trainer stands (FerrymanLink.lua) ─────────────────────────────
+
+-- Whether the step is done at a trainer: a rank to train, or a recipe a trainer teaches.
+function V.trainsAt(vm, step)
+    if type(step) ~= "table" or step.gap then return false end
+    if step.rank ~= nil or (step.current and atRankCeiling(vm)) then return true end
+    local learn = step.learn
+    return type(learn) == "table" and learn.kind == "trainer"
+end
+
+function V.takePlace(place)
+    local held = V.where
+    held.place, held.forms = type(place) == "table" and place or nil, nil
+    if held.place ~= nil then
+        held.forms = { ask("PlaceWhereText", place, 1), ask("PlaceWhereText", place, 2),
+            ask("PlaceWhereText", place, 3) }
+    end
+    -- Whether a trip can be handed over: Ferryman may answer where with no Go to take one.
+    held.travel = held.place ~= nil and ask("TravelOffered") == true
+end
+
+-- The trainer's place for the selected step: asked once a selection, held while the same
+-- step of the same profession stays selected, and dropped with it. The lookup is another
+-- addon's and may be slow, so no repaint asks it again.
+function V.holdWhere(vm, step)
+    local held = V.where
+    local key = V.trainsAt(vm, step) and step.key or nil
+    if key == nil then
+        held.key, held.line, held.place, held.forms, held.refused = nil, nil, nil, nil, nil
+        return
+    end
+    if held.key == key and held.line == V.line then return end
+    held.key, held.line, held.refused = key, V.line, nil
+    V.takePlace((ask("TrainerPlace", V.line)))
+end
+
+-- The detail line the place stands on; the where frame draws it.
+function V.addWhere(out)
+    if V.where.place ~= nil then out[#out + 1] = { spans = true, where = true } end
+end
+
+-- The press: where again, from where the player now stands, then the trip.
+function V.travel()
+    local held = V.where
+    if held.key == nil then return end
+    V.takePlace((ask("TrainerPlace", held.line)))
+    held.refused = nil
+    local taken = nil
+    if held.place ~= nil and held.travel then taken = ask("TravelTo", held.place, held.place.name) end
+    -- nil: no trip offered after all, which is no refusal.
+    if taken == nil then held.travel = false end
+    if taken == false then
+        held.refused = warnGlyph() .. " " .. tostring(ask("TravelRefusedText") or "")
+    end
+    BBB:RefreshLevelingSection()
+end
+
+-- The place's words and the press at the right end, laid over the line that holds them.
+function V.buildWhere(kit, host)
+    local frame = UI.Frame(host, { height = M.LINE + 2 })
+    if frame == nil then return nil end
+    frame.press = UI.Button(frame, { kind = "ghost", size = "sm", font = "small", fit = true,
+        key = "TRAVEL_GO", fallback = "Directions",
+        point = { "RIGHT", frame, "RIGHT", 0, 0 }, onClick = function() V.travel() end })
+    local pane = kit.PANE or {}
+    frame.text = UI.Label(frame, {
+        font = (tonumber(pane.MONEY_HEIGHT) or 0) > (tonumber(pane.REAGENT_HEIGHT) or 0)
+            and "body" or "small",
+        color = "text.mid",
+        point = { { "LEFT", frame, "LEFT", 0, 0 },
+            { "RIGHT", frame.press or frame, frame.press and "LEFT" or "RIGHT", -M.MD, 0 } },
+    })
+    setShown(frame, false)
+    return frame
+end
+
+-- The where frame over `row`, the detail line that holds it, or put away with none: a
+-- unit taller than the line on each side, so its press stands at a control's height.
+function V.placeWhere(panel, row)
+    local where = panel and panel.where
+    if where == nil then return end
+    where.on = row ~= nil
+    if row == nil then
+        setShown(where, false)
+        return
+    end
+    if where.row ~= row then
+        where.row = row
+        call(where, "SetParent", row.line)
+        call(where, "ClearAllPoints")
+        call(where, "SetPoint", "TOPLEFT", row.line, "TOPLEFT", 0, 1)
+        call(where, "SetPoint", "BOTTOMRIGHT", row.line, "BOTTOMRIGHT", 0, -1)
+    end
+    setShown(where, true)
+    V.fitWhere(where)
+end
+
+-- The refusal's one clause, else the place in the longest of its forms the line holds
+-- beside the press: the zone gives way first, then the distance.
+function V.fitWhere(where)
+    if where == nil or not where.on then return end
+    local held = V.where
+    -- The press stands only where a trip can be handed over; the words take its room.
+    local offered = held.travel == true and where.press ~= nil
+    if where.offered ~= offered then
+        where.offered = offered
+        setShown(where.press, offered)
+        call(where.text, "ClearAllPoints")
+        call(where.text, "SetPoint", "LEFT", where, "LEFT", 0, 0)
+        if offered then
+            call(where.text, "SetPoint", "RIGHT", where.press, "LEFT", -M.MD, 0)
+        else
+            call(where.text, "SetPoint", "RIGHT", where, "RIGHT", 0, 0)
+        end
+    end
+    -- Measured again at each fit: a face or text size changed in the session moves it.
+    if offered then where.press:FitWidth() end
+    if held.refused ~= nil then
+        where.text:SetUntrusted(held.refused)
+        paintInk(where.text, "warn")
+        return
+    end
+    paintInk(where.text, "text.mid")
+    local forms = held.forms
+    if forms == nil then return end
+    local room = (tonumber(call(where, "GetWidth")) or 0)
+        - (offered and ((tonumber(call(where.press, "GetWidth")) or 0) + M.MD) or 0)
+    for index = 1, 3 do
+        local words = forms[index]
+        if words ~= nil then
+            where.text:SetUntrusted(words)
+            if room <= 0 or index == 3 or widthOf(where.text) <= room then return end
+        end
+    end
+end
+
 -- The selected step's lines, in the order the cap cuts them from the bottom.
 local function detailLines(vm, step)
     local kit, out = V.kit, {}
@@ -2320,6 +2499,8 @@ local function detailLines(vm, step)
         out[#out + 1] = { text = text, copper = copper, source = source, tone = tone,
             spans = spans, markup = markup }
     end
+    -- The one item the line just added names, which its hover shows.
+    local function about(item) out[#out].item = item end
     if step.gap then
         -- The line under the heading may already say it, word for word.
         local said = W.gap({ from = step.from, to = step.to, why = step.gapWhy })
@@ -2343,6 +2524,9 @@ local function detailLines(vm, step)
         end
     end
     local learn = step.learn
+    local trainerLearn = type(learn) == "table" and learn.kind == "trainer"
+    -- Where the trainer stands, under the line that sends the player there.
+    if not trainerLearn then V.addWhere(out) end
     if type(learn) == "table" and learn.kind == "trainer" and learn.seen then
         -- A fee is shown only beside where it was seen.
         local seen = W.seen(learn.at)
@@ -2355,6 +2539,7 @@ local function detailLines(vm, step)
     elseif type(learn) == "table" and learn.kind == "scroll" and learn.held then
         add(BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", itemName(learn.item)),
             nil, nil, nil, true)
+        about(learn.item)
     elseif type(learn) == "table" and learn.kind == "scroll" then
         local name = itemName(learn.item)
         local text = BBB.FormatLabel("CRAFT_LEVEL_BUY_RECIPE", "Buy %s", name)
@@ -2367,7 +2552,9 @@ local function detailLines(vm, step)
             add(text, figures and false or nil,
                 figures and BBB.FormatLabel("CRAFT_FIGURE_COST_MISSING", "no price for %s", name) or nil)
         end
+        about(learn.item)
     end
+    if trainerLearn then V.addWhere(out) end
     local station = step.station
     if type(station) == "table" then
         local name = itemName(station.item)
@@ -2378,6 +2565,7 @@ local function detailLines(vm, step)
             add(text, figures and false or nil,
                 figures and BBB.FormatLabel("CRAFT_FIGURE_COST_MISSING", "no price for %s", name) or nil)
         end
+        about(station.item)
     end
     -- What to make first, in the order to make it: the queue takes only what is known.
     for _, side in ipairs(type(step.sideCrafts) == "table" and step.sideCrafts or {}) do
@@ -2390,6 +2578,7 @@ local function detailLines(vm, step)
             add(warnGlyph() .. " " .. text, nil, BBB.FormatLabel("CRAFT_LEVEL_MAKE_FIRST_LEARN",
                 "%s · learn it first", crafts), "warn")
         end
+        about(side.item)
     end
     -- The materials, the largest shortfall first, then by need.
     local materials = {}
@@ -2419,6 +2608,7 @@ local function detailLines(vm, step)
         else
             add(text, nil, nil, tone, true)
         end
+        about(entry.item)
     end
     local makes = step.makes
     -- A product no vendor pays for draws no line.
@@ -2455,11 +2645,13 @@ local function detailLines(vm, step)
         else
             add(text, nil, nil, nil, true)
         end
+        about(runner.output)
     end
     return out
 end
 
-local function headItem(panel, itemId)
+function V.headItem(panel, itemId)
+    if panel.hover ~= nil then panel.hover:SetItem(itemId) end
     local icon = panel.icon
     local shown = false
     if icon ~= nil then
@@ -2506,11 +2698,13 @@ local function paintDetail(vm, step)
     local kit = V.kit
     for _, row in ipairs(panel.lineRows) do clearRow(row) end
     V.detailRows = nil
+    V.holdWhere(vm, step)
     -- With no step selected the detail is put away: nothing stands in for it.
     if step == nil then
         panel.title:SetUntrusted(nil)
         panel.meta:SetUntrusted(nil)
-        headItem(panel, nil)
+        V.headItem(panel, nil)
+        V.placeWhere(panel, nil)
         V.detailLines = 0
         return
     end
@@ -2518,17 +2712,18 @@ local function paintDetail(vm, step)
         panel.title:SetUntrusted(BBB.FormatLabel("CRAFT_LEVEL_GAP_HEAD", "Points %d – %d", whole(step.from),
             whole(step.to)))
         panel.meta:SetUntrusted(nil)
-        headItem(panel, nil)
+        V.headItem(panel, nil)
     else
         panel.title:SetUntrusted(W.recipe(step))
         panel.meta:SetUntrusted(W.span(step.from, step.to) .. " · " .. W.aboutCrafts(W.crafts(step))
             .. " · " .. W.chance(step))
-        headItem(panel, step.output)
+        V.headItem(panel, step.output)
     end
     local lines = detailLines(vm, step)
-    local laid = {}
+    local laid, whereRow = {}, nil
     for index = 1, math.min(#lines, #panel.lineRows) do
         local entry, row = lines[index], panel.lineRows[index]
+        if entry.where then whereRow = row end
         row.name:SetUntrusted(entry.text)
         if entry.tone == "warn" then
             paintInk(row.name, "warn")
@@ -2552,12 +2747,14 @@ local function paintDetail(vm, step)
             row.source:SetUntrusted(entry.source)
         end
         row.spans = entry.spans == true
+        if row.hover ~= nil then row.hover:SetItem(entry.item) end
         row.shown = true
         laid[#laid + 1] = row
     end
     V.detailLines = #laid
     V.detailRows, V.detailNeed = laid, measureRows(laid)
     V.layDetail()
+    V.placeWhere(panel, whereRow)
 end
 
 -- The detail's figure lines at the card's name width and money column, so the two
@@ -2566,6 +2763,7 @@ end
 -- no figure.
 function V.layDetail()
     local laid = V.detailRows
+    V.detailCut = false
     if laid == nil or #laid == 0 then return end
     if V.cardName == nil then
         V.kit.PANE.layNames(laid, nil)
@@ -2573,14 +2771,26 @@ function V.layDetail()
     end
     local name = math.max(V.cardName, V.detailNeed or 0)
     -- A source the shared edge would cut (a narrow pane, a longer language) takes the
-    -- kit's own layout, its money column only as wide as the figures it holds.
+    -- detail's own columns: its names, and its money column only as wide as the figures
+    -- it holds, so the sources keep the rest.
     local width = tonumber(call(laid[1].line, "GetWidth")) or 0
     if width > 0 then
         local room = width - name - 2 * M.NAME_GAP - V.cardMoney
         for _, row in ipairs(laid) do
             if not row.spans and widthOf(row.source) > room then
-                for _, each in ipairs(laid) do each.nameWidth = nil end
-                V.kit.PANE.layNames(laid, nil)
+                local figures = 0
+                for _, each in ipairs(laid) do
+                    if not each.spans then figures = math.max(figures, widthOf(each.value)) end
+                end
+                -- Names no wider than the kit's cap, as its own layout lays them.
+                local cap = V.kit.PANE.NAME_MAX or name
+                local names, money = math.min(V.detailNeed or name, cap), math.ceil(figures)
+                layRows(laid, names, money)
+                -- Whether a source is cut even so: then the detail draws no line past its floor.
+                local left = width - names - 2 * M.NAME_GAP - money
+                for _, each in ipairs(laid) do
+                    if not each.spans and widthOf(each.source) > left then V.detailCut = true end
+                end
                 return
             end
         end
@@ -2694,7 +2904,9 @@ local function paintBar(vm, current, shown)
         local mats = type(vm.materials) == "table" and vm.materials or nil
         local total = vm.figures and tonumber(mats ~= nil and mats.buy or shop.buy) or nil
         if total ~= nil and total <= 0 then total = nil end
+        -- A sentence after a press follows the total as the note does: set off by a dot.
         local note = V.said
+        if note ~= nil and total ~= nil then note = "· " .. note end
         if note == nil and total ~= nil and merchant == 1 then
             note = "· " .. label("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT_ONE",
                 "to buy, with a margin; 1 of them from a merchant")
@@ -2855,6 +3067,7 @@ function V.paintMaterials(vm, wanted)
     local panel = V.pane and V.pane.materials
     if panel == nil then return end
     if not wanted then
+        V.layMatHead(panel, nil)
         setShown(panel, false)
         return
     end
@@ -2946,6 +3159,7 @@ end
 
 -- The head's title from the icon (a selected material's) to the switch.
 function V.layMatHead(panel, item)
+    if panel.hover ~= nil then panel.hover:SetItem(item) end
     local icon, head = panel.icon, panel.head
     local shown = false
     if icon ~= nil then
@@ -3025,7 +3239,9 @@ local function paintShown(ctx)
     else
         if pane.detail ~= nil then
             for _, row in ipairs(pane.detail.lineRows) do clearRow(row) end
+            V.headItem(pane.detail, nil)
             V.detailLines, V.detailRows = 0, nil
+            V.placeWhere(pane.detail, nil)
         end
         V.detailWanted, V.materialsWanted = false, false
         setShown(pane.detail, false)
@@ -3086,6 +3302,7 @@ end
 -- Back from a step, or a material, to every material of the route.
 function V.allMaterials()
     V.selected, V.matSelected, V.said = nil, nil, nil
+    V.holdWhere(nil, nil)
     BBB:RefreshLevelingSection()
     return true
 end
@@ -3228,6 +3445,7 @@ function V.takeOffer()
     local took = ask("LevelingTakeOffer", vm.line) == true
     if took then
         V.reveal, V.selected, V.said, V.saidQueued = true, nil, nil, nil
+        V.holdWhere(nil, nil)
     end
     BBB:RefreshLevelingSection()
     return took
@@ -3250,6 +3468,8 @@ function BBB:SelectLevelingProfession(line)
         if prof.line == line then
             if V.line ~= line then
                 V.line, V.selected, V.said, V.reveal = line, nil, nil, true
+                -- A selection cleared is a selection changed: the trainer's place goes too.
+                V.holdWhere(nil, nil)
             end
             if V.rememberedLine() ~= line and callable(UI.SaveWindowState) then
                 pcall(UI.SaveWindowState, { levelingLine = line }, true)

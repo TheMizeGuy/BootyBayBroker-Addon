@@ -117,7 +117,8 @@ local state = {
     line = nil,
     -- The sell frame whose box the line stands under, nil while none is drawn.
     lineOn = nil,
-    -- The line's whole words while it is cut, for its hover; whether that hover is up.
+    -- The line's whole words while it is cut or says a short form, for its hover; whether
+    -- that hover is up.
     full = nil,
     tipShown = false,
     -- Decision 60's words for the item sell frame's line, nil for none, and whether they
@@ -125,6 +126,8 @@ local state = {
     -- stands in place of any other words while it holds.
     source = nil,
     sourceOurs = false,
+    -- Our words' form after the warning's clause: the age first, without the brand.
+    sourceWarned = nil,
     -- Inside our own SetAmount: its OnTextChanged is ours.
     writing = false,
     -- A look at the slot is due on the next frame.
@@ -455,7 +458,9 @@ end
 -- Draw the line under `frame`'s price box, on the house's own strata above the box:
 -- `warning` in the warning ink, then `words` in the line's own ink, either alone. The
 -- warning leads so that a band too narrow for both cuts the words, never the warning.
-local function showLine(frame, words, warning)
+-- `whole`, where the words after a warning are a short form of other words, is what the
+-- hover says after the warning, cut or not.
+local function showLine(frame, words, warning, wholeWords)
     local parts = lineParts()
     local input = field(frame, "PriceInput")
     if not parts or type(input) ~= "table"
@@ -467,7 +472,7 @@ local function showLine(frame, words, warning)
     local whole = warning or words
     if words and warning then
         drawn = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", drawn, words)
-        whole = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", warning, words)
+        whole = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", warning, wholeWords or words)
     end
     local holder = parts.frame
     call(holder, "ClearAllPoints")
@@ -479,21 +484,25 @@ local function showLine(frame, words, warning)
     call(parts.text, "SetText", drawn)
     call(holder, "Show")
     state.lineOn = frame
-    local cut = lineCut(parts.text)
-    state.full = cut and whole or nil
-    call(holder, "EnableMouse", cut)
-    if not cut then
+    local hover = lineCut(parts.text)
+        or (warning ~= nil and wholeWords ~= nil and wholeWords ~= words)
+    state.full = hover and whole or nil
+    call(holder, "EnableMouse", hover)
+    if not hover then
         onLineLeave()
     elseif state.tipShown then
         onLineEnter(holder)
     end
 end
 
--- The line for a figure whose quote dates it, its age read now; nil where none can be said.
+-- The line for a figure whose quote dates it, its age read now, and the words that follow
+-- the vendor warning's clause: the age first, so a band too narrow for the clause and the
+-- whole line cuts the source's tail and never the age. nil where none can be said.
 local function lineFor(quote)
     local age = ask("PriceAgeText", quote, nil, true, true)
     if type(age) ~= "string" or age == "" then return nil end
-    return BBB.FormatLabel("SELL_SLOT_OWN", "BootyBayBroker · this variant's min buyout · %s", age)
+    return BBB.FormatLabel("SELL_SLOT_OWN", "BootyBayBroker · this variant's min buyout · %s", age),
+        BBB.FormatLabel("SELL_SLOT_OWN_WARNED", "%s · this variant's min buyout", age)
 end
 
 -- ── The pass ────────────────────────────────────────────────────────────────
@@ -563,40 +572,43 @@ end
 -- ── The line drawn ──────────────────────────────────────────────────────────
 
 -- The one line under `frame`'s box: decision 60's words for the item sell frame, else
--- none. While the warning holds, a figure this file put in the box keeps its words after
--- the clause, so the price we wrote still names its source and age; any other price shows
--- the warning's figures in place of any words. A line under another frame's box is left
--- alone.
+-- none. While the warning holds, a figure this file put in the box keeps its age and source
+-- after the clause, its whole words on hover; any other price shows the warning's figures
+-- in place of any words. A line under another frame's box is left alone.
 local function redraw(frame)
     if frame == nil then return end
-    local words, warning = nil, nil
+    local words, warning, whole = nil, nil, nil
     if enabled() and BBB.PlainValue(answer(frame, "IsVisible")) == true then
         local item = rawequal(frame, state.frame)
         words = item and state.source or nil
         local figures, clause = warningFor(frame)
         if figures ~= nil and words ~= nil and item and state.sourceOurs then
-            warning = clause
+            warning, whole = clause, words
+            words = state.sourceWarned or words
         elseif figures ~= nil then
             words, warning = nil, figures
         end
     end
     if words ~= nil or warning ~= nil then
-        showLine(frame, words, warning)
+        showLine(frame, words, warning, whole)
     elseif state.lineOn == nil or rawequal(state.lineOn, frame) then
         hideLine()
     end
 end
 
 -- Decision 60's words for the item sell frame (nil for none), `ours` where they name the
--- figure this file put in the box, and the line drawn again.
-local function setSource(frame, words, ours)
+-- figure this file put in the box, with their form after the vendor warning's clause, and
+-- the line drawn again.
+local function setSource(frame, words, ours, warned)
     state.source, state.sourceOurs = words, ours == true and words ~= nil
+    state.sourceWarned = state.sourceOurs and warned or nil
     redraw(frame)
 end
 
 local function paint(frame, slot, version)
     if slot.kind ~= nil then
-        setSource(frame, lineFor(slot.quote), true)
+        local words, warned = lineFor(slot.quote)
+        setSource(frame, words, true, warned)
         return
     end
     -- With no key on the list there are no rows to ask, and the last answer stands.
@@ -773,6 +785,7 @@ end
 -- The house closed: the slot goes with it (the rows' dates stay, as the client's rows do).
 local function onHouseHidden()
     state.slot, state.inPass, state.source, state.sourceOurs = nil, false, nil, false
+    state.sourceWarned = nil
     hideLine()
 end
 

@@ -392,6 +392,12 @@ local function ackQuestion(prompt)
             return TEXT.capStale(age, allowed)
         end
     end
+    if prompt.kind == ACK.capOverHeld and prompt.fill then
+        local multiple = prompt.multiple or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
+        local basis = type(prompt.held) == "table" and prompt.held.basis or nil
+        local cap, spread = prompt.capCopper, prompt.spread == true
+        return function() return TEXT.fillOverHeld(multiple, basis, cap, spread) end
+    end
     if prompt.kind == ACK.capOverHeld then
         local held, figure = prompt.heldCopper, prompt.held
         local multiple = prompt.multiple or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
@@ -672,6 +678,24 @@ end
 own.PICKER_WIDTH = 160
 own.PICKER_MAX = 480
 
+-- Whether `holder`, the edit box holding the keyboard, is the view's finder box or sits in
+-- its line's Quantity or Max price field.
+function own.holdsKeyboard(view, holder)
+    local detail = view.detail
+    local editRow = type(detail) == "table" and detail.editRow or nil
+    local finder = view.finder
+    local box = type(finder) == "table" and finder.box or nil
+    local qty = type(editRow) == "table" and editRow.qty or nil
+    local cap = type(editRow) == "table" and editRow.cap or nil
+    local up = holder
+    for _ = 1, 6 do
+        if type(up) ~= "table" then return false end
+        if up == box or (qty ~= nil and up == qty) or (cap ~= nil and up == cap) then return true end
+        up = call(up, "GetParent")
+    end
+    return false
+end
+
 function own.buildHeader(view, root)
     local header = UI.Frame(root, {})
     if header == nil then return nil end
@@ -709,13 +733,39 @@ function own.buildHeader(view, root)
         header.popup = header.picker.popup
     end
 
-    header.drop = UI.ItemDropTarget(header, {
-        height = press,
-        onItem = function(itemId)
-            BBB:ShoppingAddItem(itemId, 1)
-            if header.drop ~= nil then header.drop:Clear() end
-        end,
-    })
+    -- On Retail and WoW Forever the box is the finder (UI/WatchFinder.lua): a typed name or
+    -- number lists matches over the list, and a pick puts the line on it and reads it
+    -- (own.findPick). A shift-click reaches it while the tab is in view and no edit box holds
+    -- the keyboard but its own, Quantity's or Max price's (own.holdsKeyboard), so a run of
+    -- shift-clicks adds a line each. Elsewhere it is the drop target, taking links alone.
+    if own.updatedClient() and type(UI.WatchFinder) == "function" then
+        local ok, finder = pcall(UI.WatchFinder, header, {
+            height = press, listParent = root, hostPlaces = true,
+            badges = false, byItem = true, releaseHidden = true,
+            heldPrices = function() return ask("GetGameVersion") == "forever" end,
+            placeholder = TEXT.findPlaceholder, hint = TEXT.findHint,
+            onPick = function(itemId, link) return own.findPick(itemId, link) end,
+            onChange = function() own.scheduleRefresh() end,
+        })
+        if ok and type(finder) == "table" and type(finder.box) == "table" then
+            header.finder, view.finder = finder, finder
+            view.container.finder, view.container.finderList = finder, finder.list
+            header.drop = finder.box
+            if type(UI.TakeLinksInView) == "function" then
+                UI.TakeLinksInView(finder.box, function() return viewIsVisible(view) end,
+                    function(holder) return own.holdsKeyboard(view, holder) end)
+            end
+        end
+    end
+    if header.drop == nil then
+        header.drop = UI.ItemDropTarget(header, {
+            height = press,
+            onItem = function(itemId)
+                BBB:ShoppingAddItem(itemId, 1)
+                if header.drop ~= nil then header.drop:Clear() end
+            end,
+        })
+    end
 
     -- The name box, for a new list and a rename, with its caption before it: an
     -- empty field under the picker read as a second list dropdown.
@@ -796,10 +846,24 @@ function own.buildHeader(view, root)
         onClick = function() BBB:ShoppingCopySynced() end,
     })
     fitPress(header.copy, 110, 220)
+    -- On Retail and WoW Forever the fill press is built with the rest, so the press row's room
+    -- is measured with it from the first layout (own.pressBand).
+    if own.updatedClient() and own.fillListClient() and own.fillPress(view) ~= nil then
+        call(header.fillCaps, "Hide")
+    end
 
-    -- The confirm sentence and the message line, both wrapping.
+    -- The confirm sentence and the message line, both wrapping; on Retail and WoW Forever the
+    -- message is one line whose room the header always keeps, the whole on its hover.
     header.confirm = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.hi" })
-    header.message = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
+    local oneLine = own.updatedClient()
+    header.message = UI.TextBlock(header, { maxLines = oneLine and 1 or 2, font = "small",
+        color = "text.mid" })
+    if oneLine and header.message ~= nil then
+        -- Never shown: it measures that one line.
+        header.messageRoom = UI.TextBlock(header, { maxLines = 1, font = "small",
+            color = "text.mid" })
+        call(header.messageRoom, "Hide")
+    end
 
     return header
 end
@@ -1071,6 +1135,40 @@ function own.watchSwitchPress(id, on)
     end
 end
 
+-- Deals' chips, ticks and minimum profit (Deals, WoW Forever). Each is refused while
+-- Watch runs, and the chips and ticks grey then.
+function own.dealsModePress(id)
+    BBB:SetWatchMode(id)
+    own.scheduleRefresh()
+end
+
+function own.dealsTickPress(id, on)
+    BBB:SetWatchDealsCategory(id, on)
+    own.scheduleRefresh()
+end
+
+-- Enter in the minimum profit box, or the keyboard leaving it: the amount is written
+-- through the store, and one the setting refuses stays in the box with its reason under
+-- it. An empty box puts the stored figure back.
+function own.dealsProfitEntered(copper, valid, leaving)
+    if valid ~= false and copper == nil then
+        own.dealsSaid = nil
+    elseif not (leaving and own.dealsSaid ~= nil and own.dealsSaidFor == copper) then
+        local ok, word, sentence = nil, "invalid", nil
+        if valid ~= false then ok, word, sentence = BBB:SetWatchDealsMinProfit(copper) end
+        if ok then
+            own.dealsSaid = nil
+        elseif word == "unreadable" and sentence ~= nil then
+            own.dealsSaid, own.dealsSaidFor = sentence, copper
+        else
+            own.dealsSaid = sentence or label("AUC_DEFAULT_REFUSED_INVALID",
+                "That is not a value this setting takes. Nothing was changed.")
+            own.dealsSaidFor = copper
+        end
+    end
+    own.scheduleRefresh()
+end
+
 -- Watch's two switches under its idle pane: the sound and the chat line of a listing
 -- found, the same two settings the Settings page holds.
 function own.buildWatchSwitches(view, detail)
@@ -1163,6 +1261,40 @@ function own.buildWatchSpendHover(view, detail)
     call(hover, "Hide")
 end
 
+-- A deal's own rows on the Watch tab (Deals, WoW Forever), in the editor's place: Vendor
+-- pays and Profit, each a figure with its source on hover, and the one clause an unproven
+-- deal says, its detail on hover.
+function own.buildDealBlock(view, detail, block)
+    if view.kind ~= "watch" or type(BBB.WatchDealsOffered) ~= "function" then return end
+    local row = lineRow(block, 0)
+    if row == nil then return end
+    detail.dealBlock = row
+    block:Add(row, { measure = true })
+    row.vendorLabel = UI.Label(row, { key = "SHOP_DEALS_VENDOR", fallback = "Vendor pays",
+        font = "small", color = "text.mid" })
+    row.vendor = UI.MoneyText(row, { mode = "table", justify = "LEFT", pad = false })
+    row.profitLabel = UI.Label(row, { key = "SHOP_DEALS_PROFIT_ROW", fallback = "Profit",
+        font = "small", color = "text.mid" })
+    row.profit = UI.MoneyText(row, { mode = "table", justify = "LEFT", pad = false })
+    row.unproven = UI.Label(row, { key = "SHOP_DEALS_UNPROVEN",
+        fallback = "Not yet confirmed by a sale of yours.", font = "small", color = "text.mid",
+        wrap = true, maxLines = 2 })
+    row.vendorHover = UI.Frame(row, {})
+    row.unprovenHover = UI.Frame(row, {})
+    if type(UI.AttachTooltip) == "function" then
+        if row.vendorHover ~= nil then
+            UI.AttachTooltip(row.vendorHover, { bodyFn = function() return own.dealVendorHint() end })
+        end
+        if row.unprovenHover ~= nil then
+            UI.AttachTooltip(row.unprovenHover, { bodyFn = function()
+                return label("SHOP_DEALS_UNPROVEN_HINT",
+                    "One such item a visit. Sell it to confirm its price.")
+            end })
+        end
+    end
+    call(row, "Hide")
+end
+
 local function buildDetail(view, root)
     local detail = UI.Stack(root, { gap = "sm" })
     if detail == nil then return nil end
@@ -1242,6 +1374,7 @@ local function buildDetail(view, root)
 
     -- A local line's editor, between what the line is and what the search found.
     local editorRegions = own.buildEditor(detail, block)
+    own.buildDealBlock(view, detail, block)
 
     -- The cap line: its label, the money and the legend entry's name and age, folded
     -- the same way.
@@ -1307,9 +1440,9 @@ local function buildDetail(view, root)
     end
 
     -- The two stock presses (section 9.8). Plain buttons, deliberately: neither is an
-    -- economically consequential action — one moves a display-only number and the
-    -- other records a skip — so a confirmation shape would read as a third purchase
-    -- affordance.
+    -- economically consequential action — one lowers the remaining shown, which only
+    -- ever lowers what Buy next buys, and the other records a skip — so a confirmation
+    -- shape would read as a third purchase affordance.
     local stockRow = lineRow(offers, view.press)
     detail.stockRow = stockRow
     offers:Add(stockRow, { measure = true })
@@ -1349,6 +1482,17 @@ local function buildDetail(view, root)
     detail.quoteLine = UI.TextBlock(offers, { maxLines = 2, font = "small",
         color = "text.mid" })
     offers:Add(detail.quoteLine, { measure = true })
+    -- On Retail and WoW Forever the auction house's pane keeps that line's room while a line
+    -- is picked (own.holdQuoteRoom), so the quote coming moves nothing over it.
+    if own.updatedClient() then
+        detail.quoteRoom = UI.Frame(offers, {})
+        detail._quoteRoomSpec = { height = 0 }
+        offers:Add(detail.quoteRoom, detail._quoteRoomSpec)
+        call(detail.quoteRoom, "Hide")
+        detail.quoteProbe = UI.TextBlock(offers, { maxLines = 2, font = "small",
+            color = "text.mid" })
+        call(detail.quoteProbe, "Hide")
+    end
 
     -- The stack's fill, kept down: the room the item's rows leave stands between them
     -- and the bar as the gap before the bar (own.barGap), which is exact in the frame of
@@ -1362,7 +1506,7 @@ local function buildDetail(view, root)
     -- PANE TAKES THE BAR'S HEIGHT (OnHeight): the bar keeps the pane's foot and hugs what
     -- it shows, and a row it takes or gives after the paint (combat, a stale reading)
     -- re-lays the pane and refits the dock, never from inside this file's own paint.
-    detail.bar = UI.ActionBar(detail, { family = "buy", contextYields = true,
+    detail.bar = UI.ActionBar(detail, { family = "buy", contextYields = true, splitName = true,
         -- Watch's states swap Enable Buy next and Buy next: one place for both.
         tryAtPrimary = view.kind == "watch",
         -- The combat line names the press that comes back, as Auctioning's does; not over
@@ -1611,10 +1755,15 @@ local function watchShows(view, container, host)
     for _, frame in ipairs(frames) do
         if type(frame.HookScript) == "function" then
             pcall(frame.HookScript, frame, "OnShow", function() onMountShown(view) end)
-            -- The Watch tab lets go of its press the moment it leaves the screen.
+            -- The Watch tab lets go of its press the moment it leaves the screen, and a
+            -- Shopping mount of its standing purchase.
             if view.kind == "watch" then
                 pcall(frame.HookScript, frame, "OnHide", function()
                     own.watchMountHidden(view)
+                end)
+            else
+                pcall(frame.HookScript, frame, "OnHide", function()
+                    own.shopMountHidden(view)
                 end)
             end
         end
@@ -1736,7 +1885,66 @@ function own.buildWatchHeader(view, root)
     call(header.fixedLine, "Hide")
     call(header.message, "Hide")
     call(header.messageRoom, "Hide")
+    own.buildDealsHead(view, root, header)
     return header
+end
+
+-- Deals' part of the tab (WoW Forever, the pane inside the house alone): the mode choice
+-- on the header's first row, the minimum profit in the finder's place, and the two
+-- category ticks in the watch list's rectangle. Built where the engine loaded, drawn only
+-- where it offers Deals.
+function own.buildDealsHead(view, root, header)
+    if type(BBB.WatchDealsOffered) ~= "function" or type(UI.ChipGroup) ~= "function" then
+        return
+    end
+    local modes = UI.ChipGroup(header, { height = view.press, selected = "list",
+        chips = {
+            { id = "list", key = "SHOP_DEALS_MODE_LIST", fallback = "My list" },
+            { id = "deals", key = "SHOP_DEALS_MODE_DEALS", fallback = "Deals" },
+        },
+        onSelect = function(id) own.dealsModePress(id) end })
+    header.modes = modes
+    if modes ~= nil then
+        local chip = modes:Chip("deals")
+        if chip ~= nil then
+            chip._hintFn = function()
+                return label("SHOP_DEALS_MODE_HINT", "Listings a vendor pays more for than they cost.")
+            end
+        end
+        call(modes, "Hide")
+    end
+    header.profitLabel = UI.Label(header, { key = "SHOP_DEALS_PROFIT", fallback = "Minimum profit",
+        font = "body", color = "text.mid" })
+    -- The words' hover: what the minimum measures.
+    header.profitHover = UI.Frame(header, {})
+    if header.profitHover ~= nil and type(UI.AttachTooltip) == "function" then
+        UI.AttachTooltip(header.profitHover, { bodyFn = function()
+            return label("SHOP_DEALS_PROFIT_HINT", "What a vendor pays, less the listing's price.")
+        end })
+    end
+    header.profitBox = UI.MoneyInput(header, { width = 110, height = view.press,
+        onEnter = function(copper, valid) own.dealsProfitEntered(copper, valid) end,
+        onMode = function() own.scheduleRefresh() end })
+    -- Never empty for long (Enter or leaving puts the stored figure back): no example amount.
+    call(header.profitBox and header.profitBox.placeholder, "SetResolver", function() return "" end)
+    call(header.profitBox, "HookScript", "OnEditFocusLost", function(box)
+        own.dealsProfitEntered(box:GetCopper(), box:IsValid(), true)
+    end)
+    -- A refused amount's reason, under the box it stays in.
+    header.profitSaid = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
+    for _, region in ipairs({ header.profitLabel, header.profitHover, header.profitBox,
+        header.profitSaid }) do
+        call(region, "Hide")
+    end
+    local ticks = UI.Frame(root, {})
+    view.dealTicks = ticks
+    view.container.dealTicks = ticks
+    if ticks == nil or type(UI.CheckBox) ~= "function" then return end
+    for _, id in ipairs({ "weapons", "armor" }) do
+        ticks[id] = UI.CheckBox(ticks, { row = true, checked = true, height = view.press,
+            onToggle = function(on) own.dealsTickPress(id, on) end })
+    end
+    call(ticks, "Hide")
 end
 
 -- The room the finder's own line takes at `width`: the taller of its two sentences. While
@@ -1773,6 +1981,12 @@ local function buildView(container, host, kind)
     container.root = root
     root._shopView = view
     call(root, "SetScript", "OnSizeChanged", onRootSize)
+    -- The names' width is measured again each time the view comes into sight.
+    call(root, "HookScript", "OnShow", function()
+        view._namesWidth = nil
+        if type(view.runStrip) == "table" then view.runStrip._paceRoom = nil end
+        own.resetRooms(view)
+    end)
     call(root, "SetPoint", "TOPLEFT", container, "TOPLEFT", 0, 0)
     call(root, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
 
@@ -1815,9 +2029,22 @@ local function buildView(container, host, kind)
                 local ok, ids = pcall(announced.Selection, announced)
                 if ok and type(ids) == "table" then uid = ids[1] end
             end
+            -- On Retail and WoW Forever a click on the selected line keeps it: the list
+            -- shows the selection again and nothing else moves.
+            local held = not watching and uid == nil and own.updatedClient()
+                and own.viewTask(view) or nil
+            if held ~= nil and view.provider.indexOf[held.taskUid] ~= nil then
+                pcall(mirrorSelection, view)
+                return
+            end
             -- The click put the row under the pointer; nothing needs scrolling to it.
             view.scrolledTo = uid
-            BBB:ShoppingSelect(uid)
+            if watching then
+                BBB:ShoppingSelect(uid)
+            else
+                own.playerPicked = uid
+                own.pick(uid)
+            end
         end,
     })
     view.list = list
@@ -1988,7 +2215,8 @@ end
 -- else each under its own figure at the value column, folding before it is cut; both
 -- figures take one shape. A pane too short for those lines once it gave up the prose and
 -- the Use presses keeps the ages beside (detail._agesBeside, own.squeezeEditor's fourth
--- rung), cut but whole on the grid's hover (own.hoverAge).
+-- rung; the auction house's pane takes it first, own.PANE_RUNGS), cut but whole on the grid's
+-- hover (own.hoverAge).
 function own.layoutAges(detail, width)
     local editRow = detail.editRow
     if editRow == nil then return false end
@@ -2016,6 +2244,9 @@ function own.layoutAges(detail, width)
         -- Shown with its figure and down with it: the chip is the pane's child.
         setShown(chip, row ~= nil)
         if row ~= nil and under and ageRow ~= nil then
+            -- The figure starts at the value column with its age under it, as every
+            -- other value on the pane does.
+            call(row.value, "SetJustifyH", "LEFT")
             call(chip, "SetWordWrap", true)
             call(chip, "SetMaxLines", 2)
             call(chip, "ClearAllPoints")
@@ -2030,6 +2261,7 @@ function own.layoutAges(detail, width)
             -- A figure that is not shown keeps its chip where it was, hidden: it is
             -- cleared, not placed, when its line leaves the pane.
             if chip ~= nil and row ~= nil and row.value ~= nil then
+                call(row.value, "SetJustifyH", "RIGHT")
                 call(chip, "SetWordWrap", false)
                 call(chip, "ClearAllPoints")
                 call(chip, "SetPoint", "LEFT", row.value, "RIGHT", sm, 0)
@@ -2269,6 +2501,12 @@ function own.layoutEditor(detail, width)
     end
 end
 
+-- On Retail and WoW Forever the auction house's pane takes own.squeezeEditor's rungs with the
+-- market ages' own lines first (back beside their figures, still drawn, and under them again
+-- where a later rung leaves the room), then the prose, and the presses after every line of
+-- words.
+own.PANE_RUNGS = { 4, 1, 2, 3, 5, 6 }
+
 -- The rungs a local line's editor gives up on a pane too short for it, in order: the
 -- prose; the two presses that save a market figure; the market ages' own lines (back
 -- beside their figures, cut but whole on hover); the market line itself; last, the
@@ -2326,11 +2564,24 @@ function own.layoutHeader(view, width, squeeze, toggle)
     local small = themeSpace("sm", 4)
     local y = 0
     -- The picker takes what the New list press leaves (all of the row while the empty
-    -- list offers that press itself).
+    -- list offers that press itself). Where the name it shows could not stand whole beside
+    -- that press, the picker takes the whole row and New list stands on a row of its own
+    -- under it, so the list's presses keep their row. Every name the picker offers is
+    -- measured at the most items it can hold, so neither another list nor an add moves the
+    -- header. A pane short enough to give up the list's row (rung 3) stands New list beside
+    -- the picker again, and so do the Classic manifests, whose picker cuts its name as before.
     local newWidth = shownFlag(header.newList) and (frameWidth(header.newList, 90) + gap) or 0
-    pin(header.newList, "TOPRIGHT", header, "TOPRIGHT", 0, 0)
+    local newDown = squeeze < 3 and newWidth > 0 and own.updatedClient()
+        and own.pickerNeed(view) > width - newWidth
     pin(header.picker, "TOPLEFT", header, "TOPLEFT", 0, 0)
-    call(header.picker, "SetWidth", math.max(80, width - newWidth))
+    if newDown then
+        call(header.picker, "SetWidth", width)
+        y = y + row + small
+        pin(header.newList, "TOPLEFT", header, "TOPLEFT", 0, -y)
+    else
+        pin(header.newList, "TOPRIGHT", header, "TOPRIGHT", 0, 0)
+        call(header.picker, "SetWidth", math.max(80, width - newWidth))
+    end
     y = y + row + small
     if shownFlag(header.drop) then
         pin(header.drop, "TOPLEFT", header, "TOPLEFT", 0, -y)
@@ -2339,6 +2590,11 @@ function own.layoutHeader(view, width, squeeze, toggle)
     end
     local toggleWidth = toggle ~= nil and (frameWidth(toggle, 100) + gap) or 0
     local toggleTop = nil
+    -- ONE HEIGHT FOR THE VISIT on Retail and WoW Forever: the press row keeps the room its
+    -- every press takes and the message its one line, whatever the moment draws there, so
+    -- no row of the list under the header moves on a pick, an add or a sentence.
+    local steady = squeeze == 0 and own.steadyHeader(view)
+    local bandTop = y
     if shownFlag(header.nameBox) then
         local saveWidth, cancelWidth = frameWidth(header.save, 70), frameWidth(header.cancel, 70)
         local labelWidth = shownFlag(header.nameLabel) and (textWidth(header.nameLabel) + gap) or 0
@@ -2359,6 +2615,15 @@ function own.layoutHeader(view, width, squeeze, toggle)
         local room = math.max(40, width - cancelWidth - deleteWidth - 3 * gap)
         header.confirm:SetTextWidth(room)
         call(header.confirm, "SetWidth", room)
+        -- A steady header's question stays inside the room its press row keeps: where its
+        -- lines would pass that room, one line, the whole on its hover.
+        if own.updatedClient() then
+            header.confirm:SetMaxLines(nil)
+            if steady and (header.confirm:ContentHeight() or 0)
+                > own.pressBand(header, width - toggleWidth, row) then
+                header.confirm:SetMaxLines(1)
+            end
+        end
         local height = header.confirm:ContentHeight() or 0
         call(header.confirm, "SetHeight", height)
         local used = math.max(row, height)
@@ -2384,23 +2649,88 @@ function own.layoutHeader(view, width, squeeze, toggle)
         end
         if used > 0 then y = y + used + small end
     end
+    if steady then
+        y = math.max(y, bandTop + own.pressBand(header, width - toggleWidth, row) + small)
+    end
     if toggle ~= nil and toggleTop == nil then
         -- Naming a list or asking about a delete: the run press keeps a row of its own.
         toggleTop = y
         y = y + row + small
     end
     if toggle ~= nil then pin(toggle, "TOPRIGHT", header, "TOPRIGHT", 0, -toggleTop) end
-    if shownFlag(header.message) then
-        header.message:SetTextWidth(width)
-        call(header.message, "SetWidth", width)
-        pin(header.message, "TOPLEFT", header, "TOPLEFT", 0, -y)
-        local height = header.message:ContentHeight() or 0
-        call(header.message, "SetHeight", height)
-        y = y + height + small
+    local lineRoom = steady and own.messageLine(header, width) or 0
+    if shownFlag(header.message) or lineRoom > 0 then
+        local height = 0
+        if shownFlag(header.message) then
+            header.message:SetTextWidth(width)
+            call(header.message, "SetWidth", width)
+            pin(header.message, "TOPLEFT", header, "TOPLEFT", 0, -y)
+            height = header.message:ContentHeight() or 0
+            call(header.message, "SetHeight", height)
+        end
+        y = y + math.max(height, lineRoom) + small
     end
     local height = math.max(0, y - small)
     header._shopHeight = height
     return height
+end
+
+-- The width the picker needs to show every choice it offers whole at the most items each can
+-- hold (a list's own cap, every row's for the other choices), or 0 where it cannot say: one
+-- answer whichever list is in view, so the header holds one form for every list.
+function own.pickerNeed(view)
+    local header = view.header
+    local picker = header and header.picker
+    if type(picker) ~= "table" or type(picker.FitWidth) ~= "function" then return 0 end
+    local ok, fit = pcall(picker.FitWidth, picker)
+    if not ok or type(fit) ~= "number" then return 0 end
+    -- Never shown: it measures each name as the picker writes it, through the untrusted call.
+    if header.pickerRoom == nil then
+        header.pickerRoom = UI.Label(header, { font = "body", hideOnRefusal = false }) or false
+        if header.pickerRoom then pin(header.pickerRoom, "TOPLEFT", header, "TOPLEFT", 0, 0) end
+        call(header.pickerRoom, "Hide")
+    end
+    local caption, probe = picker.caption, header.pickerRoom
+    if caption == nil or not probe then return fit end
+    local chrome = fit - UI.TextWidth(caption, 0)
+    local widest = 0
+    for _, choice in ipairs(BBB:ShoppingListChoices()) do
+        local most = choice.listId ~= nil and (tonumber(BBB.SHOPPING_LOCAL_LINES_PER_LIST_MAX) or 150)
+            or (tonumber(BBB.SHOPPING_LOCAL_LINES_TOTAL_MAX) or 1500)
+        probe:SetUntrusted(TEXT.pickEntry(choice.label, math.max(tonumber(choice.count) or 0, most)))
+        widest = math.max(widest, UI.TextWidth(probe, 0))
+    end
+    probe:Clear()
+    if widest <= 0 then return fit end
+    return math.ceil(chrome + widest)
+end
+
+-- The height the header's press row keeps on Retail and WoW Forever: the row its five list
+-- presses flow into at `width`, which every other form of that row (a name box, a delete
+-- question held to it, the copy press) fits inside.
+function own.pressBand(header, width, row)
+    local items = {}
+    for _, name in ipairs({ "rename", "delete", "fillCaps", "moveUp", "moveDown" }) do
+        if header[name] ~= nil then
+            items[#items + 1] = { width = frameWidth(header[name], 80), place = function() end }
+        end
+    end
+    return math.max(row, own.flow(header, items, width, row))
+end
+
+-- The room of the header's one message line at `width` (0 where the header keeps none),
+-- measured as the line stands: a sentence on one line, and one cut to it.
+function own.messageLine(header, width)
+    local probe = header.messageRoom
+    if probe == nil then return 0 end
+    probe:SetTextWidth(width)
+    local room = 0
+    for _, words in ipairs({ TEXT.findPlaceholder, TEXT.findHint }) do
+        probe:SetResolver(words)
+        room = math.max(room, probe:ContentHeight() or 0)
+    end
+    probe:Clear()
+    return room
 end
 
 -- The width the add box needs for its hint whole: the hint's words and the box's insets on
@@ -2429,7 +2759,19 @@ function own.layoutWatchHeader(view, width, toggle)
     local header = view.header
     if type(header) ~= "table" then return 0 end
     local gap, small = themeSpace("md", 8), themeSpace("sm", 4)
-    local y = 0
+    -- Deals (the pane inside the house): the mode choice on a row of its own with the tab's
+    -- press at its right, so neither moves when the mode does; the rows under it take the
+    -- whole width.
+    local top = 0
+    if shownFlag(header.modes) then
+        header.modes:Layout()
+        pin(header.modes, "TOPLEFT", header, "TOPLEFT", 0, 0)
+        if toggle ~= nil then pin(toggle, "TOPRIGHT", header, "TOPRIGHT", 0, 0) end
+        toggle = nil
+        top = view.press + small
+        if view._dealsShown then return own.layoutDealsRow(view, width, top) end
+    end
+    local y = top
     local fixed = header.fixedLine
     local box = header.finder ~= nil and header.finder.box or nil
     local toggleWidth = toggle ~= nil and (frameWidth(toggle, 60) + gap) or 0
@@ -2437,7 +2779,7 @@ function own.layoutWatchHeader(view, width, toggle)
     -- it stands at the right of a row of its own under the first, in every state, so it
     -- never moves. Decided while the box is on screen and kept while it is not.
     if shownFlag(box) then
-        pin(box, "TOPLEFT", header, "TOPLEFT", 0, 0)
+        pin(box, "TOPLEFT", header, "TOPLEFT", 0, -top)
         call(box, "SetWidth", width)
         header._pressBelow = toggle ~= nil and own.watchHintCut(box, width, toggleWidth)
     end
@@ -2458,7 +2800,7 @@ function own.layoutWatchHeader(view, width, toggle)
         end
         used = math.max(toggle ~= nil and view.press or 0, height)
         pin(fixed, "TOPLEFT", header, "TOPLEFT", 0,
-            -math.max(0, math.floor((used - height) / 2)))
+            -(top + math.max(0, math.floor((used - height) / 2))))
     end
     if used > 0 or toggle ~= nil then y = y + used + small end
     if toggle ~= nil then pin(toggle, "TOPRIGHT", header, "TOPRIGHT", 0, below and -y or 0) end
@@ -2483,6 +2825,83 @@ function own.layoutWatchHeader(view, width, toggle)
     local height = math.max(0, y - small)
     header._shopHeight = height
     return height
+end
+
+-- A deal's own rows at `width`: two figures under their words, one column for both, and
+-- the unproven clause folded under them; the row is as tall as they are.
+function own.layoutDealBlock(detail, width)
+    local row = detail.dealBlock
+    if row == nil or not shownFlag(row) then return end
+    local gap, small = themeSpace("md", 8), themeSpace("sm", 4)
+    local line = LAYOUT.LINE_HEIGHT
+    local column = math.ceil(math.max(textWidth(row.vendorLabel), textWidth(row.profitLabel))) + gap
+    local y = 0
+    local function figure(labelRegion, money)
+        pin(labelRegion, "LEFT", row, "TOPLEFT", 0, -(y + math.floor(line / 2)))
+        pin(money, "LEFT", row, "TOPLEFT", column, -(y + math.floor(line / 2)))
+        y = y + line
+    end
+    figure(row.vendorLabel, row.vendor)
+    place(row.vendorHover, row, 0, 0, math.max(1, math.min(width, column + textWidth(row.vendor))), line)
+    if row._profitLive then figure(row.profitLabel, row.profit) end
+    if row._unprovenLive then
+        y = y + small
+        local clause = row.unproven
+        call(clause, "SetWidth", width)
+        pin(clause, "TOPLEFT", row, "TOPLEFT", 0, -y)
+        local height = math.ceil(UI.TextHeight(clause, line))
+        place(row.unprovenHover, row, 0, -y,
+            math.max(1, math.min(width, math.ceil(textWidth(clause)))), height)
+        y = y + height
+    end
+    row._shopHeight = y
+    call(row, "SetHeight", y)
+end
+
+-- Deals' second header row under the chips: the minimum profit's words and its box, and a
+-- refused amount's reason under them. Answers the header's height.
+function own.layoutDealsRow(view, width, top)
+    local header = view.header
+    local gap, small = themeSpace("md", 8), themeSpace("sm", 4)
+    local labelRegion, box = header.profitLabel, header.profitBox
+    local words = math.ceil(textWidth(labelRegion))
+    local boxWidth = UI.MoneyInputWidth(box, 110)
+    local mid = -(top + math.floor(view.press / 2))
+    pin(labelRegion, "LEFT", header, "TOPLEFT", 0, mid)
+    place(header.profitHover, header, 0, -top, words, view.press)
+    pin(box, "TOPLEFT", header, "TOPLEFT", math.min(words + gap, math.max(0, width - boxWidth)), -top)
+    call(box, "SetWidth", boxWidth)
+    local y = top + view.press + small
+    local said = header.profitSaid
+    if shownFlag(said) then
+        said:SetTextWidth(width)
+        call(said, "SetWidth", width)
+        pin(said, "TOPLEFT", header, "TOPLEFT", 0, -y)
+        local height = said:ContentHeight() or 0
+        call(said, "SetHeight", height)
+        y = y + height + small
+    end
+    local height = math.max(0, y - small)
+    header._shopHeight = height
+    return height
+end
+
+-- Deals' two ticks in the watch list's rectangle, one row each at its top.
+function own.placeDealTicks(view, root, x, y, width)
+    local ticks = view.dealTicks
+    if ticks == nil or not shownFlag(ticks) then return false end
+    local rowHeight, small = view.press, themeSpace("sm", 4)
+    local rows = 0
+    for _, id in ipairs({ "weapons", "armor" }) do
+        local tick = ticks[id]
+        if shownFlag(tick) then
+            local fit = math.min(width, tonumber(call(tick, "Measure")) or width)
+            place(tick, ticks, 0, -rows * (rowHeight + small), fit, rowHeight)
+            rows = rows + 1
+        end
+    end
+    place(ticks, root, x, y, width, math.max(1, rows * (rowHeight + small)))
+    return true
 end
 
 -- The list's height for `rows` rows under its header, at `pitch` (listPitch).
@@ -2557,14 +2976,27 @@ local function layoutRunStrip(view, width, compact, barWidth)
         local pane = own.inPane(view)
         local footed = not view.dock or pane
         local pressTop = 0
+        -- In the pane the count the pace stands beside keeps one width: the pace's widest form
+        -- is set aside from the run's first count, so the pace appearing moves nothing; the
+        -- sentence's kept room is measured at that width for the visit.
+        local roomWidth = width - paceWidth
+        if pane and own.updatedClient() then
+            roomWidth = width - own.paceRoom(strip) - gap
+            paceWidth = strip._paced and (width - roomWidth) or 0
+        end
         call(progress, "SetWidth", width - paceWidth)
         progress:SetTextWidth(width - paceWidth)
         local over = themeSpace("xs", 2)
         if pane then over = themeSpace("sm", 4) end
-        -- In the pane a sentence over the press that folds to a second line takes a taller
-        -- strip, so it never reaches the press: the list over it gives up that line.
+        -- In the pane a sentence over the press may fold to a second line: the strip keeps
+        -- that line's room in every state, so the list over it never gives a line up as the
+        -- sentence comes and goes, and the sentence stands on the press.
         local lines = LAYOUT.STRIP_LINE_HEIGHT
-        if pane then lines = math.max(lines, progress:ContentHeight() or 0) end
+        local stands = lines
+        if pane then
+            stands = math.max(lines, progress:ContentHeight() or 0)
+            lines = math.max(stands, own.stripRoom(strip, roomWidth))
+        end
         height = LAYOUT.STRIP_WIDE_HEIGHT
         if footed then
             local foot = tonumber(call(view.detail and view.detail.bar, "Foot")) or 0
@@ -2586,7 +3018,7 @@ local function layoutRunStrip(view, width, compact, barWidth)
         -- in a dock's tab.
         local second = press + 6
         if footed then
-            second = math.max(0, pressTop - math.ceil(lines) - over)
+            second = math.max(0, pressTop - math.ceil(stands) - over)
         end
         pin(pace, "TOPRIGHT", strip, "TOPRIGHT", 0, -second)
         pin(progress, "TOPLEFT", strip, "TOPLEFT", 0, -second)
@@ -2594,6 +3026,39 @@ local function layoutRunStrip(view, width, compact, barWidth)
     strip._shopHeight = height
     return height
 end
+-- The width of the pace's widest form in the strip's own face, measured once a showing.
+function own.paceRoom(strip)
+    if strip._paceRoom ~= nil then return strip._paceRoom end
+    if strip.paceProbe == nil then
+        strip.paceProbe = UI.Label(strip, { font = "small" }) or false
+        if strip.paceProbe then pin(strip.paceProbe, "TOPLEFT", strip, "TOPLEFT", 0, 0) end
+        call(strip.paceProbe, "Hide")
+    end
+    local probe = strip.paceProbe
+    if not probe then return 0 end
+    setResolver(probe, function() return TEXT.runPace(99900) end)
+    strip._paceRoom = textWidth(probe)
+    clearLabel(probe)
+    return strip._paceRoom
+end
+
+-- The room of the strip's sentence at its two lines at `width`, measured once a width.
+function own.stripRoom(strip, width)
+    if strip.roomProbe == nil then
+        strip.roomProbe = UI.TextBlock(strip, { maxLines = 2, font = "small" }) or false
+        call(strip.roomProbe, "Hide")
+    end
+    local probe = strip.roomProbe
+    if not probe or width == nil or width <= 0 then return 0 end
+    if strip._roomWidth ~= width then
+        probe:SetTextWidth(width)
+        probe:SetResolver(function() return TEXT.runThrottled(99) .. " " .. TEXT.runDone() end)
+        strip._roomWidth, strip._roomHeight = width, probe:ContentHeight() or 0
+        probe:Clear()
+    end
+    return strip._roomHeight
+end
+
 -- Whether three regions' words fit one line of `width`, with the gaps between them.
 local function fitsOneLine(first, second, third, width)
     local gap = themeSpace("md", 8)
@@ -2674,11 +3139,12 @@ local function fitColumns(detail, width)
     local fitted = detail._bandColumns or {}
     for index = #fitted, 1, -1 do fitted[index] = nil end
     for index, token in ipairs(BBB:ShoppingColumns()) do fitted[index] = token end
+    own.measureBandHeads(detail)
     local gap = themeSpace("sm", 4)
     local function total()
         local sum = 0
         for index, token in ipairs(fitted) do
-            sum = sum + columnWidth(token) + (index > 1 and gap or 0)
+            sum = sum + own.bandColumnWidth(detail, token) + (index > 1 and gap or 0)
         end
         return sum
     end
@@ -2702,6 +3168,28 @@ local function fitColumns(detail, width)
     detail._bandSpread = #fitted > 1
         and math.max(0, math.floor((width - total()) / (#fitted - 1))) or 0
     return fitted
+end
+
+-- Each column's width on the band: its own, or its head's words where a translation makes
+-- them wider, so the head is never cut while the band has the room.
+function own.measureBandHeads(detail)
+    local widths = detail._bandWidths or {}
+    detail._bandWidths = widths
+    for _, token in ipairs(UI.SHOPPING_COLUMNS) do
+        local width = columnWidth(token)
+        local head = detail.bandHead and detail.bandHead[token] or nil
+        if head ~= nil then
+            setResolver(head, COLS.text[token])
+            local need = math.ceil(textWidth(head))
+            if need > width then width = need end
+        end
+        widths[token] = width
+    end
+end
+
+function own.bandColumnWidth(detail, token)
+    local widths = detail._bandWidths
+    return (widths ~= nil and widths[token]) or columnWidth(token)
 end
 
 -- One cell, by column token. Every arm answers from the CURRENT response or from the
@@ -2801,16 +3289,18 @@ local function fillBand(detail)
     end
     local top = well ~= nil and 0 or title
     for _, token in ipairs(detail._bandColumns or {}) do
-        local width = columnWidth(token)
+        local width = own.bandColumnWidth(detail, token)
         local head = detail.bandHead[token]
         if head ~= nil then
             setResolver(head, COLS.text[token])
+            call(head, "SetWidth", width)
             pin(head, "TOPLEFT", frame, "TOPLEFT", x, -(top + 2))
             call(head, "Show")
         end
         for index = 1, math.min(rows, #band) do
             local cell = detail.band[index] and detail.band[index][token] or nil
             if cell ~= nil then
+                call(cell, "SetWidth", width)
                 pin(cell, "TOPLEFT", frame, "TOPLEFT", x,
                     -(top + LAYOUT.BAND_HEAD_HEIGHT + (index - 1) * LAYOUT.BAND_ROW_HEIGHT + 3))
                 paintCell(cell, token, band[index], capCopper)
@@ -2894,8 +3384,13 @@ function own.fitSurfaces(detail)
     if well ~= nil then
         local task = shownFlag(detail.item)
         if width ~= nil then well:SetTextWidth(width) end
-        well._shopFill = task and 1 or nil
-        setShown(well, task)
+        -- The narrow window's empty well stands down, so the list above takes its room
+        -- (own.wellBack brings it back with what the list leaves).
+        well._shopFill = nil
+        local yielded = task and detail._wellYields == true and (well:ContentHeight() or 0) <= 0
+        detail._wellYielded = yielded or nil
+        well._shopFill = (task and not yielded) and 1 or nil
+        setShown(well, task and not yielded)
     end
 end
 
@@ -2949,7 +3444,7 @@ function own.watchNamesRoom(list, provider)
     if width == nil or width <= 0 or type(UI.ListDeclaredWidth) ~= "function" then return nil end
     if own.watchLeastColumns == nil then
         local columns = {}
-        for index, column in ipairs(provider.columns) do
+        for index, column in ipairs(own.baseColumns(provider)) do
             if column.key == "status" then
                 local copy = {}
                 for key, value in pairs(column) do copy[key] = value end
@@ -2966,6 +3461,198 @@ function own.watchNamesRoom(list, provider)
     return math.max(floor, width - whole + floor)
 end
 
+-- On Retail and WoW Forever, the list's width that holds whole every name it held when the
+-- view came into sight, beside the quantity and status columns (Max price gives way first):
+-- measured at the first layout in sight, again once the list goes from no rows to some or a
+-- name that stood as its id resolves (own.nameHeard), and kept until the view is shown again;
+-- it never narrows meanwhile, so a line added, picked or removed moves nothing under the
+-- pointer. 0 while out of sight or with no named line.
+function own.namesNeed(view)
+    local kept = view._namesWidth
+    local rows = type(view.provider) == "table" and view.provider.rows or nil
+    local arrived = view._namesEmpty and type(rows) == "table" and #rows > 0
+    if kept ~= nil and not arrived and not view._namesAgain then return kept end
+    if not viewIsVisible(view) then return kept or 0 end
+    view._namesAgain = nil
+    view._namesWidth = math.max(kept or 0, own.measureNames(view))
+    return view._namesWidth
+end
+
+-- A name that stood as its id has resolved (GET_ITEM_INFO_RECEIVED, which the client sends
+-- only for an item it had not cached): a view listing that item measures its kept width
+-- again at its next layout.
+function own.nameHeard(itemId)
+    if itemId == nil then return end
+    for _, view in ipairs(views) do
+        local unread = view._namesUnread
+        local listed = type(view.provider) == "table" and type(view.provider.itemSet) == "table"
+            and view.provider.itemSet[itemId]
+        if (type(unread) == "table" and unread[itemId]) or listed then
+            if type(unread) == "table" then unread[itemId] = nil end
+            view._namesAgain = true
+        end
+    end
+end
+
+-- The view's measuring label for names: never shown, and anchored so it holds a rectangle.
+function own.nameProbe(view)
+    if view.nameProbe == nil then
+        view.nameProbe = UI.Label(view.root, { font = "body" }) or false
+        if view.nameProbe then pin(view.nameProbe, "TOPLEFT", view.root, "TOPLEFT", 0, 0) end
+        call(view.nameProbe, "Hide")
+    end
+    return view.nameProbe
+end
+
+function own.measureNames(view)
+    local list, provider = view.list, view.provider
+    local rows = type(provider) == "table" and provider.rows or nil
+    view._namesEmpty = type(rows) ~= "table" or #rows == 0
+    view._namesUnread = nil
+    if type(rows) ~= "table" or #rows == 0 or type(provider.columns) ~= "table"
+        or type(UI.ListDeclaredWidth) ~= "function" then
+        return 0
+    end
+    local whole = own.declaredWithout(own.baseColumns(provider), "cap")
+    if whole == nil then return 0 end
+    view._namesRest = whole - UI.SHOPPING_LIST_ITEM_MIN_WIDTH
+    local probe = own.nameProbe(view)
+    if not probe then return 0 end
+    local widest = 0
+    for index in ipairs(rows) do
+        local itemId = provider.itemIds and provider.itemIds[index]
+        if itemId ~= nil then
+            local name = own.itemName(itemId)
+            if name == "#" .. tostring(itemId) then
+                view._namesUnread = view._namesUnread or {}
+                view._namesUnread[itemId] = true
+            end
+            probe:SetUntrusted(name)
+            widest = math.max(widest, textWidth(probe))
+        end
+    end
+    clearLabel(probe)
+    if widest <= 0 then return 0 end
+    local row = call(list, "RowAt", 1)
+    local cell = type(row) == "table" and type(row.cells) == "table" and row.cells.item or nil
+    local inset = tonumber(call(cell, "NameInset")) or themeRow(nil, 20)
+    return math.ceil(whole - UI.SHOPPING_LIST_ITEM_MIN_WIDTH + inset + widest)
+end
+
+-- The column set a provider was built with, before any floor this file raised (own.fitNames).
+own.columnBases = setmetatable({}, { __mode = "k" })
+
+function own.baseColumns(provider)
+    local base = own.columnBases[provider]
+    if base == nil then
+        base = provider.columns
+        own.columnBases[provider] = base
+    end
+    return base
+end
+
+-- The width `columns` declare with the column `key` left out, or nil (UI.ListDeclaredWidth).
+function own.declaredWithout(columns, key)
+    if type(UI.ListDeclaredWidth) ~= "function" then return nil end
+    local kept = {}
+    for _, column in ipairs(columns) do
+        if column.key ~= key then kept[#kept + 1] = column end
+    end
+    local ok, whole = pcall(UI.ListDeclaredWidth, kept)
+    return ok and tonumber(whole) or nil
+end
+
+-- `base` with the item column's floor raised to `need`, never past `most`; `base` itself
+-- where that is no more than the floor it declares. One set a floor, kept.
+own.floorSets = setmetatable({}, { __mode = "k" })
+
+function own.floorColumns(base, need, most)
+    local floor = math.min(math.ceil(need), math.floor(most))
+    if floor <= UI.SHOPPING_LIST_ITEM_MIN_WIDTH then return base end
+    local sets = own.floorSets[base]
+    if sets == nil then
+        sets = {}
+        own.floorSets[base] = sets
+    end
+    if sets[floor] == nil then
+        local copy = {}
+        for index, column in ipairs(base) do
+            if column.key == "item" then
+                local raised = {}
+                for key, value in pairs(column) do raised[key] = value end
+                raised.minWidth = floor
+                column = raised
+            end
+            copy[index] = column
+        end
+        sets[floor] = copy
+    end
+    return sets[floor]
+end
+
+-- The widest name Watch's rows draw on their first line (a variant's head where the list
+-- folds its suffix under it), with the cell's inset: 0 with none.
+function own.watchHeadsNeed(view)
+    local list, provider = view.list, view.provider
+    local rows = type(provider) == "table" and provider.rows or nil
+    if type(rows) ~= "table" or #rows == 0 then return 0 end
+    local probe = own.nameProbe(view)
+    if not probe then return 0 end
+    local folded = call(list, "HasSubline") == true
+    local widest = 0
+    for index, task in ipairs(rows) do
+        local itemId, suffix = provider.itemIds[index], tonumber(task.suffix)
+        if itemId ~= nil then
+            local name = nil
+            if suffix ~= nil and suffix > 0 then
+                local got, _, tail = ask("ItemVersionName", itemId, suffix)
+                if type(got) == "string" and got ~= "" then
+                    name = (folded and tail ~= nil) and got:sub(1, #got - #tail) or got
+                end
+            end
+            probe:SetUntrusted(name or own.itemName(itemId))
+            widest = math.max(widest, textWidth(probe))
+        end
+    end
+    clearLabel(probe)
+    if widest <= 0 then return 0 end
+    local row = call(list, "RowAt", 1)
+    local cell = type(row) == "table" and type(row.cells) == "table" and row.cells.item or nil
+    return (tonumber(call(cell, "NameInset")) or themeRow(nil, 20)) + widest
+end
+
+-- ON RETAIL AND WOW FOREVER A LIST'S NAMES KEEP THEIR ROOM BEFORE THE COLUMN THAT GIVES WAY
+-- FOR THEM: Shopping's Max price, where the list cannot grow for the names it held when it came
+-- into sight (own.namesNeed), and Watch's quantity in the auction house's pane, under the names
+-- its rows draw. The item column's floor is what the names need, never more than the list leaves
+-- it beside the columns that stay, so nothing else gives way; elsewhere the declared set.
+function own.fitNames(view, listWidth, wide, watchPane)
+    local provider, list = view.provider, view.list
+    if type(provider) ~= "table" or type(list) ~= "table" or type(provider.columns) ~= "table" then
+        return
+    end
+    local base = own.baseColumns(provider)
+    local set = base
+    if view.kind == "watch" then
+        local need = (watchPane and own.updatedClient()) and own.watchHeadsNeed(view) or 0
+        local whole = need > 0 and own.declaredWithout(base, "qty") or nil
+        if whole ~= nil then
+            set = own.floorColumns(base, need,
+                listWidth - whole + UI.SHOPPING_LIST_ITEM_MIN_WIDTH)
+        end
+    elseif wide then
+        local need, rest = view._namesWidth, view._namesRest
+        if need ~= nil and need > 0 and rest ~= nil then
+            set = own.floorColumns(base, need - rest, listWidth - rest)
+        end
+    end
+    view._columns = set
+    if provider.columns ~= set then
+        provider.columns = set
+        pcall(list.SetProvider, list, provider)
+    end
+end
+
 function own.watchNamesFold(view)
     local list, provider = view.list, view.provider
     local rows = type(provider) == "table" and provider.rows or nil
@@ -2976,11 +3663,7 @@ function own.watchNamesFold(view)
     local room = own.watchNamesRoom(list, provider)
     if room == nil then return false end
     room = room - inset
-    if view.nameProbe == nil then
-        view.nameProbe = UI.Label(view.root, { font = "body" }) or false
-        call(view.nameProbe, "Hide")
-    end
-    local probe = view.nameProbe
+    local probe = own.nameProbe(view)
     if not probe then return false end
     local folds = false
     for index, task in ipairs(rows) do
@@ -3104,20 +3787,147 @@ function own.standPaneWell(detail)
     return false
 end
 
+-- THE QUOTE LINE'S ROOM in the auction house's pane on Retail and WoW Forever: while a line
+-- is picked, the spacer under the quote line stands what the line leaves of the room its
+-- longest sentence takes, so the listings well over it holds one height through a purchase.
+function own.holdQuoteRoom(detail)
+    local spacer, spec = detail.quoteRoom, detail._quoteRoomSpec
+    if spacer == nil or spec == nil then return end
+    local room = 0
+    if detail._inPane and shownFlag(detail.item) and not detail._quoteGiven then
+        room = own.quoteRoom(detail)
+    end
+    local line = shownFlag(detail.quoteLine) and (detail.quoteLine:ContentHeight() or 0) or 0
+    if line > 0 then
+        spec.gap, spec.height = 0, room - line
+    else
+        spec.gap, spec.height = nil, room
+    end
+    setShown(spacer, spec.height > 0)
+end
+
+-- THE VISIT'S ROOMS in the auction house's pane on Retail and WoW Forever: the quote line's
+-- room, then the bar's own row for its line and its room between rows (its snug form, which
+-- keeps the state line a search or a wait is said on). Where a state laid out with no purchase
+-- on its way would cost the item's rows a line or a press for them, they give way in that
+-- order, each only where the state leaves it empty and before the visit's first purchase, so
+-- a purchase, the walk after it and every pick after that keep the quote line and the bar where
+-- they stood; the bar's only while its line holds no figures. What gave way stays given until
+-- the view leaves the screen or the pane changes size.
+own.ROOM_QUOTE, own.ROOM_SNUG = 1, 2
+
+function own.roomLevel(view)
+    return view._roomLevel or 0
+end
+
+function own.resetRooms(view)
+    view._roomLevel, view._roomsHeld = nil, nil
+    if type(view.detail) == "table" then view.detail._quoteGiven = nil end
+end
+
+-- Whether a purchase stands on the pane or is on its way: its quote, or a press past Buy next.
+function own.purchaseOn(detail)
+    if shownFlag(detail.quoteLine) then return true end
+    for _, press in ipairs({ detail.buy, detail.buyCommodity }) do
+        local phase, stage = call(press, "Phase"), call(press, "Stage")
+        if phase == "pending" or phase == "review" or phase == "blizzard_confirm"
+            or (type(stage) == "number" and stage > 1) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Whether the bar's line holds a press's figures beside its item.
+function own.lineFigures(bar)
+    for _, region in ipairs({ bar.contextQty, bar.contextUnit, bar.contextTotal }) do
+        if shownFlag(region) then return true end
+    end
+    return false
+end
+
+-- The next room given back, where the state leaves it empty. Answers whether one was.
+function own.raiseRooms(view, detail, bar)
+    if own.purchaseOn(detail) then
+        view._roomsHeld = true
+        return false
+    end
+    if view._roomsHeld then return false end
+    local level = own.roomLevel(view) + 1
+    if level > own.ROOM_SNUG then return false end
+    if level == own.ROOM_SNUG and own.lineFigures(bar) then return false end
+    view._roomLevel = level
+    detail._quoteGiven = true
+    if level == own.ROOM_SNUG then
+        call(bar, "SetKeepLine", true, true)
+        call(bar, "SetSnug", true)
+    end
+    return true
+end
+
+-- The quote line's sentences at the figures of a large purchase, for the room it keeps; the
+-- sentence with no countdown only on a client that cannot say how long a quote stands.
+own.QUOTE_WORDS = {
+    function() return TEXT.quoteServer(999, 99999999, 30) end,
+    function() return TEXT.quoteRanOut(999, 99999999) end,
+    function() return TEXT.quoteEstimate(999, 99999999) end,
+}
+own.QUOTE_NO_CLOCK = function() return TEXT.quoteServer(999, 99999999, nil) end
+
+-- The height the quote line's longest sentence takes at the pane's width, measured once a
+-- width.
+function own.quoteRoom(detail)
+    local probe = detail.quoteProbe
+    local width = tonumber(call(detail, "Width")) or detail._shopColumn
+    if probe == nil or width == nil then return 0 end
+    width = width - 2 * (tonumber(detail._padding) or 0)
+    if width <= 0 then return 0 end
+    if detail._quoteRoomWidth ~= width then
+        probe:SetTextWidth(width)
+        local most = 0
+        local house = rawget(_G, "C_AuctionHouse")
+        local clock = type(house) == "table" and type(house.GetQuoteDurationRemaining) == "function"
+        for index = 1, #own.QUOTE_WORDS + 1 do
+            local words = own.QUOTE_WORDS[index] or (not clock and own.QUOTE_NO_CLOCK) or nil
+            if words ~= nil then
+                probe:SetResolver(words)
+                most = math.max(most, probe:ContentHeight() or 0)
+            end
+        end
+        probe:Clear()
+        detail._quoteRoomWidth, detail._quoteRoomHeight = width, math.ceil(most)
+    end
+    return detail._quoteRoomHeight
+end
+
 -- The detail pane's content height with its fill and the bar's room stood down: what
 -- it SHOWS.
 local function measureDetail(detail)
+    own.holdQuoteRoom(detail)
     setShown(detail.spacer, false)
     own.barGap(detail, nil)
     own.fitSurfaces(detail)
     return detail:Reflow() or 0
 end
 
+-- The empty well own.fitSurfaces stood down, back where the pane's rows still end inside
+-- `limit` with it. Answers the pane's height then, or nil where it stays down.
+function own.wellBack(detail, limit)
+    if not detail._wellYielded then return nil end
+    detail._wellYields = nil
+    local need = measureDetail(detail)
+    if need <= limit then return need end
+    detail._wellYields = true
+    measureDetail(detail)
+    return nil
+end
+
 -- The auction house's pane keeps the item's rows where every other state stands them:
 -- what the ladder took comes back where `height` holds it, the list's own lines first,
--- then the group gaps at the widest step (the bar closing up for them where it must), and
--- the listings well under them takes the rest. Answers what the pane needs then.
-function own.paneGiveBack(detail, bar, height, need)
+-- then the group gaps at the widest step (the bar closing up for them where it must, unless
+-- `held`: the visit's rooms decide its form), and the listings well under them takes the
+-- rest. Answers what the pane needs then.
+function own.paneGiveBack(detail, bar, height, need, held)
     local listed, also = detail._listNameLive == true, detail._alsoLive == true
     if (listed and not shownFlag(detail.listName)) or (also and not shownFlag(detail.alsoOn)) then
         setShown(detail.listName, listed)
@@ -3137,7 +3947,7 @@ function own.paneGiveBack(detail, bar, height, need)
         tried = true
         own.groupGaps(detail, step)
         local now = measureDetail(detail)
-        if now > height and not snug and own.closeBar(bar, true, true) then
+        if now > height and not snug and not held and own.closeBar(bar, true, true) then
             now = measureDetail(detail)
         end
         if now <= height then return now end
@@ -3378,6 +4188,7 @@ function own.layoutRows(detail, width)
     detail.quoteLine:SetTextWidth(width)
     layoutIdentity(detail, width)
     own.layoutEditor(detail, width)
+    own.layoutDealBlock(detail, width)
     layoutCap(detail, width)
     layoutStockPresses(detail, width)
     fitColumns(detail, width)
@@ -3387,13 +4198,18 @@ end
 -- The finder's results in the watch list's own rectangle while they show, the watch list
 -- back in it when they do not: showing them moves nothing above or under the list.
 function own.placeFinder(view, root, x, y, width, height)
+    -- Deals' ticks stand in the list's rectangle in its place.
+    local deals = own.placeDealTicks(view, root, x, y, width)
     local finder = view.finder
     local results = finder ~= nil and finder.list or nil
-    if type(results) ~= "table" then return end
-    local showing = finder:Showing() == true
+    if type(results) ~= "table" then
+        if deals then setShown(view.list, false) end
+        return
+    end
+    local showing = finder:Showing() == true and not deals
     if showing then placeList(results, root, x, y, width, height) end
     setShown(results, showing)
-    setShown(view.list, not showing)
+    setShown(view.list, not showing and not deals)
 end
 
 -- THE SURFACES ARE THE FIRST THING A SHORT PANE GIVES UP, after its gaps: a card and a
@@ -3411,6 +4227,12 @@ layoutView = function(view)
     local root = view.root
     local width, height = sizeOf(view)
     if width == nil or height == nil or width <= 0 or height <= 0 then return false end
+    -- A pane of another size decides its rooms again (own.raiseRooms).
+    local size = width .. "x" .. height
+    if view._roomSize ~= size then
+        if view._roomSize ~= nil then own.resetRooms(view) end
+        view._roomSize = size
+    end
     local mode = view.forcedMode
         or ((width < UI.SHOPPING_WIDE_MIN_WIDTH) and "compact" or "wide")
     view.mode = mode
@@ -3434,7 +4256,8 @@ layoutView = function(view)
     local shown = view.provider.rows
     -- Nothing to show beside an empty list: the list and its empty view take the whole
     -- width.
-    local empty = #shown == 0 and (watching or not BBB:ShoppingRunState().running)
+    local empty = #shown == 0 and not view._dealsShown
+        and (watching or not BBB:ShoppingRunState().running)
     local detailShown = not (empty and not compact)
     if detailShown and view._detailDown then
         -- The bar heard no size while its pane was down: it is told its width again
@@ -3456,13 +4279,23 @@ layoutView = function(view)
             listWidth = math.max(listWidth,
                 math.min(own.dropNeed(view), width - gap - UI.SHOPPING_COMPACT_WIDTH))
         end
+        -- On Retail and WoW Forever the list is wide enough for the names it held when the
+        -- visit began, whole (own.namesNeed), within the detail's own least width.
+        if own.updatedClient() then
+            listWidth = math.max(listWidth,
+                math.min(own.namesNeed(view), width - gap - UI.SHOPPING_COMPACT_WIDTH))
+        end
     end
     local detailWidth = compact and width or (width - listWidth - gap)
     -- The header keeps the list's own width; an empty list spans the section while
     -- the pane beside it, down, keeps its own place and width.
     local headerWidth = listWidth
     local detailLeft = listWidth + gap
-    if empty and not compact then listWidth = width end
+    -- On Retail and WoW Forever an empty list keeps the list's own width, so its first line
+    -- moves nothing; elsewhere it spans the section.
+    if empty and not compact and (watching or not own.steadyHeader(view)) then
+        listWidth = width
+    end
     -- The rows' own width: the pane's, less the pad the window's surfaces keep inside
     -- their edges. The bar stands on no surface and keeps the pane's.
     local surfaced = detail.well ~= nil
@@ -3501,8 +4334,14 @@ layoutView = function(view)
     detail._shortPane = not compact
         and own.shortPane(detail, height - top - (surfaced and 0 or small), detailWidth)
     detail._inPane = not compact and own.inPane(view)
+    own.holdQuoteRoom(detail)
     -- A short pane's height is fixed, so its bar stands at its least there, by the mount.
     call(bar, "SetFixed", detail._shortPane == true)
+    -- On Retail and WoW Forever a wide Shopping mount's bar (the auction house's pane, the
+    -- window) keeps its state line's row: a wait named, an outcome or a refusal comes and
+    -- goes on it with nothing moving. The separate window keeps none (own.steadyHeader).
+    call(bar, "SetKeepLine", not compact and not watching and own.updatedClient(),
+        own.roomLevel(view) >= own.ROOM_SNUG)
     own.layoutRows(detail, rowsWidth)
     -- The list header, above the list at the list's own width.
     local headerHeight
@@ -3529,6 +4368,8 @@ layoutView = function(view)
     detail._paneWell = nil
     local pane = not compact and own.inPane(view)
     if pane then own.standPanePrompt(view, detail) end
+    -- Retail and WoW Forever: the narrow window's list takes the room an empty well holds.
+    detail._wellYields = compact and surfaced and BBB.FIRST_OPEN == true or nil
 
     if compact then
         -- The list takes what the detail leaves of the height the dock holds for the
@@ -3661,6 +4502,8 @@ layoutView = function(view)
         pinBox(detail, root, 0, detailTop, 0, 0)
         setShown(detail.spacer, false)
         local room = height - detailTop - need
+        need = room > 0 and own.wellBack(detail, height - detailTop) or need
+        room = height - detailTop - need
         if surfaced and shownFlag(detail.state) then
             -- The window's idle view takes the room under the list (less a bar a held run
             -- keeps up under it), its block centred.
@@ -3699,58 +4542,93 @@ layoutView = function(view)
             -- form keeps the bar's line beside its presses, so what it saves misreads a bar
             -- whose line takes a row of its own when roomy.
             local ahPane = pane or watchPane
-            if ahPane then call(bar, "SetSnug", false) end
+            -- On Retail and WoW Forever the Shopping pane's bar closes up by the visit's
+            -- rooms alone (own.raiseRooms), never by one state's need.
+            local roomed = pane and own.updatedClient()
+            local function heldSnug()
+                return roomed and own.roomLevel(view) >= own.ROOM_SNUG
+            end
+            if ahPane then call(bar, "SetSnug", heldSnug()) end
             -- Measured as if the bar stood roomy, until the rung that closes it up: what
             -- its snug form gives back is counted in while it stands snug.
             local function roomyNeed()
                 local need = measureDetail(detail)
-                if call(bar, "IsSnug") == true and shownFlag(bar) then
+                if call(bar, "IsSnug") == true and shownFlag(bar) and not heldSnug() then
                     need = need + (tonumber(call(bar, "SnugSaves")) or 0)
                 end
                 return need
             end
-            detail._gap = small
-            own.groupGaps(detail, themeSpace("lg", 12))
-            local need = roomyNeed()
-            if need > detailHeight then
-                own.groupGaps(detail, small)
-                need = roomyNeed()
-            end
-            if surfaced and need > detailHeight then
-                rowsWidth = own.standDownSurfaces(view, detail)
-                need = roomyNeed()
-            end
-            -- THE BAR CLOSES UP before the pane gives up a row: its room over and between
-            -- its rows is decoration, as the surfaces are.
-            own.closeBar(bar, need > detailHeight, ahPane)
-            need = measureDetail(detail)
-            -- THE GAP BEFORE THE BAR goes next, where the pane's rows stand on no well:
-            -- a pane over by less than that gap keeps every row and line it has.
-            local onWell = detail.well ~= nil and shownFlag(detail.well)
+            local onWell = false
             local function limitNow()
                 return detailHeight + (onWell and 0 or detail._gap)
             end
-            -- The auction house's pane closes its gaps to a hair before any row or line goes.
-            if ahPane and need > limitNow() then
-                own.hairGaps(detail)
+            -- Every step before the item's rows give up a line, from the widest gaps.
+            local function fitBeforeLines()
+                if rows ~= wanted then
+                    rows = wanted
+                    setBandRows(detail, rows)
+                end
+                detail._gap = small
+                own.groupGaps(detail, themeSpace("lg", 12))
+                local need = roomyNeed()
+                if need > detailHeight then
+                    own.groupGaps(detail, small)
+                    need = roomyNeed()
+                end
+                if surfaced and need > detailHeight then
+                    rowsWidth = own.standDownSurfaces(view, detail)
+                    need = roomyNeed()
+                end
+                -- THE BAR CLOSES UP before the pane gives up a row: its room over and between
+                -- its rows is decoration, as the surfaces are.
+                if not roomed then own.closeBar(bar, need > detailHeight, ahPane) end
                 need = measureDetail(detail)
+                -- THE GAP BEFORE THE BAR goes next, where the pane's rows stand on no well:
+                -- a pane over by less than that gap keeps every row and line it has.
+                onWell = detail.well ~= nil and shownFlag(detail.well)
+                -- The auction house's pane closes its gaps to a hair before any row or line goes.
+                if ahPane and need > limitNow() then
+                    own.hairGaps(detail)
+                    need = measureDetail(detail)
+                end
+                local limit = limitNow()
+                while rows > 1 and need > limit do
+                    rows = rows - 1
+                    setBandRows(detail, rows)
+                    need = measureDetail(detail)
+                end
+                return need
             end
-            local limit = limitNow()
-            while rows > 1 and need > limit do
-                rows = rows - 1
-                setBandRows(detail, rows)
-                need = measureDetail(detail)
+            local need = fitBeforeLines()
+            if roomed and own.purchaseOn(detail) then view._roomsHeld = true end
+            -- The kept rooms the state leaves empty give way before a line or a press does.
+            while roomed and need > limitNow() and own.raiseRooms(view, detail, bar) do
+                need = fitBeforeLines()
             end
             -- A pane of fixed height (the legacy house's tab) too short for a local
             -- line's whole editor: the list name goes first, then the editor's extras.
-            if need > limit and own.hideListLines(detail) then
+            if need > limitNow() and own.hideListLines(detail) then
                 need = measureDetail(detail)
             end
-            local rung = 0
-            while need > limitNow()
-                and own.squeezeEditor(detail, rung + 1, rowsWidth) do
-                rung = rung + 1
+            -- The Shopping pane's editor gives its lines way in its own order (own.PANE_RUNGS).
+            local order = roomed and own.PANE_RUNGS or nil
+            local taken = 0
+            while need > limitNow() do
+                local rung = order ~= nil and order[taken + 1] or (taken + 1)
+                if rung == nil or not own.squeezeEditor(detail, rung, rowsWidth) then break end
+                taken = taken + 1
                 need = measureDetail(detail)
+            end
+            -- There the ages go back under their figures where the prose going left the room.
+            if order ~= nil and taken == 2 and detail._agesBeside then
+                detail._agesBeside = nil
+                own.layoutEditor(detail, rowsWidth)
+                need = measureDetail(detail)
+                if need > limitNow() then
+                    detail._agesBeside = true
+                    own.layoutEditor(detail, rowsWidth)
+                    need = measureDetail(detail)
+                end
             end
             -- Past every rung the pane's bar closes up after all, its line beside its presses.
             if ahPane and need > limitNow() and call(bar, "SetSnug", true) then
@@ -3758,7 +4636,7 @@ layoutView = function(view)
             end
             -- Room the rungs after it left goes back to the bar, unless the roomy bar
             -- then takes more than it named (its context line's own row).
-            if call(bar, "IsSnug") == true then
+            if call(bar, "IsSnug") == true and not heldSnug() then
                 local saves = tonumber(call(bar, "SnugSaves")) or 0
                 if need + saves <= detailHeight and call(bar, "SetSnug", false) then
                     need = measureDetail(detail)
@@ -3767,7 +4645,7 @@ layoutView = function(view)
                     end
                 end
             end
-            if pane then need = own.paneGiveBack(detail, bar, detailHeight, need) end
+            if pane then need = own.paneGiveBack(detail, bar, detailHeight, need, roomed) end
             -- THE BAR KEEPS THE PANE'S FOOT, to the unit, in every state: the window's
             -- listings well fills the room above it, and the auction house's pane its
             -- band's well; a dock's pane gives that room as the gap before the bar, down
@@ -3788,9 +4666,12 @@ layoutView = function(view)
         -- at the foot and scrolls. The action bar holds the pane's foot: its presses move
         -- money and never hop under the pointer. An empty list's view keeps the whole column.
         local stripShown = strip ~= nil and shownFlag(strip)
+        -- On Retail and WoW Forever an empty list keeps the strip's room, so the list's foot
+        -- stands where its first line finds it.
+        local stripKept = stripShown or (strip ~= nil and not watching and own.steadyHeader(view))
         local listBottom = height
         local listTop = top + headerSpace
-        if stripShown then
+        if stripKept then
             local stripTop = math.max(listTop + listHeightFor(1) + small,
                 height - stripHeight)
             local need = (view.dock and not pane and not watchPane and #shown > 0)
@@ -3799,7 +4680,7 @@ layoutView = function(view)
                 local fitted = listTop + math.max(listHeightFor(1), math.ceil(need)) + small
                 if fitted < stripTop then stripTop = fitted end
             end
-            place(strip, root, 0, -stripTop, listWidth, stripHeight)
+            if stripShown then place(strip, root, 0, -stripTop, listWidth, stripHeight) end
             listBottom = stripTop - small
         end
         placeList(view.list, root, 0, -(top + headerSpace), listWidth,
@@ -3808,6 +4689,7 @@ layoutView = function(view)
             math.max(listHeightFor(1), listBottom - top - headerSpace))
     end
     if watching then own.fitWatchSubline(view, watchPane) end
+    own.fitNames(view, listWidth, not compact and own.updatedClient(), watchPane)
     if wanted > 0 then view.bandRows = rows end
     fillBand(detail)
     return true
@@ -4100,8 +4982,7 @@ local function paintStopOn(view, task)
         -- The review cannot pass (its row went with the reading): the press greys with
         -- the reason on its hover, Search this item is the next step, the difference
         -- stays until the player moves.
-        call(bar:Primary(), "SetReason", "AH_BUY_LISTING_MOVED",
-            "that listing changed while you were reading it; search again")
+        call(bar:Primary(), "SetReason", own.goneReason(current))
     end
     return true
 end
@@ -4151,6 +5032,9 @@ function own.watchStrip(view)
     end
     local gate = own.watchGateShown(state)
     local count, millis, hold = tonumber(state.lines) or 0, tonumber(state.paceMillis) or 0, nil
+    -- Until a second search measures it, the spacing Watch keeps.
+    local sent = type(state.stats) == "table" and tonumber(state.stats.sent) or 0
+    if millis <= 0 and sent >= 1 then millis = tonumber(state.spacingMillis) or 0 end
     -- Said to the nearest 100 ms, so a spacing that drifts by a few milliseconds leaves the
     -- words, and the surface, as they are.
     millis = math.floor(millis / own.WATCH_PACE_STEP + 0.5) * own.WATCH_PACE_STEP
@@ -4267,6 +5151,7 @@ local function paintRunStrip(view)
     -- The last Run the list press that could not start, in its own words, until the
     -- next run starts or the visit moves.
     local refused = not state.running and own.runRefusal or nil
+    strip._paced = nil
     if refused ~= nil then
         strip.progress:SetResolver(function() return own.runRefusalText(refused) end)
         clearLabel(strip.pace)
@@ -4301,6 +5186,7 @@ local function paintRunStrip(view)
             return TEXT.runProgress(searchedCount, total)
         end)
     end
+    strip._paced = not sentenceOnly or nil
     if state.searched > 0 and not sentenceOnly then
         local millis = state.paceMillis
         setResolver(strip.pace, function() return TEXT.runPace(millis) end)
@@ -4390,6 +5276,78 @@ function own.paintWatchHeader(view)
             call(header.message, "Show")
         end
     end
+    own.paintDealsHead(view, running)
+end
+
+-- Deals' head (the pane inside the house alone): the chips on every mode; on Deals, the
+-- minimum profit in the finder's place and the ticks in the list's. While Watch runs none
+-- of them takes a change, each saying so on hover.
+own.DEALS_FIXED = { "SHOP_DEALS_FIXED", "Stop Watch to change this." }
+
+function own.paintDealsHead(view, running)
+    local header = view.header
+    local modes = header.modes
+    if modes == nil then return end
+    local offered = own.dealsOffered()
+    local deals = offered and own.dealsShown()
+    setShown(modes, offered)
+    view._dealsShown = deals
+    if offered then
+        modes:Select(deals and "deals" or "list", true)
+        for _, id in ipairs({ "list", "deals" }) do
+            local chip = modes:Chip(id)
+            if chip ~= nil then
+                if running then chip:SetReason(own.DEALS_FIXED[1], own.DEALS_FIXED[2])
+                else chip:SetReason(nil) end
+            end
+        end
+    end
+    local box = header.profitBox
+    for _, region in ipairs({ header.profitLabel, header.profitHover, box }) do
+        setShown(region, deals)
+    end
+    if deals then
+        -- The finder and its lines give way to the minimum profit.
+        if header.finder ~= nil then setShown(header.finder.box, false) end
+        clearBlock(header.fixedLine)
+        call(header.fixedLine, "Hide")
+        clearBlock(header.message)
+        call(header.message, "Hide")
+        call(box, "SetLocked", running, own.DEALS_FIXED[1], own.DEALS_FIXED[2])
+        if running then own.dealsSaid = nil end
+        if own.dealsSaid == nil and not own.watchFocused(box) then
+            local copper = ask("WatchDealsMinProfit")
+            if box:GetCopper() ~= copper then box:SetCopper(copper) end
+        end
+    end
+    local said = deals and own.dealsSaid or nil
+    if said ~= nil then
+        header.profitSaid:SetUntrusted(said)
+    else
+        clearBlock(header.profitSaid)
+    end
+    setShown(header.profitSaid, said ~= nil)
+    local ticks = view.dealTicks
+    setShown(ticks, deals)
+    if not deals or ticks == nil then return end
+    local cats = ask("WatchDealsCategories")
+    local byId = {}
+    for _, cat in ipairs(type(cats) == "table" and cats or {}) do byId[cat.id] = cat end
+    for _, id in ipairs({ "weapons", "armor" }) do
+        local tick, cat = ticks[id], byId[id]
+        if tick ~= nil then
+            setShown(tick, cat ~= nil)
+            if cat ~= nil then
+                if tick._said ~= cat.name then
+                    tick._said = cat.name
+                    tick:SetUntrusted(cat.name)
+                end
+                tick:SetChecked(cat.on == true)
+                if running then tick:SetReason(own.DEALS_FIXED[1], own.DEALS_FIXED[2])
+                else tick:SetReason(nil) end
+            end
+        end
+    end
 end
 
 own.watchFixedWords = own.watchSaying("WatchRefusalText", "fixed")
@@ -4403,9 +5361,20 @@ local function releaseHidden(view)
     local detail = view.detail
     if type(detail) ~= "table" then return end
     for _, button in ipairs({ detail.buy, detail.buyCommodity }) do
-        if call(button, "Phase") == "review" then
-            local stage = call(button, "Stage")
+        local phase, stage = call(button, "Phase"), call(button, "Stage")
+        if phase == "review" then
             if type(stage) == "number" and stage > 1 then ask("AHBuyCancelPurchase") end
+            call(button, "Disarm")
+        elseif phase == "armed" and type(stage) == "number" and stage > 1
+            and own.updatedClient() then
+            -- Complete purchase on a mount off the screen: its purchase is handed back (only
+            -- its own, the client's one purchase may be another mount's) and the press stands
+            -- down, letting go of the line.
+            local ctx = call(button, "Context")
+            local quote = ask("AHBuyQuote")
+            if type(ctx) == "table" and type(quote) == "table" and quote.taskUid == ctx.taskUid then
+                ask("AHBuyCancelPurchase")
+            end
             call(button, "Disarm")
         else
             releaseBuy(button)
@@ -4436,6 +5405,13 @@ function own.releaseWatchMount(view)
     releaseHidden(view)
 end
 
+-- A Shopping mount's hide hooks (watchShows) on Retail and WoW Forever: once it is off screen,
+-- what its repaint there lets go of is let go of at once, Complete purchase standing on it
+-- included.
+function own.shopMountHidden(view)
+    if own.updatedClient() and not viewIsVisible(view) then releaseHidden(view) end
+end
+
 -- The Watch view's hide hooks (watchShows): whichever fires, once the tab is off screen.
 function own.watchMountHidden(view)
     if not viewIsVisible(view) then own.releaseWatchMount(view) end
@@ -4454,7 +5430,8 @@ local function repaint(view)
     if view.list ~= nil then
         pcall(own.prepareEmpty, view)
         -- The SAME provider every time: the list keeps its scroll, filter, sort and
-        -- selection.
+        -- selection; and this view's own column set (own.fitNames).
+        if view._columns ~= nil then view.provider.columns = view._columns end
         pcall(view.list.SetProvider, view.list, view.provider)
         -- An empty list's view stands in the middle of the room the list has, which
         -- is the whole section while there is nothing to show beside it.

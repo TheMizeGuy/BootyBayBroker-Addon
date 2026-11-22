@@ -178,7 +178,8 @@ shared.registerExportStoredListener = registerExportStoredListener
 --
 -- `db.global.localScanPrices`: what StoreExport writes instead of the upload export on an
 -- install without the desktop app, on a market with no scan lane (LocalSweepOnlyMarket),
--- and on Retail, whatever the install. The helper's reader (savedvars.rs
+-- and on Retail, whatever the install; and another addon's whole-market answer
+-- ReplicateScan.lua read, marked `origin = "foreign"`. The helper's reader (savedvars.rs
 -- parse_global_cursor) skips this key. A summary, never rows; at most LOCAL_SCAN_KEEP
 -- markets; cleared by a revocation, and kept when a helper connects until a newer sweep
 -- supersedes it.
@@ -740,6 +741,8 @@ function BBB:GetLastScanOutcome()
         manual    = lastOutcome.manual,
         -- "Neutral" where the rows went to a neutral goblin house's own market.
         house     = lastOutcome.house,
+        -- "foreign" where the store took another addon's answer (ReplicateScan.lua).
+        origin    = lastOutcome.origin,
         -- The sweep's longest single piece of work and the time its store took, in ms
         -- off debugprofilestop; nil where the client has no profiler (/bbb perf).
         worstTurnMs = lastOutcome.worstTurnMs,
@@ -771,7 +774,7 @@ end
 -- formatters are feature-detected: a raise in a timer closure would cost the capture
 -- rather than the sentence.
 local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual,
-                                  seen, listingsTotal, house)
+                                  seen, listingsTotal, house, origin)
     if stored then
         if not (manual or (count and count > 0)) then return end
         if not manual and scanChatSwitchedOff() then return end
@@ -783,6 +786,8 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
             rows = count,
             seen = seen,
             total = listingsTotal,
+            -- Another addon's answer is kept on this computer alone, so no strip carries it.
+            origin = origin,
         })
         -- Only a capture is announced; an unmeasurable count answers nil.
         if captured then BBB:Print(captured) end
@@ -808,8 +813,8 @@ end
 
 -- The scan-fresh price source (ScanPrices.lua) loads after this file and registers its
 -- half of the shared seam; these reach it at call time.
-local function adoptScanPrices(holder, stored, key)
-    return shared.adoptScanPrices(holder, stored, key)
+local function adoptScanPrices(holder, stored, key, envelope)
+    return shared.adoptScanPrices(holder, stored, key, envelope)
 end
 local function notifyScanSnapshotChanged(key, envelope)
     return shared.notifyScanSnapshotChanged(key, envelope)
@@ -818,9 +823,14 @@ local function closeScanPricesFor(key)
     return shared.closeScanPricesFor(key)
 end
 
--- Every envelope StoreExport wrote this session, by identity: none has reached disk yet.
--- Weak-valued, so it keeps nothing alive.
-local sessionWrites = setmetatable({}, { __mode = "v" })
+-- Every envelope StoreExport wrote this session, by identity and by store: none has
+-- reached disk yet. One map a store, since one session can write both at one key (the
+-- player's own export, and another addon's answer kept locally). Weak-valued, so they keep
+-- nothing alive.
+local sessionWrites = {
+    exports = setmetatable({}, { __mode = "v" }),
+    [LOCAL_SCAN_STORE] = setmetatable({}, { __mode = "v" }),
+}
 
 -- Withdraw this session's exports under a normal WoW Forever key once the client reports
 -- Hardcore (ForeverRulesetHardcore): they banked Hardcore listings under the normal
@@ -838,15 +848,17 @@ local function retractSessionExports(self)
     local lastVisit = scanner and type(scanner.lastVisit) == "table" and scanner.lastVisit
         or nil
     local withdrawn = false
-    for key, envelope in pairs(sessionWrites) do
-        local store = (exports and rawequal(exports[key], envelope) and exports)
-            or (held and rawequal(held[key], envelope) and held) or nil
-        if type(key) == "string" and not key:find("^HC%-") and store then
-            store[key] = nil
-            sessionWrites[key] = nil
-            closeScanPricesFor(key)
-            if lastVisit and lastVisit.key == key then lastVisit.stopReason = "ruleset" end
-            withdrawn = true
+    for name, store in pairs({ exports = exports, [LOCAL_SCAN_STORE] = held }) do
+        local writes = sessionWrites[name]
+        for key, envelope in pairs(writes) do
+            if type(key) == "string" and not key:find("^HC%-")
+                and rawequal(store[key], envelope) then
+                store[key] = nil
+                writes[key] = nil
+                closeScanPricesFor(key)
+                if lastVisit and lastVisit.key == key then lastVisit.stopReason = "ruleset" end
+                withdrawn = true
+            end
         end
     end
     if withdrawn then
@@ -894,7 +906,7 @@ function BBB:PruneExports(keepKey)
                 weight = weight,
                 flat = flat,
                 scannedAt = BBB.NormalizeStamp(envelope, "scannedAt"),
-                unflushed = rawequal(sessionWrites[key], envelope),
+                unflushed = rawequal(sessionWrites.exports[key], envelope),
             }
         end
     end
@@ -1011,6 +1023,8 @@ end
 -- capture-window start. A local write alone takes `stats.rowCount` (the listings a sweep
 -- that keeps no rows read) in place of #rows, and `stats.priceSummaryPacked` (chunks a
 -- producer packed in its own turns) in place of packing the summary here.
+-- `stats.localOnly` sends the write to the local store whatever the install, and
+-- `stats.origin` ("foreign") marks that envelope as another addon's answer.
 local function StoreExport(rows, region, stats)
     local self = BBB
     region = region or BBB:GetUploadRegionKey()
@@ -1028,7 +1042,7 @@ local function StoreExport(rows, region, stats)
     -- comes only through `stats.house` below.
     local faction = BBB:GetFactionKey()
     if faction ~= "Alliance" and faction ~= "Horde" then return false, "identity" end
-    local localOnly = localStoreOnly(region)
+    local localOnly = (stats and stats.localOnly == true) or localStoreOnly(region)
     local exports = self:GlobalTable(localOnly and LOCAL_SCAN_STORE or "exports")
     if not exports then return false, "identity" end
     local key = region .. "/" .. BBB:GetRealmKey()
@@ -1136,12 +1150,13 @@ local function StoreExport(rows, region, stats)
             scannedAt = now,
             complete = complete,
             rowCount = rowTotal,
+            origin = stats and stats.origin or nil,
             priceSummaryPacked = (stats and type(stats.priceSummaryPacked) == "table"
                 and stats.priceSummaryPacked)
                 or packSummaryPairs(buildPriceSummary(rows, stats and stats.priceSummary)),
         }
         exports[key] = envelope
-        sessionWrites[key] = envelope
+        sessionWrites[LOCAL_SCAN_STORE][key] = envelope
         local LOCAL_SCAN_KEEP = 4
         local held = {}
         for heldKey, heldEnvelope in pairs(exports) do
@@ -1227,7 +1242,7 @@ local function StoreExport(rows, region, stats)
     end
     exports[key] = envelope
     -- Not on disk until the next flush, which is what the prune's order reads.
-    sessionWrites[key] = envelope
+    sessionWrites.exports[key] = envelope
     -- The export supersedes any standalone summary of the same market.
     local held = self.db.global[LOCAL_SCAN_STORE]
     if type(held) == "table" then held[key] = nil end
@@ -1605,6 +1620,9 @@ end
 -- only where its count matches `rows`), stats. A sweep that keeps no rows hands an empty
 -- `rows` with rowCount (the listings it read), summaryPacked (its own summary chunks)
 -- and ownedPrices (its map is adopted as the snapshot, not copied: it is done with it).
+-- localOnly keeps the write in the local store whatever the install, and origin
+-- ("foreign") marks another addon's answer: unless a player's press adopted it, it says
+-- nothing, and where it stored nothing it leaves the last verdict as it was.
 -- Returns (stored, refusal).
 function records.store(rows, opts)
     opts = opts or {}
@@ -1625,17 +1643,24 @@ function records.store(rows, opts)
         stats.rowCount = stated
     end
     if type(opts.summaryPacked) == "table" then stats.priceSummaryPacked = opts.summaryPacked end
+    local origin = opts.origin == "foreign" and "foreign" or nil
+    stats.localOnly = opts.localOnly == true or nil
+    stats.origin = origin
     local stored, reason, key, envelope = StoreExport(rows, opts.region, stats)
     -- Adopt prices only where the write landed, and only under the key it landed at: a
     -- refusal leaves the snapshot describing the incumbent.
     adoptScanPrices({ priceMap = opts.priceMap, owned = opts.ownedPrices and true or nil },
-        stored, key)
+        stored, key, envelope)
     -- A goblin house's sweep prices no surface of this client, so nothing in it is judged.
     if stored and opts.house == nil and records.sweepIsFeed() then
         setAsideLowListings(rows, opts.priceMap, key, envelope)
     end
-    reportStoreOutcome(stats.complete and true or false, stored, reason, count,
-        opts.uniqueCount, manual, nil, nil, opts.house)
+    if origin and not manual then
+        if not stored then return stored, reason end
+    else
+        reportStoreOutcome(stats.complete and true or false, stored, reason, count,
+            opts.uniqueCount, manual, nil, nil, opts.house, origin)
+    end
     -- The verdict GetLastScanOutcome serves, in the shape the legacy finishers write.
     lastOutcome = {
         complete = stats.complete and true or false,
@@ -1650,6 +1675,7 @@ function records.store(rows, opts)
         manual = manual,
         -- The market the rows went to: "Neutral" never prices this client's tooltips.
         house = opts.house,
+        origin = origin,
     }
     notifyScanState()
     return stored, reason

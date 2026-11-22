@@ -77,7 +77,9 @@ local USABLE = {
 
 -- The route's pricing and its material rows, kept off the file's locals; `reads` holds each
 -- book line's items by the line's own table.
-local M = { auction = { buyout = true, market = true }, reads = setmetatable({}, { __mode = "k" }) }
+local M = { auction = { buyout = true, market = true }, reads = setmetatable({}, { __mode = "k" }),
+    learnable = { trainer = true, scroll = true, scroll_held = true, scroll_unpriced = true,
+        unseen = true } }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -450,13 +452,11 @@ local function pairCopy(g)
     return { item = item, qty = qty }
 end
 
--- How one book recipe may be used (model-spec section 2): its state, and for a usable
--- one its first skill, its fee and what the view says about learning it.
-local function recipeState(ctx, r)
+-- How one book recipe may be learned: its state, and for one that can be its first skill,
+-- its fee and what the view says about learning it. With `ctx.ceiling`, an item learned
+-- above it answers "above" before its price is read.
+local function learnState(ctx, r)
     local spell = r.spell
-    if r.cooldown ~= nil then return "cooldown" end
-    if r.place ~= nil then return "place" end
-    if ctx.mismatched[spell] then return "mismatch" end
     local skill = ctx.skill
     if ctx.known[spell] then return "known", skill > 1 and skill or 1, 0 end
     local tSkill, tFee, tAt = ask(BBB.LevelingTrainerFact, BBB, spell)
@@ -477,6 +477,7 @@ local function recipeState(ctx, r)
             or (scroll.level ~= nil and scroll.level > ctx.level) then
             return "scroll_gated"
         end
+        if ctx.ceiling ~= nil and from > ctx.ceiling then return "above" end
         local figure = quote(scroll.item, ctx.memo)
         -- Held or not, a fresh solve reads the item's price alone: buying it is a bag change.
         learn.sig = "scroll:" .. tostring(ctx.priced and figure and figure.copper or "-")
@@ -485,7 +486,7 @@ local function recipeState(ctx, r)
             return "scroll_held", from, 0, learn
         end
         if not ctx.priced then return "scroll", from, 0, learn end
-        if figure == nil then return "scroll_unpriced" end
+        if figure == nil then return "scroll_unpriced", from, 0, learn end
         learn.figure = figure
         return "scroll", from, figure.copper, learn
     end
@@ -497,6 +498,15 @@ local function recipeState(ctx, r)
         return "not_at_trainer"
     end
     return "unseen", from, 0, { kind = "trainer", seen = false, skill = from }
+end
+
+-- How one book recipe may be used (model-spec section 2): the route's own checks, then how
+-- it is learned.
+local function recipeState(ctx, r)
+    if r.cooldown ~= nil then return "cooldown" end
+    if r.place ~= nil then return "place" end
+    if ctx.mismatched[r.spell] then return "mismatch" end
+    return learnState(ctx, r)
 end
 
 -- A camp station: free when its item is in the bags, else that item's figure; nil when
@@ -1956,6 +1966,44 @@ function BBB:LevelingProfessions()
         if an ~= bn then return an < bn end
         return a.line < b.line
     end)
+    return out
+end
+
+--- The recipes of one profession (`line` a book skill line id) this character could learn
+--- at its skill now, in the book's order, each `{ spell, recipe, state, from, learn }`:
+--- `recipe` the book's own table (shared: read it only), `from` the skill it is learned
+--- at, and `learn` a trainer's listing (`kind` "trainer", `seen` true, `skill`, `fee`,
+--- `at`), a trainer recipe no trainer has shown (`kind` "trainer", `seen` false) or a
+--- teaching item (`kind` "scroll", `item`, `held` where it is carried). Only a recipe with
+--- a product, not learned with the profession and held back by nothing the route's rules
+--- name. Teaching items are priced through `memo` (the profession window's basis where none
+--- is given) and looked for in `carried`. An empty
+--- list where nothing is left; nil for a line the book or this character does not have, or
+--- whose known recipes were never read.
+function BBB:LevelingLearnable(lineId, memo, carried)
+    local line = bookLine(lineId)
+    if line == nil then return nil end
+    local skill = whole((ask(BBB.LevelingSkill, BBB, lineId)), 0, SKILL_MAX)
+    local lineName = lineNameOf(lineId)
+    if skill == nil or lineName == nil or not linesRead(lineName) then return nil end
+    if type(memo) ~= "table" then
+        memo = ask(self.CraftQuoteMemo, self, (ask(self.CraftOverlayBasis, self))) or {}
+    end
+    if type(carried) ~= "table" then carried = ask(BBB.CraftCarried, BBB) or { byId = {} } end
+    local _, _, full, top = ask(BBB.LevelingTrainerVisit, BBB, lineId)
+    local ctx = { lineId = lineId, line = line, skill = skill, known = (knownSpells(lineName)),
+        level = characterLevel(), visitFull = full == true, trainerTop = whole(tonumber(top), 0),
+        mismatched = {}, priced = true, memo = memo, carried = carried, ceiling = skill }
+    local out = {}
+    for _, r in ipairs(line.recipes) do
+        if r.output ~= nil and not r.auto then
+            local state, from, _, learn = learnState(ctx, r)
+            if M.learnable[state] and from ~= nil and from <= skill then
+                out[#out + 1] = { spell = r.spell, recipe = r, state = state, from = from,
+                    learn = learn }
+            end
+        end
+    end
     return out
 end
 

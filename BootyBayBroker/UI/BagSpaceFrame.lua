@@ -444,8 +444,9 @@ function F.rowsOf(r)
         local id = ("d:%d:%d"):format(stack.bag, stack.slot)
         local source = F.figures() and F.sourceText(row) or nil
         local loss = source ~= nil and row.loss or nil
-        -- The mark the verdict's comparison leaves, in words, only beside a drawn figure.
-        if source ~= nil and row.overLoot == true then
+        -- The mark the verdict's comparison leaves, in words, only beside a drawn figure;
+        -- where the header already says every row is worth more, no row repeats it.
+        if source ~= nil and row.overLoot == true and r.verdict ~= "leave_it" then
             source = source .. " · " .. F.TEXT.overLoot()
         end
         -- Said with or without a figure: where the stack sits decides what it frees. The
@@ -864,12 +865,26 @@ end
 
 -- ── Placement ───────────────────────────────────────────────────────────────
 
+-- A frame's edges in the screen's own units: a frame drawn at another scale (a resized
+-- minimap, a bag addon's window) reports them in its own.
 function F.edges(frame)
+    local scale = 1
+    local okOwn, own = F.call(frame, "GetEffectiveScale")
+    local okScreen, screen = F.call(_G.UIParent, "GetEffectiveScale")
+    if okOwn and okScreen then
+        -- A scale the client keeps secret leaves the edges' units unknown: no rectangle.
+        own, screen = BBB.PlainValue(own), BBB.PlainValue(screen)
+        if type(own) ~= "number" or type(screen) ~= "number" or own <= 0 or screen <= 0 then
+            return nil
+        end
+        scale = own / screen
+    end
     local out = {}
     for i, method in ipairs({ "GetLeft", "GetRight", "GetTop", "GetBottom" }) do
         local ok, value = F.call(frame, method)
-        if not ok or type(value) ~= "number" or value ~= value then return nil end
-        out[i] = value
+        value = ok and BBB.PlainValue(value) or nil
+        if type(value) ~= "number" or value ~= value then return nil end
+        out[i] = value * scale
     end
     return out
 end
@@ -877,8 +892,33 @@ end
 function F.shownFrame(frame)
     if type(frame) ~= "table" then return nil end
     local ok, shown = F.call(frame, "IsShown")
-    if not ok or shown ~= true then return nil end
+    if not ok or BBB.PlainValue(shown) ~= true then return nil end
     return frame
+end
+
+-- The minimap and the addon's launcher on its ring, where drawn.
+function F.furniture()
+    local out = {}
+    local okLauncher, launcher = false, nil
+    if F.callable(UI.LauncherFrame) then okLauncher, launcher = pcall(UI.LauncherFrame) end
+    for _, frame in ipairs({ rawget(_G, "Minimap") or false, okLauncher and launcher or false }) do
+        local ok, visible = F.call(frame, "IsVisible")
+        if ok and BBB.PlainValue(visible) == true then out[#out + 1] = F.edges(frame) end
+    end
+    return out
+end
+
+-- The column at `cx` dropped just under the furniture it meets, or nil where it meets none
+-- or the screen has no room under it: both stand at the top, so the list keeps its side.
+function F.below(cx, furniture, gap, screenTop)
+    local half, top = F.WIDTH / 2, nil
+    for _, rect in ipairs(furniture) do
+        if rect[1] < cx + half and cx - half < rect[2] and (top == nil or rect[4] < top) then
+            top = rect[4]
+        end
+    end
+    if top == nil or top - gap - F.HEIGHT < 0 or top - gap > screenTop then return nil end
+    return { cx, top - gap - F.HEIGHT / 2 }
 end
 
 function F.lootFrame() return F.shownFrame(rawget(_G, "LootFrame")) end
@@ -919,8 +959,9 @@ end
 
 -- Where the list stands: where the player dragged it this session, else the right half
 -- of the screen, else the left, else beside a window it avoids; never over a shown loot
--- window, and clear of a shown bag window, merchant window or merchant dock that reports
--- its edges wherever the screen has the room; never in a stratum above the loot window.
+-- window, and clear of a shown bag window, merchant window, merchant dock, minimap or
+-- launcher that reports its edges wherever the screen has the room; never in a stratum
+-- above the loot window.
 function F.place()
     local frame = F.frame
     local parent = _G.UIParent
@@ -936,6 +977,9 @@ function F.place()
     for _, shown in ipairs(F.bagFrames()) do
         avoid[#avoid + 1] = F.edges(shown)
     end
+    local windows = #avoid
+    local furniture = F.furniture()
+    for _, rect in ipairs(furniture) do avoid[#avoid + 1] = rect end
     local half, gap = F.WIDTH / 2, 8
     local function rectAt(cx, cy)
         return { cx - half, cx + half, cy + F.HEIGHT / 2, cy - F.HEIGHT / 2 }
@@ -944,24 +988,37 @@ function F.place()
     if F.moved ~= nil then
         candidates[1] = { F.moved.left + half, F.moved.top - F.HEIGHT / 2 }
     end
-    candidates[#candidates + 1] = { w * 0.75, h / 2 }
-    candidates[#candidates + 1] = { w * 0.25, h / 2 }
-    for _, rect in ipairs(avoid) do
-        candidates[#candidates + 1] = { rect[2] + gap + half, h / 2 }
-        candidates[#candidates + 1] = { rect[1] - gap - half, h / 2 }
+    -- Each place at mid-height, then its column dropped under the furniture it meets.
+    local function add(cx)
+        candidates[#candidates + 1] = { cx, h / 2 }
+        candidates[#candidates + 1] = F.below(cx, furniture, gap, h)
     end
-    candidates[#candidates + 1] = { w - gap - half, h / 2 }
-    candidates[#candidates + 1] = { gap + half, h / 2 }
+    add(w * 0.75)
+    add(w * 0.25)
+    for _, rect in ipairs(avoid) do
+        add(rect[2] + gap + half)
+        add(rect[1] - gap - half)
+    end
+    add(w - gap - half)
+    add(gap + half)
     -- The first place on screen that covers nothing; where none does, the one covering
-    -- least of the windows it avoids, and never the loot window.
-    local pick, least = candidates[#candidates], math.huge
-    for _, at in ipairs(candidates) do
+    -- least of the windows it avoids, then least of the minimap and launcher, and never
+    -- the loot window.
+    local pick, least, leastBy = { gap + half, h / 2 }, math.huge, math.huge
+    for index, at in ipairs(candidates) do
         local rect = rectAt(at[1], at[2])
         if rect[1] >= 0 and rect[2] <= w and not (lootRect and F.overlaps(rect, lootRect)) then
-            local covered = 0
-            for _, other in ipairs(avoid) do covered = covered + F.coveredArea(rect, other) end
-            if covered < least then pick, least = at, covered end
-            if covered == 0 then break end
+            local covered, by = 0, 0
+            for i = 1, windows do covered = covered + F.coveredArea(rect, avoid[i]) end
+            -- Where the player dragged it answers for the windows alone: by the minimap is
+            -- theirs to choose.
+            if not (index == 1 and F.moved ~= nil) then
+                for i = windows + 1, #avoid do by = by + F.coveredArea(rect, avoid[i]) end
+            end
+            if covered < least or (covered == least and by < leastBy) then
+                pick, least, leastBy = at, covered, by
+            end
+            if covered == 0 and by == 0 then break end
         end
     end
     F.call(frame, "ClearAllPoints")

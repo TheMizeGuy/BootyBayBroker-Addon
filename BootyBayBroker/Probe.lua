@@ -316,6 +316,12 @@ function BBB:LastProtectionRefusal(since)
     }, full
 end
 
+--- A call name cut as the refusal record holds it (`token`), for a reader that compares its
+--- own call names against the record: a name past MAX_TOKEN_BYTES still meets its row.
+function BBB:ProtectionActionToken(value)
+    return token(value)
+end
+
 -- The newest refusal the client blamed on this addon for one of `actions` (the call names
 -- a press made), as a copy `{ event, addon, action, at }`, or nil; a row older than
 -- `since` is not returned, a row with no `at` is. It never fills: however many refusals

@@ -1656,10 +1656,10 @@ end
 --- it (bounded); a list update on the window just swept waits for one trailing capture;
 --- a learn with no window showing is the next showing's; anything else on an idle client
 --- is a fresh observation.
-function BBB:OnProfessionsPanelEvent(event)
+function BBB:OnProfessionsPanelEvent(event, ...)
     -- The in-game menu's index, whatever this lane's consent; contained.
     if type(self.CraftKnownCapture) == "function" then
-        pcall(self.CraftKnownCapture, self, event)
+        pcall(self.CraftKnownCapture, self, event, ...)
     end
     if not self:ProfessionsSyncAllowed() then return end
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then

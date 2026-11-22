@@ -2483,9 +2483,11 @@ end
 -- The choke answers "may this task arm at all"; these four answer questions that span
 -- EVERY lane, kept here so eight families cannot implement one rule eight ways:
 --   1. The targeted-search budget: sixty searches per auction-house VISIT, shared by
---      every lane, lowered by the plan's maxTargetedSearchesPerVisit echo. A scan in
---      flight outranks every targeted search; exhaustion is `throttled` plus one
---      printed sentence; NO TIMER RETRIES (reopening the house is the next event).
+--      every lane, lowered by the plan's maxTargetedSearchesPerVisit echo, on every
+--      client but Retail and WoW Forever, where no count of searches ends a visit
+--      (Constants.lua `AHVisitUncounted`). A scan in flight outranks every targeted
+--      search on every client; exhaustion is `throttled` plus one printed sentence; NO
+--      TIMER RETRIES (reopening the house is the next event).
 --   2. The ADDON_ACTION_* correlation. Both events fire for ANY addon's violation,
 --      carry the addon and function, and arrive with no correlation to a call, so a
 --      pending-action token is set immediately before the protected call and cleared
@@ -2494,10 +2496,11 @@ end
 --   3. The generation verdict, consumed and never re-derived, the client's deprecation
 --      latch final. An arm made under one generation stops holding when it moves
 --      (`wrong_generation`).
---   4. The cancel-scan cursor: 200 items cannot finish in a sixty-search visit, so a
---      resume point is kept as CLIENT state, generation-scoped, keyed by the resident
---      plan's sequence, bounded by the action-task ceiling, dropped when the sequence
---      advances.
+--   4. The cancel-scan cursor: a sweep can end short of its last item (200 items cannot
+--      finish in a sixty-search visit, and on any client a Stop or the house closing
+--      ends one), so a resume point is kept as CLIENT state, generation-scoped, keyed by
+--      the resident plan's sequence, bounded by the action-task ceiling, dropped when the
+--      sequence advances.
 -- None of this reads the action side table: WorkflowActionTask stays its only reader.
 
 -- The task_blocked words THESE rules can emit, a second subset of the wire's closed set,
@@ -2509,9 +2512,10 @@ BBB.WORKFLOW_RULE_BLOCK_REASONS = {
 }
 
 -- ── Rule 1: the targeted-search budget ──────────────────────────────────────
--- The wire's ECONOMY_MAX_TARGETED_SEARCHES_PER_VISIT: modern search is capped per
--- minute, and legacy has ONE shared query slot, so sixty legacy queries is a minute of
--- slot occupancy per visit against the sweep that earns the realm's price grant.
+-- The wire's ECONOMY_MAX_TARGETED_SEARCHES_PER_VISIT: legacy has ONE shared query slot,
+-- so sixty legacy queries is a minute of slot occupancy per visit against the sweep that
+-- earns the realm's price grant. On Retail and WoW Forever the client's own gate and the
+-- coordinator's rolling window pace every search, so no allowance binds there.
 local WORKFLOW_SEARCH_BUDGET_DEFAULT = 60
 
 -- Whether the exhaustion sentence was said for the current spend; cleared when the
@@ -2530,14 +2534,17 @@ local function workflowPlanCeiling(self, name)
 end
 
 -- The coordinator's visit counter, read at call time (AHCoordinator.lua loads after
--- this file); without it nothing has been spent.
+-- this file); without it nothing has been spent. The third answer: the coordinator
+-- answered and named no ceiling, so no allowance binds on this client. An absent or
+-- raising reader is not that answer.
 local function workflowSearchSpend(self)
-    if type(self.AHVisitSearchBudget) ~= "function" then return nil, nil end
+    if type(self.AHVisitSearchBudget) ~= "function" then return nil, nil, false end
     local ok, spent, ceiling = pcall(self.AHVisitSearchBudget, self)
-    if not ok then return nil, nil end
+    if not ok then return nil, nil, false end
+    local unbound = ceiling == nil
     if type(spent) ~= "number" then spent = nil end
     if type(ceiling) ~= "number" then ceiling = nil end
-    return spent, ceiling
+    return spent, ceiling, unbound
 end
 
 -- Is the contribution sweep holding the slot? Where no scanner is loaded this reads as
@@ -2550,9 +2557,15 @@ local function workflowScanInFlight(self)
 end
 
 -- This visit's targeted-search budget: spent, the shared ceiling (the coordinator's or
--- the plan's echo, the lower wins) and what is left.
+-- the plan's echo, the lower wins) and what is left; where no allowance binds, the spend
+-- and two nils.
 function BBB:WorkflowSearchBudget()
-    local spent, hostCeiling = workflowSearchSpend(self)
+    local spent, hostCeiling, unbound = workflowSearchSpend(self)
+    if unbound then
+        spent = spent or 0
+        if spent < 0 then spent = 0 end
+        return spent, nil, nil
+    end
     local ceiling = WORKFLOW_SEARCH_BUDGET_DEFAULT
     if type(hostCeiling) == "number" and hostCeiling >= 0 then ceiling = hostCeiling end
     local echoed = workflowPlanCeiling(self, "maxTargetedSearchesPerVisit")
@@ -2567,11 +2580,12 @@ end
 -- May a lane spend one targeted search now? Two refusals, one word: a sweep in flight
 -- is contention (the budget is untouched), an exhausted budget ends the visit and is
 -- said once. Neither arms a timer: reopening the auction house restores the budget.
--- Answers whether a search is allowed, and `throttled` where it is not.
+-- Where no allowance binds only the sweep refuses. Answers whether a search is allowed,
+-- and `throttled` where it is not.
 function BBB:WorkflowSearchAllowed()
     if workflowScanInFlight(self) then return false, "throttled" end
     local spent, ceiling, remaining = self:WorkflowSearchBudget()
-    if remaining > 0 then
+    if remaining == nil or remaining > 0 then
         workflowSearchAnnounced = false
         return true, nil
     end

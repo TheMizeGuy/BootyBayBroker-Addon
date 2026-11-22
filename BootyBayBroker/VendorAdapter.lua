@@ -1,8 +1,8 @@
--- VendorAdapter.lua — the vendor family's two arms (spec 07): the sell arm, which is one
--- player-confirmed sale of one carried stack at an open merchant (the merchant dock's
--- press) beside the plan's sell checklist the player works in Blizzard's own window, and
--- one player-confirmed purchase. Registers `vendor_sell` and `vendor_buy` in Actions.lua's
--- registry and renders nothing.
+-- VendorAdapter.lua — the vendor family's two arms (spec 07): the sell arm, which is the
+-- player-confirmed sale of carried stacks at an open merchant (the merchant dock's presses:
+-- one stack, or a press of several, each stack its own sale) beside the plan's sell
+-- checklist the player works in Blizzard's own window, and one player-confirmed purchase.
+-- Registers `vendor_sell` and `vendor_buy` in Actions.lua's registry and renders nothing.
 --
 -- No merchant-cursor, bulk-junk or buy-back call is named anywhere in this file (a source
 -- guard greps for them as identifiers). The container use is named once, inside the sale's
@@ -42,6 +42,15 @@ BBB.VENDOR_GUIDED_SECONDS = BBB.VENDOR_GUIDED_SECONDS or 600
 -- The sale's own switch, the stored-bound idiom so AppData.lua can turn it off: it severs
 -- the merchant dock's press and leaves the plan's sell checklist standing.
 if BBB.VENDOR_DOCK_SELL_ENABLED == nil then BBB.VENDOR_DOCK_SELL_ENABLED = true end
+
+-- The press of several's own switch, the same idiom: it severs that press alone and leaves
+-- the one-stack Sell standing.
+if BBB.VENDOR_DOCK_BATCH_ENABLED == nil then BBB.VENDOR_DOCK_BATCH_ENABLED = true end
+
+-- How many stacks a press of several may sell: Blizzard's buyback list holds twelve, so
+-- every sale of one press can be bought back. A stored value may lower it, never raise it.
+BBB.VENDOR_BATCH_MAX = BBB.VENDOR_BATCH_MAX or 12
+local BATCH_CEILING = 12
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 --
@@ -589,12 +598,28 @@ local function saleLatch(self, reason)
     ActionKit.degrade(self, "vendor_sell", reason)
 end
 
--- ── The sale in flight ──────────────────────────────────────────────────────
+-- ── The sales in flight ─────────────────────────────────────────────────────
 --
--- `{ taskUid, bag, slot, itemId, link, count, at }` from the call until one read of its
--- slot answers what became of it (`resolveSale`). One vendor write is in flight at a
--- time: a purchase's window diffs the bags a sale is emptying, and the other way round.
-local salePending = nil
+-- Each `{ taskUid, bag, slot, itemId, link, count, at, batch }` from the call until one read
+-- of its slot answers what became of it (`resolveSale`). Only the stacks of one press of
+-- several (`batch`, that press's token) stand in flight together; otherwise one vendor
+-- write is in flight at a time: a purchase's window diffs the bags a sale is emptying, and
+-- the other way round.
+local saleFlights = {}
+
+local function dropFlight(held)
+    for i = #saleFlights, 1, -1 do
+        if saleFlights[i] == held then table.remove(saleFlights, i) end
+    end
+end
+
+local function flightOf(uid, bag, slot)
+    for i = #saleFlights, 1, -1 do
+        local held = saleFlights[i]
+        if held.taskUid == uid and held.bag == bag and held.slot == slot then return held end
+    end
+    return nil
+end
 
 -- Whether the sale's observation window has ended. A clockless client's never does.
 local function saleWindowEnded(self, held)
@@ -614,12 +639,17 @@ end
 -- `pending` and `asking` ends the sale in flight.
 local resolveSale
 
--- Whether no sale of ours is still in flight.
-local function saleSettled(self)
-    local held = salePending
-    if held == nil then return true end
-    local word = resolveSale(self, held)
-    return word ~= "pending" and word ~= "asking"
+-- Whether no sale of ours is still in flight, the stacks of the press `batch` names aside.
+local function saleSettled(self, batch)
+    local held = {}
+    for i, flight in ipairs(saleFlights) do held[i] = flight end
+    for _, flight in ipairs(held) do
+        if batch == nil or flight.batch ~= batch then
+            local word = resolveSale(self, flight)
+            if word == "pending" or word == "asking" then return false end
+        end
+    end
+    return true
 end
 
 -- ── describe: capability only ───────────────────────────────────────────────
@@ -2039,8 +2069,9 @@ local function fieldOf(holder, key)
 end
 
 -- The final check's first two steps: the switches, the latch, combat, no vendor write in
--- flight, and an open visit with the history on (the visit is what records the sale).
-local function saleGate(self, prepared)
+-- flight but the stacks of this press of several, and an open visit with the history on
+-- (the visit is what records the sale).
+local function saleGate(self, prepared, batch)
     if type(prepared.taskUid) ~= "string"
         or prepared.taskUid:sub(1, #SALE_UID_PREFIX) ~= SALE_UID_PREFIX
         or type(prepared.link) ~= "string" or positive(prepared.count) == nil
@@ -2055,7 +2086,7 @@ local function saleGate(self, prepared)
     end
     if saleLatched then return "adapter_unsupported" end
     if inCombat("closed") then return "in_combat" end
-    if not saleSettled(self) or not settleDone(self) then return "throttled" end
+    if not saleSettled(self, batch) or not settleDone(self) then return "throttled" end
     if BBB.VENDOR_HISTORY_ENABLED == false then return "adapter_unsupported" end
     local visit = currentVisit(self)
     if visit == nil or visit.open ~= true then return "house_closed" end
@@ -2067,6 +2098,8 @@ end
 local function saleSession()
     if not merchantOpen() then return "house_closed" end
     local okTab, tab = pcall(fieldOf, _G.MerchantFrame, "selectedTab")
+    -- Blizzard's own frame field: a secret there is no tab at all.
+    tab = BBB.PlainValue(tab)
     if not okTab or tab ~= 1 then return "house_closed" end
     local manager, enum = _G.C_PlayerInteractionManager, _G.Enum
     local kinds = type(enum) == "table" and enum.PlayerInteractionType or nil
@@ -2146,11 +2179,13 @@ end
 
 -- THE ONE FUNCTION IN THIS FILE THAT NAMES THE CONTAINER USE. Named `commit` because that
 -- is the only frame the shipped movement guard admits a container symbol in; the call is
--- resolved here as a plain upvalue, never inside a closure or a loop. One press, one call:
--- whatever the dock's row sums, this sells the one slot the record names.
-local function commit(self, prepared)
+-- resolved here as a plain upvalue, never inside a closure or a loop. One call a stack:
+-- whatever the dock's row sums, this sells the one slot the record names, after that
+-- stack's whole final check. A press of several is this function once a stack, called by
+-- `sellBatch` inside the one click; `batch` is that press's token.
+local function commit(self, prepared, batch)
     if type(prepared) ~= "table" then return saleRefusal(nil, "validation_failed") end
-    local reason = saleGate(self, prepared)
+    local reason = saleGate(self, prepared, batch)
     if reason ~= nil then return saleRefusal(prepared, reason) end
     reason = saleSession()
     if reason ~= nil then return saleRefusal(prepared, reason) end
@@ -2197,8 +2232,9 @@ local function commit(self, prepared)
     end
     if not called then return saleRefusal(prepared, "client_refused") end
 
-    salePending = { taskUid = prepared.taskUid, bag = bag, slot = slot,
-        itemId = prepared.itemId, link = prepared.link, count = count, at = serverNow(self) }
+    saleFlights[#saleFlights + 1] = { taskUid = prepared.taskUid, bag = bag, slot = slot,
+        itemId = prepared.itemId, link = prepared.link, count = count, at = serverNow(self),
+        batch = batch }
     return { ok = true, taskUid = prepared.taskUid, sold = count, call = call,
         bag = bag, slot = slot, refusal = nil }
 end
@@ -2214,6 +2250,109 @@ function BBB:VendorSellBindCommit(button, context)
     if type(context) ~= "table" then return false end
     button:SetScript("OnClick", function()
         local answer = commit(BBB, context.prepared)
+        if callable(context.onResult) then pcall(context.onResult, answer) end
+        return answer
+    end)
+    return true
+end
+
+--- How many stacks one press of several may sell: `BBB.VENDOR_BATCH_MAX` held to 1..12, and
+--- to the client's own buyback page where it publishes a smaller one.
+function BBB:VendorBatchCeiling()
+    local most = math.floor(BBB.StoredBound(BBB.VENDOR_BATCH_MAX, BATCH_CEILING))
+    most = math.max(1, math.min(BATCH_CEILING, most))
+    local page = tonumber(BBB.PlainValue(rawget(_G, "BUYBACK_ITEMS_PER_PAGE")))
+    if page ~= nil and page >= 1 and page < most then most = math.floor(page) end
+    return most
+end
+
+-- A press of several: `commit` once a stack, in the order the press listed them, inside the
+-- one click. The first stack whose check refuses, or that the game asks its own question
+-- about, ends it there and nothing after it is sold. The list is never trimmed: the count
+-- the press showed is the count, so a list past the ceiling is refused whole.
+local function sellBatch(self, list)
+    if type(list) ~= "table" or #list == 0 or #list > self:VendorBatchCeiling() then
+        return saleRefusal(nil, "validation_failed")
+    end
+    local named = {}
+    for _, entry in ipairs(list) do
+        if type(entry) ~= "table" then return saleRefusal(nil, "validation_failed") end
+        local key = tostring(entry.bag) .. ":" .. tostring(entry.slot)
+        if named[key] then return saleRefusal(nil, "validation_failed") end
+        named[key] = true
+    end
+    if BBB.VENDOR_DOCK_BATCH_ENABLED ~= true then return saleRefusal(list[1], "adapter_disabled") end
+    if not saleSettled(self) or not settleDone(self) then
+        return saleRefusal(list[1], "throttled")
+    end
+    -- The switches and the merchant first, then every stack read against what the press
+    -- showed before the first sale: one that moved or cannot sell stops the whole press in
+    -- the one-stack sale's own words.
+    local gate = saleGate(self, list[1]) or saleSession()
+    if gate ~= nil then return saleRefusal(list[1], gate) end
+    for index, entry in ipairs(list) do
+        local okRead, live, why = pcall(self.VendorSaleRead, self, entry.bag, entry.slot)
+        local reason, fields
+        if not okRead then
+            reason = "revalidation_diff"
+        elseif live == nil and why ~= "item_absent" then
+            reason = why
+        else
+            reason, fields = saleSlotDiff(entry, live)
+        end
+        if reason ~= nil then
+            local out = saleRefusal(entry, reason, fields and diffFor(reason, fields) or nil)
+            out.of, out.stopped = #list, { index = index, refusal = out.refusal }
+            return out
+        end
+    end
+    local token, sold, call, stopped = {}, 0, nil, nil
+    for index, entry in ipairs(list) do
+        -- No read past a stack's container use can raise, so a raise is before this stack's
+        -- use: the press ends here with what it handed over.
+        local okCommit, answer = pcall(commit, self, entry, token)
+        if not okCommit then
+            stopped = { index = index, raised = true }
+            break
+        end
+        if answer.ok ~= true then
+            stopped = { index = index, refusal = answer.refusal, guided = answer.guided }
+            break
+        end
+        sold, call = sold + 1, answer.call
+        local held = flightOf(answer.taskUid, answer.bag, answer.slot)
+        if held ~= nil then
+            local okRead, word = pcall(resolveSale, self, held)
+            if not okRead then
+                stopped = { index = index, raised = true }
+                break
+            end
+            if word == "asking" then
+                stopped = { index = index, asking = true }
+                break
+            end
+        end
+    end
+    local out = { ok = sold > 0, taskUid = list[1].taskUid, sold = sold, of = #list,
+        call = call, stopped = stopped }
+    if sold == 0 and stopped ~= nil then
+        out.refusal = stopped.refusal or saleRefusal(list[stopped.index], "revalidation_diff").refusal
+        out.guided = stopped.guided
+    end
+    return out
+end
+
+--- Bind a press of several: `context.batch` is the list of records the press showed, each
+--- the shape `VendorSellBindCommit`'s `prepared` takes, in the order they sell. The click's
+--- answer is `{ ok, sold, of, call, stopped }`: `sold` stacks handed to the game of the
+--- `of` named, and `stopped` `{ index, refusal, guided, asking }` where a stack ended the
+--- press; with nothing sold it also carries the first refusal as a one-stack press's does.
+function BBB:VendorSellBindBatch(button, context)
+    self:VendorEnsureAdapter()
+    if type(button) ~= "table" or not callable(button.SetScript) then return false end
+    if type(context) ~= "table" then return false end
+    button:SetScript("OnClick", function()
+        local answer = sellBatch(BBB, context.batch)
         if callable(context.onResult) then pcall(context.onResult, answer) end
         return answer
     end)
@@ -2246,7 +2385,7 @@ resolveSale = function(self, held, heard)
     else
         word = "pending"
     end
-    if word ~= "pending" and salePending == held then salePending = nil end
+    if word ~= "pending" then dropFlight(held) end
     return word
 end
 
@@ -2264,9 +2403,8 @@ function BBB:VendorSaleOutcome(prepared, heard)
         or tonumber(prepared.slot) == nil then
         return "unknown"
     end
-    local held = salePending
-    if held == nil or held.taskUid ~= prepared.taskUid or held.bag ~= tonumber(prepared.bag)
-        or held.slot ~= tonumber(prepared.slot) then
+    local held = flightOf(prepared.taskUid, tonumber(prepared.bag), tonumber(prepared.slot))
+    if held == nil then
         held = { bag = tonumber(prepared.bag), slot = tonumber(prepared.slot),
             itemId = prepared.itemId, link = prepared.link, count = prepared.count,
             over = true }

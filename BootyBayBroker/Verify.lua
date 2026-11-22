@@ -691,11 +691,11 @@ function BBB:PrintWorkflowQueues()
         local days = tonumber(ledger.retainDays) or 0
         self:Print(rows == 1
             and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_ONE",
-                "%d row of %d kept on this computer. Rows older than %d days are removed; a"
-                .. " full ledger never removes rows to make room.", rows, capacity, days)
+                "%d row of %d kept on this computer. Rows older than %d days are removed.",
+                rows, capacity, days)
             or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_MANY",
-                "%d rows of %d kept on this computer. Rows older than %d days are removed; a"
-                .. " full ledger never removes rows to make room.", rows, capacity, days))
+                "%d rows of %d kept on this computer. Rows older than %d days are removed.",
+                rows, capacity, days))
         local refused = tonumber(ledger.localRefused) or 0
         if refused > 0 then
             self:Print(refused == 1
@@ -794,19 +794,24 @@ function BBB:PrintWorkflowSearchBudget()
         return
     end
     local ok, spent, ceiling, remaining = pcall(budget, self)
-    if not ok or type(spent) ~= "number" or type(ceiling) ~= "number" then
+    if ok and type(spent) == "number" and ceiling == nil and remaining == nil then
+        -- No allowance binds on this client: the count alone.
+        self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_COUNT",
+            "auction house searches this visit: %d", spent))
+    elseif not ok or type(spent) ~= "number" or type(ceiling) ~= "number" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_SEARCH_UNREADABLE",
             "The auction house search budget cannot be read."))
         return
-    end
-    remaining = tonumber(remaining) or math.max(0, ceiling - spent)
-    if remaining <= 0 then
-        self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_BUDGET_SPENT",
-            "No auction house searches left this visit (%d of %d); reopen it to search again.",
-            spent, ceiling))
     else
-        self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_REMAINING",
-            "auction house searches this visit: %d of %d used", spent, ceiling))
+        remaining = tonumber(remaining) or math.max(0, ceiling - spent)
+        if remaining <= 0 then
+            self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_BUDGET_SPENT",
+                "No auction house searches left this visit (%d of %d); reopen it to search"
+                .. " again.", spent, ceiling))
+        else
+            self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_REMAINING",
+                "auction house searches this visit: %d of %d used", spent, ceiling))
+        end
     end
     -- The client has one query slot; who holds it decides whether a task can search.
     local coordinator = guardedTable(self, "AHCoordinatorState")

@@ -289,6 +289,9 @@ end
 -- ── Listeners: the panes that repaint when a sale lands ─────────────────────
 
 local listeners = {}
+-- What a reader that asks rather than listens compares (BBB:VendorHistoryGeneration): it
+-- moves on every change to the stored rows, a write, a buyback or a clear.
+listeners.generation = 0
 
 -- A surface asks to be told when the history or the visit changes. `fn` is called with
 -- no arguments; a raise costs that listener, never the capture.
@@ -431,12 +434,14 @@ end
 -- with, and a name -> key index for a buyback entry that carries only a name.
 local function snapshotBags()
     local api = BBB.Containers.readApi()
-    local out = { byKey = {}, byName = {} }
+    local out = { byKey = {}, byName = {}, locked = 0 }
     if api == nil then return out end
     local scratch = {}
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         for slot = 1, BBB.Containers.slotCountOf(api, bag, MAX_SLOTS) do
-            local record = historySlot(BBB.Containers.readSlot(api, bag, slot, scratch))
+            local read = BBB.Containers.readSlot(api, bag, slot, scratch)
+            if read ~= nil and read.locked then out.locked = out.locked + 1 end
+            local record = historySlot(read)
             if record ~= nil then
                 local held = out.byKey[record.key]
                 if held == nil then
@@ -611,8 +616,12 @@ local function writeRow(self, sale)
     local flags = 0
     if sale.bound then flags = withFlag(flags, FLAG_BOUND) end
     if sale.byItemValue then flags = withFlag(flags, FLAG_ITEM_VALUE) end
+    -- On WoW Forever a sold version is the one bonus id its link names: no link there
+    -- carries the field the stack's own variant is read from.
     local row = {
-        at = at, itemId = sale.itemId, variant = sale.variant or 0, qty = sale.qty,
+        at = at, itemId = sale.itemId,
+        variant = linkPriceVariant(self, sale.itemId, sale.link) or sale.variant or 0,
+        qty = sale.qty,
         unit = math.floor(sale.total / sale.qty), total = sale.total,
         quality = sale.quality or 0, flags = flags,
         visit = visit and visit.ordinal or 0,
@@ -621,6 +630,7 @@ local function writeRow(self, sale)
             sale.name, NAME_BYTES),
     }
     store.rows[#store.rows + 1] = packRow(row)
+    listeners.generation = listeners.generation + 1
     return #store.rows
 end
 
@@ -783,6 +793,7 @@ local function flagBoughtBack(store, index, made)
     if row == nil or hasFlag(row.flags, FLAG_BOUGHT_BACK) then return false end
     row.flags = withFlag(row.flags, FLAG_BOUGHT_BACK)
     store.rows[index] = packRow(row)
+    listeners.generation = listeners.generation + 1
     if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
     made = made or visit
     if made ~= nil then
@@ -1294,13 +1305,15 @@ end
 
 --- The recorded sales, newest first, as fresh tables (`index`, `at`, `itemId`, `itemKey`,
 --- `variant`, `qty`, `unitCopper`, `totalCopper`, `quality`, `bound`, `boughtBack`,
---- `byItemValue`, `visit`, `merchant`, `name`). `filter`: `since` and `itemId`.
+--- `byItemValue`, `visit`, `merchant`, `name`). `filter`: `since`, `itemId`, and `names`,
+--- false to leave `name` out, which asks the client for no item data.
 function BBB:VendorHistoryRows(filter)
     local out = {}
     local store = historyStore(false)
     if store == nil then return out end
     local since = type(filter) == "table" and tonumber(filter.since) or nil
     local only = type(filter) == "table" and tonumber(filter.itemId) or nil
+    local named = not (type(filter) == "table" and filter.names == false)
     for index = #store.rows, 1, -1 do
         local row = unpackRow(store.rows[index])
         if row ~= nil and (since == nil or row.at >= since)
@@ -1318,11 +1331,38 @@ function BBB:VendorHistoryRows(filter)
                 byItemValue = hasFlag(row.flags, FLAG_ITEM_VALUE),
                 visit = row.visit,
                 merchant = type(merchant) == "string" and merchant or nil,
-                name = itemNameFor(store, row),
+                name = named and itemNameFor(store, row) or nil,
             }
         end
     end
     return out
+end
+
+--- What a merchant last paid this character for one of `itemId` of the version `variant`
+--- (0 or nil for none): the newest recorded sale the buyback list priced and nothing bought
+--- back, as `unitCopper, at`; nil where none is held or the history is off. A sale proved
+--- by the money alone proves a sum, never this item's own price.
+function BBB:VendorLastPaid(itemId, variant)
+    if BBB.VENDOR_HISTORY_ENABLED == false then return nil end
+    local id = whole(itemId, 1, 9999999)
+    local version = variant == nil and 0 or whole(variant, 0, 2 ^ 31)
+    local store = historyStore(false)
+    if id == nil or version == nil or store == nil then return nil end
+    for index = #store.rows, 1, -1 do
+        local row = unpackRow(store.rows[index])
+        if row ~= nil and row.itemId == id and row.variant == version
+            and not hasFlag(row.flags, FLAG_ITEM_VALUE)
+            and not hasFlag(row.flags, FLAG_BOUGHT_BACK) then
+            return row.unit, row.at
+        end
+    end
+    return nil
+end
+
+--- Moves on every change to the stored rows: a reader that keeps what it read of them
+--- reads them again when this has moved.
+function BBB:VendorHistoryGeneration()
+    return listeners.generation
 end
 
 --- Totals over the recorded sales since `since` (all of them for nil): `sales`
@@ -1367,6 +1407,7 @@ end
 -- is a kept row's new index). A session sale whose row went leaves the session; its
 -- visit's copy keeps the sale without an index. The open visit's merchant is re-interned.
 local function afterClear(store, moved)
+    listeners.generation = listeners.generation + 1
     local kept = {}
     for _, sale in ipairs(session) do
         local index = sale.index and moved[sale.index] or nil
@@ -2043,10 +2084,10 @@ function sell.neverListed(self, slot, memo)
     return not ok or never ~= false
 end
 
--- How the list to sell takes one carried slot (`historySlot`'s record): `rule` ("priced" or
--- "junk"), the vendor's unit price, and for "priced" the auction unit, basis and quote; nil
--- where neither rule holds. `want` asks one rule alone. `memo` is one paint's: `never`
--- (SlotNeverListable's) and `kept` (the bags' junk flags).
+-- How the list to sell takes one carried slot (`historySlot`'s record): `rule` ("priced",
+-- "junk" or "bound"), the vendor's unit price, and for "priced" the auction unit, basis and
+-- quote; nil where no rule holds. `want` asks one rule alone. `memo` is one paint's: `never`
+-- (SlotNeverListable's), `kept` (the bags' junk flags) and `gear` (BoundGear.lua's reads).
 -- The player's own figures for one of `itemId` (of the WoW Forever version `variant` names,
 -- where given): the leading unit, its basis and quote, and the quote's market value where it
 -- stands supported.
@@ -2071,41 +2112,85 @@ function sell.netsUnder(figure, limit, bps)
     return figure == nil or figure * (10000 - bps) < limit * 10000
 end
 
+-- Whether the player bought this item (and version) back at the open visit: theirs to keep
+-- for the visit, so no list offers it again.
+function sell.boughtBackHere(slot, memo)
+    if memo.back == nil then
+        memo.back = {}
+        for _, sale in ipairs(visit ~= nil and visit.open and visit.sales or {}) do
+            if sale.boughtBack then memo.back[sale.itemId .. ":" .. (sale.variant or 0)] = true end
+        end
+    end
+    if next(memo.back) == nil then return false end
+    local variant = slot.variant
+    if variant == nil then
+        local parse = BBB.Containers and BBB.Containers.ParseItemLink
+        local ok, parsed = false, nil
+        if callable(parse) and type(slot.link) == "string" then
+            local read, _, inLink = pcall(parse, slot.link)
+            ok, parsed = read, inLink
+        end
+        variant = ok and parsed or 0
+    end
+    return memo.back[slot.id .. ":" .. variant] == true
+end
+
 function sell.judge(self, slot, memo, want)
     local id = slot.id
-    if id == nil or slot.noValue == true then return nil end
+    if id == nil or slot.noValue == true or sell.boughtBackHere(slot, memo) then return nil end
     local vendorUnit = stackSellValue(id, slot.link)
     if vendorUnit == nil or vendorUnit <= 0 then return nil end
-    local limit = sell.limit(id, vendorUnit)
-    if memo.bps == nil then memo.bps = cutBps(self) end
-    local bps = memo.bps
-    local unit, basis, quote, market = sell.figures(self, id)
-    local under = sell.netsUnder(unit, limit, bps) and sell.netsUnder(market, limit, bps)
-    -- A version is never priced here, but its own figures hold its junk to the worth-more
-    -- rule's reading of it.
-    local variant = under and want ~= "priced" and slot.quality == 0 and slotVariant(slot)
-        or nil
-    if variant ~= nil then
-        local own, _, _, ownMarket = sell.figures(self, id, variant)
-        under = sell.netsUnder(own, limit, bps) and sell.netsUnder(ownMarket, limit, bps)
+    local rule, unit, basis, quote = nil, nil, nil, nil
+    if want ~= "bound" then
+        local limit = sell.limit(id, vendorUnit)
+        if memo.bps == nil then memo.bps = cutBps(self) end
+        local bps = memo.bps
+        local market
+        unit, basis, quote, market = sell.figures(self, id)
+        local under = sell.netsUnder(unit, limit, bps) and sell.netsUnder(market, limit, bps)
+        -- A version is never priced here, but its own figures hold its junk to the worth-more
+        -- rule's reading of it.
+        local variant = under and want ~= "priced" and slot.quality == 0 and slotVariant(slot)
+            or nil
+        if variant ~= nil then
+            local own, _, _, ownMarket = sell.figures(self, id, variant)
+            under = sell.netsUnder(own, limit, bps) and sell.netsUnder(ownMarket, limit, bps)
+        end
+        if want ~= "junk" and under and unit ~= nil and not slot.bound
+            and sell.key(id, slot.link) == id and figureAge(self, quote, basis) ~= nil
+            and not sell.neverListed(self, slot, memo.never) then
+            rule = "priced"
+        elseif want ~= "priced" and under and slot.quality == 0
+            and not sell.junkKept(slot.bag, memo.kept) then
+            rule = "junk"
+        end
     end
-    local rule = nil
-    if want ~= "junk" and under and unit ~= nil and not slot.bound
-        and sell.key(id, slot.link) == id and figureAge(self, quote, basis) ~= nil
-        and not sell.neverListed(self, slot, memo.never) then
-        rule = "priced"
-    elseif want ~= "priced" and under and slot.quality == 0
-        and not sell.junkKept(slot.bag, memo.kept) then
-        rule = "junk"
+    -- Outgrown soulbound gear no auction can take: judged on the piece alone, never a price.
+    if rule == nil and (want == nil or want == "bound") and slot.bound and slot.quality ~= 0
+        and sell.boundOn(self) then
+        memo.gear = memo.gear or {}
+        if self:BoundGearOffer(slot, memo.gear) == true then rule = "bound" end
     end
     if rule == nil or sell.refundable(slot.bag, slot.slot) or sell.damaged(slot.bag, slot.slot) then
         return nil
     end
-    if rule == "junk" then return rule, vendorUnit end
+    if rule ~= "priced" then return rule, vendorUnit end
     return rule, vendorUnit, unit, basis, quote
 end
 
 function sell.memo() return { never = {}, kept = {} } end
+
+-- Whether the list to sell offers outgrown bound gear: the player's switch, where
+-- BoundGear.lua loaded.
+sell.BOUND_PREF = "panel.merchant.boundGear"
+function sell.boundOn(self)
+    if not sell.offered() or not callable(self.BoundGearOffer) then return false end
+    local ok, section = pcall(self.ProfileTable, self, "merchantdock")
+    return ok and type(section) == "table" and section.boundGear == true
+end
+
+-- Priced rows first, then junk, then bound gear: a press of several takes bound gear last.
+sell.RANK = { priced = 1, junk = 2, bound = 3 }
 
 function sell.bagOrder(a, b)
     if a.bag ~= b.bag then return a.bag < b.bag end
@@ -2113,19 +2198,19 @@ function sell.bagOrder(a, b)
 end
 
 function sell.rowOrder(a, b)
-    if a.rule ~= b.rule then return a.rule == "priced" end
+    if a.rule ~= b.rule then return (sell.RANK[a.rule] or 4) < (sell.RANK[b.rule] or 4) end
     if a.vendorTotal ~= b.vendorTotal then return a.vendorTotal > b.vendorTotal end
     if a.itemId ~= b.itemId then return a.itemId < b.itemId end
     return a.id < b.id
 end
 
 --- The list to sell, off the visit's own bag reading: one row per item and rule, `{ id,
---- rule ("priced" or "junk"), itemId, link (nil for a plain item), variant (the WoW Forever
---- version the link names, or nil), name, qty, vendorTotal, auctionTotal and auctionUnit
---- ("priced" only), basis, quote, slots }`, `id` a stable
---- string and `slots` the qualifying stacks in bag order (`{ bag, slot, count, link,
---- vendorUnit }`). Priced rows first, then junk, each by vendor total, largest first; no
---- cap. Empty on the Classic manifests. `bags` as VendorWorthMoreCarried's.
+--- rule ("priced", "junk" or "bound"), itemId, link (nil for a plain item; a bound row's
+--- always its piece's), variant (the WoW Forever version the link names, or nil), name, qty,
+--- vendorTotal, auctionTotal and auctionUnit ("priced" only), basis, quote, slots }`, `id` a
+--- stable string and `slots` the qualifying stacks in bag order (`{ bag, slot, count, link,
+--- vendorUnit }`). Priced rows first, then junk, then bound gear, each by vendor total,
+--- largest first; no cap. Empty on the Classic manifests. `bags` as VendorWorthMoreCarried's.
 function BBB:VendorSellListCarried(bags)
     local rows = {}
     if not sell.offered() then return rows end
@@ -2144,9 +2229,11 @@ function BBB:VendorSellListCarried(bags)
     for _, hit in ipairs(found) do
         local slot = hit.slot
         local key = sell.key(slot.id, slot.link)
-        local version = key ~= slot.id
-        local id = (hit.rule == "priced" and "p:" or "j:") .. (version
-            and (slot.link:match("|H(item:[^|]+)|h") or slot.link) or tostring(slot.id))
+        -- A bound row is its piece's own: each is judged by its own item level.
+        local own = hit.rule == "bound" and type(slot.link) == "string"
+        local version = key ~= slot.id or own
+        local id = (hit.rule == "priced" and "p:" or hit.rule == "bound" and "b:" or "j:")
+            .. (version and (slot.link:match("|H(item:[^|]+)|h") or slot.link) or tostring(slot.id))
         local row = byId[id]
         if row == nil then
             row = { id = id, rule = hit.rule, itemId = slot.id,
@@ -2179,7 +2266,7 @@ end
 --- `revalidation_raised` for a record it cannot read.
 function BBB:VendorSellVerdict(row, live)
     if not sell.offered() or type(row) ~= "table" or type(live) ~= "table"
-        or (row.rule ~= "priced" and row.rule ~= "junk") then
+        or sell.RANK[row.rule] == nil then
         return false, { reason = "revalidation_raised", fields = {} }
     end
     local id = tonumber(live.itemId)
@@ -2188,6 +2275,11 @@ function BBB:VendorSellVerdict(row, live)
         quality = tonumber(live.quality), bound = live.bound == true, noValue = false }
     local ok, rule, vendorUnit, unit = pcall(sell.judge, self, slot, sell.memo(), row.rule)
     if not ok then return false, { reason = "revalidation_raised", fields = {} } end
+    -- A bound piece is judged afresh against what is worn and kept now; it showed no figure.
+    if row.rule == "bound" then
+        if rule == "bound" then return true end
+        return false, { reason = "item_changed", fields = {} }
+    end
     if rule == "junk" or (rule == "priced" and unit == row.auctionUnit) then return true end
     local read, now, _, _, market = pcall(sell.figures, self, id)
     if not read then return false, { reason = "revalidation_raised", fields = {} } end
@@ -2226,8 +2318,9 @@ end
 --- Whether the merchant dock has anything to say at this visit: a carried stack the
 --- warning would fire for, or (asked later in the visit) a sold stack's warning or a sale
 --- the full history could not keep, which the dock must keep showing; and with the list to
---- sell chosen, a stack the auction house prices lower than a vendor (junk alone does not
---- raise it: the game marks and sells junk itself). Asked once at the merchant's opening by
+--- sell chosen, a stack the auction house prices lower than a vendor, or with the player's
+--- switch on outgrown bound gear the game offers no sale of (junk alone does not raise it:
+--- the game marks and sells junk itself). Asked once at the merchant's opening by
 --- the dock's show edge; it reads the visit's own bag reading, so it walks no bags there,
 --- and it stops at the first stack that qualifies.
 function BBB:VendorDockShouldShow()
@@ -2249,10 +2342,13 @@ function BBB:VendorDockShouldShow()
     end
     -- Both lists stand in the dock where the list to sell is offered, whichever it opens on.
     if not sell.offered() then return false end
-    local memo = sell.memo()
+    local memo, bound = sell.memo(), sell.boundOn(self)
     for _, held in pairs(bags.byKey) do
         for _, slot in ipairs(held.slots) do
             if sell.judge(self, slot, memo, "priced") ~= nil then return true end
+            if bound and slot.bound and sell.judge(self, slot, memo, "bound") ~= nil then
+                return true
+            end
         end
     end
     return false
@@ -2364,16 +2460,11 @@ local TEXT = {
         return label("VENDOR_BUYBACK_POINTER",
             "It is still in this session's buyback list: buy it back on the merchant's Buyback tab.")
     end,
-    clearNoneOlder = function() return label("VENDOR_CLEAR_NONE_OLDER", "No older sales") end,
     clearAllOne = function() return label("VENDOR_CLEAR_ALL_ONE", "Clear the 1 sale") end,
     clearOlderOne = function() return label("VENDOR_CLEAR_OLDER_ONE", "Clear 1 older sale") end,
     clearTip = function()
         return label("VENDOR_CLEAR_TIP",
             "Clears the sales older than the range chosen above and keeps the ones listed. With All chosen, it clears them all.")
-    end,
-    clearNoneWhy = function()
-        return label("VENDOR_CLEAR_NONE_WHY",
-            "Every sale kept is inside this range. Choose a shorter range to clear the older ones.")
     end,
     openHistory = function() return label("VENDOR_OPEN_HISTORY", "Open history") end,
     openTasks = function() return label("VENDOR_OPEN_TASKS", "Open task list") end,
@@ -3011,6 +3102,10 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
     pane.detail = UI.TextBlock(card or host, { maxLines = 3, font = "small", color = "text.mid",
         point = card and { { "TOPLEFT", card, "TOPLEFT", inset, -pad },
             { "TOPRIGHT", card, "TOPRIGHT", -inset, -pad } } or nil })
+    -- The fold's reading of the sentence (`sell.figureLine`), in the sentence's own face.
+    pane.detailProbe = UI.Label(card or host, { font = "small", wrap = true, maxLines = 8,
+        width = 1 })
+    call(pane.detailProbe, "Hide")
     if card ~= nil then
         function card.ContentHeight()
             local h = pane.detail and pane.detail:ContentHeight() or 0
@@ -3018,10 +3113,15 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
             return h + 2 * pad
         end
         -- The stack tells a measured child its width before it measures it: the
-        -- sentence folds at the card's inside.
+        -- sentence folds at the card's inside, and is said again where a figure falls.
         function card.SetTextWidth(_, width)
             if pane.detail == nil or tonumber(width) == nil then return false end
-            return pane.detail:SetTextWidth(width - 2 * inset)
+            local inside = width - 2 * inset
+            if inside ~= pane.detailWidth then
+                pane.detailWidth = inside
+                call(pane, "SayDetail")
+            end
+            return pane.detail:SetTextWidth(inside)
         end
         call(card, "Hide")
         pane:Add(card, { measure = true, gap = "md" })
@@ -3100,11 +3200,15 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
             pane.clear and "LEFT" or "RIGHT", -8, 0 } },
     })
     -- The stack's own gap: a wider one takes a whole row from the list at the default window.
-    pane:Add(foot, { height = pressHeight })
+    -- With no count to say and nothing to clear, the foot takes no room.
+    function foot.ContentHeight()
+        if pane.keptText == nil and call(pane.clear, "IsShown") ~= true then return 0 end
+        return pressHeight
+    end
+    pane:Add(foot, { measure = true })
 
     -- The press's words, from the store as it stands and the range on screen: its
-    -- scope and its count, or — where the range already shows every sale kept — a
-    -- greyed "No older sales" that says why. Hidden with nothing kept at all.
+    -- scope and its count. Hidden where it has nothing to clear.
     paintClear = function()
         local clear = pane.clear
         if clear == nil then return end
@@ -3116,16 +3220,11 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         local held = owner:VendorHistoryClearCount(nil)
         local count = owner:VendorHistoryClearCount(before)
         pane.clearScope = { before = before }
-        if held == 0 then
+        if held == 0 or count == 0 then
             call(clear, "Hide")
             return
         end
         call(clear, "Show")
-        if count == 0 then
-            countedCaption(clear, "VENDOR_CLEAR_NONE_OLDER", TEXT.clearNoneOlder())
-            call(clear, "SetReason", "VENDOR_CLEAR_NONE_WHY", TEXT.clearNoneWhy())
-            return
-        end
         call(clear, "SetReason", nil)
         if before == nil and count == 1 then
             countedCaption(clear, "VENDOR_CLEAR_ALL_ONE", TEXT.clearAllOne())
@@ -3207,25 +3306,44 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         return ticking
     end
 
+    -- The selected sale's sentence at the card's width: a figure the fold would cut starts
+    -- the next line, with the bracket before it (`sell.figureLine`, the dock's rule).
+    function pane:SayDetail()
+        local parts = pane.detailParts
+        if parts == nil then return say(pane.detail, nil) end
+        local text = parts[1]
+        for i = 2, #parts, 2 do
+            local head, glued = text:match("^(.-)(%S*)$")
+            local after = parts[i + 1] or ""
+            local line = sell.figureLine(pane.detailProbe, pane.detailWidth,
+                { head, glued .. parts[i], after })
+            text = type(line) == "string" and line or (text .. parts[i] .. after)
+        end
+        say(pane.detail, text)
+    end
+
     --- Paint the selected sale's sentence. Answers whether its age counts.
     function pane:PaintDetail()
         local row = pane.selected
         if row == nil then
+            pane.detailParts = nil
             say(pane.detail, nil)
             call(pane.detailCard, "Hide")
             call(pane, "Reflow")
             return false
         end
         local name = row.name or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", row.itemId)
+        -- Each figure goes in as a mark, so the sentence is kept as its words and figures.
+        local figures = { coins(owner, row.totalCopper) or "?", coins(owner, row.unitCopper) or "?" }
         local parts = {}
         if row.merchantText then
             parts[#parts + 1] = BBB.FormatLabel("VENDOR_DETAIL_SOLD_AT",
                 "%s ×%d sold to %s for %s (%s each).", name, row.qty, row.merchantText,
-                coins(owner, row.totalCopper) or "?", coins(owner, row.unitCopper) or "?")
+                sell.MARK .. "1", sell.MARK .. "2")
         else
             parts[#parts + 1] = BBB.FormatLabel("VENDOR_DETAIL_SOLD",
-                "%s ×%d sold for %s (%s each).", name, row.qty,
-                coins(owner, row.totalCopper) or "?", coins(owner, row.unitCopper) or "?")
+                "%s ×%d sold for %s (%s each).", name, row.qty, sell.MARK .. "1",
+                sell.MARK .. "2")
         end
         local ticking = false
         if row.bound then
@@ -3234,14 +3352,26 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         elseif row.auction ~= nil then
             local age = figureAge(owner, row.quote, row.basis)
             ticking = figureTicks(owner, row.quote, row.basis)
+            figures[3] = coins(owner, row.auction) or "?"
+            figures[4] = coins(owner, row.auctionUnit) or "?"
             parts[#parts + 1] = BBB.FormatLabel("VENDOR_DETAIL_AUCTION",
-                "On the auction house now: %s (%s each; %s).", coins(owner, row.auction) or "?",
-                coins(owner, row.auctionUnit) or "?", age or "?")
+                "On the auction house now: %s (%s each; %s).", sell.MARK .. "3",
+                sell.MARK .. "4", age or "?")
         end
         if not row.boughtBack and pane.inBuyback and pane.inBuyback[row.index] then
             parts[#parts + 1] = TEXT.buybackPointer()
         end
-        say(pane.detail, table.concat(parts, " "))
+        local marked, split, at = table.concat(parts, " "), {}, 1
+        while true do
+            local from, to, n = marked:find(sell.MARK .. "(%d)", at)
+            if from == nil then break end
+            split[#split + 1] = marked:sub(at, from - 1)
+            split[#split + 1] = figures[tonumber(n)] or "?"
+            at = to + 1
+        end
+        split[#split + 1] = marked:sub(at)
+        pane.detailParts = split
+        pane:SayDetail()
         call(pane.detailCard, "Show")
         call(pane, "Reflow")
         return ticking
@@ -3356,22 +3486,18 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
 
         pane:PaintTotals()
         local ticking = paintSource()
-        -- The foot.
-        -- What the character keeps, and how much of it this range leaves out: the
-        -- header counts the range, the totals the sales that stand in it.
+        -- The foot: how much of what the character keeps this range leaves out. Where it
+        -- leaves nothing out, the header's count is the whole store and the foot says none.
         local summary = owner:VendorHistorySummary()
         local held = tonumber(summary.held) or 0
         local older = math.max(0, held - #rows)
-        local kept
+        local kept = nil
         if older > 0 then
             kept = BBB.FormatLabel("VENDOR_KEPT_OLDER",
                 "%d sales kept on this character, %d of them older than this range.",
                 held, older)
-        elseif held == 1 then
-            kept = label("VENDOR_KEPT_ONE", "1 sale kept on this character.")
-        else
-            kept = BBB.FormatLabel("VENDOR_KEPT", "%d sales kept on this character.", held)
         end
+        pane.keptText = kept
         local full = nil
         local refused = tonumber(summary.refused) or 0
         -- Where this range already shows every sale kept, the press below has nothing to
@@ -3755,8 +3881,9 @@ local function makeWorthProvider(host)
             local words = self.cache:Get(position, "item")
             item:SetItem(record.itemId, nil, words)
             -- A version row's hover is that version's own tooltip, which says whose price
-            -- its Auction figure is.
-            call(item, "SetExactLink", record.variant ~= nil and record.link or nil)
+            -- its Auction figure is; a bound row's is its piece's, item level and all.
+            call(item, "SetExactLink", (record.variant ~= nil or record.rule == "bound")
+                and record.link or nil)
             local name = item.text
             local list = self.list
             if words ~= nil and list ~= nil and callable(item.NameInset) then
@@ -3777,7 +3904,11 @@ local function makeWorthProvider(host)
         -- A junk row makes no auction claim: its cell is blank, never a figure of nothing.
         -- A row named on its variant's last sighting says so in words, never as a figure
         -- of the piece; its hover, the variant's own tooltip, gives that min buyout and age.
-        if cells.auction and record.seenUnit ~= nil then
+        -- Bound gear no auction can take says so in the one word its row does not show.
+        if cells.auction and record.rule == "bound" then
+            call(cells.auction, "SetInk", "text.low")
+            cells.auction:SetResolver(TEXT.bound)
+        elseif cells.auction and record.seenUnit ~= nil then
             call(cells.auction, "SetInk", "text.low")
             cells.auction:SetResolver(TEXT.seenCell)
         elseif cells.auction and record.auctionTotal == nil and record.rule == "junk" then
@@ -3871,7 +4002,8 @@ end
 -- Select a row, press Sell: one press sells the row's first stack in bag order through
 -- VendorAdapter.lua's own commit, bound to a seam and called inside the player's click.
 -- The bar's line states that stack and nothing else; a selection change disarms the press,
--- and only the paint that draws the new line arms it. The visit records the sale.
+-- and only the paint that draws the new line arms it. With no row picked the press is Sell
+-- all (below). The visit records every sale.
 local saleBar = { UID = "local:vendor_sell:", FLIGHT_EVENTS = { "ITEM_LOCK_CHANGED",
     "BAG_UPDATE_DELAYED", "UI_ERROR_MESSAGE" }, TRY_REFUSED = { key = "VENDOR_DOCK_TRY_REFUSED",
     fallback = "The game refused Sell here; right-click the item in your bags." },
@@ -4067,6 +4199,7 @@ end
 function saleBar.settleFlight(owner, container, flight, heard)
     local ok, word = pcall(owner.VendorSaleOutcome, owner, flight.prepared, heard)
     if not ok then word = "unknown" end
+    if flight.run ~= nil then return saleBar.runWord(owner, container, flight, word) end
     if word == "pending" or word == "asking" then return false end
     local press = flight.press
     local mine = saleBar.pressOn(press, flight)
@@ -4116,8 +4249,9 @@ function saleBar.readLatch(owner, container, uid)
 end
 
 -- The press for this client's mechanism, built once each: the addon's own Sell, or, once the
--- game refused a sale, the guided row whose try press brings it back.
-function saleBar.mount(owner, container)
+-- game refused a sale, the guided row whose try press brings it back. `batch` asks for Sell
+-- all in the sale's own place. A press the game still has keeps that place.
+function saleBar.mount(owner, container, batch)
     local bar = container.bar
     local mechanism = callable(UI.ConfirmMechanism) and UI.ConfirmMechanism("vendor_sell")
         or "insecure-call"
@@ -4173,7 +4307,23 @@ function saleBar.mount(owner, container)
         })
         if press == nil then return nil end
         container.presses[mechanism] = press
-        if mechanism == "insecure-call" then call(bar, "SetPrimaryFamily", { press }) end
+        saleBar.hookLeave(container, press)
+        if mechanism == "insecure-call" then
+            container.batchPress = saleBar.buildBatch(owner, container)
+            saleBar.hookLeave(container, container.batchPress)
+            call(bar, "SetPrimaryFamily", { press, container.batchPress, saleBar.widestAll })
+            -- Each stands only once the bar mounts it in its one press place.
+            call(press, "Hide")
+            call(container.batchPress, "Hide")
+        end
+    end
+    if batch and mechanism == "insecure-call" and container.batchPress ~= nil then
+        press = container.batchPress
+    end
+    local held = container.press
+    local heldPhase = call(held, "Phase")
+    if held ~= nil and held ~= press and (heldPhase == "pending" or heldPhase == "blizzard_confirm") then
+        return held
     end
     if bar:Primary() ~= press then
         if container.press ~= nil and container.press ~= press then
@@ -4312,7 +4462,10 @@ function saleBar.paint(owner, container)
                 call(container.press, "Disarm")
             end
             call(bar, "Hide")
-            container.line = nil
+            -- A hidden bar keeps no figure of the list it stood over.
+            call(bar, "ClearContext")
+            call(bar.contextTotal, "Clear")
+            container.line, container.batchLine = nil, nil
         end
         call(container.foot, "Show")
         return
@@ -4321,21 +4474,31 @@ function saleBar.paint(owner, container)
     if bar == nil then return end
     call(container.foot, "Hide")
     call(bar, "Show")
-    local press = saleBar.mount(owner, container)
+    local row = saleBar.rowById(container, container.selectedId)
+    if row ~= nil then container.batchHold = nil end
+    local batch = nil
+    if row == nil and container.provider:count() > 0 and saleBar.batchOn(owner, container) then
+        batch = saleBar.batch(owner, container)
+        if #batch.entries == 0 then batch = nil end
+    end
+    local press = saleBar.mount(owner, container, batch ~= nil)
     if press == nil then return end
     if bar:Secondary() ~= container.barOpen then bar:SetSecondary(container.barOpen) end
     local phase = call(press, "Phase")
     if phase == "pending" or phase == "blizzard_confirm" then return end
     local off, reasonKey = saleBar.switchedOff(owner)
     if type(off) == "string" then
-        container.line = nil
+        container.line, container.batchLine = nil, nil
         saleBar.standDown(container, press, "blocked", { becauseResolver = function() return off end })
         call(press, "SetReason", reasonKey, reasonKey ~= "RELEASE_OFF" and off or nil)
         return
     end
-    local row = saleBar.rowById(container, container.selectedId)
     if row == nil then
         container.line = nil
+        if batch ~= nil and press == container.batchPress then
+            return saleBar.paintBatch(owner, container, press, batch)
+        end
+        container.batchLine = nil
         if container.provider:count() == 0 then
             -- Nothing to select: the empty list already says why.
             saleBar.standDown(container, press, "idle")
@@ -4346,6 +4509,7 @@ function saleBar.paint(owner, container)
         end
         return
     end
+    container.batchLine = nil
     local live = saleBar.stack(owner, row)
     if live == nil then
         -- The bags moved under the reading the list was filled from; the next paint, on
@@ -4389,6 +4553,516 @@ function saleBar.paint(owner, container)
     local said = container.said
     if said ~= nil and said.key == saleBar.lineKey(shown)
         and container.mechanism ~= "player-executes" and not BBB.ActionKit.inCombat("open") then
+        bar:SetState(said.kind, { becauseResolver = said.because, failed = said.failed })
+    end
+end
+
+-- ── Sell all: the bar's press with no row picked ────────────────────────────
+-- Up to the list's room in stacks, in the list's own order, through VendorAdapter.lua's
+-- press of several: each stack sold by the sale's own commit after its own final check, all
+-- inside the player's one click. The line states the stacks and the vendor's total for them.
+
+saleBar.BATCH_UID = saleBar.UID .. "batch"
+
+-- The refusals about the stack itself, said over its name; any other is said in its clause.
+saleBar.STACK_STOPS = { item_absent = true, variant_mismatch = true, variant_unresolved = true,
+    qty_short = true, slot_locked = true, vendor_value_changed = true, quote_unavailable = true,
+    destination_rejects_item = true, revalidation_diff = true }
+
+function saleBar.sellAllWords() return label("VENDOR_DOCK_SELL_ALL", "Sell all") end
+
+-- How many stacks Sell all may take at this visit: the adapter's ceiling, held to the room
+-- the Buyback tab leaves. One entry of its last reading stays in place, so the visit still
+-- reads every sale of the press off the tab (diffBuyback), and no sale whose warning still
+-- asks the player to buy it back is pushed off it.
+function sell.batchRoom(owner)
+    local ceiling = callable(owner.VendorBatchCeiling) and owner:VendorBatchCeiling() or 1
+    -- A carried stack the client holds mid-move may be a sale the tab's last reading cannot
+    -- show yet: each takes one place, so even all of them landing pushes nothing off. Counted
+    -- by the visit's last walk of the bags, or by a click since it (saleBar.batchRevalidate).
+    local moving = 0
+    if visit ~= nil and visit.bags ~= nil then
+        moving = visit.movingOver == visit.bags and visit.moving or visit.bags.locked or 0
+    end
+    local list = visit ~= nil and visit.buyback or nil
+    local held = type(list) == "table" and #list or 0
+    if held == 0 then return math.max(0, math.min(ceiling, BUYBACK_WINDOW - moving)) end
+    local keep = held
+    for position = 1, held - 1 do
+        for _, warning in ipairs(visit.warnings or {}) do
+            local sale = warning.sale
+            if type(sale) == "table" and not sale.boughtBack and entryNamesSale(list[position], sale) then
+                keep = position
+                break
+            end
+        end
+        if keep < held then break end
+    end
+    return math.max(0, math.min(ceiling, BUYBACK_WINDOW - 1 - held + keep - moving))
+end
+
+-- The widest caption Sell all wears, for the bar's one press width.
+function saleBar.widestAll()
+    local most = callable(BBB.VendorBatchCeiling) and BBB:VendorBatchCeiling() or 12
+    return BBB.FormatLabel("VENDOR_DOCK_SELL_ALL_N", "Sell all (%d)", most)
+end
+
+-- Whether Sell all is offered: its switch, the sale's own press (not the guided row), the
+-- binder, and no hold over a pointer that has just sold.
+function saleBar.batchOn(owner, container)
+    if BBB.VENDOR_DOCK_BATCH_ENABLED ~= true or container.batchHold then return false end
+    if not callable(owner.VendorSellBindBatch) or not callable(owner.VendorSaleRead) then
+        return false
+    end
+    local mechanism = callable(UI.ConfirmMechanism) and UI.ConfirmMechanism("vendor_sell")
+        or "insecure-call"
+    return mechanism == "insecure-call"
+end
+
+-- The stacks Sell all sells now, each read live: every row's stacks in bag order, rows in
+-- the list's order, up to the room. A stack that no longer reads as its row's item ends the
+-- reading there, as does a row whose last sale is still unconfirmed, so the press never
+-- sells past a stack it left out.
+function saleBar.batch(owner, container, rows)
+    local room = sell.batchRoom(owner)
+    local entries, parts, listed, total, ended, full = {}, {}, 0, 0, false, false
+    for _, row in ipairs(rows or container.provider.rows or {}) do
+        local slots = type(row.slots) == "table" and row.slots or {}
+        listed = listed + #slots
+        if not ended and callable(UI.IsUnknownLatched) and UI.IsUnknownLatched(saleBar.UID .. row.id) then
+            ended = true
+        end
+        for _, slot in ipairs(slots) do
+            if ended then break end
+            if #entries >= room then
+                full = true
+                break
+            end
+            local ok, live = pcall(owner.VendorSaleRead, owner, slot.bag, slot.slot)
+            if not ok or type(live) ~= "table" or live.itemId ~= row.itemId
+                or positive(live.vendorUnit) == nil or positive(live.count) == nil then
+                ended = true
+            else
+                local entry = saleBar.prepared(owner, row, live)
+                entry.live = live
+                entries[#entries + 1] = entry
+                total = total + live.vendorUnit * live.count
+                parts[#parts + 1] = saleBar.signature(row, live)
+            end
+        end
+    end
+    parts[#parts + 1] = tostring(listed)
+    return { entries = entries, listed = listed, total = total, full = full,
+        sig = table.concat(parts, ";") }
+end
+
+-- The line's count: the stacks the press sells, and of how many listed where it takes fewer.
+function saleBar.stacksWords(batch)
+    local n = #batch.entries
+    if batch.listed > n then
+        return BBB.FormatLabel("VENDOR_BATCH_STACKS_OF", "%d of %d stacks", n, batch.listed)
+    end
+    if n == 1 then return label("VENDOR_BATCH_STACK_ONE", "1 stack") end
+    return BBB.FormatLabel("VENDOR_BATCH_STACKS", "%d stacks", n)
+end
+
+function saleBar.stackName(entry)
+    local row = type(entry) == "table" and entry.row or nil
+    if row ~= nil and type(row.name) == "string" and row.name ~= "" then
+        return BBB.SafeEcho(row.name, 64)
+    end
+    return BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", entry and entry.itemId or 0)
+end
+
+-- Sell all's hover: each stack it sells, one a line, and where it takes fewer than are
+-- listed, why the rest wait.
+function saleBar.batchTip(container)
+    local line = container.batchLine
+    local batch = line ~= nil and line.batch or nil
+    if batch == nil or container.press ~= container.batchPress then return nil end
+    local out = {}
+    for _, entry in ipairs(batch.entries) do
+        out[#out + 1] = BBB.FormatLabel("VENDOR_DOCK_ITEM_COUNT", "%s ×%d",
+            saleBar.stackName(entry), entry.count)
+    end
+    if batch.full then
+        out[#out + 1] = label("VENDOR_BATCH_TIP_ROOM",
+            "The rest wait: every sale stays on the Buyback tab.")
+    end
+    return table.concat(out, "\n")
+end
+
+-- How many carried stacks the client holds mid-move: sales or moves on their way.
+function saleBar.heldStacks()
+    local containers = BBB.Containers
+    local api = containers ~= nil and callable(containers.readApi) and containers.readApi() or nil
+    if api == nil then return 0 end
+    local record, held = {}, 0
+    for _, bag in ipairs(containers.carriedBags()) do
+        for slot = 1, containers.slotCountOf(api, bag, MAX_SLOTS) do
+            if containers.readSlot(api, bag, slot, record) ~= nil and record.locked then
+                held = held + 1
+            end
+        end
+    end
+    return held
+end
+
+-- The click-time half: every stack read again against the line, then each one's verdict.
+-- A difference stops the press before any sale, over the stacks the next press would sell.
+function saleBar.batchRevalidate(owner, container, ctx)
+    local shown = type(ctx) == "table" and ctx.batch or nil
+    if type(shown) ~= "table" then return false, { reason = "revalidation_raised", fields = {} } end
+    if visit ~= nil and visit.open then
+        visit.moving, visit.movingOver = saleBar.heldStacks(), visit.bags
+    end
+    -- The list as it stands now, each rule judged afresh: a stack it no longer takes is out.
+    local okList, rows = pcall(owner.VendorSellListCarried, owner)
+    if not okList or type(rows) ~= "table" then
+        return false, { reason = "revalidation_raised", fields = {} }
+    end
+    local fresh = saleBar.batch(owner, container, rows)
+    local reason, fields = nil, {}
+    local kept, units = {}, { 0, 0 }
+    for _, entry in ipairs(fresh.entries) do
+        kept[entry.bag .. ":" .. entry.slot] = true
+        units[2] = units[2] + entry.count
+    end
+    for _, was in ipairs(shown.entries) do
+        units[1] = units[1] + was.count
+        -- A stack the list let go: why, by its own row as it was shown.
+        if reason == nil and not kept[was.bag .. ":" .. was.slot] then
+            local okRead, live = pcall(owner.VendorSaleRead, owner, was.bag, was.slot)
+            local okVerdict, holds, diff = false, true, nil
+            if okRead and type(live) == "table" then
+                okVerdict, holds, diff = pcall(owner.VendorSellVerdict, owner, was.row, live)
+            end
+            -- A figure that moved names the stop; a stack gone for any other cause is a count.
+            if okVerdict and holds ~= true and type(diff) == "table"
+                and (diff.reason == "auction_price_changed" or diff.reason == "price_changed") then
+                reason = diff.reason
+                fields = type(diff.fields) == "table" and diff.fields or {}
+            end
+        end
+    end
+    local counted = #fresh.entries ~= #shown.entries or units[1] ~= units[2]
+    local moved, priced, figure = false, false, nil
+    for i = 1, math.min(#fresh.entries, #shown.entries) do
+        local was, now = shown.entries[i], fresh.entries[i]
+        if was.bag ~= now.bag or was.slot ~= now.slot or was.link ~= now.link
+            or was.itemId ~= now.itemId or was.row.id ~= now.row.id then
+            moved = true
+        elseif was.vendorUnit ~= now.vendorUnit then
+            priced = true
+        elseif figure == nil and was.row.auctionUnit ~= now.row.auctionUnit then
+            figure = { was.row.auctionUnit, now.row.auctionUnit }
+        end
+    end
+    if reason == nil then
+        if counted then
+            reason = "qty_changed"
+        elseif moved then
+            reason = "item_changed"
+        elseif priced then
+            reason = "price_changed"
+        elseif figure ~= nil then
+            reason = "auction_price_changed"
+            if figure[1] ~= nil and figure[2] ~= nil then
+                fields[1] = { key = "auctionUnit", was = figure[1], now = figure[2], kind = "money" }
+            end
+        else
+            for _, entry in ipairs(fresh.entries) do
+                local ok, holds, diff = pcall(owner.VendorSellVerdict, owner, entry.row, entry.live)
+                if not ok then return false, { reason = "revalidation_raised", fields = {} } end
+                if holds ~= true then
+                    diff = type(diff) == "table" and diff or {}
+                    reason = type(diff.reason) == "string" and diff.reason or "price_changed"
+                    fields = type(diff.fields) == "table" and diff.fields or {}
+                    break
+                end
+            end
+        end
+    end
+    if reason ~= nil then
+        -- The stacks where their number moved, else the units the stacks hold.
+        if #fresh.entries ~= #shown.entries then
+            fields[#fields + 1] = { key = "qty", was = #shown.entries, now = #fresh.entries,
+                kind = "count" }
+        elseif units[1] ~= units[2] then
+            fields[#fields + 1] = { key = "qty", was = units[1], now = units[2], kind = "count" }
+        end
+        if fresh.total ~= shown.total then
+            fields[#fields + 1] = { key = "totalPrice", was = shown.total, now = fresh.total,
+                kind = "money" }
+        end
+        local context = nil
+        if #fresh.entries > 0 then
+            context = { taskUid = ctx.taskUid, batch = fresh, asOf = frameNow() }
+            container.batchLine = { sig = fresh.sig, at = ctx.shownAt, batch = fresh }
+            -- What the next press acts on stands on screen from the stop on.
+            saleBar.showBatch(container, container.batchPress, fresh)
+        end
+        return false, { reason = reason, fields = fields, context = context }
+    end
+    container.answer = nil
+    if not owner:VendorSellBindBatch(container.seam, { batch = shown.entries,
+        onResult = function(answer) container.answer = answer end }) then
+        return false, { reason = "revalidation_raised", fields = {} }
+    end
+    return true
+end
+
+-- The press in the player's own click: the seam's bound OnClick, which is the press of
+-- several. Each stack it handed the game is a flight of one run, read from its own slot.
+function saleBar.batchPerform(container, ctx)
+    container.answer, container.refusal = nil, nil
+    local handler = call(container.seam, "GetScript", "OnClick")
+    if not callable(handler) then return false, "no_perform" end
+    local ok = pcall(handler, container.seam, "LeftButton")
+    local answer = container.answer
+    local entries = ctx.batch.entries
+    if not ok or type(answer) ~= "table" then
+        -- Any of the calls may have been made: the latch the kit sets is read again by them.
+        saleBar.named[ctx.taskUid] = entries
+        return false, "commit_failed"
+    end
+    if (tonumber(answer.sold) or 0) <= 0 then
+        container.refusal = answer.refusal
+        local word = type(answer.refusal) == "table" and answer.refusal.reason or nil
+        if word == "action_forbidden" or word == "action_blocked" then
+            return false, "refused_by_client"
+        end
+        return false, word or "commit_failed"
+    end
+    if type(answer.call) == "string" then container.calls[1] = answer.call end
+    local run = { uid = ctx.taskUid, shown = ctx.batch, list = entries, of = #entries,
+        stopped = answer.stopped, words = {}, flights = {}, handed = {},
+        press = container.batchPress }
+    container.flights = container.flights or {}
+    for i = 1, math.min(tonumber(answer.sold) or 0, #entries) do
+        local entry = entries[i]
+        local key = table.concat({ entry.taskUid, entry.bag, entry.slot }, "|")
+        local flight = { prepared = entry, uid = entry.taskUid, key = key, run = run,
+            press = container.batchPress }
+        run.flights[#run.flights + 1] = flight
+        run.handed[i] = entry
+        container.flights[key] = flight
+    end
+    saleBar.named[ctx.taskUid] = run.handed
+    saleBar.hear(container, true)
+    return true
+end
+
+-- One stack of a run: its word is kept, and the press settles once, when no stack of the
+-- run is still with the game.
+function saleBar.runWord(owner, container, flight, word)
+    local run = flight.run
+    if word == "pending" or word == "asking" then return false end
+    if word == "unknown" and flight.latched then return false end
+    if word == "confirmed" or word == "failed" then flight.over = true else flight.latched = true end
+    run.words[flight.key] = word
+    for _, each in ipairs(run.flights) do
+        if run.words[each.key] == nil then return true end
+    end
+    saleBar.settleRun(owner, container, run)
+    return true
+end
+
+function saleBar.partialWords(run)
+    return BBB.FormatLabel("VENDOR_BATCH_PARTIAL", "%d of %d sold; the rest are still in your bags.",
+        run.sold or 0, run.of or 0)
+end
+
+-- What a settled run says over the next line, or nil where it sold every stack it named.
+function saleBar.runWords(owner, run)
+    local stopped = run.stopped
+    local refusal = type(stopped) == "table" and stopped.refusal or nil
+    local reason = type(refusal) == "table" and refusal.reason or nil
+    if reason ~= nil and run.failed == 0 then
+        if saleBar.STACK_STOPS[reason] then
+            return BBB.FormatLabel("VENDOR_BATCH_STOPPED_ITEM", "sold %d of %d; %s changed.",
+                run.sold, run.of, saleBar.stackName(run.list[stopped.index]))
+        end
+        local clause = callable(owner.VendorRefusalText)
+            and owner:VendorRefusalText(reason, refusal.diff, "vendor_sell") or nil
+        if type(clause) == "string" then
+            return BBB.FormatLabel("VENDOR_BATCH_STOPPED", "sold %d of %d; %s", run.sold, run.of,
+                clause)
+        end
+    end
+    if run.sold < run.of then return saleBar.partialWords(run) end
+    return nil
+end
+
+-- The run's outcome: the press settled once over it, and what it says kept over the next line.
+function saleBar.settleRun(owner, container, run)
+    local unknown, failed, sold = false, 0, 0
+    for _, each in ipairs(run.flights) do
+        local word = run.words[each.key]
+        if word == "unknown" then
+            unknown = true
+        elseif word == "failed" then
+            failed = failed + 1
+        else
+            sold = sold + 1
+        end
+    end
+    run.failed, run.sold = failed, sold
+    container.lastRun = run
+    local released = false
+    if not unknown then
+        saleBar.named[run.uid] = nil
+        released = callable(UI.ClearUnknownLatch) and UI.ClearUnknownLatch(run.uid) == true
+    end
+    local sentence = unknown and owner:VendorSaleOutcomeText("unknown") or saleBar.runWords(owner, run)
+    container.said = sentence ~= nil and { key = "batch", kind = unknown and "unknown" or "disarmed",
+        failed = (unknown or failed > 0 or run.stopped ~= nil) or nil,
+        because = function() return sentence end } or nil
+    local press = run.press
+    local ctx = call(press, "Context")
+    local phase = call(press, "Phase")
+    if type(ctx) == "table" and ctx.batch == run.shown
+        and (phase == "pending" or phase == "blizzard_confirm") then
+        local result = unknown and "unknown" or (failed > 0 and "failed" or "confirmed")
+        call(press, "Settle", result, result == "failed" and "batch_partial" or nil)
+    elseif released and phase ~= "pending" and phase ~= "blizzard_confirm" then
+        -- A press the kit's deadline left latched is let go, so the next paint arms it.
+        call(press, "Disarm")
+        container.batchLine = nil
+    end
+end
+
+-- Before Sell all is armed: a latch its uid carries with no run of this dock behind it is
+-- read once over the stacks that press handed the game, and let go once each answers.
+function saleBar.readBatchLatch(owner, container)
+    local uid = saleBar.BATCH_UID
+    for _, flight in pairs(container.flights or {}) do
+        if flight.run ~= nil then return false end
+    end
+    if not callable(UI.IsUnknownLatched) or not UI.IsUnknownLatched(uid) then return false end
+    local named = saleBar.named[uid]
+    if type(named) ~= "table" or not callable(owner.VendorSaleOutcome) then return false end
+    for _, entry in ipairs(named) do
+        local ok, word = pcall(owner.VendorSaleOutcome, owner, entry)
+        if not ok or (word ~= "confirmed" and word ~= "failed") then return false end
+    end
+    saleBar.named[uid] = nil
+    UI.ClearUnknownLatch(uid)
+    return true
+end
+
+function saleBar.batchFailureWords(owner, container, code)
+    if code == "batch_partial" and container.lastRun ~= nil then
+        return saleBar.partialWords(container.lastRun)
+    end
+    return saleBar.failureWords(owner, container, code)
+end
+
+-- A row the player picked just went from the list (its last stack sold): while the pointer
+-- stands on the press, or the client cannot say where it stands, Sell all does not take that
+-- press's place under it.
+function saleBar.holdUnder(container)
+    if container.press == nil then return end
+    local over = BBB.PlainValue((call(container.press, "IsMouseOver")))
+    if over ~= false then container.batchHold = true end
+end
+
+function saleBar.hookLeave(container, press)
+    hook(press, "OnLeave", function()
+        if not container.batchHold then return end
+        container.batchHold = nil
+        call(container, "RepaintSoon")
+    end)
+end
+
+-- Sell all, built beside Sell: the same family, its own uid, drawn not ready while its line's
+-- dwell stands.
+function saleBar.buildBatch(owner, container)
+    local bar = container.bar
+    local press = UI.ConfirmButton(bar.slots.primary, {
+        family = "vendor_sell", mechanism = "insecure-call",
+        key = "VENDOR_DOCK_SELL_ALL", fallback = saleBar.sellAllWords(),
+        width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
+        actionBar = bar,
+        calls = container.calls,
+        drawSettle = true,
+        revalidate = function(ctx) return saleBar.batchRevalidate(owner, container, ctx) end,
+        freshnessFromRevalidate = true,
+        stages = { {
+            perform = function(ctx) return saleBar.batchPerform(container, ctx) end,
+            deadlineFn = function()
+                return math.floor(BBB.StoredBound(BBB.VENDOR_SETTLE_SECONDS, 10)) + 1
+            end,
+        } },
+        failureSentence = function(code)
+            return saleBar.batchFailureWords(owner, container, code)
+        end,
+        outcome = function(_, result, code)
+            if result == "attempted" then
+                if container.said ~= nil and container.said.key == "batch" then container.said = nil end
+            elseif result == "blocked" then
+                -- The list itself follows the stop: a stack it let go leaves the rows, and a
+                -- stop with nothing left to sell stands the press down.
+                call(container, "RepaintSoon")
+            elseif result == "failed" and code ~= "refused_by_client" and code ~= "batch_partial" then
+                local sentence = saleBar.batchFailureWords(owner, container, code)
+                container.said = { key = "batch", kind = "disarmed", failed = true,
+                    because = function() return sentence end }
+                call(container, "RepaintSoon")
+            elseif result == "unknown" and code == "no_outcome_observed" then
+                saleBar.observe(owner, container)
+            end
+        end,
+        onMechanismChanged = function(_, moved)
+            if moved ~= nil and moved ~= "player-executes" then owner:VendorClearSellLatch() end
+            if callable(container.Repaint) then container:Repaint() end
+        end,
+    })
+    if press ~= nil then press._hintFn = function() return saleBar.batchTip(container) end end
+    return press
+end
+
+-- The bar's line and Sell all's caption for `batch`: its stacks and the vendor's total.
+function saleBar.showBatch(container, press, batch)
+    local words = saleBar.stacksWords(batch)
+    container.bar:SetContext({ total = batch.total, qtyResolver = function() return words end })
+    local caption = BBB.FormatLabel("VENDOR_DOCK_SELL_ALL_N", "Sell all (%d)", #batch.entries)
+    if container.batchCaption ~= caption then
+        container.batchCaption = caption
+        call(press, "SetCaptionWords", function() return caption end)
+    end
+end
+
+-- The bar with no row picked and Sell all offered: a new line disarms the press and the kit's
+-- dwell starts again from this paint.
+function saleBar.paintBatch(owner, container, press, batch)
+    local bar = container.bar
+    local phase = call(press, "Phase")
+    if saleBar.readBatchLatch(owner, container) then
+        if phase ~= "idle" then call(press, "Disarm") end
+        container.batchLine = nil
+        phase = call(press, "Phase")
+    end
+    local line = container.batchLine
+    local ctx = call(press, "Context")
+    local review = false
+    if line == nil or line.sig ~= batch.sig then
+        line = { sig = batch.sig, at = frameNow(), batch = batch }
+        container.batchLine = line
+        if phase ~= "idle" and phase ~= "done" then call(press, "Disarm") end
+        phase = call(press, "Phase")
+    elseif phase == "review" then
+        review = true
+    end
+    local shown = line.batch
+    saleBar.showBatch(container, press, shown)
+    if review then return end
+    if not (phase == "armed" and type(ctx) == "table" and ctx.batch == shown) then
+        press:SetContext({ taskUid = saleBar.BATCH_UID, batch = shown, asOf = frameNow(),
+            shownAt = line.at })
+    end
+    local said = container.said
+    if said ~= nil and said.key == "batch" and not BBB.ActionKit.inCombat("open") then
         bar:SetState(said.kind, { becauseResolver = said.because, failed = said.failed })
     end
 end
@@ -4828,7 +5502,7 @@ local function buildDock(owner, container)
             local sale = standing[1]
             local name = sale.name or itemFacts(sale.itemId)
                 or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", sale.itemId)
-            line = terse and BBB.FormatLabel("VENDOR_DOCK_SOLD_ONE", "Sold %s ×%d for %s.",
+            line = terse and BBB.FormatLabel("VENDOR_DOCK_SOLD_ONE", "Sold %s ×%d for %s",
                     name, sale.qty, coins(owner, kept) or "?")
                 or BBB.FormatLabel("VENDOR_DOCK_VISIT_ONE", "This visit: sold %s ×%d for %s.",
                     name, sale.qty, coins(owner, kept) or "?")
@@ -4836,7 +5510,7 @@ local function buildDock(owner, container)
             local items = 0
             for _, sale in ipairs(standing) do items = items + sale.qty end
             line = terse and BBB.FormatLabel("VENDOR_DOCK_SOLD",
-                    "Sold %d items in %d sales for %s.", items, #standing,
+                    "Sold %d items in %d sales for %s", items, #standing,
                     coins(owner, kept) or "?")
                 or BBB.FormatLabel("VENDOR_DOCK_VISIT",
                     "This visit: sold %d items in %d sales for %s.", items, #standing,
@@ -4850,8 +5524,10 @@ local function buildDock(owner, container)
                 "Nothing sold at this merchant yet; your sales are recorded as you make them.")
         end
         if back > 0 and #standing > 0 then
-            line = line .. " " .. BBB.FormatLabel("VENDOR_BOUGHT_BACK_NOT_COUNTED",
+            local notCounted = BBB.FormatLabel("VENDOR_BOUGHT_BACK_NOT_COUNTED",
                 "Bought back, not counted: %d.", back)
+            line = terse and BBB.FormatLabel("VENDOR_TOTALS_JOIN", "%s · %s", line, notCounted)
+                or (line .. " " .. notCounted)
         end
         -- A sale the full history could not keep is still this visit's, and the line
         -- that counts it says so.
@@ -5006,6 +5682,7 @@ local function buildDock(owner, container)
         -- A row picked that this fill no longer lists is let go.
         if container.selectedId ~= nil and not container.provider:HasId(container.selectedId)
             and container.list and callable(container.list.SetSelection) then
+            saleBar.holdUnder(container)
             container.list:SetSelection({})
             container.selectedId = nil
         end
@@ -5077,7 +5754,7 @@ local function buildDock(owner, container)
     call(container, "SetScript", "OnShow", function(self) self:Repaint() end)
     call(container, "SetScript", "OnHide", function(self)
         -- The next showing opens on the stored tab, with nothing picked.
-        self.view, self.sellPick = nil, nil
+        self.view, self.sellPick, self.batchHold = nil, nil, nil
         warnUnlessDocked(owner)
     end)
     sell.docks[container] = true
@@ -5096,7 +5773,11 @@ function sell.modeChanged()
 end
 if callable(BBB.OnPreferenceChanged) then
     BBB:OnPreferenceChanged(function(id)
-        if id == MODE_PREF then sell.modeChanged() end
+        if id == MODE_PREF then
+            sell.modeChanged()
+        elseif id == sell.BOUND_PREF and sell.offered() then
+            for container in pairs(sell.docks) do pcall(container.Repaint, container) end
+        end
     end)
 end
 -- A price source that opens or closes mid-visit (a live slot, a paste) changes which
@@ -5106,6 +5787,23 @@ if callable(BBB.RegisterPriceSourcesListener) then
         if not sell.offered() then return end
         for container in pairs(sell.docks) do pcall(container.Repaint, container) end
     end)
+end
+-- What is worn and what is in an equipment set decide which bound gear the list offers, and
+-- a piece put in a set moves nothing in the bags: either change repaints the list while its
+-- switch is on. Only where BoundGear.lua loaded; RegisterEvent raises on an event the client
+-- does not publish.
+if callable(BBB.BoundGearOffer) and callable(rawget(_G, "CreateFrame")) then
+    local ok, frame = pcall(_G.CreateFrame, "Frame")
+    if ok and type(frame) == "table" and callable(frame.SetScript)
+        and callable(frame.RegisterEvent) then
+        frame:SetScript("OnEvent", function()
+            if not sell.boundOn(BBB) then return end
+            for container in pairs(sell.docks) do call(container, "RepaintSoon") end
+        end)
+        for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EQUIPMENT_SETS_CHANGED" }) do
+            pcall(frame.RegisterEvent, frame, event)
+        end
+    end
 end
 
 --- The merchant dock's surface entry (UI/AHDock.lua's `Dock:AddSurface` contract).

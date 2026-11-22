@@ -206,7 +206,7 @@ local REASON_TEXT = {
     end,
     money_unsupported = function()
         return label("MAIL_SEND_BLOCK_MONEY_UNSUPPORTED",
-            "the addon does not attach gold or set a cash-on-delivery charge on mail it sends; send this one from the mailbox yourself.")
+            "it carries gold or cash on delivery; send it from the mailbox.")
     end,
     attachments_over_cap = function()
         return label("MAIL_SEND_BLOCK_ATTACHMENTS_OVER_CAP",

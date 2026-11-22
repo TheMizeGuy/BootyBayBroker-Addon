@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.76.2
+## Version: 0.79.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -74,6 +74,10 @@ BagHighlight.lua
 BagSpace.lua
 # Retail and WoW Forever only: no other manifest lists it.
 BagSpaceAdapter.lua
+# Retail and WoW Forever only: no other manifest lists it.
+BoundGear.lua
+# Retail and WoW Forever only: no other manifest lists it.
+LootSession.lua
 # The UI block loads before Locales\enUS.lua: every label resolves at call time.
 UI\Theme.lua
 UI\Material.lua
@@ -97,12 +101,18 @@ UI\MarketCategories.lua
 UI\MarketCategories_Camelot.lua [AllowLoadGameType camelot]
 UI\MarketCategories_Mainline.lua [AllowLoadGameType standard]
 UI\MarketFilters.lua
+# Retail and WoW Forever only: no other manifest lists it.
+UI\PriceLine.lua
 UI\MarketFrames.lua
 # Retail and WoW Forever only: the item finder, Watch's and the Warehouse rule box's (decisions 21 and 51).
 UI\WatchFinder.lua
 UI\HostSkin.lua
 # Retail and WoW Forever only, after BagSpace.lua, whose seam it takes at load.
 UI\BagSpaceFrame.lua
+# Retail and WoW Forever only, after LootSession.lua, whose seam it takes at load.
+UI\LootSessionFrame.lua
+# Retail and WoW Forever only: no other manifest lists it.
+UI\DestroyLocalFrame.lua
 Locales\enUS.lua
 # Immediately after Locales\enUS.lua, which assigns unconditionally.
 Locales\deDE.lua
@@ -118,12 +128,17 @@ AHCoordinator.lua
 # Retail and WoW Forever: a bait listing is passed when pricing (decision 65).
 BaitListing.lua
 AHSearch.lua
+# Retail and WoW Forever: what the auction house showed the player this session, kept in
+# memory for the item tooltip.
+AHSeen.lua
 AHPost.lua
 AHCancel.lua
 AHBuy.lua
 ShoppingLists.lua
 # WoW Forever only: Watch, guided buying's watch list (decision 51).
 AHWatch.lua [AllowLoadGameType camelot]
+# WoW Forever only: Watch's Deals mode, the categories the player ticks read for listings under vendor price.
+AHWatchDeals.lua [AllowLoadGameType camelot]
 # WoW Forever only: the price in the game's own Sell slot for a variant of gear (decision 60).
 AHSellSlot.lua [AllowLoadGameType camelot]
 AHSellBait.lua
@@ -136,6 +151,9 @@ ScanPrices.lua [AllowLoadGameType standard, camelot]
 Scanner.lua [AllowLoadGameType standard, camelot]
 # After ScanStore.lua, whose record-writer seam it writes through.
 ReplicateScan.lua [AllowLoadGameType standard, camelot]
+# The Scan tab's page-by-page read: after Scanner.lua and ScanStore.lua, whose hand-off it
+# takes at load, and before ScanSeal.lua ends it.
+BrowseWalk.lua [AllowLoadGameType standard, camelot]
 # After ScanStore.lua, whose export-stored seam it registers on at load.
 ScreenExport.lua [AllowLoadGameType camelot]
 # Last of the scan files on every game type that loads them: ends their hand-off.
@@ -161,6 +179,14 @@ LevelingSolver.lua [AllowLoadGameType camelot]
 LevelingObserve.lua [AllowLoadGameType camelot]
 Leveling.lua [AllowLoadGameType camelot]
 LevelingView.lua [AllowLoadGameType camelot]
+# WoW Forever only: where a profession's trainer stands, from the Ferryman addon where it is
+# installed, and the trip there handed to it.
+FerrymanLink.lua [AllowLoadGameType camelot]
+# WoW Forever only: Waylaid Crates and Craftsman's Writs, the client's own tables as data, then
+# the tooltip block over them.
+WaylaidData_Camelot.lua [AllowLoadGameType camelot]
+WaylaidTooltip.lua [AllowLoadGameType camelot]
+CraftLearn.lua
 MoveAdapter.lua
 Warehouse.lua
 MailAdapter.lua
@@ -168,11 +194,16 @@ VendorAdapter.lua
 VendorHistory.lua
 CraftAdapter.lua
 DestroyAdapter.lua
+# Retail and WoW Forever only: the Destroy page's own list and its press.
+DestroyLocal.lua
+DestroyPress.lua
 ItemFlow.lua
 LiveSlots.lua
 PasteImport.lua
 # WoW Forever only: loot sightings, after the files it reads (Ledger.lua, Containers.lua, Bags.lua).
 Sightings.lua [AllowLoadGameType camelot]
+# Retail and WoW Forever only: the price call other addons may use (API.md).
+API.lua
 # LAST of the addon's own sources (it takes every file's readers); the helper's
 # AppData.lua follows it.
 Introspect.lua

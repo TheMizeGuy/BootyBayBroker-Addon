@@ -1259,6 +1259,13 @@ local function makeProvider(owner, columns)
         for _, key in ipairs({ "when", "party", "subject", "items", "note" }) do
             if cells[key] then cells[key]:SetUntrusted(cache:Get(id, key)) end
         end
+        -- A letter with no items says so with the mark the Gold cell draws for no gold.
+        local items = cells.items
+        if items then
+            local none = cache:Get(id, "items") == nil
+            if none then items:SetUntrusted(UI.MONEY_MISSING) end
+            call(items, "SetInk", none and "text.low" or "text.hi")
+        end
         if cells.gold then
             local figure, charge = goldOf(record)
             if figure ~= nil and charge and callable(cells.gold.SetSignedCopper) then

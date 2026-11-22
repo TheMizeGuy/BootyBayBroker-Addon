@@ -1162,6 +1162,13 @@ function Theme.fontSize(token)
     return SIZES[legibleStep(FONTS[requested])]
 end
 
+-- The size a token's own step asks for, before the legible floor raises it.
+function Theme.nominalFontSize(token)
+    local requested = (type(token) == "string" and FONTS[token]) and token
+        or DEFAULT_FONT_TOKEN
+    return SIZES[FONTS[requested].step]
+end
+
 -- A descriptor rather than a font object (CreateFont publishes a named global; per-region
 -- SetFont needs none), at the step the legible floor leaves the token.
 -- `clientFace` true asks for the client's own face whatever the host and the shipped

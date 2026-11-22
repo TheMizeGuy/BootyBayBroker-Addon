@@ -25,9 +25,10 @@
 --   4. the client's own item-name list;
 --   5. each character's mailbox reading (`entry.mail`), oldest first, only where the
 --      drop SAVES a slot;
---   6. the re-creatable caches, same saves-a-slot rule: `global.peerPrices` (oldest
---      received first), the dashboard's roll-ups and item snapshots, then
---      `global.auctioningTerms` (oldest market first);
+--   6. the re-creatable caches, same saves-a-slot rule: `global.pageScan` (the Scan tab's
+--      page-by-page readings, oldest market first), `global.peerPrices` (oldest received
+--      first), the dashboard's roll-ups and item snapshots, then `global.auctioningTerms`
+--      (oldest market first);
 --   7. a STANDALONE install's sweep summaries (`global.localScanPrices`), oldest first,
 --      same rule, last because nothing of them was ever uploaded.
 -- Then it STOPS. Characters, locations, the Black Market, workflow receipts, the post
@@ -300,9 +301,22 @@ local function ladder(root, locale)
     end
     table.sort(mail, byStampThenOwner)
 
-    -- Rung 6: peer prices oldest received first; the dashboard's two maps by character
-    -- key (a packed string has no readable stamp); remembered post terms by `at`.
+    -- Rung 6: the walk's readings oldest market first, then peer prices oldest received
+    -- first; the dashboard's two maps by character key (a packed string has no readable
+    -- stamp); remembered post terms by `at`.
     local caches = {}
+    local walked = {}
+    local pages = rawget(global, "pageScan")
+    if type(pages) == "table" then
+        for key, envelope in next, pages do
+            if type(envelope) == "table" then
+                walked[#walked + 1] = { parent = pages, key = key, kind = "cache",
+                    store = "pageScan", stamp = readingStamp(envelope) }
+            end
+        end
+    end
+    table.sort(walked, byStampThenKey)
+    for _, entry in ipairs(walked) do caches[#caches + 1] = entry end
     local peers = {}
     local received = rawget(global, "peerPrices")
     if type(received) == "table" then

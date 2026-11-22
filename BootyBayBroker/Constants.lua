@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.76.2"
+BBB.PACKAGE_VERSION = "0.79.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -23,6 +23,8 @@ BBB._seams = {}
 -- Every TOC's `## X-Website:` names this same address.
 BBB.WEBSITE_URL = "https://bootybaybroker.com"
 BBB.WEBSITE_HOST = BBB.WEBSITE_URL:match("^%a+://([^/]+)") or BBB.WEBSITE_URL
+-- The website's form for reporting a problem.
+BBB.FEEDBACK_URL = BBB.WEBSITE_URL .. "/feedback"
 
 -- ── Locale resolution ───────────────────────────────────────────────────────
 -- Dot functions, so a file may capture the function at load and still resolve the
@@ -914,7 +916,7 @@ end
 local timerSeam = { due = {}, armed = 0 }
 
 local function clientNow()
-    local now = clientCall(rawget(_G, "GetTime"))
+    local now = BBB.PlainValue(clientCall(rawget(_G, "GetTime")))
     if type(now) == "number" and now == now then return now end
     return nil
 end
@@ -1385,6 +1387,16 @@ function BBB:RetailOwnScanMarket(region)
     if not currentInterface() or self:GetGameVersion() ~= "retail" then return false end
     region = region or self:GetUploadRegionKey()
     return type(region) == "string" and isCharacterRegion(region)
+end
+
+-- Whether no count of searches ends an auction-house visit on this client: Retail and WoW
+-- Forever, read at the call (AHPost.lua's AHPostRetailOrForever asks the same). There the
+-- client's own message gate and the coordinator's rolling window pace every search, and a
+-- ceiling the player resets by closing the house protects nothing; every other client
+-- keeps the visit budget (AHCoordinator.lua) and the per-visit page ledger (AHSearch.lua).
+function BBB:AHVisitUncounted()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
 end
 
 -- Whether a Retail visit scans on its own when the auction house opens, unless the

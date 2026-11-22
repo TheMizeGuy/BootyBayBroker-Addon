@@ -287,3 +287,36 @@ function BBB:LevelingBookLineOfSpell(spellId)
     if line and line.bySpell[spellId] then return id end
     return nil
 end
+
+-- The recipe a teaching item teaches: an index read straight off the text (each item
+-- follows an " s" tag), then the decoded line's recipe that names it. Shipped data names
+-- no item twice.
+function BBB:LevelingBookRecipeOfItem(itemId)
+    local d = book()
+    if not d or type(itemId) ~= "number" then return nil end
+    if not memo.teaches then
+        local index = {}
+        for _, id in ipairs(lineIds(d)) do
+            for item in d[id]:gmatch(" s(%d+):") do
+                local n = positive(item)
+                if n and not index[n] then index[n] = id end
+            end
+        end
+        memo.teaches, memo.taught = index, {}
+    end
+    local id = memo.teaches[itemId]
+    local line = id and lineOf(d, id)
+    if not line then return nil end
+    local taught = memo.taught[id]
+    if taught == nil then
+        taught = {}
+        for _, r in ipairs(line.recipes) do
+            local item = type(r.scroll) == "table" and r.scroll.item or nil
+            if item ~= nil and taught[item] == nil then taught[item] = r end
+        end
+        memo.taught[id] = taught
+    end
+    local r = taught[itemId]
+    if r == nil then return nil end
+    return id, r
+end

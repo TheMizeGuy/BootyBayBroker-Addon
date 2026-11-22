@@ -50,7 +50,8 @@ BBB.AH_OWNED_MAX_ROWS = BBB.AH_OWNED_MAX_ROWS or 500
 
 -- One run's own search ceiling, a SUB-BUDGET of the visit's shared
 -- `limits.maxTargetedSearchesPerVisit`: a run that starts with 18 searches left
--- scans 18 items and says so.
+-- scans 18 items and says so. Where no visit budget binds (Retail and WoW Forever) the
+-- run's own worklist is its bound.
 BBB.AH_CANCEL_SCAN_MAX_SEARCHES = BBB.AH_CANCEL_SCAN_MAX_SEARCHES or 60
 
 -- How long one item's market reading, taken on this visit, stands in for a new search:
@@ -1064,6 +1065,9 @@ local function rebuildQueue()
             -- When the market reading behind the verdict was taken (serverSecond): an
             -- instant, not a figure, so it rides on every row.
             checkedAt = entry.verdict ~= "unavailable" and entry.checkedAt or nil,
+            -- The version the listing is (WoW Forever's house suffix), so a pane's hover
+            -- shows that version and not the base item.
+            houseSuffix = entry.houseSuffix,
         }
         queue[index] = model
     end
@@ -1409,10 +1413,12 @@ sweepNext = function(self, chained)
     -- Each listing's item walks its own page allowance: the search keeps a per-visit page
     -- ledger (`AHC_MAX_TOTAL_PAGES`) under the identity it is asked with, so one shared
     -- identity would exhaust it and read later items as an empty market. An item whose
-    -- own allowance is spent is not searched: it reads "could not be checked".
+    -- own allowance is spent is not searched: it reads "could not be checked". Where the
+    -- ledger bounds one search's walk (`ledgerPerSearch`) a fresh search owes it nothing.
     local pageIdentity = tostring(scan.taskUid) .. "|" .. readingKey(work)
     local stateOk, searchState = guarded(self.AHSearchState, self)
     if stateOk and type(searchState) == "table" and type(searchState.pagesByTask) == "table"
+        and searchState.ledgerPerSearch ~= true
         and (tonumber(searchState.pagesByTask[pageIdentity]) or 0)
             >= (tonumber(searchState.maxTotalPages) or math.huge) then
         resolveItem(self, work, nil, nil, true)
@@ -1666,9 +1672,13 @@ startScan = function(self, taskUid, chained)
         return refuseStart(ruleRefusal(self, why))
     end
 
+    -- No remainder is no visit budget: the run searches its whole worklist.
     local _, _, remaining = self:WorkflowSearchBudget()
-    local ceiling = math.max(0, tonumber(BBB.AH_CANCEL_SCAN_MAX_SEARCHES) or 60)
-    if type(remaining) == "number" and remaining < ceiling then ceiling = remaining end
+    local ceiling = #work
+    if type(remaining) == "number" then
+        ceiling = math.max(0, tonumber(BBB.AH_CANCEL_SCAN_MAX_SEARCHES) or 60)
+        if remaining < ceiling then ceiling = remaining end
+    end
 
     lane.swept[taskUid] = true
     scan = {
@@ -2658,9 +2668,11 @@ function BBB:AHCancelRecheck(taskUid, index, settled)
     local key = readingKeyOf(built.itemId, built.variant, built.version)
     local pageIdentity = tostring(taskUid) .. "|" .. key
     -- The sweep's own guard: a search past the item's page allowance reads no page and
-    -- answers an empty market, which is not "nobody else is selling".
+    -- answers an empty market, which is not "nobody else is selling". Where the ledger
+    -- bounds one search's walk a fresh search owes it nothing.
     local stateOk, searchState = guarded(self.AHSearchState, self)
     if stateOk and type(searchState) == "table" and type(searchState.pagesByTask) == "table"
+        and searchState.ledgerPerSearch ~= true
         and (tonumber(searchState.pagesByTask[pageIdentity]) or 0)
             >= (tonumber(searchState.maxTotalPages) or math.huge) then
         return false, "item_pages_spent"
@@ -3385,6 +3397,11 @@ settleAttempt = function(self)
     disarmListWatch()
     watchMoney(self, false)
     return outcome
+end
+
+--- Whether a cancel of ours is out: its call made and its observation window still open.
+function BBB:AHCancelObserving()
+    return attempt ~= nil and not attempt.done
 end
 
 --- What the last closed observation window concluded, as a fresh record.

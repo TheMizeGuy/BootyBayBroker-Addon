@@ -565,6 +565,8 @@ local rescanRefused = false
 -- the listing out of the proposals reached. The bar says either until the player does
 -- something else.
 local rereads = { current = nil }
+-- Cancel next's readiness on Retail and WoW Forever (defined with the press, below).
+local readiness = {}
 -- The sweep search a repaint is already booked for at the stall bound, so a search the
 -- game holds is said without anything polling (CancelScanState).
 local stallBooked = nil
@@ -834,7 +836,9 @@ local function selectRow(index, fromList)
     end
     selected = at
     for _, view in ipairs(views) do view.mirror = not fromList end
+    readiness.picked = fromList and at or nil
     BBB:CancelScanRefresh()
+    readiness.picked = nil
     return true
 end
 
@@ -1070,12 +1074,22 @@ local function paintRowCount(row, cell, count, column, free)
     call(region, "SetPoint", "LEFT", cell, "LEFT", inset + words + gap, 0)
 end
 
+-- The item string of the version a listing is, for its hover: a WoW Forever variant's own
+-- (its house suffix), else nil for the item's id.
+local function versionLink(itemId, houseSuffix)
+    local suffix = tonumber(houseSuffix)
+    if itemId == nil or suffix == nil or suffix <= 0 then return nil end
+    local link = ask("ItemVersionString", itemId, suffix)
+    return type(link) == "string" and link or nil
+end
+
 function provider:bind(row, index)
     local cells = row.cells
     local model = self.rows[index]
     if type(cells) ~= "table" or model == nil then return end
     if cells.item ~= nil and type(cells.item.SetItem) == "function" then
         cells.item:SetItem(model.itemId)
+        call(cells.item, "SetExactLink", versionLink(model.itemId, model.houseSuffix))
     end
     if cells.qty ~= nil and type(cells.qty.SetNumber) == "function" then
         cells.qty:SetNumber(model.count)
@@ -1491,6 +1505,167 @@ local function failureWords(code)
     return words
 end
 
+-- Whether Enable Cancel next takes Cancel next's slot: on Retail and WoW Forever, wherever
+-- the bar can hold that slot beside Skip and the scan press, which the separate window's
+-- column cannot.
+local function tryInSlot(view)
+    return BBB.FIRST_OPEN == true and view.mode ~= "compact"
+end
+
+local function tryWords() return UI.TryButtonText(UI.ConfirmCaption("CANCEL_NEXT")) end
+
+-- The primary slot at one width under every word the press wears. Where Enable Cancel next
+-- takes the slot (tryInSlot), also the other mechanism's words (Check the price, Enable
+-- Cancel next), so a press that changes mechanism stands where the last one stood.
+local function fitPrimarySlot(view)
+    local bar = view.bar
+    if type(bar) ~= "table" then return end
+    local press = bar.cancel
+    local family
+    if press ~= nil then
+        local guided = call(press, "Mechanism") == "player-executes"
+        if not tryInSlot(view) then
+            family = { press }
+            if guided and bar.check ~= nil then
+                family = { bar.check, "CANCEL_NEXT", UI.DiffReviewCaption,
+                    UI.DiffNextListingCaption }
+            end
+        else
+            -- A guided press measures as no caption, so its family names Cancel next's
+            -- words.
+            family = guided
+                and { "CANCEL_NEXT", UI.DiffReviewCaption, UI.DiffNextListingCaption }
+                or { press }
+            family[#family + 1] = tryWords
+            if bar.check ~= nil then family[#family + 1] = bar.check end
+        end
+    end
+    view.slotTry = tryInSlot(view)
+    call(bar, "SetPrimaryFamily", family)
+end
+
+-- The second click of a double-click on Enable Cancel next: where the slot is not shared
+-- the row that click re-laid can stand Skip, the pause or the scan press where it landed,
+-- and it acts on none of them.
+local function settling(view)
+    return not tryInSlot(view) and type(UI.ConfirmJustClimbed) == "function"
+        and UI.ConfirmJustClimbed("cancel") == true
+end
+
+-- ── Cancel next's readiness (Retail and WoW Forever) ───────────────────────
+--
+-- THE PRESS STANDS WHERE IT IS, DRAWN NOT READY, while the game's message gate reads shut
+-- and inside the dwell after the listing it acts on changed (UI/Confirm.lua `drawSettle`,
+-- `figuresOf`); it is drawn ready again by itself, and nothing takes its place. A hold on
+-- the gate is named on the bar only past readiness.QUIET_WAIT seconds.
+readiness.QUIET_WAIT = 2
+readiness.GATE_EVENTS = { "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT",
+    "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" }
+
+function readiness.on()
+    return ask("AHVisitUncounted") == true
+end
+
+function readiness.figuresOf(ctx)
+    return type(ctx) == "table" and ctx.figures or nil
+end
+
+-- What a click cancels, as the row shows it: the listing and its own figures, and the cost
+-- the bar shows. nil off Retail and WoW Forever.
+function readiness.figuresKey(model, shownCost)
+    if not readiness.on() then return nil end
+    return table.concat({ tostring(model.index), tostring(model.auctionId),
+        tostring(model.itemId), tostring(model.houseSuffix), tostring(model.count),
+        tostring(model.ownUnitCopper), tostring(model.verdict), tostring(shownCost) }, "\1")
+end
+
+function readiness.gateShut()
+    return readiness.on() and ask("AHPostGateOpen") == false
+end
+
+-- While a press is held for the gate the gate is read again each second, a repaint only:
+-- the client may reopen it with no event to say so.
+function readiness.poll()
+    if readiness.polling or type(BBB.ClientAfter) ~= "function" then return end
+    readiness.polling = true
+    if not BBB.ClientAfter(1, function()
+        readiness.polling = nil
+        if visitOpen then scheduleRefresh() end
+    end) then
+        readiness.polling = nil
+    end
+end
+
+-- What stands on offer in the bar's primary slot and sends a message on its click: Cancel next
+-- on the plain call, armed (a cancel) or stale (a read of the list), and the guided row's Check
+-- the price (a read of the market) while its own re-read is not out and no fight greys it. None
+-- is taken over a shut gate. A stop's own click ("Check the new numbers", "Show the next
+-- listing") sends nothing and is never held.
+function readiness.offered(bar, primary)
+    if type(bar) ~= "table" or primary == nil then return false end
+    if primary == bar.check then
+        if fighting or BBB.ActionKit.inCombat("open") then return false end
+        local armed = BBB:CancelScanArmable()
+        return not (type(armed) == "table" and armed.rechecking == true)
+    end
+    local phase = call(primary, "Phase")
+    return primary == bar.cancel and not inFlight(primary)
+        and (phase == "armed" or phase == "stale")
+        and call(primary, "Mechanism") == "insecure-call"
+end
+
+-- Check the price drawn not ready in place, saying so on its hover.
+function readiness.holdCheck(check)
+    call(check, "SetReason", "UI_CONFIRM_NOT_READY", type(UI.NotReadyText) == "function"
+        and UI.NotReadyText() or nil)
+end
+
+-- Draws the view's press not ready while the gate reads shut, and answers whether it is held.
+-- `view.gateSince` dates the hold, for the bar (readiness.named).
+function readiness.hold(view, press, primary)
+    if not readiness.on() then return false end
+    local held = readiness.offered(view.bar, primary) and readiness.gateShut()
+    if press ~= nil then call(press, "SetNotReady", held and press == primary) end
+    if not held then
+        view.gateSince = nil
+        return false
+    end
+    readiness.poll()
+    if view.gateSince == nil then
+        view.gateSince = frameNow()
+        if type(BBB.ClientAfter) == "function" then
+            BBB.ClientAfter(readiness.QUIET_WAIT + 0.05, scheduleRefresh)
+        end
+    end
+    return true
+end
+
+function readiness.named(view)
+    local since, now = view.gateSince, frameNow()
+    return since ~= nil and now ~= nil and now - since >= readiness.QUIET_WAIT
+end
+
+function readiness.waitText()
+    return ask("AHReadyText", "throttled") or ""
+end
+
+-- A message of anybody's shut the gate: the press on offer is drawn not ready in this very
+-- event, and the repaint the event asks for draws the rest (readiness.hold).
+function readiness.gateSent()
+    if not readiness.gateShut() then return end
+    for _, view in ipairs(views) do
+        local bar = view.bar
+        local primary = type(bar) == "table" and bar:Primary() or nil
+        if readiness.offered(bar, primary) then
+            if primary == bar.check then
+                readiness.holdCheck(primary)
+            else
+                call(primary, "SetNotReady", true)
+            end
+        end
+    end
+end
+
 local function mountCancelConfirm(view)
     local bar = type(view) == "table" and view.bar or nil
     if type(bar) ~= "table" then return false end
@@ -1523,6 +1698,12 @@ local function mountCancelConfirm(view)
         guided = { instructionId = "GENERIC" },
         tryRefused = TRY_REFUSED,
         failureSentence = failureWords,
+        -- The dwell is drawn on the press that cancels; a stop's own click takes numbers and
+        -- is not held (UI/Confirm.lua enterReview).
+        drawSettle = function()
+            return readiness.on() and call(press, "Phase") == "armed"
+        end,
+        figuresOf = readiness.figuresOf,
         -- A stop's next click takes the new numbers (takeNewNumbers) rather than
         -- re-running the cancel against the numbers the stop just refused.
         onReview = function(ctx, diff)
@@ -1642,13 +1823,7 @@ local function mountCancelConfirm(view)
     bar.cancel = press
     if press ~= nil then call(press, "Hide") end
     if bar:Primary() ~= nil and bar:Primary() ~= press then bar:SetPrimary(nil) end
-    -- The slot at one width under every word the press wears; on the guided row, the
-    -- width Cancel next would take, for Check the price.
-    local family = press ~= nil and { press } or nil
-    if call(press, "Mechanism") == "player-executes" and bar.check ~= nil then
-        family = { bar.check, "CANCEL_NEXT", UI.DiffReviewCaption, UI.DiffNextListingCaption }
-    end
-    call(bar, "SetPrimaryFamily", family)
+    fitPrimarySlot(view)
     return press ~= nil
 end
 
@@ -2090,7 +2265,7 @@ local function buildView(container, host)
         -- The armed listing heads its rows as Shopping's detail heads its item: the
         -- row's whole height of icon and the name at the nested-head step.
         detail.item = UI.ItemCell(detail, {
-            size = row, font = "head", interactive = false, mouse = false,
+            size = row, font = "head",
             point = {
                 { "LEFT", detail, "TOPLEFT", gutter, -row / 2 },
                 { "RIGHT", detail.qtyLabel or detail, detail.qtyLabel and "LEFT" or "TOPRIGHT",
@@ -2136,6 +2311,9 @@ local function buildView(container, host)
     -- offers no press (no `onSkip`) and a stop moving no field draws no empty panel.
     local bar = UI.ActionBar(stackHost, {
         family = "cancel",
+        -- Enable Cancel next stands where Cancel next stands once it is enabled (tryInSlot;
+        -- the mount's layout takes this back in the separate window's column).
+        tryAtPrimary = BBB.FIRST_OPEN == true,
         -- Not over a guided row: no Cancel next comes back after the fight there, so the
         -- kit's own line stands.
         combatSentence = function()
@@ -2157,6 +2335,7 @@ local function buildView(container, host)
             kind = "secondary", width = 120,
             key = "AUC_CANCEL_START", fallback = "Scan my auctions",
             onClick = function()
+                if settling(view) then return end
                 if laneState().running == true then
                     BBB:CancelScanStop()
                 else
@@ -2169,15 +2348,17 @@ local function buildView(container, host)
         bar.skip = UI.Button(slots.tertiary or bar, {
             kind = "ghost", fit = true,
             key = "UI_BTN_SKIP", fallback = "Skip",
-            onClick = function() skipArmed(view) end,
+            onClick = function()
+                if not settling(view) then skipArmed(view) end
+            end,
         })
         call(bar.skip, "Refresh")
         call(bar.skip, "Hide")
         -- The player's pause over the market sweep's hold (paintView), left of the scan
         -- press, which it never stands under.
         if type(UI.SweepHold) == "table" then
-            bar.pause = UI.SweepHold.press(slots.tertiary or bar, function() return true end,
-                scheduleRefresh)
+            bar.pause = UI.SweepHold.press(slots.tertiary or bar,
+                function() return not settling(view) end, scheduleRefresh)
         end
         -- The guided row's re-read of an aged market (rereads.guidedCheck), in the slot
         -- Cancel next takes: a search on the player's press, so a plain button.
@@ -2216,6 +2397,8 @@ local function buildView(container, host)
             if not inFlight(press) and call(press, "Phase") == "armed" then
                 call(press, "Disarm")
             end
+            -- A hold the tab saw begin is not the one it may meet when it shows again.
+            view.gateSince = nil
         end)
     end
     views[#views + 1] = view
@@ -2459,10 +2642,11 @@ end
 -- The armed listing's own row: its item and its count, in the words the list's own
 -- Qty column uses. Cleared rather than hidden alone, like every other region here,
 -- so a walk of the tree never reads a listing the bar is not armed for.
-local function paintDetailItem(detail, itemId, count)
+local function paintDetailItem(detail, itemId, count, houseSuffix)
     if itemId ~= nil then
         if type(detail.item) == "table" and type(detail.item.SetItem) == "function" then
             detail.item:SetItem(itemId)
+            call(detail.item, "SetExactLink", versionLink(itemId, houseSuffix))
         end
         setResolver(detail.qtyLabel, COLUMN_TEXT.qty)
         local n = math.floor(tonumber(count) or 0)
@@ -2495,7 +2679,7 @@ local function paintDetail(view, model, notice, gone)
     end
     call(detail, "Show")
     if model == nil then
-        paintDetailItem(detail, gone.itemId, gone.count)
+        paintDetailItem(detail, gone.itemId, gone.count, gone.houseSuffix)
         clearPrices(detail)
         clearCost(detail)
         for _, region in ipairs({ detail.yourPriceLabel, detail.yourPrice,
@@ -2505,7 +2689,7 @@ local function paintDetail(view, model, notice, gone)
         view.detailRows = 1
         return
     end
-    paintDetailItem(detail, model.itemId, model.count)
+    paintDetailItem(detail, model.itemId, model.count, model.houseSuffix)
     for _, region in ipairs({ detail.yourPriceLabel, detail.yourPrice,
         detail.lowestLabel, detail.lowest, detail.age }) do
         call(region, "Show")
@@ -3030,7 +3214,8 @@ local function paintView(view)
         shown = type(shown) == "table" and type(shown.listing) == "table" and shown.listing
             or nil
         notice = ask("AHCancelCostNotice", shown or model)
-        view.armedListing = { index = model.index, itemId = model.itemId, count = model.count }
+        view.armedListing = { index = model.index, itemId = model.itemId, count = model.count,
+            houseSuffix = model.houseSuffix }
     end
     -- The figure this paint puts in front of the player is the most the press may
     -- pay: it rides the press context below, and the lane refuses a cost above it.
@@ -3057,9 +3242,10 @@ local function paintView(view)
         local ctx = call(press, "Context")
         local shownCost = view.shownCostCopper or 0
         local shownAt = settleFor(press, model, phase)
+        local figures = readiness.figuresKey(model, shownCost)
         local fresh = not handOn and type(ctx) == "table" and ctx.index == model.index
             and ctx.asOf == asOf and ctx.shownCostCopper == shownCost
-            and ctx.shownAt == shownAt and phase == "armed"
+            and ctx.shownAt == shownAt and ctx.figures == figures and phase == "armed"
         if fresh and asOf ~= nil then
             local now = beltNow()
             if now ~= nil and (now - asOf) > (UI.CONFIRM_FRESHNESS_MAX or 30) then
@@ -3067,6 +3253,12 @@ local function paintView(view)
             end
         end
         if not fresh then
+            -- A press the game's gate holds is drawn not ready before it is armed, so the arm
+            -- never offers it for an instant inside the repaint (readiness.hold decides the rest).
+            if press == primary and readiness.gateShut()
+                and call(press, "Mechanism") == "insecure-call" then
+                call(press, "SetNotReady", true)
+            end
             pcall(press.SetContext, press, {
                 taskUid = currentTaskUid(),
                 index = model.index,
@@ -3080,6 +3272,9 @@ local function paintView(view)
                 -- When a listing handed on after a stop was first shown armed, so the
                 -- press acts only once it has stood on screen (settleFor).
                 shownAt = shownAt,
+                figures = figures,
+                -- The player's own pick of the row acts at once (confirmKit.noteStood).
+                picked = (readiness.picked ~= nil and readiness.picked == model.index) or nil,
             })
         end
         if call(press, "Mechanism") == "player-executes" then
@@ -3088,11 +3283,14 @@ local function paintView(view)
         end
     end
 
-    -- The state line, for whatever the press is not saying itself.
+    local gateHeld = readiness.hold(view, press, primary)
+
+    -- The state line, for whatever the press is not saying itself. A stale press the gate has
+    -- held past the quiet wait has the wait named over it, as an armed one has.
     local speaking = false
     local now = call(press, "Phase")
     if primary ~= nil and (now == "pending" or now == "blizzard_confirm" or now == "review"
-        or now == "stale" or now == "done") then
+        or (now == "stale" and not (gateHeld and readiness.named(view))) or now == "done") then
         speaking = true
     end
     if primary ~= nil and now == "armed" and call(press, "Mechanism") == "player-executes" then
@@ -3105,6 +3303,8 @@ local function paintView(view)
             -- held press and a search past the bound.
             bar:SetState("pending", { becauseResolver = stateResolver(state),
                 titleResolver = state == "scanning" and TEXT.scanningTitle or nil })
+        elseif gateHeld and readiness.named(view) then
+            bar:SetState("pending", { becauseResolver = readiness.waitText })
         elseif rowBearing and rechecking then
             -- The posting surface's own register for the same stop (UI/Auctioning.lua's
             -- `armed_stale`).
@@ -3176,6 +3376,8 @@ local function paintView(view)
             bar:SetState("combat", {})
         elseif rechecking then
             call(checking, "SetReason", "AH_POST_DEFER_PRICE_STALE", "re-checking the price")
+        elseif gateHeld then
+            readiness.holdCheck(checking)
         else
             call(checking, "SetReason", nil)
         end
@@ -3340,6 +3542,8 @@ local entry = {
         if view == nil then return false end
         if mode ~= "compact" and mode ~= "wide" then mode = nil end
         view.mode = mode
+        call(view.bar, "SetTryAtPrimary", tryInSlot(view))
+        if view.slotTry ~= tryInSlot(view) then fitPrimarySlot(view) end
         applyHeadFont(view)
         -- The legacy well's height is fixed: its bar stands at its least there, closed
         -- up, since every unit it gives back is a row of the list's.
@@ -3417,6 +3621,13 @@ syncDataEvents = function()
         pcall(method, frame, event)
     end
     dataRegistered = want
+    -- On Retail and WoW Forever Cancel next follows the game's gate: every message shutting
+    -- it and the reopen (readiness.hold).
+    local gate = want and readiness.on()
+    if gate or readiness.listening then
+        for _, event in ipairs(readiness.GATE_EVENTS) do pcall(method, frame, event) end
+        readiness.listening = gate or nil
+    end
     return want
 end
 
@@ -3452,6 +3663,7 @@ local function ensureListener()
             afterStop = nil
             rescanRefused = false
             rereads.current = nil
+            for _, view in ipairs(views) do view.gateSince = nil end
             -- The game's refusal of Cancel next was this visit's: the next one offers the
             -- try press again.
             if type(UI.ForgetMechanismRefusal) == "function" then
@@ -3467,6 +3679,9 @@ local function ensureListener()
             -- The fight's own edge, ahead of the lockdown: the guided bar says it.
             fighting = event == "PLAYER_REGEN_DISABLED"
             if not visitOpen then return end
+        elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" then
+            -- Drawn not ready in this very event, so no click lands on it before the repaint.
+            readiness.gateSent()
         end
         scheduleRefresh()
     end)

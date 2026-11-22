@@ -578,6 +578,26 @@ local function modernOutputFallback(api, row, kind)
     row.resultItemId = readItemId(output.itemID) or itemIdFromLink(output.hyperlink)
 end
 
+local function readModernRow(api, id, info, learned)
+    local row = { recipeID = id, family = "modern", learned = learned,
+        name = type(info.name) == "string" and info.name or nil }
+    local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
+    readModernSchematic(row, schematic)
+    local kind = modernKind(info, schematic)
+    -- An enchant keeps its row, unclassified, so the store and the character's
+    -- recipe index still take it: the client answers a recipe's type only while
+    -- its profession is loaded, and the menu costs this row long after.
+    if kind == "target" then row.castsOnTarget = true end
+    modernOutputFallback(api, row, kind)
+    -- `quantityMin` is a required schematic field; a product named with no
+    -- count is costed and never valued as one (`readModernRecipe`'s rule).
+    if kind == "item" and row.resultItemId ~= nil and row.resultQty == nil then
+        row.qtyUnknown = true
+    end
+    assignKey(row)
+    return row, kind
+end
+
 local function readModernRows(result, api, ids, ceiling, first)
     local count = #ids
     if count > first + ceiling - 1 then count = first + ceiling - 1 end
@@ -595,24 +615,15 @@ local function readModernRows(result, api, ids, ceiling, first)
             bump(result, "unreadableLearned")
         elseif learned == false then
             bump(result, "unlearnt")
-        else
-            local row = { recipeID = id, family = "modern", learned = true,
-                name = type(info.name) == "string" and info.name or nil }
-            local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
-            readModernSchematic(row, schematic)
-            local kind = modernKind(info, schematic)
-            -- An enchant keeps its row, unclassified, so the store and the character's
-            -- recipe index still take it: the client answers a recipe's type only while
-            -- its profession is loaded, and the menu costs this row long after.
-            if kind == "target" then row.castsOnTarget = true end
-            modernOutputFallback(api, row, kind)
-            -- `quantityMin` is a required schematic field; a product named with no
-            -- count is costed and never valued as one (`readModernRecipe`'s rule).
-            if kind == "item" and row.resultItemId ~= nil and row.resultQty == nil then
-                row.qtyUnknown = true
+            -- Kept apart from `rows`, which alone the store, the index and the upload read.
+            local unlearned = result.unlearned
+            if unlearned ~= nil and #unlearned < result.unlearnedRoom then
+                local row, kind = readModernRow(api, id, info, false)
+                row.produces = kind
+                unlearned[#unlearned + 1] = row
             end
-            assignKey(row)
-            result.rows[#result.rows + 1] = row
+        else
+            result.rows[#result.rows + 1] = (readModernRow(api, id, info, true))
         end
     end
 end
@@ -777,8 +788,10 @@ end
 -- ── The capture ─────────────────────────────────────────────────────────────
 
 -- BBB:CaptureCraftSchematics(options) -> result. `options`: `limit`, `startIndex` (to
--- page), `family`, `sawListUpdate`. The store takes every row with a travelling key and a
--- complete material list; every row still comes back in `result.rows` for the view.
+-- page), `family`, `sawListUpdate`, and `unlearned`, at most how many of a modern
+-- window's unlearned recipes to read into `result.unlearned`. The store takes every row
+-- with a travelling key and a complete material list; every row still comes back in
+-- `result.rows` for the view.
 function BBB:CaptureCraftSchematics(options)
     options = type(options) == "table" and options or {}
     local result = {
@@ -786,6 +799,8 @@ function BBB:CaptureCraftSchematics(options)
         skipped = { header = 0, unlearnt = 0, unreadableLearned = 0, unreadable = 0,
             nameOnly = 0, reagentsUnreadable = 0, tooManyReagents = 0, targetBound = 0 },
     }
+    local room = readCount(options.unlearned)
+    if room ~= nil and room > 0 then result.unlearned, result.unlearnedRoom = {}, room end
 
     local family, detail = self:CraftReadFamily(options)
     if options.family then family = options.family end

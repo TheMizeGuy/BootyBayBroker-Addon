@@ -4,7 +4,8 @@
 -- the bags, the saved name index, the ids it holds a price for (enumerated for their names
 -- alone) and the items the shipped gear table gives a variant. A green ("of the Bear") is
 -- found by its base name and by its variant's name, one row a variant. It asks the auction
--- house nothing, draws no figure, and its rows open no item tooltip. Names are read in
+-- house nothing, draws no figure, and a row's hover is the item's own tooltip with none
+-- of the addon's price rows on it. Names are read in
 -- bounded turns on a frame of its own, only while the box is in use, held for the
 -- auction-house visit and never stored.
 --
@@ -1432,7 +1433,8 @@ function F.provider(finder)
         if cells.item ~= nil and type(cells.item.BindItem) == "function" then
             if s ~= nil then
                 local name, tail = X.versionName(id, s, key)
-                cells.item:BindItem(id, name, rows.quality[index], nil, tail)
+                cells.item:BindItem(id, name, rows.quality[index],
+                    suffixes("ItemVersionString", id, s), tail)
             else
                 cells.item:BindItem(id, rows.name[index], rows.quality[index])
             end
@@ -1489,7 +1491,7 @@ function UI.WatchFinder(parent, opts)
     finder.list = UI.List(listParent, {
         emptyState = { becauseResolver = function() return F.emptyWords(finder) end,
             nextResolver = function() return F.emptyNext(finder) end },
-        stateFill = true, headers = false, itemHover = false,
+        stateFill = true, headers = false, itemHover = "bare",
         width = tonumber(opts.listWidth) or tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or 356,
         height = bound(BBB.WATCH_FINDER_RESULTS, 8) * rowPitch,
         point = { "TOPLEFT", listParent, "TOPLEFT", 0, 0 },

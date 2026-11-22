@@ -455,6 +455,25 @@ local SCAN_TEXT = {
         return BBB.FormatLabel("SCANMSG_REPLICATE_WAIT",
             "One whole-market scan every 15 min: the next in %d min.", waitMinutes(wait))
     end,
+    -- The same countdown where Scan now reads the house page by page instead
+    -- (`BBB:BrowseWalkOffered`), and the press's hover then.
+    waitWalk = function()
+        local wait = replicateWait()
+        if wait == nil then return nil end
+        return BBB.FormatLabel("UI_DOCK_SCAN_WAIT_WALK",
+            "Whole-market scan in %d min; Scan now reads page by page.", waitMinutes(wait))
+    end,
+    tipWalk = function()
+        return label("UI_DOCK_SCAN_TIP_WALK", "Reads each item's min buyout page by page"
+            .. " and keeps it on this computer. Your tooltips show it beside your prices; it"
+            .. " has no depth to price your bags or posts. It waits while you post, buy or"
+            .. " search.")
+    end,
+    -- A count of items, as the walk counts them.
+    items = function(n)
+        local phrase = BBB.ItemCountPhrase and BBB:ItemCountPhrase(n)
+        return phrase or tostring(tonumber(n) or 0)
+    end,
     -- The same promise off Forever, in the legacy panel's own words (`AuctionTab.lua`'s
     -- idle hint), because it is the same scan-fresh source on the same lanes.
     reward = function()
@@ -505,6 +524,7 @@ local SCAN_STATE = {
         return label("UI_DOCK_SCAN_STATE_PARTIAL", "Scan incomplete")
     end,
     stopped = function() return label("UI_DOCK_SCAN_STATE_STOPPED", "Scan stopped") end,
+    walked = function() return label("UI_DOCK_SCAN_STATE_WALKED", "Read page by page") end,
     unavailable = function()
         return label("UI_DOCK_SCAN_STATE_UNAVAILABLE", "Scans are not available here")
     end,
@@ -666,7 +686,9 @@ local function verdictIsThisVisits(last)
     if not recordIsThisHouses(last) then return false end
     local started = tonumber(last.visitStartedAt)
     if started ~= nil and visitSince ~= nil and started >= visitSince then return true end
-    return replicateWait() ~= nil and ask("ReplicateWindowForeign") ~= true
+    -- A record of another addon's answer read here is the answer that spent the window.
+    return replicateWait() ~= nil
+        and (ask("ReplicateWindowForeign") ~= true or last.origin == "foreign")
 end
 
 -- Did the store take a sweep at this house THIS session? Only that is unwritten until a
@@ -778,17 +800,58 @@ local function scanVerdict()
         return label("UI_DOCK_SCAN_ASKED_BOUND", "Waiting for the auction house to"
             .. " answer. It can take up to two minutes."), "info", SCAN_STATE.running
     end
+    -- A page-by-page read under way (BrowseWalk.lua): its count, or what it waits on. A
+    -- wait between its own pages (the gate's gap, the client's pace) is reading.
+    local walk = ask("BrowseWalkState")
+    if type(walk) == "table" then
+        local hold = walk.phase == "held" and walk.hold or nil
+        if hold == "watch" then
+            return label("UI_DOCK_SCAN_WALK_HELD_WATCH", "Paused while Watch searches."),
+                "info", SCAN_STATE.running
+        elseif hold ~= nil and hold ~= "gate" and hold ~= "pace" and hold ~= "hidden" then
+            return label("UI_DOCK_SCAN_WALK_HELD", "Paused while the auction house is busy."),
+                "info", SCAN_STATE.running
+        end
+        return BBB.FormatLabel("UI_DOCK_SCAN_WALK_READING", "Read %s page by page.",
+            SCAN_TEXT.items(walk.keys)), "info", SCAN_STATE.running
+    end
     -- AHEAD OF THE LAST VERDICT: that verdict belongs to another house the player
     -- visited, and the question at a neutral auctioneer is why nothing runs HERE.
     if neutralHouse() then return neutralText(), "muted", SCAN_STATE.neutral end
     local last = ask("ReplicateLastVisit")
+    -- How this visit's walk ended here: read to the end, stopped with what it read kept,
+    -- or stopped with nothing kept (BrowseWalk.lua's `kept`); unless a whole-market scan
+    -- began here after it ended, whose verdict is the newer.
+    local walked = ask("BrowseWalkLastVerdict")
+    local superseded = type(walked) == "table" and recordIsThisHouses(last)
+        and (tonumber(last.visitStartedAt) or 0) >= (tonumber(walked.at) or math.huge)
+    if type(walked) == "table" and walked.key ~= nil and walked.key == thisHouseKey()
+        and not superseded then
+        if walked.complete == true then
+            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_DONE", "%s, shown on your tooltips.",
+                SCAN_TEXT.items(walked.keys)), "ok", SCAN_STATE.walked
+        elseif walked.kept == true then
+            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_STOPPED",
+                "Stopped after %s; your tooltips show what it read.",
+                SCAN_TEXT.items(walked.keys)), "warn", SCAN_STATE.stopped
+        end
+        return label("UI_DOCK_SCAN_WALK_STOPPED_NONE", "Stopped early; nothing was kept."),
+            "warn", SCAN_STATE.stopped
+    end
     local reason = verdictIsThisVisits(last) and last.stopReason or nil
     if reason == "replicate-complete" then
         -- The saved line under the title carries the count. Where the store took the
         -- sweep, it is what the tooltips and the bag line read now, and the line says
         -- so (naming only the lines switched on); a sweep the store refused (a larger
         -- recent one kept) leaves them on the older one, and the title stands alone.
-        return scanPricedText(), "ok", SCAN_STATE.done
+        -- Another addon's request read here says whose it was, once, after that.
+        local priced = scanPricedText()
+        if last.origin == "foreign" then
+            local foreign = label("UI_DOCK_SCAN_FOREIGN",
+                "Read from another addon's whole-market scan.")
+            priced = priced and (priced .. " " .. foreign) or foreign
+        end
+        return priced, "ok", SCAN_STATE.done
     elseif reason == "replicate-empty" then
         -- The house answered with no listings: nothing was read, so never "complete".
         -- The allowance is spent all the same, which the countdown under it says.
@@ -918,6 +981,32 @@ SCAN_ROWS.FOOT_PRESSES = { "scanSave", "scanReload" }
 -- Every mounted scan view. One per dock in practice, a list because the dock factory
 -- promises nothing about how many docks declare the section.
 local scanViews = {}
+
+--- The Scan tab as the page-by-page walk reads it (BrowseWalk.lua): `shown`, a mounted
+--- section in sight; `foreignTab`, another addon's auction-house tab shown in front of the
+--- house. Each reading goes through BBB.PlainValue: a secret one is not in sight, and is a
+--- tab in front.
+function BBB:ScanSectionView()
+    local shown = false
+    for _, view in ipairs(scanViews) do
+        if BBB.PlainValue(call(view.container, "IsVisible")) == true then shown = true end
+    end
+    local foreign = false
+    local api = UI.AHPane
+    if type(api) == "table" and type(api.ForeignTabs) == "function" then
+        local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
+        local ours = PANE.field(PANE.field(dock, "pane"), "frame")
+        local ok, tabs = pcall(api.ForeignTabs)
+        for _, tab in ipairs(ok and type(tabs) == "table" and tabs or {}) do
+            local frame = PANE.field(tab, "frameRef")
+            if type(frame) == "table" and frame ~= ours
+                and BBB.PlainValue(call(frame, "IsShown")) ~= false then
+                foreign = true
+            end
+        end
+    end
+    return { shown = shown, foreignTab = foreign }
+end
 
 -- The section's width: the compact column the chrome leaves (the companion less its
 -- body padding on both sides). Every cell takes all of it; the dock's own padding is
@@ -1284,7 +1373,12 @@ local function paintScan(view)
     end
     local wait = nil
     if shutKey == nil and not live and not neutral then wait = replicateWait() end
-    showCell(view.wait, SCAN_TEXT.wait, wait ~= nil)
+    -- Over an allowance an answer that read nothing here spent, Scan now reads page by
+    -- page: the countdown says so and the press stays live. A walk under way is busy.
+    local walking = shutKey == nil and not live and type(ask("BrowseWalkState")) == "table"
+    local walkable = wait ~= nil and not walking and ask("BrowseWalkOffered") == true
+    view.walkable = walkable
+    showCell(view.wait, walkable and SCAN_TEXT.waitWalk or SCAN_TEXT.wait, wait ~= nil)
     -- THE BAR, while the read is counted: the lane's own rows against the listings the
     -- house advertised. It draws no number (the sentence above it carries both), so the
     -- price fence's walk has nothing new to classify here.
@@ -1353,12 +1447,12 @@ local function paintScan(view)
         -- 9, and the reason is the sentence `/bbb scan` would print in the same state.
         if shutKey then
             pcall(button.SetReason, button, shutKey, shutFallback)
-        elseif live then
+        elseif live or walking then
             pcall(button.SetReason, button, "AH_TAB_SCAN_TIP_BUSY",
                 "A scan is already running.")
         elseif neutral then
             pcall(button.SetReason, button, neutralPair())
-        elseif wait then
+        elseif wait and not walkable then
             pcall(button.SetReason, button, SCAN_PAIR.waitReason[1],
                 SCAN_PAIR.waitReason[2])
         else
@@ -1664,6 +1758,20 @@ local SCAN_SURFACE = {
                 UI.ScanSurfaceRefresh()
             end,
         })
+        -- Where the press reads the house page by page (`view.walkable`), its hover says
+        -- so: a hover of its own after the press's (its SetOwner wipes those lines), with
+        -- the caption and a greyed press's reason.
+        if view.button and type(UI.AttachTooltip) == "function" then
+            local press = view.button
+            UI.AttachTooltip(press, {
+                captionFn = function() return press:GetText() end,
+                bodyFn = function()
+                    if view.walkable then return SCAN_TEXT.tipWalk() end
+                    return SCAN_TEXT.tip()
+                end,
+                reasonFn = function() return press:Reason() end,
+            })
+        end
 
         -- SAVE NOW: `BBB:RequestSync` reloads straight from the player's click (ReloadUI
         -- is restricted, so never deferred) and refuses in combat. Built hidden, shown

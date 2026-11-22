@@ -939,6 +939,14 @@ local function makeRulesProvider()
         if cells.bank then cells.bank:SetNumber(cache:Get(id, "bank")) end
         if cells.value then cells.value:SetCopper(record.value) end
         if cells.scope then cells.scope:SetUntrusted(cache:Get(id, "scope")) end
+        -- A rule switched off reads in the low ink beside its item's name: "(off)" alone
+        -- left it looking like a rule at work. Every bind, since cells are pooled.
+        local ink = record.on == false and "text.low" or "text.hi"
+        call(cells.rule, "SetInk", ink)
+        call(cells.scope, "SetInk", ink)
+        call(cells.bags, "SetInk", ink)
+        call(cells.bank, "SetInk", ink)
+        call(cells.value, "SetInk", ink)
     end
     -- The item column is the rule's item name and the figures are the row's numbers:
     -- none of them is a cached string.

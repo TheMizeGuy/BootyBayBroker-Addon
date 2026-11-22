@@ -164,9 +164,7 @@ local TEXT = {
     end,
     whyTaskExpired = function() return label("UI_TASKS_WHY_TASK_EXPIRED", "This task expired") end,
     taskExpired = function()
-        return label("UI_TASKS_TASK_EXPIRED_BECAUSE",
-            "this task has expired, though the rest of your task list is current; the desktop"
-            .. " app's next list replaces it.")
+        return label("UI_TASKS_TASK_EXPIRED_BECAUSE", "this task expired.")
     end,
 }
 
@@ -412,14 +410,16 @@ local STATES = {
         end,
     },
     -- A note: read, then acknowledged where the task lane keeps the answer.
+    -- The word alone while the answer is kept: the Acknowledge press beside it is the ask.
+    -- `mark`: the kit's own mark, so a note is not Waiting's twin (ownMark).
     waiting = {
-        tone = "info", word = TEXT.wordToRead, group = "toRead", barKind = "guided",
+        tone = "info", word = TEXT.wordToRead, mark = "toRead", group = "toRead",
+        barKind = "guided",
         because = function(row)
             if row ~= nil and row.sync ~= nil and row.sync ~= "on" then
                 return noteSyncText(row.sync)
             end
-            return label("UI_TASKS_WAITING_BECAUSE",
-                "a note on your task list; press Acknowledge once you have read it.")
+            return nil
         end,
     },
     -- Two sentences, by where the answer is: queued on this device, where the next
@@ -440,6 +440,13 @@ local STATES = {
         because = function() return TEXT.complete() end,
     },
 }
+
+-- The kit's own mark a state or overview group names beside its word, on Retail and WoW
+-- Forever (BBB.FIRST_OPEN); the Classic manifests keep the tone's mark.
+local function ownMark(entry)
+    if BBB.FIRST_OPEN ~= true or entry == nil then return nil end
+    return entry.mark
+end
 
 -- The state's word, through the shared vocabulary or the state's own, resolved at
 -- call time.
@@ -832,6 +839,17 @@ end
 
 local COLUMNS_WITH_FOR = columns(true)
 local COLUMNS_PLAIN = columns(false)
+
+-- The Kind head over the mark its cells draw, on Retail and WoW Forever; the Classic
+-- manifests keep it over the word. Asked when the list is built, not here: FirstOpen.lua
+-- loads after this file.
+function view.kindHeads()
+    for _, set in ipairs({ COLUMNS_WITH_FOR, COLUMNS_PLAIN }) do
+        for _, column in ipairs(set) do
+            if column.key == "kind" then column.headAtInset = BBB.FIRST_OPEN == true or nil end
+        end
+    end
+end
 view.unmarked = { [COLUMNS_WITH_FOR] = columns(true, true), [COLUMNS_PLAIN] = columns(false, true) }
 
 -- Whether the Kind words fit beside their mark in the 96 units: the list's own measure of
@@ -896,10 +914,27 @@ local function memo(cache, index, key, value)
     return cache:Set(index, key, type(value) == "string" and value or tostring(value))
 end
 
+-- A plan item key (`i:<id>`, `i:<id>:<suffix>`) as a hover takes it: a variant's own
+-- item string where the variant table names it, else the item's id.
+local function hoverItemOf(key)
+    if type(key) ~= "string" then return nil end
+    local id, suffix = key:match("^i:(%d+):(%d+)$")
+    if id == nil then id = key:match("^i:(%d+)$") end
+    id = tonumber(id)
+    if id == nil then return nil end
+    suffix = tonumber(suffix)
+    if suffix ~= nil then
+        local version = ask("ItemVersionString", id, suffix)
+        if type(version) == "string" then return version end
+    end
+    return id
+end
+
 -- The provider: it OWNS the rows, memoizes every display string when the rows change,
 -- and its `bind` only reads and writes. Rows are addressed by ORDINAL — the display
 -- number — which is stable across a sort, so a selection survives one.
 local function makeProvider()
+    view.kindHeads()
     local provider = {
         columns = COLUMNS_PLAIN,
         cache = UI.RowCache(COLUMNS_WITH_FOR),
@@ -910,6 +945,23 @@ local function makeProvider()
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
     function provider:idIsStable() return true end
+
+    -- The one item a row's task is about, for the row's hover (UI.List): a craft's
+    -- product, the item of every other action kind, a mail's or a sweep's only entry.
+    -- Nothing for a note, or for a task naming several items or none: the plan's
+    -- identity half, which arms nothing and carries no money, says which.
+    function provider:hoverItem(id)
+        local record = self.rows[id]
+        if type(record) ~= "table" then return nil end
+        local identity = ask("WorkflowTaskIdentity", record.taskUid)
+        if type(identity) ~= "table" then return nil end
+        local key = identity.outputItemKey or identity.itemKey
+        local items = identity.items
+        if key == nil and type(items) == "table" and #items == 1 and type(items[1]) == "table" then
+            key = items[1].k
+        end
+        return hoverItemOf(key)
+    end
 
     -- Every cell is written, a dropped column's too (UI.List hides it again after the
     -- bind), so a returning column shows its own row's words. The row's hover carries the
@@ -940,7 +992,7 @@ local function makeProvider()
         if badge and record then
             local state = STATES[record.state]
             if state.word ~= nil then
-                badge:SetState(state.tone, state.word)
+                badge:SetState(state.tone, state.word, nil, ownMark(state))
             elseif type(badge.SetStatus) == "function" then
                 badge:SetStatus(state.status)
             else
@@ -1226,7 +1278,7 @@ local function paintBarNow()
     -- `tone`: a state with its own word wears the row badge's register, as the rest do
     -- through their bar kind (a note's guided bar is the info "i", not a warning).
     bar:SetState(state.barKind, {
-        tone = state.tone,
+        tone = state.tone, mark = ownMark(state),
         titleResolver = function() return stateWord(row.state) end,
         becauseResolver = function() return state.because(row) end,
     })
@@ -1307,7 +1359,7 @@ local OVERVIEW = {
     { id = "blocked", status = "blocked" },
     { id = "handOnly", tone = "info", word = TEXT.wordByHand },
     { id = "waiting", status = "waiting" },
-    { id = "toRead", tone = "info", word = TEXT.wordToRead },
+    { id = "toRead", tone = "info", word = TEXT.wordToRead, mark = "toRead" },
     { id = "queued", status = "queued" },
     { id = "done", status = "done" },
 }
@@ -1342,7 +1394,7 @@ local function paintOverview(rows)
         if badge ~= nil then
             if counts[id] > 0 then
                 if group.word ~= nil then
-                    badge:SetState(group.tone, group.word)
+                    badge:SetState(group.tone, group.word, nil, ownMark(group))
                 else
                     badge:SetStatus(group.status)
                 end

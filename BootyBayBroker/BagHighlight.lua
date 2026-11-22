@@ -9,7 +9,8 @@
 -- vendor pays for them. The measurement is VendorHistory.lua's (BBB:AuctionOverVendor), so
 -- the mark and the vendor warning measure a sale alike. This file reads no price itself.
 --
--- The rules are kept in the `bags` settings table: `highlight` (the tickbox),
+-- The rules are kept in the `bags` settings table: `highlight` (the tickbox; unset, the
+-- edition decides),
 -- `highlightProfile` (the rule in force, by id) and `highlightProfiles` (the list, written
 -- only once the player changes it, so the shipped rule can follow a new default).
 
@@ -170,11 +171,20 @@ local function refuse(word)
     return nil, word, REFUSAL[word]()
 end
 
---- Is the tickbox on? False for every unreadable answer.
+--- The tickbox where the player never set it: on for WoW Forever, off on Retail.
+function BBB:BagHighlightDefault()
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and version == "forever"
+end
+
+--- Is the tickbox on? An unset cell reads the edition's default; false for every
+--- unreadable answer.
 function BBB:BagHighlightEnabled()
     local ok, section = pcall(settings)
     if not ok or section == nil then return false end
-    return section.highlight == true
+    local on = section.highlight
+    if on == nil then return self:BagHighlightDefault() end
+    return on == true
 end
 
 --- Tick or untick it. Answers true, or nil, `unreadable` and the sentence to show.

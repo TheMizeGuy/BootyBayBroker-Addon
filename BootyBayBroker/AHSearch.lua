@@ -3,7 +3,10 @@
 -- nothing here asks which flavor this is.
 -- Never a scan: every result is bounded to one task's item and never banked in the scan
 -- store, exported, uploaded or a refresh signal (test_ah_search.lua's zero-store and
--- zero-upload assertions enforce it), which is why this file loads on every client.
+-- zero-upload assertions enforce it), which is why this file loads on every client. On
+-- Retail and WoW Forever the answer to a search the player pressed or picked for is also
+-- handed to AHSeen.lua, which holds the cheapest listing past any bait in memory for the
+-- item tooltip alone.
 -- The hazard is a false sentence on a money surface ("nothing at or below your cap"), so
 -- four gates each fail to the weaker claim: (1) the sort took, confirmed in-client; (2)
 -- the whole listing was read (legacy rowsRead == numTotal, modern HasFull*SearchResults);
@@ -27,7 +30,9 @@ BBB.AH_SEARCH_TEXT_MAX_BYTES = BBB.AH_SEARCH_TEXT_MAX_BYTES or 63
 
 -- How many pages one request walks (about 200 legacy rows), and the ceiling on what one
 -- task may walk per auction-house visit; past it the surface says the listing is larger
--- than guided buying will walk and offers the auction house's own search.
+-- than guided buying will walk and offers the auction house's own search. Where no count
+-- of searches ends a visit (Retail and WoW Forever) the ceiling bounds one search's own
+-- walk instead (`ledgerPerSearch`).
 BBB.AHC_MAX_PAGES = BBB.AHC_MAX_PAGES or 4
 BBB.AHC_MAX_TOTAL_PAGES = BBB.AHC_MAX_TOTAL_PAGES or 20
 
@@ -763,6 +768,20 @@ local function pagesSpent(identity)
     return tonumber(pageLedger[identity]) or 0
 end
 
+-- Whether the ledger bounds one search's walk rather than the visit's: where no count of
+-- searches ends a visit, a fresh search of an identity owes nothing to the pages earlier
+-- searches of it spent.
+local function ledgerPerSearch(self)
+    local ok, uncounted = guarded(self.AHVisitUncounted, self)
+    return ok and uncounted == true
+end
+
+-- A request that walks on from a page an earlier search reached (the legacy "check more"
+-- walk), rather than a search of its own.
+local function continuesWalk(request)
+    return (tonumber(request.page) or 0) > 0
+end
+
 local function spendPage(identity)
     pageLedger[identity] = pagesSpent(identity) + 1
 end
@@ -1001,6 +1020,14 @@ local function completeSearch(self, search)
     end
     result.coverageText = self:AHSearchCoverageText(result)
     result.outcomeText = self:AHSearchOutcomeText(result)
+    -- A press or a pick (band P0, not the cancel scan's) with no cap: a capped answer's rows
+    -- stop at the cap, so the price past a bait could be missing from it.
+    if search.generation == "modern" and search.band == "P0" and search.family ~= "cancel"
+        and not search.watch and search.capCopper == nil and search.maxTotalCopper == nil
+        and callable(self.AHSeenNoteSearch) then
+        pcall(self.AHSeenNoteSearch, self, search.itemId,
+            search.houseSuffix or (search.houseKey and search.houseKey.itemSuffix), result)
+    end
     return finish(self, search, true, result, nil)
 end
 
@@ -1271,6 +1298,24 @@ local function modernNamespace()
     return ns
 end
 
+-- Whether the client holds an item's data, read with no message; a client with no such
+-- read, or one that raised, is taken to hold it.
+local function itemDataCached(itemId)
+    local ns = _G.C_Item
+    if type(ns) ~= "table" or not callable(ns.IsItemDataCachedByID) then return true end
+    local ok, cached = pcall(ns.IsItemDataCachedByID, itemId)
+    return not ok or BBB.PlainValue(cached) ~= false
+end
+
+-- The item keys whose last read the client answered, by their four cells: a read of one
+-- sends nothing. Only a watch search's version ladder asks.
+local heldKeys = {}
+
+local function keyCells(key)
+    return ("%s:%s:%s:%s"):format(tostring(key.itemID or 0), tostring(key.itemLevel or 0),
+        tostring(key.itemSuffix or 0), tostring(key.battlePetSpeciesID or 0))
+end
+
 -- The item-key ladder, three client facts:
 --   (a) GetItemKeyInfo answers: refuse an id-only key that cannot address the item
 --       (equipment, pets), and take the result lane from `isCommodity`;
@@ -1303,7 +1348,15 @@ local function itemKeyVerdict(self, ns, key, itemId, exact)
     end
     local ok, info = pcall(ns.GetItemKeyInfo, key)
     if not ok then return "refuse", "item_info_unavailable" end
-    if info == nil then return "wait", nil end
+    if type(key) == "table" then heldKeys[keyCells(key)] = type(info) == "table" or nil end
+    if info == nil then
+        -- A read that answers nothing may ask the server: Watch counts it as a message.
+        if watchSearch ~= nil and not watchSearch.done then
+            watchSearch.keyInfoMissed = true
+            guarded(self.WatchKeyInfoMissed, self)
+        end
+        return "wait", nil
+    end
     if type(info) ~= "table" then return "refuse", "item_info_unavailable" end
     if (info.isEquipment == true and not exact) or info.battlePetLink ~= nil
         or info.isPet == true then
@@ -1626,8 +1679,12 @@ local function issueModernSearch(self, search)
         resume = search.resume == true,
         timeout = watching and search.timeout or nil,
         __deferredOnce = true,
-        issue = function()
-            if watching then search.issued = true end
+        issue = function(request)
+            if watching then
+                search.issued = true
+                -- Watch holds the id before the client call, which can answer inside it.
+                if type(request) == "table" then guarded(search.onIssued, request.id) end
+            end
             if search.resume then
                 if search.commodity then
                     ns.RequestMoreCommoditySearchResults(search.itemId)
@@ -1739,9 +1796,17 @@ local function versionLadder(self, ns, search)
     search.itemKey = key
     if tonumber(key.itemLevel or 0) == 0 then return "wait", nil end
     if not callable(ns.GetItemKeyInfo) then return "refuse", "search_shape_unverified" end
+    -- A watch search reads only a key the client answered before: a read that answers
+    -- nothing may ask the server, and Watch makes that read in a send slot of its own.
+    if search.watch and not heldKeys[keyCells(key)] then
+        search.keyUnread = true
+        search.commodity = false
+        return "proceed", nil
+    end
     local verdict, reason, info = itemKeyVerdict(self, ns, key, search.itemId, true)
     if verdict == "refuse" then return verdict, reason end
     if verdict == "wait" then
+        if search.watch then return "wait", nil end
         requestItemData(search.itemId)
     elseif info.isCommodity == true then
         return "refuse", "item_key_ambiguous"
@@ -1770,7 +1835,12 @@ function BBB:AHSearchModern(request)
         end
         if verdict == "wait" then
             if search.watch then
-                requestItemData(search.itemId)
+                -- A key with no level is an item the client has not loaded, asked for as the
+                -- turn's one message; a read that answered nothing was that message itself.
+                if not search.keyInfoMissed then
+                    requestItemData(search.itemId)
+                    guarded(self.WatchItemDataAsked, self)
+                end
                 finish(self, search, false, nil, "item_info_unavailable")
                 return false, "item_info_unavailable"
             end
@@ -1794,6 +1864,14 @@ function BBB:AHSearchModern(request)
         end
         search.itemKey = built or exact or { itemID = search.itemId }
     end
+    if search.watch and not itemDataCached(search.itemId) then
+        -- An item the client has not loaded is asked for as the turn's one message, its key
+        -- unread, and the line is passed over until its next turn.
+        requestItemData(search.itemId)
+        guarded(self.WatchItemDataAsked, self)
+        finish(self, search, false, nil, "item_info_unavailable")
+        return false, "item_info_unavailable"
+    end
     local verdict, reason, keyInfo = itemKeyVerdict(self, ns, search.itemKey, search.itemId,
         exact ~= nil)
     if verdict == "refuse" then
@@ -1801,9 +1879,8 @@ function BBB:AHSearchModern(request)
         return false, reason
     end
     if verdict == "wait" and search.watch then
-        -- Watch waits on nothing: the item is asked for, and the line is passed over
-        -- until its next turn.
-        requestItemData(search.itemId)
+        -- Watch waits on nothing: the read that answered nothing was the turn's one
+        -- message, and the line is passed over until its next turn.
         finish(self, search, false, nil, "item_info_unavailable")
         return false, "item_info_unavailable"
     end
@@ -1907,9 +1984,10 @@ function BBB:AHSearch(request)
         return false, reason
     end
     if BBB.AH_SEARCH_ENABLED ~= true then return refuse("adapter_disabled") end
-    -- The cross-cutting search budget gates every targeted search, ahead of the client
-    -- call and the item-info wait; reopening the auction house restores it. An absent
-    -- accessor fails open (the coordinator's pacing still stands behind it).
+    -- The cross-cutting search rule gates every targeted search, ahead of the client
+    -- call and the item-info wait; where a visit budget binds, reopening the auction house
+    -- restores it. An absent accessor fails open (the coordinator's pacing still stands
+    -- behind it).
     local budgetOk, budgetAllowed, budgetReason = pcall(self.WorkflowSearchAllowed, self)
     if budgetOk and budgetAllowed == false then return refuse(budgetReason or "throttled") end
     local ok, reason = self:AHSearchIdentityRefusal(request)
@@ -1935,6 +2013,9 @@ function BBB:AHSearch(request)
     request.__search = search
     active = search
     lastResult = nil
+    if ledgerPerSearch(self) and not continuesWalk(request) then
+        pageLedger[search.identity] = nil
+    end
 
     if generation == "legacy" then
         local started, refused = self:AHSearchLegacy(request)
@@ -1993,8 +2074,9 @@ end
 --- band W, read and ranked as BBB:AHSearch's is. It never cancels a search in flight,
 --- spends the page ledger or the visit budget, pages, parks or retries, and is never the
 --- last result a surface reads. Answers whether it started, the refusal word where it did
---- not, and the coordinator's request id; `request.onDone(ok, result, reason, issued)` is
---- told whether the client call went out.
+--- not, and the coordinator's request id; `request.onIssued(id)` hears that id before the
+--- client call, and `request.onDone(ok, result, reason, issued)` is told whether the client
+--- call went out.
 function BBB:AHSearchWatch(request)
     if type(request) ~= "table" then return false, "client_error" end
     local function refuse(reason)
@@ -2018,17 +2100,37 @@ function BBB:AHSearchWatch(request)
     search.identity = "watch:" .. tostring(search.itemId) .. ":"
         .. tostring(search.houseSuffix or "-")
     search.timeout = tonumber(BBB.AHW_ANSWER_TIMEOUT) or 3
+    search.onIssued = request.onIssued
     request.__search = search
     watchSearch = search
     local started, refused = self:AHSearchModern(request)
+    request.keyUnread = search.keyUnread == true
     return started and true or false, refused, search.requestId
+end
+
+--- Watch's own read of one version's key, in a send slot of its own after a search went out
+--- without it: `held` (the client answered, so nothing went out), `missed` (it answered
+--- nothing, which may have asked the server), `refuse` and the word that search would have
+--- refused with, or nil where the key has no level and nothing was read.
+function BBB:AHSearchWatchKeyRead(itemId, houseSuffix)
+    local ns = modernNamespace()
+    if not ns or not callable(ns.GetItemKeyInfo) then return "refuse", "search_shape_unverified" end
+    local key = self:AHSearchVersionKey(itemId, houseSuffix)
+    if not key then return "refuse", "search_shape_unverified" end
+    if tonumber(key.itemLevel or 0) == 0 then return nil end
+    local verdict, reason, info = itemKeyVerdict(self, ns, key, itemId, true)
+    if verdict == "refuse" then return "refuse", reason end
+    if verdict == "wait" then return "missed" end
+    if info.isCommodity == true then return "refuse", "item_key_ambiguous" end
+    return "held"
 end
 
 --- Whether the modern house can address `itemId` by its id alone, or with `houseSuffix`
 --- that one version of it, read with no query and no wait: `proceed`, `wait` (the item is
 --- asked for) or `refuse`; the refusal word; and whether it is a commodity, where the
---- client said (never, for a version).
-function BBB:AHSearchKeyVerdict(itemId, houseSuffix)
+--- client said (never, for a version). `known` reads only a key the client answered before
+--- and asks for nothing, so a repaint may ask it: any other key answers `unknown`.
+function BBB:AHSearchKeyVerdict(itemId, houseSuffix, known)
     local id = tonumber(itemId)
     if not id or id <= 0 or id ~= math.floor(id) then return "refuse", "client_error", nil end
     local ns = modernNamespace()
@@ -2038,10 +2140,17 @@ function BBB:AHSearchKeyVerdict(itemId, houseSuffix)
             or houseSuffix ~= math.floor(houseSuffix) then
             return "refuse", "item_key_ambiguous", nil
         end
-        local verdict, reason = versionLadder(self, ns, { itemId = id, houseSuffix = houseSuffix })
+        if known then
+            local key = self:AHSearchVersionKey(id, houseSuffix)
+            if not key then return "refuse", "search_shape_unverified", nil end
+            if not heldKeys[keyCells(key)] then return "unknown", nil, nil end
+        end
+        -- Read as Watch reads, a known key that no longer answers asks for nothing.
+        local verdict, reason = versionLadder(self, ns, { itemId = id, houseSuffix = houseSuffix,
+            watch = known or nil })
         if verdict == "refuse" then return verdict, reason, nil end
         if verdict == "wait" then
-            requestItemData(id)
+            if not known then requestItemData(id) end
             return verdict, nil, nil
         end
         return verdict, nil, false
@@ -2051,8 +2160,9 @@ function BBB:AHSearchKeyVerdict(itemId, houseSuffix)
         local okKey, built = pcall(ns.MakeItemKey, id)
         if okKey and type(built) == "table" then key = built end
     end
+    if known and not heldKeys[keyCells(key or { itemID = id })] then return "unknown", nil, nil end
     local verdict, reason, info = itemKeyVerdict(self, ns, key or { itemID = id }, id, false)
-    if verdict == "wait" then requestItemData(id) end
+    if verdict == "wait" and not known then requestItemData(id) end
     local commodity = nil
     if verdict == "proceed" and type(info) == "table" then commodity = info.isCommodity == true end
     return verdict, reason, commodity
@@ -2089,6 +2199,9 @@ function BBB:AHSearchState()
         pagesByTask = pages,
         maxPages = math.max(1, math.floor(tonumber(BBB.AHC_MAX_PAGES) or 4)),
         maxTotalPages = math.max(1, math.floor(tonumber(BBB.AHC_MAX_TOTAL_PAGES) or 20)),
+        -- True where a fresh search starts its identity's count at zero, so a count left
+        -- by an earlier search refuses nothing.
+        ledgerPerSearch = ledgerPerSearch(self),
         infoWaitArmed = infoArmed,
         sortPinArgs = { SORT_PIN_ARGS[1], SORT_PIN_ARGS[2], SORT_PIN_ARGS[3] },
     }

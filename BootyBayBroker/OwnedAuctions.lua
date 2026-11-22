@@ -44,6 +44,9 @@ BBB.OWNED_AUCTIONS_WINDOW_CALLS = BBB.OWNED_AUCTIONS_WINDOW_CALLS or 20
 BBB.OWNED_AUCTIONS_EXPECT_MAX = BBB.OWNED_AUCTIONS_EXPECT_MAX or 64
 BBB.OWNED_AUCTIONS_TAIL_SECONDS = BBB.OWNED_AUCTIONS_TAIL_SECONDS or 30
 BBB.OWNED_AUCTIONS_TAIL_MAX = BBB.OWNED_AUCTIONS_TAIL_MAX or 10
+-- While a posting surface says the player is at it (BBB:OwnedAuctionsNoteActivity), a post's
+-- own reads wait until REST_SECONDS pass with nothing noted, then one ask goes out.
+BBB.OWNED_AUCTIONS_REST_SECONDS = BBB.OWNED_AUCTIONS_REST_SECONDS or 8
 
 local function clampBand(v)
     v = tonumber(v) or 1
@@ -363,6 +366,8 @@ local asker = {
     -- Created ids a close interrupted, with the frame clock of that close.
     carried = nil,
     lastReason = nil, heard = false,
+    -- The posting run: when the player was last noted at it, and the read its rest owes.
+    activeAt = nil, restOwed = false, restArmed = false,
 }
 
 -- `carried` is left alone: the close sets it and the next show consumes it.
@@ -381,6 +386,7 @@ local function resetAsker(open)
     asker.lastStoredRows, asker.removalSeen, asker.emptyHeld = 0, false, false
     asker.emptyHeldSerial = 0
     asker.lastReason, asker.heard = nil, false
+    asker.activeAt, asker.restOwed, asker.restArmed = nil, false, false
 end
 
 -- The frame clock, or nil where the client publishes none.
@@ -586,6 +592,61 @@ local function onThrottleDropped(self)
     armRecheck(self)
 end
 
+-- THE POSTING RUN. Inside REST_SECONDS of the last activity noted, the asks a post's burst
+-- would send wait for the run to rest; then one goes out, and activity noted meanwhile
+-- moves it on. Without a timer it goes out at once, as before.
+local function posting(now)
+    if asker.activeAt == nil or now == nil then return false end
+    if now - asker.activeAt < BBB.StoredBound(BBB.OWNED_AUCTIONS_REST_SECONDS, 8) then return true end
+    -- A multisell the post lane is still listing keeps the run going, however long it takes.
+    if type(BBB.AHPostListingItem) ~= "function" then return false end
+    local ok, item = pcall(BBB.AHPostListingItem, BBB)
+    return ok and item ~= nil
+end
+
+local function armRest(self)
+    asker.restOwed = true
+    if asker.restArmed then return end
+    local rest = BBB.StoredBound(BBB.OWNED_AUCTIONS_REST_SECONDS, 8)
+    local now = frameNow()
+    local wait = rest
+    if asker.activeAt ~= nil and now ~= nil then wait = math.max(0, asker.activeAt + rest - now) end
+    -- Past the rest only a multisell still listing holds the run (posting): it is looked at
+    -- again each second.
+    if wait <= 0 then wait = 1 end
+    local gen = asker.gen
+    asker.restArmed = true
+    local armed = BBB.ClientAfter(wait, function()
+        if gen ~= asker.gen then return end
+        asker.restArmed = false
+        if not asker.houseOpen or not asker.restOwed then return end
+        if posting(frameNow()) then return armRest(self) end
+        asker.restOwed = false
+        ask(self, "rest", false)
+    end)
+    if not armed then
+        asker.restArmed, asker.restOwed = false, false
+        ask(self, "rest", false)
+    end
+end
+
+-- A follow-up ask a read's contradiction armed waits for the run's rest too, unless a
+-- cancel's own expectation is what it confirms.
+local function heldForRest(self)
+    if next(asker.cancelled) ~= nil or not posting(frameNow()) then return false end
+    armRest(self)
+    return true
+end
+
+--- The player is at a posting surface whose press one of these reads would shut the game's
+--- gate under: a post, a row picked, a term typed, the pointer on the press. Answers whether
+--- a visit is open to note it in.
+function BBB:OwnedAuctionsNoteActivity()
+    if not asker.houseOpen then return false end
+    asker.activeAt = frameNow()
+    return true
+end
+
 -- One more ask SETTLE_SECONDS after the last change of a burst; the last event wins. A query
 -- still outstanding then buys one wait of DEBOUNCE, so the settle's answer is a fresh one.
 local function armSettle(self)
@@ -621,6 +682,7 @@ local function armConfirm(self)
     local function fire()
         if gen ~= asker.gen then return end
         asker.confirmArmed = false
+        if heldForRest(self) then return end
         ask(self, "confirm", false)
     end
     if not BBB.ClientAfter(delay, fire) then fire() end
@@ -669,7 +731,7 @@ local function armTail(self)
     local armed = BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_TAIL_SECONDS, 30), function()
         if gen ~= asker.gen then return end
         asker.tailArmed = false
-        if next(asker.created) == nil then return end
+        if next(asker.created) == nil or heldForRest(self) then return end
         ask(self, "tail", false)
     end)
     if not armed then asker.tailArmed = false end
@@ -828,7 +890,7 @@ local function onAskerEvent(self, event, first, _, third)
     elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
         onThrottleDropped(self)
     elseif MULTISELL_EVENTS[event] then
-        if asker.houseOpen then armSettle(self) end
+        if asker.houseOpen and not heldForRest(self) then armSettle(self) end
     else
         resumeParked(self)
     end
@@ -1017,6 +1079,16 @@ function BBB:OnOwnedAuctionsShow()
     ask(self, "show", false)
 end
 
+--- Whether a created auction is the posting run's own: always off Retail and WoW Forever, and
+--- there what the post lane says (BBB:AHPostCreatedIsOwn), a lane that cannot say counting.
+function BBB:OwnedAuctionsRunCreated(auctionID)
+    local current = type(self.AHPostRetailOrForever) == "function"
+        and select(2, pcall(self.AHPostRetailOrForever, self))
+    if current ~= true or type(self.AHPostCreatedIsOwn) ~= "function" then return true end
+    local ok, own = pcall(self.AHPostCreatedIsOwn, self, auctionID)
+    return not ok or own ~= false
+end
+
 -- A post, cancel, expiry or bid the client reported (modern), with its auction id. Asked
 -- on the next frame, so Blizzard's own same-event query goes first, unless an ask went out
 -- under DEBOUNCE ago; the settle ask after the burst covers that one.
@@ -1034,6 +1106,12 @@ function BBB:OnOwnedAuctionChanged(event, auctionID)
     end
     -- A new expectation earns its own confirms and tail.
     if id then asker.confirms, asker.tails = 0, 0 end
+    -- A listing the posting run created is read once the run rests; on Retail and WoW Forever
+    -- one no post of the run waits on (the player's own in the game's Sell tab) is read now.
+    if event == "AUCTION_HOUSE_AUCTION_CREATED" and self:OwnedAuctionsRunCreated(id)
+        and heldForRest(self) then
+        return
+    end
     armSettle(self)
     local now = frameNow()
     if asker.lastAskAt ~= nil and now ~= nil

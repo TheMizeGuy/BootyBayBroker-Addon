@@ -770,9 +770,20 @@ end
 -- `families` keep every line walked this session.
 local live = { line = nil, named = false, rows = nil, cursor = 1, done = false,
     pending = false, epoch = 0, family = nil, startView = nil, collapsed = false,
-    viewUnknown = false, child = nil, learnt = false }
+    viewUnknown = false, child = nil, learnt = false, unlearned = nil }
 local seen = {}
 local families = {}
+-- Retail's recipes a walked window listed as not learned, by line, for CraftLearn.lua:
+-- session memory only, never stored, indexed or uploaded.
+local seenUnlearned = {}
+
+local function unlearnedWanted(self)
+    if not callable(self.CraftLearnOffered) or not callable(self.GetGameVersion) then
+        return false
+    end
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and version == "retail"
+end
 
 local function rowsPerRead()
     local n = tonumber(BBB.StoredBound(BBB.PROFESSIONS_ROWS_PER_TICK, 10))
@@ -872,6 +883,7 @@ local function finishWalk(self)
     if live.line ~= nil then
         seen[live.line] = rows
         families[live.line] = live.family
+        if live.unlearned ~= nil then seenUnlearned[live.line] = live.unlearned end
     end
     if live.named then
         local name, child = openLine(self)
@@ -887,14 +899,24 @@ local function readWindow(self)
         return
     end
     local window = rowsPerRead()
+    local room = nil
+    if unlearnedWanted(self) then
+        live.unlearned = live.unlearned or {}
+        room = cap("CRAFT_LEARN_MAX_ROWS", 600) - #live.unlearned
+    end
     local read, result = pcall(self.CaptureCraftSchematics, self,
-        { limit = window, startIndex = live.cursor })
+        { limit = window, startIndex = live.cursor, unlearned = room })
     if not read or type(result) ~= "table" or type(result.rows) ~= "table" then
         live.done = true
         return
     end
     live.rows = live.rows or {}
     for index = 1, #result.rows do live.rows[#live.rows + 1] = result.rows[index] end
+    if room ~= nil and type(result.unlearned) == "table" then
+        for index = 1, math.min(#result.unlearned, room) do
+            live.unlearned[#live.unlearned + 1] = result.unlearned[index]
+        end
+    end
     rememberSeats(self, result.rows)
     local covered = coveredRows(result)
     -- The reader decides its family per read; a walk that changed family under it is
@@ -962,6 +984,7 @@ function BBB:CraftEnsureLive(restart)
     local line = name or family
     if restart or live.line ~= line or live.child ~= child then
         live.line, live.named, live.rows, live.child = line, name ~= nil, {}, child
+        live.unlearned = nil
         live.cursor, live.done, live.pending = 1, false, false
         live.epoch = live.epoch + 1
         live.family, live.collapsed, live.viewUnknown = family, false, false
@@ -980,6 +1003,40 @@ end
 
 --- The live walk's rows (the open window's, or the last one's), or nil.
 function BBB:CraftLiveRows() return live.rows end
+
+-- A recipe learned leaves the session's list at once, window or none (a trainer's learn
+-- fires no walk), and joins its line's known index and the walked rows as known.
+local function noteLearned(recipeId)
+    local id = positiveInt(BBB.PlainValue(recipeId), MAX_KEY_ID)
+    if id == nil then return end
+    local key = "s:" .. id
+    for line, rows in pairs(seenUnlearned) do
+        for index = #rows, 1, -1 do
+            local row = rows[index]
+            if type(row) == "table" and row.key == key then
+                table.remove(rows, index)
+                local learned = {}
+                for field, value in pairs(row) do learned[field] = value end
+                learned.learned = true
+                pcall(writeKnown, line, { learned }, false, nil)
+                local walked = line == live.line and live.rows or seen[line]
+                if type(walked) == "table" then walked[#walked + 1] = learned end
+            end
+        end
+    end
+    local pending = live.unlearned
+    for index = #(type(pending) == "table" and pending or {}), 1, -1 do
+        if type(pending[index]) == "table" and pending[index].key == key then
+            table.remove(pending, index)
+        end
+    end
+end
+
+--- Retail: the recipes each profession window walked this session listed as not learned,
+--- line name to rows in `CaptureCraftSchematics`' row shape (`learned` false, `produces`
+--- the read's word for what it makes). Session memory, never stored: read it only. Empty
+--- on every other client.
+function BBB:CraftLiveUnlearned() return seenUnlearned end
 
 --- The line the live walk is on, or nil.
 function BBB:CraftLiveLine() return live.line end
@@ -1086,9 +1143,10 @@ end
 --- an open or a learn starts a fresh walk; a list update only where the line changed, the
 --- last walk found nothing yet or a learn came before it; a close keeps what was read. A
 --- learn with no window naming its line waits for the next open.
-function BBB:CraftKnownCapture(event)
+function BBB:CraftKnownCapture(event, recipeId)
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then return false end
     local learnt = event == "NEW_RECIPE_LEARNED"
+    if learnt then noteLearned(recipeId) end
     -- The modern enumeration outlives the window, so a learn at a trainer would otherwise
     -- walk every recipe of a window no longer showing, filed under no line.
     if learnt and openLine(self) == nil then return false end
@@ -1276,16 +1334,24 @@ function BBB:CraftQuotesUsable(memo)
     return memo.open ~= nil and not memo.broken
 end
 
---- The source-and-age words for a figure (`BBB:PriceAgeText`, or the merchant's), or nil.
+--- The source-and-age words for a figure (`BBB:PriceAgeText`, or the merchant's or the
+--- trainer's), or nil.
 --- `still` is for a surface that never ticks its words: Forever's continuous age then
 --- counts minutes rather than freezing at "16 m 0 s".
 function BBB:CraftFigureText(figure, still)
     if type(figure) ~= "table" then return nil end
-    if figure.basis == "vendor" then
+    if figure.basis == "held" then return label("CRAFT_LEARN_HELD", "In your bags") end
+    if figure.basis == "vendor" or figure.basis == "trainer" then
         local age = nil
         if type(figure.at) == "number" and figure.at > 0 and callable(self.ScanAgeText) then
             local ok, text = pcall(self.ScanAgeText, self, figure.at)
             if ok and type(text) == "string" and text ~= "" then age = text end
+        end
+        if figure.basis == "trainer" then
+            if age ~= nil then
+                return BBB.FormatLabel("CRAFT_FIGURE_TRAINER_AGED", "trainer · seen %s", age)
+            end
+            return label("CRAFT_FIGURE_TRAINER", "trainer")
         end
         if age ~= nil then
             return BBB.FormatLabel("CRAFT_FIGURE_VENDOR_AGED", "vendor · seen %s", age)
@@ -1302,26 +1368,26 @@ end
 --- Whether a figure's age ticks (the continuous WoW Forever form), which the view
 --- refreshes once a second while it is shown.
 function BBB:CraftFigureTicks(figure)
-    if type(figure) ~= "table" or figure.basis == "vendor" then return false end
+    if type(figure) ~= "table" or figure.basis == "vendor" or figure.basis == "trainer"
+        or figure.basis == "held" then
+        return false
+    end
     if not callable(self.PriceAgeText) then return false end
     local ok, _, ticking = pcall(self.PriceAgeText, self, figure.quote,
         figure.basis == "market" and "market" or nil)
     return ok and ticking == true
 end
 
---- The auction house's cut this surface assumes, in basis points: the neutral
+--- The auction house's cut every surface assumes, in basis points: the neutral
 --- house's where the open house positively reads as neutral, the faction/modern
 --- house's otherwise. The row says which rate it used. WoW Forever's goblin-house cut
---- is unconfirmed, so it keeps the faction cut there.
+--- is unconfirmed, so it takes the goblin rate there: an unknown cut never overstates
+--- what a sale brings.
 function BBB:CraftCutBps()
     local neutral = false
     if callable(self.IsNeutralAuctionHouse) then
         local ok, answer = pcall(self.IsNeutralAuctionHouse, self)
         neutral = ok and answer == true
-    end
-    if neutral and callable(self.GetGameVersion) then
-        local ok, version = pcall(self.GetGameVersion, self)
-        if ok and version == "forever" then neutral = false end
     end
     if neutral then return cap("CRAFT_AH_CUT_NEUTRAL_BPS", 1500) end
     return cap("CRAFT_AH_CUT_BPS", 500)

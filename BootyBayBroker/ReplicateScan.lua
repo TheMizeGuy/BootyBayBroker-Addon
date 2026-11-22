@@ -10,7 +10,9 @@
 -- ScanSweepAllowed is asked when a visit opens and again at the write.
 -- A Retail visit is price-only (`priceOnly`, the price-only read below): it keeps one
 -- cheapest unit buyout per item and no row, and its summary goes to the local store
--- alone, never an export.
+-- alone, never an export. Another addon's answer, at the market its request was made at,
+-- is read the same way as the player's own scan, into the local store alone and with no
+-- message of this lane's (readForeign).
 -- A visit: AUCTION_HOUSE_SHOW asks (or parks on the throttle), the system-ready event
 -- sends once, REPLICATE_ITEM_LIST_UPDATE delivers, ITEM_DATA_LOAD_RESULT resolves uncached
 -- rows, and the answer deadline settles a server that says nothing. One replicate per
@@ -273,7 +275,13 @@ local function beginVisitRecord()
         stopReason = nil,
         addonVersion = BBB.version,
     }
-    scanner.lastVisit = record
+    -- Another addon's answer takes the last visit's place only once it settles
+    -- (settleRecord): one that keeps nothing leaves the last verdict standing.
+    if visit and visit.foreign then
+        record.origin = "foreign"
+    else
+        scanner.lastVisit = record
+    end
     return record
 end
 
@@ -388,6 +396,21 @@ local function stampAllowance(foreign, at)
     scanner.lastReplicateAt = now
     scanner.lastReplicateBy = nil
     scanner.lastReplicateForeign = foreign and true or nil
+end
+
+-- A foreign visit's record becomes the last visit once its answer stored, or once a
+-- player's press adopted the visit (StartReplicateScan), dated closed where the house
+-- closed under it.
+local function settleRecord(current, stored)
+    local record = current.record
+    if not (current.foreign and record and (stored or current.manual)) then return end
+    local scanner = scannerSection()
+    if not scanner then return end
+    if not houseOpen and record.ahClosedAt == nil then record.ahClosedAt = BBB:ServerNow() end
+    scanner.lastVisit = record
+    -- The store reported before this record took the last visit's place: the surfaces that
+    -- draw the last verdict hear it again.
+    if type(BBB.OnScanStateChanged) == "function" then pcall(BBB.OnScanStateChanged, BBB) end
 end
 
 -- debugprofilestop's reading in ms, or nil where the client has none.
@@ -833,6 +856,8 @@ settle = function(stopReason, complete)
     -- leave a visit to settle twice.
     visit = nil
     generation = generation + 1
+    -- Another addon's answer nobody here asked about leaves no verdict of its own.
+    local reported = not current.foreign or current.manual
     local chosen, vouched = current.choice[1], current.choice[2]
     local rows = current.rows
     local record = current.record
@@ -867,7 +892,8 @@ settle = function(stopReason, complete)
                 and BBB:ListingPhrase(seen) or nil
             BBB:Print(shared.rulesetRefusalText(read))
         end
-        records.settleEmpty(current.manual, "ruleset")
+        if reported then records.settleEmpty(current.manual, "ruleset") end
+        settleRecord(current, false)
         return "ruleset"
     end
     if #rows == 0 then
@@ -881,8 +907,11 @@ settle = function(stopReason, complete)
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
                 "Scan finished: no listings (the auction house is empty or not ready)."))
         end
-        records.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
-            current.listingsSeen)
+        if reported then
+            records.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
+                current.listingsSeen)
+        end
+        settleRecord(current, false)
         return stopReason
     end
     -- The gate is asked again at the write: the line between a consented observation and
@@ -890,8 +919,21 @@ settle = function(stopReason, complete)
     if not BBB:ScanSweepAllowed(region) then
         if record then record.stopReason = "no-consent" end
         -- What was read is counted, so the verdict says "read, not stored".
-        records.settleEmpty(current.manual, nil, current.listingsSeen)
+        if reported then records.settleEmpty(current.manual, nil, current.listingsSeen) end
+        settleRecord(current, false)
         return "no-consent"
+    end
+    -- Only prices no unread listing could undercut; an empty summary reads as "priced
+    -- nothing", which another addon's answer never puts over the reading it would replace.
+    local prices = publishablePrices(current)
+    if current.foreign and next(prices) == nil then
+        if current.manual then
+            BBB:Print(BBB.LocaleLabel("SCANMSG_NO_WHOLE_ITEM",
+                "No item was read in full; your last saved scan is kept."))
+            records.settleEmpty(true, "no-whole-item", current.listingsSeen)
+        end
+        settleRecord(current, false)
+        return stopReason
     end
     local storeStartedAt = profileNow()
     local stored, refused = records.store(rows, {
@@ -903,9 +945,9 @@ settle = function(stopReason, complete)
         scanType = "getAll",
         startedAt = current.startedAt,
         manual = current.manual,
-        -- Only prices no unread listing could undercut; an empty summary reads as
-        -- "priced nothing".
-        priceMap = publishablePrices(current),
+        priceMap = prices,
+        localOnly = current.foreign,
+        origin = current.foreign and "foreign" or nil,
         -- The rows already packed, as they banked or in the turns above, so the store
         -- packs nothing again.
         packer = current.packer,
@@ -925,13 +967,15 @@ settle = function(stopReason, complete)
             seen = current.listingsSeen,
         },
     })
-    if stored and record and type(record.key) == "string" then
+    -- Another addon's answer is kept on this computer alone: a reload owes it nowhere.
+    if stored and record and type(record.key) == "string" and not current.foreign then
         unsavedKeys[record.key] = true
         -- Surfaces repainted on the store's own report, before the key was noted.
         notifyScanState()
     end
+    settleRecord(current, stored)
     local storedAt = storeStartedAt and profileNow()
-    if storedAt then
+    if storedAt and (stored or reported) then
         local spent = storedAt - storeStartedAt
         local turn = current.turnStartedAt and (storedAt - current.turnStartedAt) or 0
         records.noteTiming(math.max(current.worstTurnMs or 0, spent, turn),
@@ -1054,6 +1098,10 @@ settlePrices = function(stopReason, complete)
     if complete and visit.listingsSeen == 0 then stopReason, complete = "replicate-empty", false end
     if complete then
         for itemID in pairs(visit.withheld) do visit.priceMap[itemID] = nil end
+        -- Another addon's answer that prices nothing replaces nothing.
+        if visit.foreign and next(visit.priceMap) == nil then complete = false end
+    end
+    if complete then
         visit.packing = records.newSummaryPacker(visit.priceMap)
         visit.priceStop = stopReason
         local forGeneration = visit.generation
@@ -1076,9 +1124,10 @@ settlePrices = function(stopReason, complete)
         record.stopReason = stopReason
     end
     if stopReason == "replicate-list-gone" then
-        -- An automatic visit's line answers to the player's scan chat switch.
-        if current.manual
-            or not (shared.scanChatSwitchedOff and shared.scanChatSwitchedOff()) then
+        -- An automatic visit's line answers to the player's scan chat switch; another
+        -- addon's answer has no line of this lane's.
+        if current.manual or not (current.foreign
+            or (shared.scanChatSwitchedOff and shared.scanChatSwitchedOff())) then
             BBB:Print(BBB.LocaleLabel("SCANMSG_LIST_GONE",
                 "The auction house stopped answering, so the scan priced nothing."))
         end
@@ -1090,7 +1139,10 @@ settlePrices = function(stopReason, complete)
             "The scan could not read every listing, so nothing was priced."))
     end
     -- A read that kept nothing it read failed as a sweep does: nothing was saved.
-    records.settleEmpty(current.manual, read > 0 and "sweep-failed" or nil, read)
+    if not current.foreign or current.manual then
+        records.settleEmpty(current.manual, read > 0 and "sweep-failed" or nil, read)
+    end
+    settleRecord(current, false)
     return stopReason
 end
 
@@ -1109,7 +1161,10 @@ storePrices = function()
     -- The gate is asked again at the write, as settle asks it.
     if not current.region or not BBB:ScanSweepAllowed(current.region) then
         if record then record.stopReason = "no-consent" end
-        records.settleEmpty(current.manual, nil, current.listingsSeen)
+        if not current.foreign or current.manual then
+            records.settleEmpty(current.manual, nil, current.listingsSeen)
+        end
+        settleRecord(current, false)
         return "no-consent"
     end
     local storeStartedAt = profileNow()
@@ -1120,6 +1175,8 @@ storePrices = function()
         manual = current.manual,
         priceMap = current.priceMap,
         ownedPrices = true,
+        localOnly = current.foreign,
+        origin = current.foreign and "foreign" or nil,
         summaryPacked = current.packing:chunks(),
         rowCount = rows,
         uniqueCount = current.uniqueCount,
@@ -1133,12 +1190,13 @@ storePrices = function()
             seen = current.listingsSeen,
         },
     })
-    if stored and record and type(record.key) == "string" then
+    if stored and record and type(record.key) == "string" and not current.foreign then
         unsavedKeys[record.key] = true
         notifyScanState()
     end
+    settleRecord(current, stored)
     local storedAt = storeStartedAt and profileNow()
-    if storedAt then
+    if storedAt and (stored or not current.foreign or current.manual) then
         local spent = storedAt - storeStartedAt
         records.noteTiming(math.max(current.worstTurnMs or 0, spent),
             (current.packMs or 0) + spent)
@@ -1917,6 +1975,7 @@ local function readForeignAsked()
     local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
     if type(region) ~= "string" then return end
     asked.region, asked.house, asked.unread, asked.atOpen = region, houseTag(), nil, nil
+    asked.kind = houseKind() or false
     saveAsked("foreignAsked", asked)
 end
 
@@ -1958,7 +2017,9 @@ end
 -- One sent inside the spent window is ignored by the server, so only one past it is
 -- noted, with the market of the house open now, and the events are wired so its answer
 -- is heard. With no house read for this opening, or no region, its market is not known
--- yet: it is noted unread (readForeignAsked).
+-- yet: it is noted unread (readForeignAsked). `kind` (houseKind, false for a house that
+-- cannot be told) is this session's alone, never saved: a request read back after a
+-- /reload is never read (foreignReadable).
 local function noteForeignRequest()
     if sendingOwn or not replicateLaneSupported() or allowanceWait() then return end
     local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
@@ -1966,6 +2027,8 @@ local function noteForeignRequest()
     local asked = noteAsked(region, houseTag())
     if type(region) ~= "string" or not atOpen then
         asked.house, asked.unread, asked.atOpen = nil, true, atOpen or nil
+    else
+        asked.kind = houseKind() or false
     end
     setForeignAsked(asked)
     wireEvents()
@@ -2068,7 +2131,9 @@ local function requestMarket(announce)
 end
 
 -- Open a visit, if this client and install have one to open. Answers the visit or nil.
-local function beginVisit(manual)
+-- `foreign` opens one over another addon's answer already in hand (readForeign): no
+-- request, so no allowance to wait on, and never at a goblin house's own market.
+local function beginVisit(manual, foreign)
     if not replicateLaneSupported() then return nil end
     -- Capability and consent before anything reaches the wire, through the seam the
     -- legacy lane opens on (ScanSweepAllowed).
@@ -2133,10 +2198,14 @@ local function beginVisit(manual)
     -- the freshest reading. Nor while a request to another market is owed its answer
     -- (otherMarketWait): a visit still waiting on that answer stands, and banks it under
     -- its own key. Said only to a player who asked, with the wait.
-    local wait = allowanceWait() or otherMarketWait(region, house)
-    if wait then
-        if manual then sayAllowanceWait(wait) end
-        return nil
+    if foreign then
+        if house then return nil end
+    else
+        local wait = allowanceWait() or otherMarketWait(region, house)
+        if wait then
+            if manual then sayAllowanceWait(wait) end
+            return nil
+        end
     end
     -- An answered visit still packing or resolving (another house's: the opening adopts
     -- its own) settles now on what it read, under its own key. The lane holds one visit,
@@ -2155,7 +2224,7 @@ local function beginVisit(manual)
     -- Each listing's variant, read where the sweep is the feed (WoW Forever), is uploaded
     -- rather than kept on this computer, and the helper reads the variant cell: the shipped
     -- table's items, else nil.
-    local variants = not priceOnly and wholeItems
+    local variants = not foreign and not priceOnly and wholeItems
         and not answersTrue("LocalSweepOnlyMarket", region)
         and type(records.variantsOpen) == "function"
         and records.variantsOpen() and variantRead.items() or nil
@@ -2163,6 +2232,8 @@ local function beginVisit(manual)
         generation = generation,
         region = region,
         priceOnly = priceOnly or nil,
+        -- Another addon's answer, kept in the local store alone (readForeign).
+        foreign = foreign or nil,
         -- The price-only read's own state: each item's verdict, the items with a listing
         -- out of contract, and the listings that named no item.
         verdicts = priceOnly and {} or nil,
@@ -2201,8 +2272,9 @@ local function beginVisit(manual)
         wanted = {},
         priceMap = {},
         -- The seam's packer when the helper reads the packed export, else nil; constant
-        -- within a session. A price-only visit packs no row.
-        packer = not priceOnly and records.newPacker() or nil,
+        -- within a session. A price-only visit packs no row, nor one the local store
+        -- takes alone.
+        packer = not priceOnly and not foreign and records.newPacker() or nil,
         variants = variants,
         variantRows = 0,
         variantGaps = 0,
@@ -2302,6 +2374,18 @@ function BBB:StartReplicateScan(manual, shown)
             end
         end
         return
+    end
+    -- The Scan tab's own press over an allowance spent by an answer that refreshed nothing at
+    -- this market reads the house page by page instead (BrowseWalk.lua); a press while one
+    -- reads asks nothing more.
+    if manual and shown == true and type(self.BrowseWalkState) == "function" then
+        local okState, walking = pcall(self.BrowseWalkState, self)
+        if not okState or walking ~= nil then return end
+        local okOffer, offered = pcall(self.BrowseWalkOffered, self)
+        if okOffer and offered == true then
+            pcall(self.StartBrowseWalk, self)
+            return
+        end
     end
     if not beginVisit(manual and true or false) then return end
     visit.shown = manual and shown == true
@@ -2412,26 +2496,59 @@ function BBB:OnReplicatePlayerLogout()
     finishVisitNow()
 end
 
+-- Whether another addon's answer to `asked` is this house's own market: Retail or WoW
+-- Forever, a request this session noted with its market known, at the house open now by
+-- region, tag and kind, never a goblin house's, and no request of ours to another market
+-- still owed its answer (otherMarketWait): the list may be that one's.
+local function foreignReadable(asked)
+    if type(asked) ~= "table" or asked.unread or asked.house ~= nil then return false end
+    if asked.kind == nil or asked.kind == "neutral" then return false end
+    if not retailOrForever() or not houseSeenNow() then return false end
+    local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
+    if type(region) ~= "string" or region ~= asked.region or houseTag() ~= nil
+        or (houseKind() or false) ~= asked.kind then
+        return false
+    end
+    return otherMarketWait(region, nil) == nil
+end
+
+-- Read another addon's answer as the player's own scan: a visit opened answered, through
+-- the reader, caps and whole-read rule of the lane's own, that sends nothing.
+local function readForeign()
+    if not beginVisit(false, true) then return end
+    visit.requested, visit.read = true, true
+    local forGeneration = visit.generation
+    local ok = pcall(function()
+        noteHouseSeen()
+        readMarket()
+    end)
+    if not ok then settleRaisedRead(forGeneration) end
+end
+
 -- The market arrived. Read it once: the client may fire this again for the same result
 -- set. Only into a visit whose own request went out: a parked visit's tag names the house
 -- it will ask, and a late answer is another house's listing. Another addon's answer
--- (noteForeignRequest) is never read, but spends the account's allowance all the same,
--- so the window is stamped: only for an answer such a request preceded inside the answer
--- bound, since the client may fire an old list again. So does an answer to our own
--- request that came after its visit gave up (ownAsked), inside the allowance window
--- of that request, stamped at the request: the server's window began there, so an old
--- list fired again cannot hold the next scan past it. The list is not read, since its
--- visit has ended. A request this update cannot be laid to stays owed (otherMarketWait).
+-- (noteForeignRequest) spends the account's allowance all the same, so the window is
+-- stamped: only for an answer such a request preceded inside the answer bound, since the
+-- client may fire an old list again; with no visit of ours open, one at the market its
+-- request was made at is read as the player's own scan (foreignReadable, readForeign).
+-- So does an answer to our own request that came after its visit gave up (ownAsked),
+-- inside the allowance window of that request, stamped at the request: the server's
+-- window began there, so an old list fired again cannot hold the next scan past it. The
+-- list is not read, since its visit has ended. A request this update cannot be laid to
+-- stays owed (otherMarketWait).
 function BBB:OnReplicateListUpdate()
     restoreAsked()
     if not visit or not visit.requested then
-        local now, own = BBB:ServerNow(), ownAsked
-        local age = foreignAsked and stampAge(foreignAsked.at, now)
+        local now, own, asked = BBB:ServerNow(), ownAsked, foreignAsked
+        local age = asked and stampAge(asked.at, now)
         local ownAge = own and stampAge(own.at, now)
         if age and age <= answerDeadline() then
+            local readable = not visit and foreignReadable(asked)
             setForeignAsked(nil)
             setOwnAsked(nil)
             stampAllowance(true)
+            if readable then readForeign() end
             notifyScanState()
         elseif ownAge and ownAge < REPLICATE_ALLOWANCE_SECONDS then
             setOwnAsked(nil)
@@ -2575,6 +2692,8 @@ function BBB:ReplicateScanState()
         waitingForThrottle = visit.waitingForThrottle,
         -- Whether the answer has arrived: "waiting" and "reading" are different phases.
         read = visit.read and true or false,
+        -- Another addon's answer, read with no request of this lane's.
+        foreign = visit.foreign and true or false,
         -- A price-only visit holds no row: the listings read so far.
         rows = visit.priceOnly and (visit.readCursor or 0) or #visit.rows,
         pending = visit.pendingCount,
@@ -2615,5 +2734,27 @@ function BBB:ReplicateLastVisit()
         variantUnread = record.variantUnread,
         stopReason = record.stopReason,
         addonVersion = record.addonVersion,
+        -- "foreign": the visit read another addon's answer.
+        origin = record.origin,
     }
+end
+
+-- The server instant of the account's last answered whole-market request, whoever asked
+-- (stampAllowance, and the newest stamp an earlier build kept per character), or nil.
+function BBB:ReplicateLastAnsweredAt()
+    if not replicateLaneSupported() then return nil end
+    local scanner = scannerSection()
+    if not scanner then return nil end
+    local newest = nil
+    local function consider(stamp)
+        local at = tonumber(stamp)
+        if at and at == at and at > 0 and at < 2 ^ 53 and (not newest or at > newest) then
+            newest = at
+        end
+    end
+    consider(scanner.lastReplicateAt)
+    if type(scanner.lastReplicateBy) == "table" then
+        for _, stamp in pairs(scanner.lastReplicateBy) do consider(stamp) end
+    end
+    return newest
 end

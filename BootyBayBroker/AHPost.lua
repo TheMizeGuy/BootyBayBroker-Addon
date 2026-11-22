@@ -1719,6 +1719,10 @@ BBB.AH_ACTION_LOG_MAX = BBB.AH_ACTION_LOG_MAX or 200
 -- the one dropped (pruneTallies).
 BBB.AH_POST_LISTED_MAX = BBB.AH_POST_LISTED_MAX or 200
 
+-- How long a live reading stands on Retail and WoW Forever before a press over it re-reads
+-- (BBB:AHPostRevalidateMaxAge): the row names its age, so the figure is never unseen.
+BBB.AH_POST_READING_MAX_AGE = BBB.AH_POST_READING_MAX_AGE or 300
+
 -- Whether row N+1's search is issued while the player confirms row N. Default on:
 -- it is what makes the arming gate a cache hit rather than a round trip, and it is
 -- a P1 request, so a focus or a confirm-time re-price preempts it.
@@ -2080,19 +2084,19 @@ end
 --
 -- `max(floor, 4 x observed round trip)`. The floor is what a client cannot beat (a P1
 -- pre-warm cannot re-fire inside the refresh minimum, and a request has the response
--- timeout to answer); on Retail and WoW Forever (BBB:AHPostRetailOrForever) it is never
--- under the press's own freshness bound (UI.CONFIRM_FRESHNESS_MAX) and two seconds more,
--- for the whole second the surface's published age rounds away and a frame between the
--- two clocks, so a press the bar drew armed never meets this stop inside its click. The
--- second half is this client's own measured latency. Answers those seconds and the
--- source word — `floor` or `observed` — naming which half decided them.
+-- timeout to answer); on Retail and WoW Forever (BBB:AHPostRetailOrForever) it is the
+-- reading's own standing time (BBB.AH_POST_READING_MAX_AGE), which the Post press also
+-- takes as its freshness bound, aged on the same clock (rowFresh), so a press the bar drew
+-- armed never meets this stop inside its click. The second half is this client's own
+-- measured latency. Answers those seconds and the source word — `floor` or `observed` —
+-- naming which half decided them.
 function BBB:AHPostRevalidateMaxAge()
     local refresh = tonumber(BBB.AHC_REFRESH_MIN) or 3
     local timeout = tonumber(BBB.AHC_RESPONSE_TIMEOUT) or 8
     local floorSeconds = refresh + timeout
-    local press = type(BBB.UI) == "table" and tonumber(BBB.UI.CONFIRM_FRESHNESS_MAX) or nil
-    if press ~= nil and press + 2 > floorSeconds and BBB:AHPostRetailOrForever() then
-        floorSeconds = press + 2
+    local standing = tonumber(BBB.AH_POST_READING_MAX_AGE)
+    if standing ~= nil and standing > floorSeconds and BBB:AHPostRetailOrForever() then
+        floorSeconds = standing
     end
     local derived = 4 * roundTripSeconds
     if derived > floorSeconds then return derived, "observed" end
@@ -2157,7 +2161,9 @@ end
 --   * no competing listing at all prices at the operation's normal figure;
 --   * otherwise the competing lowest minus the configured undercut, never below
 --     one copper;
---   * and then the adapter's own ceiling clamp, money grain and floor refusal.
+--   * and then the adapter's own ceiling clamp, money grain and floor refusal;
+--   * save on Retail and WoW Forever, where a lowest at or over the floor holds the
+--     price at the floor wherever the house can post it there (steps.heldToFloor).
 --
 -- `action` is the normalized block (numbers, not wire leaves) and `snapshot` is
 -- `{ state, lowest, scope }`. The word beside a nil price is a wire word,
@@ -2187,7 +2193,26 @@ function BBB:AHPostPrice(action, snapshot)
         -- floor decides below.
         if candidate < 1 then candidate = 1 end
     end
-    return self:AHPostUnitPrice(action, candidate)
+    local price, why = self:AHPostUnitPrice(action, candidate)
+    if why == BBB.AH_SKIP_REASON_BELOW_MIN and lowest ~= nil and self:AHPostRetailOrForever() then
+        local held = steps.heldToFloor(self, action, lowest)
+        if held ~= nil then return held end
+    end
+    return price, why
+end
+
+-- Where the undercut or the house's grain took a price under the floor while the lowest
+-- listing stands at or over it, the price is the first one the house takes at or over the
+-- floor, never over that listing or the ceiling; nil where no such price exists, which
+-- leaves the skip standing. Retail and WoW Forever (BBB:AHPostPrice).
+function steps.heldToFloor(self, action, lowest)
+    local floor = action.minUnitCopper
+    if type(floor) ~= "number" or lowest < floor then return nil end
+    local grain = self:AHPostPriceGrain()
+    local held = (grain > 1) and math.ceil(floor / grain) * grain or floor
+    local ceiling = action.maxUnitCopper
+    if held > lowest or (type(ceiling) == "number" and held > ceiling) then return nil end
+    return (self:AHPostUnitPrice(action, held))
 end
 
 -- ── The consumed search answer ──────────────────────────────────────────────
@@ -2483,7 +2508,7 @@ end
 -- what the row shows and never what it posts: the press checks it live first
 -- (steps.checkFreshness).
 steps.QUOTE_WAITS = { not_priced = true, scan_running = true, budget_spent = true }
-steps.QUOTE_BASES = { buyout = true, market = true, ceiling = true }
+steps.QUOTE_BASES = { buyout = true, market = true, ceiling = true, floor = true }
 
 -- Whether a row names a version of its item: a bag row's version (variantOf), a task's
 -- suffix or its variant block. The quote is the item's, read by its id alone (the cheapest
@@ -2586,6 +2611,15 @@ function steps.buyoutFloor(self)
     return steps.modernRules(self) and not steps.goblinHouse(self)
 end
 
+-- The quote a row's sold per day cell is drawn from (BBB:SoldPerDayCell words it; nothing
+-- else reads it): the row's own (steps.rowQuote), on Retail and WoW Forever, and none at a
+-- goblin house, whose listings the delivered figures do not describe. nil where nothing was
+-- read, false where the read found none.
+function steps.salesQuoteFor(self, row)
+    if not steps.retailOrForever(self) or steps.goblinHouse(self) then return nil end
+    return steps.rowQuote(self, row) or false
+end
+
 function steps.quoted(self, row, estimate)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or (steps.versioned(row) and steps.rowQuote(self, row) == nil)
@@ -2605,6 +2639,7 @@ function steps.quoted(self, row, estimate)
 end
 
 local function rowModel(row)
+    local read = steps.salesQuoteFor(BBB, row)
     local model = {
         taskUid = row.taskUid,
         taskRevision = row.taskRevision,
@@ -2650,6 +2685,8 @@ local function rowModel(row)
         durationCode = row.durationCode,
         commodity = row.commodity,
         pricing = row.pricing,
+        -- A reading another search of the item has overtaken (BBB:OnAHResultClaimed).
+        crossed = row.crossed or nil,
         termsKey = termsKeyOf(row),
         -- A task-list row's block as it was minted (steps.shapeOf): a press hands it back,
         -- and the confirm stops one armed over a task that has changed since.
@@ -2658,7 +2695,9 @@ local function rowModel(row)
         -- What the row would post at by the price sources and the player's own
         -- figures, re-read at every call so it goes with the price window (see
         -- estimateFor). Display only: the posted price is always the live one.
-        estimate = estimateFor(BBB, row),
+        estimate = estimateFor(BBB, row, read),
+        -- For the sold per day cell alone (steps.salesQuoteFor).
+        salesQuote = read or nil,
     }
     if type(row.diff) == "table" then
         local diff = {}
@@ -2714,6 +2753,7 @@ local function rowModel(row)
                 lowestCopper = row.suggest.lowestCopper,
                 ageSeconds = ageOf(row.suggest.at),
                 bait = row.suggest.bait,
+                undercutCopper = row.suggest.undercutCopper,
             }
         else
             -- A last-seen offer is a delivered figure: read again at each model, behind the
@@ -2789,11 +2829,76 @@ function BBB:AHPostRow(taskUid)
     return rowModel(row)
 end
 
+--- A search answer the coordinator claimed for `itemKey` (AHCoordinator.lua `finish`; Retail and
+--- WoW Forever): where another lane asked (`family`: the cancel scan, Shopping, Watch), a row of
+--- that item and version holding a reading of its own is crossed, so its press reads again
+--- before it posts (rowFresh). Nothing of the other lane's answer is read.
+function BBB:OnAHResultClaimed(itemKey, family)
+    if family == "post" or not self:AHPostRetailOrForever() or type(itemKey) ~= "table" then
+        return
+    end
+    local id = tonumber(itemKey.itemID)
+    if id == nil then return end
+    local level, suffix = tonumber(itemKey.itemLevel) or 0, tonumber(itemKey.itemSuffix) or 0
+    for _, row in ipairs(queue) do
+        if row.itemId == id and row.snap ~= nil and not row.pricing then
+            local key = row.houseKey
+            local same = (level == 0 and suffix == 0) or (type(key) == "table"
+                and level == (tonumber(key.itemLevel) or 0)
+                and suffix == (tonumber(key.itemSuffix) or 0))
+            if same then row.crossed = true end
+        end
+    end
+end
+
+--- The version the bag row `taskUid` posts, as a record a read of the player's auctions can
+--- be matched against once the row itself is gone (BBB:AHPostListsVersion): its item, and the
+--- level and suffix of the house's own key for the row's stack, else of the version its link
+--- names (a plain item: level and suffix nought). Nil for no such row.
+function BBB:AHPostVersionOf(taskUid)
+    local row = rowsByUid[taskUid]
+    if type(row) ~= "table" or type(row.itemId) ~= "number" then return nil end
+    local out = { itemId = row.itemId }
+    local key, variant = row.houseKey, row.variant
+    if type(key) == "table" then
+        out.level, out.suffix = tonumber(key.itemLevel) or 0, tonumber(key.itemSuffix) or 0
+    elseif variant == nil then
+        out.level, out.suffix = 0, 0
+    elseif type(variant) == "number" then
+        out.suffix = variant
+    else
+        local wantLevel, wantSuffix = tostring(variant):match("^(%-?%d+)/(%-?%d+)$")
+        out.level, out.suffix = tonumber(wantLevel), tonumber(wantSuffix)
+        if out.level == nil or out.suffix == nil then return nil end
+    end
+    return out
+end
+
+--- Whether a row of the player's own auctions (BBB:AHOwnedSnapshot's) lists `version`
+--- (BBB:AHPostVersionOf's record).
+function BBB:AHPostListsVersion(version, owned)
+    if type(version) ~= "table" or type(owned) ~= "table" or owned.itemId ~= version.itemId then
+        return false
+    end
+    local level, suffix = tonumber(owned.itemLevel) or 0, tonumber(owned.itemSuffix) or 0
+    if version.level ~= nil and level ~= version.level then return false end
+    return suffix == version.suffix
+end
+
 -- The reservation ledger, as a fresh copy: session-only, never SavedVariables.
 BBB._seams.AHPostReservations = function()
     local out = {}
     for key, units in pairs(reservations) do out[key] = units end
     return out
+end
+
+-- The clock the confirm kit and the surface age a press on (GetTime), or nil: a reading
+-- stamped on it (`snap.on`, `live.readOn`) is judged by the lane and the press alike.
+function steps.kitClock()
+    if not callable(_G.GetTime) then return nil end
+    local ok, value = pcall(_G.GetTime)
+    if ok and type(value) == "number" then return value end
+    return nil
 end
 
 -- Is this row's figure young enough to ARM? Event-driven first (a claimed search
@@ -2803,14 +2908,69 @@ local function rowFresh(self, row)
     if row.state ~= "ready" then return false end
     -- A price the player typed is priced against no listing (snapshotPrice) and its
     -- deposit is read live at prepare: on Retail and WoW Forever no reading ages it.
+    local current = BBB:AHPostRetailOrForever()
     if isLocalUid(row.taskUid) and type(row.action) == "table" and row.action.fixed
-        and BBB:AHPostRetailOrForever() then
+        and current then
         return true
     end
     if row.crossed then return false end
+    local on, kit = type(row.live) == "table" and row.live.readOn or nil, steps.kitClock()
+    if current and on ~= nil and kit ~= nil then
+        return (kit - on) <= self:AHPostRevalidateMaxAge()
+    end
     local now, at = frameClock(), row.pricedAt
     if now == nil or at == nil then return true end
     return (now - at) <= self:AHPostRevalidateMaxAge()
+end
+
+-- Whether a row stands on a reading of its own (priced, aged out, skipped under the
+-- player's floor, or asking for a price over it): on Retail and WoW Forever a re-read that
+-- reads nothing, or is cut short, leaves such a row as it stood (priceRow, searchRow).
+function steps.standing(row)
+    -- A typed price priced with no reading (steps.priceTyped) stands as a reading does.
+    if row.snap == nil then
+        return row.state == "ready" and isLocalUid(row.taskUid) and type(row.action) == "table"
+            and row.action.fixed == true
+    end
+    return row.state == "ready" or row.state == "armed_stale" or row.state == "skipped"
+        or (row.state == "deferred" and row.reason == "needs_price")
+end
+
+-- Whether a row holds a reading of the market a build keeps: a whole answer, taken on the
+-- press's clock inside the window, that nothing has crossed since (Retail and WoW Forever).
+function steps.readingStands(self, row)
+    local snap = row.snap
+    if type(snap) ~= "table" or not steps.standing(row) or row.crossed
+        or snap.state == "unavailable" then
+        return false
+    end
+    local on, kit = tonumber(snap.on), steps.kitClock()
+    return on ~= nil and kit ~= nil and (kit - on) <= self:AHPostRevalidateMaxAge()
+end
+
+-- What a build keeps of a row's standing price and what that price was made for: its reading
+-- (none for a price typed on a row nothing read, which the build prices again with no
+-- search), the item and version, a task's shape and revision, and a bag row's terms.
+function steps.heldPrice(row)
+    return { snap = row.snap, itemId = row.itemId, variant = row.variant, shape = row.shape,
+        revision = row.taskRevision, terms = termsKeyOf(row), typedFrom = row.typedFrom }
+end
+
+function steps.heldFits(held, row)
+    return held.itemId == row.itemId and held.variant == row.variant and held.shape == row.shape
+        and held.revision == row.taskRevision and held.terms == termsKeyOf(row)
+end
+
+-- Whether a search's answer read nothing about the market: refused by the arbiter, its
+-- slot taken by a newer search, past the item's page allowance, or ended with no answer at
+-- all (the client never answered, the search was cancelled, a fight, another addon's query).
+steps.NO_READING = { throttled = true, item_pages_spent = true, timeout = true, cancelled = true,
+    combat = true, invalidated_foreign = true }
+
+function steps.readNothing(self, ok, reason)
+    if ok then return false end
+    if steps.NO_READING[reason] then return true end
+    return callable(self.AHSearchPreempted) and self:AHSearchPreempted(reason) == true
 end
 
 local function releaseRow(row)
@@ -3057,8 +3217,9 @@ function steps.shownOf(post, snapshot)
     for _, owned in ipairs(snapshot.rows or {}) do
         local same = steps.sameListing(owned, post)
         if same and (tonumber(owned.buyoutCopper) or 0) == copper then matches = matches + 1 end
+        -- An auction the read names by its id is the post's own, however much of it has sold.
         if ids ~= nil and owned.auctionId ~= nil and ids[owned.auctionId] then
-            if same then ours = ours + 1 else others = others + 1 end
+            if owned.itemId == post.itemId then ours = ours + 1 else others = others + 1 end
         end
     end
     -- An auction the read names by id is shown whatever else the read lacks; a count
@@ -3096,6 +3257,21 @@ local function heldByOwnPosts(row, snapshot)
     return total
 end
 
+-- The units of this visit's posts of the row's item by other rows (a bag row's, another
+-- task's) that the read the cap is measured from cannot show yet: every listing of the item
+-- counts against the cap, and on Retail and WoW Forever the read waits for the run to rest.
+function steps.othersUnshown(row, snapshot)
+    local total = 0
+    for _, post in ipairs(unshownPosts) do
+        if post.itemId == row.itemId and post.taskUid ~= row.taskUid then
+            local covers = steps.covers(post)
+            local shown = math.min(steps.shownOf(post, snapshot) or 0, covers)
+            total = total + (covers - shown) * (tonumber(post.listingQty) or 1)
+        end
+    end
+    return total
+end
+
 -- The posting cap a task-list row has left: `capQty` less this character's listed
 -- quantity, less the row's own posts that read cannot count yet (heldByOwnPosts), since
 -- the owned-list refresh may not have landed by the next press. Once a read counts those
@@ -3108,7 +3284,12 @@ local function capLeft(self, row, capQty)
     local snapshot = steps.ownedRead(self)
     local listed = listedQuantity(snapshot, row.itemId)
     if listed == nil then return nil end
+    if self:AHPostRetailOrForever()
+        and (steps.createdUnread(row) or steps.readUnconfirmed(self, snapshot)) then
+        return nil
+    end
     local remaining = capQty - listed - heldByOwnPosts(row, snapshot)
+    if self:AHPostRetailOrForever() then remaining = remaining - steps.othersUnshown(row, snapshot) end
     if remaining < 0 then remaining = 0 end
     return remaining
 end
@@ -3208,7 +3389,7 @@ end
 -- ── The local default operation (db.profile.auctioning) ─────────────────────
 
 -- The shipped defaults. Each is also the value a stored field falls back to when it
--- cannot be read.
+-- cannot be read, save the two undercuts on Retail and WoW Forever (BBB:AuctioningDefaults).
 BBB.AUCTIONING_DEFAULTS = BBB.AUCTIONING_DEFAULTS or {
     undercut = 1,
     undercutSilver = 100,
@@ -3261,8 +3442,12 @@ end
 --- is not. A stored floor above the stored ceiling reads as both defaults.
 function BBB:AuctioningDefaults()
     local stored = defaultsSection(self)
+    -- An undercut the player never set is none on Retail and WoW Forever: the game's own
+    -- Sell tab says the later of two auctions at one price sells first, so Post matches.
+    local match = steps.retailOrForever(self)
     local out = {}
     for field, fallback in pairs(BBB.AUCTIONING_DEFAULTS) do
+        if match and (field == "undercut" or field == "undercutSilver") then fallback = 0 end
         local value = nil
         if type(stored) == "table" then
             local ok, read = pcall(function() return stored[field] end)
@@ -3884,19 +4069,13 @@ local function localReference(quote, remembered)
 end
 
 -- What the house keeps of a sale, in basis points, as a vendor comparison assumes it:
--- CraftQueue.lua's reading of the house in reach, else the common cut; at a WoW Forever
--- goblin house, whose cut that reading leaves unconfirmed, the goblin rate where it is
--- larger, so an unknown cut never calls a post worth more than a vendor pays.
+-- CraftQueue.lua's reading of the house in reach (BBB:CraftCutBps), else the common cut.
 function steps.cutBps(self)
     local bps = 500
     if callable(self.CraftCutBps) then
         local ok, read = pcall(self.CraftCutBps, self)
         read = ok and tonumber(read) or nil
         if read ~= nil and read == read and read >= 0 and read < 10000 then bps = read end
-    end
-    if steps.goblinHouse(self) then
-        local goblin = tonumber(BBB.CRAFT_AH_CUT_NEUTRAL_BPS)
-        if goblin ~= nil and goblin > bps and goblin < 10000 then bps = goblin end
     end
     return bps
 end
@@ -3946,7 +4125,9 @@ function steps.ruleFloor(self, quote, remembered, defaults, grain, maximum)
     if buyout and steps.buyoutFloor(self) then
         local share = math.floor(buyout * defaults.buyoutPercent / 100)
         if defaults.buyoutPercent < 100 then
-            local once = buyout - ((grain > 1) and defaults.undercutSilver or defaults.undercut)
+            -- At least one step of the grain: matching changes the undercut, never the min price.
+            local step = (grain > 1) and defaults.undercutSilver or defaults.undercut
+            local once = buyout - math.max(step, grain)
             if grain > 1 then once = math.floor(once / grain) * grain end
             if once >= 1 and once < share then share = once end
         end
@@ -4007,7 +4188,8 @@ local function suggestionFor(self, row, snap)
     if not lowest then return nil end
     local defaults = self:AuctioningDefaults()
     local grain = self:AHPostPriceGrain()
-    local unit = lowest - ((grain > 1) and defaults.undercutSilver or defaults.undercut)
+    local undercut = (grain > 1) and defaults.undercutSilver or defaults.undercut
+    local unit = lowest - undercut
     if grain > 1 then unit = math.floor(unit / grain) * grain end
     if defaults.vendorFloor then
         local facts = itemFacts(row.itemId)
@@ -4019,7 +4201,7 @@ local function suggestionFor(self, row, snap)
     if unit < grain then unit = grain end
     if unit > moneyCeiling() then return nil end
     return { unitCopper = unit, lowestCopper = lowest, at = snap.at,
-        bait = steps.baitNote(snap) }
+        bait = steps.baitNote(snap), undercutCopper = undercut }
 end
 
 -- The price offered to a version nothing prices where no listing gave one: the min buyout
@@ -4184,7 +4366,8 @@ end
 -- `market` (the market value), `last` (the last price posted), `plan` (the plan's own
 -- normal figure). Re-read at EVERY call, so a figure a price source produced goes the
 -- moment its window closes or the kill switch is off: it is never stored on the row.
-estimateFor = function(self, row)
+-- `read`: the row's quote as the caller already read it (false for none), else nil.
+estimateFor = function(self, row, read)
     -- A row listed in full posts nothing more, so it prices nothing either.
     if type(row) ~= "table" or row.state == "blocked" or row.state == "done" then
         return nil
@@ -4192,10 +4375,15 @@ estimateFor = function(self, row)
     -- A row whose live reading stands over a max price that asks shows the price on
     -- offer, never a figure no press posts (applySnapshot).
     if row.overMax then return nil end
+    -- Nor one whose reading could not be taken, which asks for a price (Retail and WoW
+    -- Forever): an empty answer it cannot tell from a failed read prices nothing.
+    if row.unread and steps.retailOrForever(self) then return nil end
     -- A version's figure is never the item's quote (steps.rowQuote): its estimate is the
     -- player's price, their last one, or the plan's, and otherwise its own search.
-    local quote = steps.rowQuote(self, row)
-    local action, basis
+    local quote = read
+    if quote == nil then quote = steps.rowQuote(self, row) end
+    quote = quote or nil
+    local action, basis, taken
     if isLocalUid(row.taskUid) then
         action, basis = localAction(self, row, quote)
     else
@@ -4210,13 +4398,16 @@ estimateFor = function(self, row)
             scope = "market" })
         -- The min buyout LESS the undercut, which is what the figure is and what its
         -- source line says ("under min buyout"); where the operation's ceiling cut it
-        -- shorter still, the line says that instead, so the figure never claims to be
-        -- a buyout it is not.
+        -- shorter still, or its floor held it up (steps.heldToFloor), the line says that
+        -- instead, so the figure never claims to be a buyout it is not.
         basis = "buyout"
         local undercut = tonumber(action.undercutCopper) or 0
+        taken = undercut
         if positiveInt(unit) and type(action.maxUnitCopper) == "number"
             and quote.buyout - undercut > action.maxUnitCopper then
             basis = "ceiling"
+        elseif positiveInt(unit) and unit > math.max(1, quote.buyout - undercut) then
+            basis = "floor"
         end
     else
         local normal = action.normalUnitCopper or action.unitBuyoutCopper
@@ -4230,7 +4421,11 @@ estimateFor = function(self, row)
         rowCopper = unit * math.max(1, positiveInt(row.qty) or 1),
         basis = basis,
     }
-    if basis == "buyout" or basis == "market" or basis == "ceiling" then out.quote = quote end
+    if basis == "buyout" or basis == "market" or basis == "ceiling" or basis == "floor" then
+        out.quote = quote
+    end
+    -- What was taken off the min buyout, so the line never calls a match an undercut.
+    if basis == "buyout" then out.undercutCopper = taken end
     if basis == "last" then
         local remembered = steps.rememberedFor(self, row)
         out.at = remembered and remembered.at or nil
@@ -4399,12 +4594,23 @@ local function currentPlanSequence(self)
     return state.planSequence
 end
 
+-- On Retail and WoW Forever a bag row its own reading left aged (armed_stale, behind its
+-- refresh) or blocked only because an undercut met a lowest whose owner went unread is priced
+-- again from that reading as a ready row is (syncLocalRows).
+function steps.pricedAgain(self, row)
+    if not steps.retailOrForever(self) then return false end
+    if row.state == "armed_stale" then return row.live ~= nil end
+    return row.state == "blocked" and row.reason == "client_refused"
+        and (row.snap.scope == "owner_unknown" or row.snap.scope == "partial")
+end
+
 -- Re-derive the rows the bags make, keeping the plan's rows exactly as they are. Answers
 -- how many local rows the queue now holds. A row whose identity is still in the bags
 -- keeps its state, its reading and the player's terms, while its count and shape follow
 -- the bags; one whose identity left drops, unless a post attempt on it is still being
 -- watched. New rows start waiting (`not_priced`), a caged pet and an unnameable variant
--- blocked. The bag rows follow the plan's, most valuable first, then by item id.
+-- blocked. The bag rows follow the plan's, most valuable first, then by item id (on Retail
+-- and WoW Forever at the visit's first derive only, below).
 local function syncLocalRows(self)
     syncDirty = false
     local holds = planHolds()
@@ -4506,8 +4712,16 @@ local function syncLocalRows(self)
                 -- press lists, by the operation as it stands now.
                 if not fresh and row.snap ~= nil and (row.state == "ready"
                     or row.state == "skipped"
-                    or (row.state == "deferred" and row.reason == "needs_price")) then
+                    or (row.state == "deferred" and row.reason == "needs_price")
+                    or steps.pricedAgain(self, row)) then
+                    local aged = row.state == "armed_stale"
                     applySnapshot(self, row, row.snap)
+                    if aged and row.state == "ready" then
+                        setState(self, row, "armed_stale", "price_stale")
+                    end
+                elseif not fresh and row.action.fixed and row.state == "ready"
+                    and steps.typedAlone(self, row) then
+                    steps.priceTyped(self, row)
                 end
             end
             locals[#locals + 1] = row
@@ -4523,15 +4737,43 @@ local function syncLocalRows(self)
             if focusedUid == uid then focusedUid = nil end
         end
     end
-    local value = {}
-    for _, row in ipairs(locals) do
-        local estimate = estimateFor(self, row)
-        value[row] = estimate and estimate.rowCopper or 0
+    -- On Retail and WoW Forever a row keeps the place the visit first gave it, so no
+    -- bag event, item answer, delivery or post moves a row the player did not touch: the
+    -- visit's first derive ranks by value, and a row new since then goes after every
+    -- other (the new ones by value among themselves). A row that left gives its place up.
+    local seats = nil
+    if steps.retailOrForever(self) then
+        seats = steps.rowSeats
+        if seats == nil or seats.visit ~= visitStartedAt then
+            seats = { visit = visitStartedAt, at = {}, last = 0 }
+            steps.rowSeats = seats
+        end
     end
-    table.sort(locals, function(a, b)
+    local value, ranked = {}, {}
+    for _, row in ipairs(locals) do
+        if seats == nil or seats.at[row.taskUid] == nil then
+            local estimate = estimateFor(self, row)
+            value[row] = estimate and estimate.rowCopper or 0
+            ranked[#ranked + 1] = row
+        end
+    end
+    local function byValue(a, b)
         if value[a] ~= value[b] then return value[a] > value[b] end
         return tostring(a.taskUid) < tostring(b.taskUid)
-    end)
+    end
+    if seats == nil then
+        table.sort(locals, byValue)
+    else
+        table.sort(ranked, byValue)
+        local at = {}
+        for _, row in ipairs(locals) do at[row.taskUid] = seats.at[row.taskUid] end
+        for _, row in ipairs(ranked) do
+            seats.last = seats.last + 1
+            at[row.taskUid] = seats.last
+        end
+        seats.at = at
+        table.sort(locals, function(a, b) return at[a.taskUid] < at[b.taskUid] end)
+    end
     local out = {}
     for _, row in ipairs(plan) do out[#out + 1] = row end
     for _, row in ipairs(locals) do out[#out + 1] = row end
@@ -4854,8 +5096,23 @@ function BBB:AHPostSetTerms(taskUid, terms)
     -- the figure the player now sees.
     if row.snap ~= nil and (row.state == "ready" or row.state == "armed_stale"
         or row.state == "skipped"
-        or (row.state == "deferred" and row.reason == "needs_price")) then
+        or (row.state == "deferred" and row.reason == "needs_price")
+        or steps.pricedAgain(self, row)) then
         applySnapshot(self, row, row.snap)
+    elseif steps.typedAlone(self, row) then
+        -- A price typed for a row with no reading of its own is priced against no listing
+        -- (snapshotPrice), with no search; taken back, the row waits as it did before.
+        if row.action.fixed then
+            if row.state == "deferred" then
+                row.typedFrom = { reason = row.reason, suggest = row.suggest }
+            end
+            steps.priceTyped(self, row)
+        elseif terms.unitCopper == false and current.unitCopper ~= nil then
+            local was = row.typedFrom or {}
+            row.typedFrom = nil
+            setState(self, row, "deferred", was.reason or "not_priced")
+            if was.reason == "needs_price" then row.suggest = was.suggest end
+        end
     elseif row.state == "deferred" and row.reason == "needs_price"
         and not row.action.needsPrice then
         -- A price typed for a row nothing priced: it waits for the focus's reading.
@@ -4864,9 +5121,37 @@ function BBB:AHPostSetTerms(taskUid, terms)
     return true
 end
 
+-- On Retail and WoW Forever, a bag row with no reading of its own that a typed price alone
+-- prices: one waiting to be read or for the player's price, or one that price made ready.
+-- A row its bags or a reservation hold back keeps waiting for them.
+steps.TYPED_WAITS = { not_priced = true, needs_price = true, scan_running = true,
+    budget_spent = true, price_stale = true }
+
+function steps.typedAlone(self, row)
+    if row.snap ~= nil or not self:AHPostRetailOrForever() then return false end
+    if row.state == "deferred" then return steps.TYPED_WAITS[row.reason] == true end
+    return row.state == "ready" or row.state == "armed_stale"
+end
+
+-- The typed price as the row's figure, read against nothing: no listing to undercut or to
+-- warn under, and no reading kept on the row.
+function steps.priceTyped(self, row)
+    applySnapshot(self, row, { state = "empty", scope = "empty", at = frameClock(),
+        on = steps.kitClock() })
+end
+
 -- Price one row from a search answer, and emit the floor's own receipt when the
 -- market moved under the player's minimum.
 local function priceRow(self, row, ok, result, reason)
+    -- On Retail and WoW Forever a re-read that read nothing, or a bag row's cut short after
+    -- its first page, never unprices a row: its state, reading and age stand.
+    local current = self:AHPostRetailOrForever()
+    local bagRow = isLocalUid(row.taskUid)
+    if current and steps.standing(row) and (steps.readNothing(self, ok, reason)
+        or (ok == true and bagRow and select(2, lowestOf(result)) == "partial")) then
+        row.pricing = nil
+        return
+    end
     -- A fresh reading retires a latched difference. `row.diff` names the figure the
     -- player agreed to against the one a check computed, and a re-price replaces
     -- both — so a latch that outlived them would hold the row behind an acceptance
@@ -4874,6 +5159,8 @@ local function priceRow(self, row, ok, result, reason)
     -- every check re-runs on the next press and re-latches whatever still stands.
     row.diff = nil
     row.pricing = nil
+    -- The row's own reading lands: whatever another search said before it is behind it.
+    row.crossed = nil
     -- The figure a press over the price quote agreed to, weighed against this reading
     -- alone (steps.checkFreshness).
     local recheck = row.recheck
@@ -4935,12 +5222,18 @@ local function priceRow(self, row, ok, result, reason)
     end
 
     local lowest, scope, cold = lowestOf(state == "empty" and nil or result)
+    -- A bag row's read cut short after its first page waits to be read again when picked,
+    -- where blocking it would leave it dead for the visit.
+    if current and bagRow and ok == true and scope == "partial" then
+        return setState(self, row, "deferred", "not_priced")
+    end
     row.coldRows = cold
     -- The reading, kept: a local row whose terms the player edits re-prices from it
     -- with no second search, and at the age it was read (applySnapshot). `head` is the
     -- cheapest listing as read and `ladder` what a bait is judged over (steps.passBait).
     row.snap = { state = state, lowest = lowest, scope = scope, cold = cold,
-        at = frameClock(), units = steps.unitsOf(state == "empty" and nil or result),
+        at = frameClock(), on = steps.kitClock(),
+        units = steps.unitsOf(state == "empty" and nil or result),
         head = lowest, ladder = steps.ladderOf(state, scope, result) }
     steps.keepReading(self, row, state, lowest, scope,
         (ok == true and type(result) == "table" and result.soldOut == true)
@@ -5023,8 +5316,9 @@ end
 
 -- What decided a live figure: the player's own price (`fixed`), the competing lowest
 -- less the undercut (`lowest`), the operation's highest price where that cut the
--- undercut figure short (`ceiling`), or — with nobody else selling — the operation's
--- normal figure (`normal`).
+-- undercut figure short (`ceiling`), its lowest where that held the undercut figure up
+-- (`floor`, steps.heldToFloor), or — with nobody else selling — the operation's normal
+-- figure (`normal`).
 local function liveBasis(action, lowest, price)
     if action.fixed then return "fixed" end
     if lowest == nil then return "normal" end
@@ -5033,6 +5327,7 @@ local function liveBasis(action, lowest, price)
         and price <= action.maxUnitCopper then
         return "ceiling"
     end
+    if price > math.max(1, lowest - undercut) then return "floor" end
     return "lowest"
 end
 
@@ -5142,6 +5437,8 @@ applySnapshot = function(self, row, snap, fromSearch)
         lowestCopper = lowest,
         lowestScope = scope,
         lowestAt = snap.at,
+        -- The same instant on the press's own clock (rowFresh).
+        readOn = snap.on,
         unitCopper = price,
         quantity = quantity,
         totalCopper = price * quantity,
@@ -5150,6 +5447,9 @@ applySnapshot = function(self, row, snap, fromSearch)
         -- own price, the competing lowest less the undercut, or — with nobody else
         -- selling — the operation's normal figure.
         basis = liveBasis(row.action, lowest, price),
+        -- The undercut the operation carries, as the player set it: a line names this
+        -- amount, never what the house's grain took off the price besides it.
+        undercutCopper = tonumber(row.action.undercutCopper) or 0,
         -- What the operation was measured off (a bag row's `market`, `buyout`,
         -- `scan`, `last`), for the line that names a figure the ceiling decided.
         reference = row.action.basis,
@@ -5171,9 +5471,9 @@ end
 local function searchRow(self, row, band, done)
     local allowed, why = self:WorkflowSearchAllowed()
     if not allowed then
-        -- On Retail and WoW Forever a re-read refused over a reading still fresh ends the
-        -- re-read and keeps the reading.
-        if row.state == "ready" and rowFresh(self, row) and self:AHPostRetailOrForever() then
+        -- On Retail and WoW Forever a re-read refused over a reading of the row's own ends
+        -- the re-read and keeps the reading, its state and its age, whatever that age.
+        if self:AHPostRetailOrForever() and steps.standing(row) then
             if done then done(false, why or "throttled") end
             return false, sweepRunning(self) and "scan_running" or "budget_spent"
         end
@@ -5226,6 +5526,7 @@ local function searchRow(self, row, band, done)
             end
             local superseded = row.searchSeq ~= seq and self:AHPostRetailOrForever()
             if not superseded then kept = priceRow(self, row, searchOk, result, searchReason) end
+            if self:AHPostRetailOrForever() then steps.repaintSoon(self) end
             if done then
                 if preempted then done(false, searchReason, superseded) else done(true, nil) end
             end
@@ -5241,15 +5542,58 @@ local function searchRow(self, row, band, done)
     return true
 end
 
+-- A search that ended with no answer (a timeout, a cancel) fires no client event a surface
+-- repaints on, so every end of a posting search asks the surfaces for one repaint on the next
+-- frame: the bar and the row's line then state the row as it now stands.
+function steps.repaintSoon(self)
+    if steps.repaintOwed or not callable(self.AuctioningRefresh) then return end
+    steps.repaintOwed = true
+    local function go()
+        steps.repaintOwed = nil
+        pcall(BBB.AuctioningRefresh, BBB)
+    end
+    if not (callable(BBB.ClientAfter) and BBB.ClientAfter(0, go)) then go() end
+end
+
 local buildNext
 -- Defined with the focus below, and called by the build before it.
 local rowGates, prewarmNext
 
+-- A task row the bags moved under since the build gated it passes its gates again before its
+-- search (Retail and WoW Forever): one they no longer stock gives its reservation back and
+-- reads as the gates say, short or absent, and costs no search.
+function steps.leftBags(self, row)
+    if not buildRun.bagsMoved or isLocalUid(row.taskUid) or not steps.retailOrForever(self) then
+        return false
+    end
+    releaseRow(row)
+    return not rowGates(self, row)
+end
+
+-- A row is searched only over the stock it holds (Retail and WoW Forever): one whose reading
+-- gave its share back (a re-read row skipped or blocked as the build kept it) passes its gates
+-- again first, and one the stock no longer covers reads as the gates say and costs no search.
+function steps.unheld(self, row)
+    if row.reservedUnits ~= nil or not steps.retailOrForever(self) then return false end
+    return not rowGates(self, row)
+end
+
+-- A row the build stops short of keeps what it stood on (Retail and WoW Forever): a reading of
+-- its own, its line and what it offers. Any other row waits as the stop says.
+function steps.unreached(self, row, state, reason)
+    if steps.retailOrForever(self) and steps.standing(row) then return end
+    setState(self, row, state, reason)
+end
+
 buildNext = function(self)
     if not buildRun or not buildRun.running then return end
+    if steps.retailOrForever(self) then ensureSynced(self) end
     local row = buildRun.rows[buildRun.index]
-    -- A row the player hid since the build began costs no search.
-    while row ~= nil and steps.rowHidden(self, row) do
+    -- A row the player hid since the build began costs no search, nor one the bags no longer
+    -- make (ensureSynced re-derives them under a build on Retail and WoW Forever).
+    while row ~= nil and (steps.rowHidden(self, row)
+        or (steps.retailOrForever(self) and rowsByUid[row.taskUid] ~= row)
+        or steps.leftBags(self, row) or steps.unheld(self, row)) do
         buildRun.index = buildRun.index + 1
         row = buildRun.rows[buildRun.index]
     end
@@ -5266,7 +5610,7 @@ buildNext = function(self)
     if not allowed then
         local waiting = sweepRunning(self) and "scan_running" or "budget_spent"
         for index = buildRun.index, #buildRun.rows do
-            setState(self, buildRun.rows[index], "deferred", waiting)
+            steps.unreached(self, buildRun.rows[index], "deferred", waiting)
         end
         if waiting == "budget_spent" then
             receipt(self, "task_blocked", row.taskUid, { reasonCode = "throttled" })
@@ -5278,7 +5622,7 @@ buildNext = function(self)
     if buildRun.searched >= buildRun.ceiling then
         -- Bounded: the rest are deferred rather than searched, and price on focus.
         for index = buildRun.index, #buildRun.rows do
-            setState(self, buildRun.rows[index], "deferred", "not_priced")
+            steps.unreached(self, buildRun.rows[index], "deferred", "not_priced")
         end
         buildRun.running = false
         buildRun.reason = "bounded"
@@ -5301,7 +5645,7 @@ buildNext = function(self)
             local state, reason = row.state, row.reason
             if superseded then state, reason = "deferred", "not_priced" end
             for index = buildRun.index, #buildRun.rows do
-                setState(self, buildRun.rows[index], state, reason)
+                steps.unreached(self, buildRun.rows[index], state, reason)
             end
             buildRun.running = false
             buildRun.reason = reason
@@ -5553,10 +5897,20 @@ end
 
 -- Bring the queue up to date with the plan and the bags before a read answers from
 -- it: re-mint the plan's rows when its sequence moved (or none were minted this
--- visit), then re-derive the bags' rows when anything they are sized by moved. Never
--- under a running build, which owns the queue until it settles.
+-- visit), then re-derive the bags' rows when anything they are sized by moved. A running
+-- build owns the plan's rows until it settles, and elsewhere than Retail and WoW Forever the
+-- bags' rows too.
 ensureSynced = function(self)
-    if buildRun ~= nil and buildRun.running then return false end
+    if buildRun ~= nil and buildRun.running then
+        -- On Retail and WoW Forever a build runs on past the player's pick, so the bags' rows
+        -- and every row's share of the bags follow a bag event under it (buildNext passes a
+        -- row that left); the plan's rows are minted again once it settles.
+        if syncDirty and steps.retailOrForever(self) then
+            syncLocalRows(self)
+            buildRun.bagsMoved = true
+        end
+        return false
+    end
     local sequence = currentPlanSequence(self)
     if mintedSequence == false or sequence ~= mintedSequence then
         local keep = {}
@@ -5605,6 +5959,19 @@ end
 -- priced. Takes the build's own `opts`, and answers whether a build started with the
 -- refusal word where none did.
 function BBB:AHPostQueueBuild(opts)
+    -- On Retail and WoW Forever a press keeps this visit's readings still inside the window,
+    -- so a second press searches the rows the first could not reach (steps.readingStands);
+    -- a reading that leaves its row unpostable is shown again and read again, after the rows
+    -- that have none.
+    local standing = nil
+    if steps.retailOrForever(self) then
+        standing = {}
+        for _, row in ipairs(queue) do
+            if steps.readingStands(self, row) or (row.snap == nil and steps.standing(row)) then
+                standing[row.taskUid] = steps.heldPrice(row)
+            end
+        end
+    end
     -- Except what the plan's rows listed this visit: the bags say nothing about a task's
     -- own share, so a re-minted row carries what went out (a refused post already gave
     -- its count back), at the same revision only, since a revised task is a new ask. And
@@ -5638,10 +6005,27 @@ function BBB:AHPostQueueBuild(opts)
 
     -- The pre-search gates, in one pass and in the queue's order, so the reservation
     -- ledger is filled by the rows the player sees first.
-    local searchable, awaiting = {}, false
+    local searchable, rereads, awaiting, kept = {}, {}, false, 0
     for _, row in ipairs(queue) do
         if row.action then
             local resolved = rowGates(self, row)
+            local held = resolved and standing ~= nil and standing[row.taskUid] or nil
+            if held ~= nil and steps.heldFits(held, row) then
+                if held.snap ~= nil then
+                    row.snap = held.snap
+                    applySnapshot(self, row, row.snap)
+                    if row.state == "ready" or row.state == "armed_stale" then
+                        resolved, kept = false, kept + 1
+                    else
+                        resolved = false
+                        rereads[#rereads + 1] = row
+                    end
+                elseif type(row.action) == "table" and row.action.fixed then
+                    row.typedFrom = held.typedFrom
+                    steps.priceTyped(self, row)
+                    resolved, kept = false, kept + 1
+                end
+            end
             if resolved then searchable[#searchable + 1] = row end
             if row.state == "deferred" and row.reason == "owned_unread" then
                 awaiting = true
@@ -5649,8 +6033,8 @@ function BBB:AHPostQueueBuild(opts)
         end
     end
 
-    -- The visit's searches go first to the rows the price quote cannot make Ready, so a
-    -- spent budget leaves unsearched only rows that show a figure already.
+    -- The build's searches go first to the rows the price quote cannot make Ready, so a
+    -- press that reaches its ceiling leaves unsearched only rows that show a figure already.
     if steps.retailOrForever(self) then
         local quoted, order = {}, {}
         for _, row in ipairs(searchable) do
@@ -5661,6 +6045,7 @@ function BBB:AHPostQueueBuild(opts)
             end
         end
         for _, row in ipairs(quoted) do order[#order + 1] = row end
+        for _, row in ipairs(rereads) do order[#order + 1] = row end
         searchable = order
     end
 
@@ -5668,7 +6053,7 @@ function BBB:AHPostQueueBuild(opts)
     local ceiling = math.max(0, math.floor(tonumber(BBB.AH_QUEUE_BUILD_MAX_ITEMS) or 40))
     if type(remaining) == "number" and remaining < ceiling then ceiling = remaining end
 
-    if #searchable == 0 then
+    if #searchable == 0 and kept == 0 then
         if not awaiting then return false, "no_items" end
         -- Nothing to search YET: every row that could post is waiting for this visit's
         -- owned read. The build is kept, idle, so the read's arrival walks those rows
@@ -5899,10 +6284,14 @@ function BBB:AHPostFocus(taskUid, opts)
     local row = rowsByUid[taskUid]
     if not row then return false, "validation_failed" end
     row.armSpent = nil
+    steps.asked = taskUid
     -- A row that will not post takes no focus: the lane's focus is work in flight
     -- (`AHPostQueueState().focusUid`), and a blocked, skipped or done row is none, so
     -- the row the player last focused keeps it (or the queue stays idle).
     if row.state == "blocked" or row.state == "skipped" or row.state == "done" then
+        if row.state == "skipped" and type(opts) == "table" and opts.picked == true then
+            steps.readSkipped(self, row)
+        end
         return false, row.reason
     end
     focusedUid = taskUid
@@ -5919,9 +6308,10 @@ function BBB:AHPostFocus(taskUid, opts)
         and row.state ~= "armed_stale" then
         if not rowGates(self, row) then return false, row.reason end
     end
-    -- `reread`: search again whatever the reading's age (a Refresh, the press's hover, the
-    -- advance after a post, whose own listing the reading predates), on Retail and WoW
-    -- Forever.
+    -- `reread`: search again whatever the reading's age (a Refresh, or the advance onto the
+    -- next stack of the item just posted, whose own listing the reading predates), on Retail
+    -- and WoW Forever. Otherwise a row is read only with no reading of its own from this
+    -- visit or one past the window (rowFresh).
     local reread = current and type(opts) == "table" and opts.reread == true
     local needsPrice = reread or row.state ~= "ready" or not rowFresh(self, row)
     if needsPrice then
@@ -5938,10 +6328,34 @@ function BBB:AHPostFocus(taskUid, opts)
     return true, nil
 end
 
+-- The player's own pick of a skipped row reads it again once its reading is older than the
+-- kit's bound (Retail and WoW Forever): no Post stands over such a row, so the read takes no
+-- click from the player. The focus follows only a reading that leaves the row postable, and
+-- only while no other row was asked for since.
+function steps.readSkipped(self, row)
+    if row.pricing or not self:AHPostRetailOrForever() then return false end
+    local snap, kit = row.snap, steps.kitClock()
+    local on = type(snap) == "table" and tonumber(snap.on) or nil
+    local bound = tonumber(type(self.UI) == "table" and self.UI.CONFIRM_FRESHNESS_MAX) or 30
+    if on ~= nil and kit ~= nil and kit - on <= bound then return false end
+    return searchRow(self, row, "P0", function()
+        if rowsByUid[row.taskUid] ~= row or steps.asked ~= row.taskUid
+            or (row.state ~= "ready" and row.state ~= "armed_stale") then
+            return
+        end
+        -- A skipped row holds no stock: the gates take its share as a focus's would.
+        if row.action and row.reservedUnits == nil and not rowGates(self, row) then return end
+        focusedUid = row.taskUid
+    end)
+end
+
 -- Issue the next row's search at P1 while the player reads the focused one, so
 -- the arming gate is normally a cache hit rather than a round trip. P1 by
--- construction: a focus or a confirm-time re-price preempts it.
+-- construction: a focus or a confirm-time re-price preempts it. Not on Retail or WoW
+-- Forever, where a reading stands for minutes and every message the addon sends by
+-- itself shuts the game's gate under the Post press on offer.
 prewarmNext = function(self)
+    if self:AHPostRetailOrForever() then return false end
     local seen = false
     for _, row in ipairs(queue) do
         if row.taskUid == focusedUid then
@@ -6027,6 +6441,8 @@ end
 -- The auction a created event named for a post, at most one per auction the post lists.
 function steps.noteCreatedId(row, auctionID)
     if type(auctionID) ~= "number" then return end
+    -- The owned-list asker hears the same event, maybe after this frame (BBB:AHPostCreatedIsOwn).
+    steps.claimedId = auctionID
     local ids = row.auctionIds
     if type(ids) ~= "table" then
         ids = { n = 0 }
@@ -6092,6 +6508,148 @@ local function createdIsAnother(auctionID, row)
         end
     end
     return false
+end
+
+-- The item of the auction the client's own owned list names by `auctionID`, or nil.
+function steps.ownedItemOf(auctionID)
+    local ns = modernNamespace()
+    if type(auctionID) ~= "number" or not ns or not callable(ns.GetNumOwnedAuctions)
+        or not callable(ns.GetOwnedAuctionInfo) then
+        return nil
+    end
+    local ok, count = pcall(ns.GetNumOwnedAuctions)
+    if not ok or type(count) ~= "number" then return nil end
+    for index = 1, math.min(count, CREATED_LOOKUP_MAX) do
+        local read, info = pcall(ns.GetOwnedAuctionInfo, index)
+        if read and type(info) == "table" and info.auctionID == auctionID then
+            local key = info.itemKey
+            local id = type(key) == "table" and key.itemID or nil
+            return type(id) == "number" and id or nil
+        end
+    end
+    return nil
+end
+
+-- A created event no post of this lane waits on (the player's own post in the game's Sell
+-- tab, Retail and WoW Forever): until a stored owned read lists that auction, or the owned-list
+-- asker no longer expects it (sold or cancelled), a capped row of its item, or of every item
+-- where the owned list cannot name it, waits for a read (steps.createdUnread) rather than
+-- measuring its cap on a count it knows is old (steps.readCreated).
+function steps.noteForeignCreated(self, auctionID)
+    if not self:AHPostRetailOrForever() then return end
+    local unread = steps.unreadCreated or { ids = {} }
+    local id = tonumber(auctionID)
+    if id == nil then
+        unread.unnamed = true
+    else
+        unread.ids[id] = steps.ownedItemOf(id) or true
+    end
+    steps.unreadCreated = unread
+end
+
+function steps.createdUnread(row)
+    local unread = steps.unreadCreated
+    if unread == nil then return false end
+    if unread.unnamed then return true end
+    for _, item in pairs(unread.ids) do
+        if item == true or item == row.itemId then return true end
+    end
+    return false
+end
+
+-- The auction ids the owned-list asker still expects a read to list (OwnedAuctions.lua's
+-- created set: an id leaves it once a read lists it, or it sold or was cancelled), or nil
+-- where no asker can say.
+function steps.expectedCreated(self)
+    if not callable(self.OwnedAuctionsState) then return nil end
+    local ok, state = pcall(self.OwnedAuctionsState, self)
+    if not ok or type(state) ~= "table" or type(state.created) ~= "table" then return nil end
+    return state.created
+end
+
+function steps.listedIds(snapshot)
+    local listed = {}
+    for _, owned in ipairs(type(snapshot) == "table" and snapshot.rows or {}) do
+        if owned.auctionId ~= nil then listed[owned.auctionId] = true end
+    end
+    return listed
+end
+
+-- A stored read lets an announced auction go once it lists it or the asker no longer expects
+-- it, and an announcement that named none once nothing fresher is coming: a read the server
+-- answered before its list held the auction is no evidence either way.
+function steps.readCreated(self)
+    local unread = steps.unreadCreated
+    local snapshot = steps.ownedRead(self)
+    if unread == nil or type(snapshot) ~= "table" then return end
+    local listed = steps.listedIds(snapshot)
+    local expected = steps.expectedCreated(self)
+    for id in pairs(unread.ids) do
+        if listed[id] or (expected ~= nil and not expected[id])
+            or (expected == nil and not snapshot.pending) then
+            unread.ids[id] = nil
+        end
+    end
+    if unread.unnamed and not snapshot.pending then unread.unnamed = nil end
+    if not unread.unnamed and next(unread.ids) == nil then steps.unreadCreated = nil end
+end
+
+-- Whether the auction is one a post of this lane's own counts (its created event named it).
+function steps.ownsAuction(id)
+    if steps.claimedId == id then return true end
+    for _, post in ipairs(unshownPosts) do
+        if type(post.auctionIds) == "table" and post.auctionIds[id] then return true end
+    end
+    return false
+end
+
+-- Whether the stored read is a slice the asker is still confirming (OwnedAuctions.lua
+-- `contradicted`) for want of an auction the client announced and no post of this lane
+-- counts: what it lists of an item may be short.
+function steps.readUnconfirmed(self, snapshot)
+    if type(snapshot) ~= "table" or snapshot.pending ~= true then return false end
+    local expected = steps.expectedCreated(self)
+    if expected == nil then return false end
+    local listed = steps.listedIds(snapshot)
+    for id in pairs(expected) do
+        if not listed[id] and not steps.ownsAuction(id) then return true end
+    end
+    return false
+end
+
+-- Whether anything waits on the next owned read: a task row with a posting cap, or a post of
+-- this visit the game never confirmed that no read has shown.
+function steps.readAwaited(self)
+    for _, row in ipairs(queue) do
+        if type(row.action) == "table" and row.action.postCapQty ~= nil then return true end
+    end
+    local snapshot = steps.ownedRead(self)
+    for _, post in ipairs(unshownPosts) do
+        if post.outcome == "unknown" then
+            local covers = steps.covers(post)
+            if math.min(steps.shownOf(post, snapshot) or 0, covers) < covers then return true end
+        end
+    end
+    return false
+end
+
+--- Whether a created event's owned read rests with the posting run's (Retail and WoW
+--- Forever): the auction its observer just counted, one its open post or still-counting
+--- multisell waits on that the client's owned list does not name as another item or
+--- quantity, a late post the list names as its own (errorTail), or anyone else's while no
+--- read is waited on (steps.readAwaited). The owned-list asker rests its read only for these
+--- (OwnedAuctions.lua `OnOwnedAuctionChanged`).
+function BBB:AHPostCreatedIsOwn(auctionID)
+    local id = tonumber(auctionID)
+    if id ~= nil and steps.claimedId == id then return true end
+    local open = multisellTail
+    if attempt ~= nil and not attempt.done and not attempt.awaiting then open = attempt end
+    if open ~= nil then return not createdIsAnother(id, open) end
+    if errorTail ~= nil then
+        local another, named = createdIsAnother(id, errorTail)
+        if named and not another then return true end
+    end
+    return not steps.readAwaited(self)
 end
 
 -- How many auctions a post that lists several waits for: its own count, or fewer where
@@ -6233,7 +6791,7 @@ local function observeTail(self, event, first, second)
         local total = positiveInt(second)
         if total ~= nil then row.multisellTotal = total end
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
-        if createdIsAnother(first, row) then return end
+        if createdIsAnother(first, row) then return steps.noteForeignCreated(self, first) end
         row.createdEvents = (tonumber(row.createdEvents) or 0) + 1
         steps.noteCreatedId(row, first)
     else
@@ -6313,10 +6871,13 @@ local function observeHandler(self, event, first, second)
         if multisellTail ~= nil then return observeTail(self, event, first, second) end
         -- A post closed failed on the red error alone whose own auction the owned list
         -- now names was listed after all: it is the attempt again, and this event its.
+        if event ~= "AUCTION_HOUSE_AUCTION_CREATED" then return end
         local late = errorTail
-        if late == nil or event ~= "AUCTION_HOUSE_AUCTION_CREATED" then return end
+        if late == nil then return steps.noteForeignCreated(self, first) end
         local another, named = createdIsAnother(first, late)
-        if another or not named or not steps.reopenLate(self, late) then return end
+        if another or not named or not steps.reopenLate(self, late) then
+            return steps.noteForeignCreated(self, first)
+        end
     end
     if event == "AUCTION_HOUSE_AUCTION_CREATED" then
         -- While the client holds this post for the player's second press, nothing of
@@ -6325,8 +6886,9 @@ local function observeHandler(self, event, first, second)
         -- reason an owned-list move in it is. After the call, one the client's own
         -- list names as another item or quantity is somebody else's too, and the
         -- window stays open for ours.
-        if attempt.awaiting then return end
-        if createdIsAnother(first, attempt) then return end
+        if attempt.awaiting or createdIsAnother(first, attempt) then
+            return steps.noteForeignCreated(self, first)
+        end
         attempt.created = true
         -- A post the client lists as several auctions (a modern item post of twenty
         -- is twenty auctions of one) is settled by its LAST (advanceCreated).
@@ -6446,6 +7008,7 @@ end
 --- (the cap holds measure against it on their own, heldByOwnPosts), then the rows that
 --- were waiting for it to measure their cap are gated again.
 function BBB:OnAHPostOwnedRefreshed()
+    steps.readCreated(self)
     -- A post closed failed on the red error alone that this read shows was listed after
     -- all is the attempt again, reopened before the read is matched so the read counts
     -- what the reopening noted.
@@ -6511,7 +7074,9 @@ end
 function steps.stackStayed(row)
     local before = tonumber(row.bagsBefore)
     if before == nil then return false end
-    local ok, held = pcall(anchorSlot, row.itemId, row.variant)
+    -- A bag row's version is read off the house's key, as its press read the bags.
+    local bagRow = BBB:AHPostRetailOrForever() and isLocalUid(row.taskUid) or nil
+    local ok, held = pcall(anchorSlot, row.itemId, row.variant, nil, bagRow)
     return ok and type(held) == "table" and (tonumber(held.total) or 0) >= before
 end
 
@@ -7066,6 +7631,13 @@ end
 -- just see. The auctioning surface asks for that re-price itself on this stop
 -- (UI/Auctioning.lua `repriceFocused`), so its player's next press is the post.
 function steps.checkFreshness(self, row, opts, press)
+    -- A price the player typed over a reading of the row's own is held behind no re-read
+    -- on Retail and WoW Forever, whatever that reading's age (rowFresh).
+    if isLocalUid(row.taskUid) and type(row.action) == "table" and row.action.fixed
+        and (row.state == "ready" or row.state == "armed_stale") and steps.standing(row)
+        and self:AHPostRetailOrForever() then
+        return true
+    end
     if row.state == "armed_stale" then
         row.crossed = nil
         searchRow(self, row, "P0", nil)
@@ -7768,6 +8340,7 @@ function BBB:OnAHPostShow()
     -- for this visit's (listedQuantity).
     visitStartedAt = frameClock()
     steps.visitOpen = true
+    steps.unreadCreated, steps.claimedId = nil, nil
     -- The next read mints the plan's rows and walks the bags afresh. The player's own
     -- terms are not the queue's, and survive the visit.
     mintedSequence, syncDirty = false, true
@@ -7783,8 +8356,16 @@ end
 function BBB:AHPostVisitClosed()
     buildRun, focusedUid = nil, nil
     reservations = {}
+    -- On Retail and WoW Forever no post of this lane outlives the house: the client posts
+    -- nothing more of a multisell once it has closed, so a window still open is closed now
+    -- as its deadline would close it, and the next visit's owned read counts what listed.
+    if self:AHPostRetailOrForever() then
+        if attempt ~= nil and not attempt.done and not attempt.awaiting then settleAttempt(self) end
+        if multisellTail ~= nil then endTail(self, "quiet") end
+    end
     -- Away from the house nothing is ready to post, the price quote's figure included.
     steps.visitOpen = nil
+    steps.unreadCreated = nil
     local kept = {}
     for _, row in ipairs(queue) do
         row.reservedUnits = nil

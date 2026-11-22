@@ -123,6 +123,9 @@ TEXT.colPriceHint = function()
         "The min buyout for one, or the market value where none is listed.")
 end
 TEXT.lastSeen = function() return label("MARKET_LABEL_LAST_SEEN", "Last seen") end
+-- The line under the band's figures, and its hover over a day it has no figure for.
+TEXT.byDay = function() return label("MARKET_LABEL_BY_DAY", "Market value by day") end
+TEXT.byDayNone = function() return label("MARKET_BY_DAY_NONE", "No price that day") end
 -- The sales and trend rows in the tooltip's own words (BBB:SalesTrendRows), opened on a
 -- capital as the band's other labels are; the change row's names the player's span.
 TEXT.trendLabels = function()
@@ -1325,7 +1328,10 @@ function F.onRootSize(self, width, height)
     local view = self._marketView
     if view == nil or not view.built then return end
     if F.visible(view) then
+        -- The player's resize may make room for the market value by day (F.paintByDay).
+        view.byDayMayBuild = true
         pcall(F.layout, view)
+        view.byDayMayBuild = false
     else
         view.dirty = true
     end
@@ -1499,10 +1505,13 @@ function F.layout(view)
     -- The pane where the room holds it (F.paneWidth across, then the height floor); with
     -- it the Category field leaves the toolbar.
     view.pass = (view.pass or 0) + 1
+    -- The pane is decided on the room without the market value by day (F.decideByDay).
+    local wasByDay = view.byDayFits
+    view.byDayFits = false
     local set = open and view.fset or nil
     local legacy = set ~= nil and set.house == "legacy"
     local paneW = open and F.paneWidth(view, kind, width) or nil
-    local inPane = false
+    local inPane, paneNeed = false, nil
     if paneW ~= nil then
         local paneTop = F.titleHeight(view) + md
         local listH = F.tableRoom(view, kind, width, height, paneTop)
@@ -1511,6 +1520,7 @@ function F.layout(view)
         -- The legacy house's filters stand over the categories where the column still
         -- holds the categories' least rows under them.
         inPane = paneW ~= nil and legacy and listH - F.blockHeight(view) - md >= least
+        if paneW ~= nil then paneNeed = inPane and (least + F.blockHeight(view) + md) or least end
     end
     view.paneW = paneW
     local field = open and paneW == nil
@@ -1550,6 +1560,7 @@ function F.layout(view)
         top = top + ctrl
     end
     top = top + md
+    F.decideByDay(view, kind, width, height, top, paneNeed, wasByDay)
     F.placeTable(view, kind, width, height, top, paneW)
     view.laidKind, view.laidWidth = kind, width
     return true
@@ -1734,7 +1745,7 @@ end
 -- money in the form the table does.
 function F.placeTable(view, kind, width, height, top, paneW)
     local md = F.space("md", 8)
-    local listH, bandH, gap, bandShown = F.tableRoom(view, kind, width, height, top)
+    local listH, bandH, gap, bandShown = F.tableRoom(view, kind, width, height, top, true)
     listH = math.max(F.rowHeight() + 22, listH)
     local x = paneW ~= nil and (paneW + md) or 0
     F.placeList(view.list, view.root, x, -top, width - x, listH)
@@ -1792,25 +1803,32 @@ function F.bandForm(view, tight)
 end
 
 -- The table's height under `top` (whole rows over the band, or the room where the band
--- steps aside), the band's, the gap between them, whether the band shows, and the rows
--- the table holds now. Measured once a layout pass for one `top`.
-function F.tableRoom(view, kind, width, height, top)
+-- steps aside), the band's, the gap between them, whether the band shows, the rows the table
+-- holds now and the whole rows it lays beside an open band. Measured once a layout pass for
+-- one `top` and one state of the market value by day's room; `commit` lets the band take
+-- the one-row head where the large one costs a row (a measure for a decision only computes it,
+-- and serves a commit where the head it found is the one standing).
+function F.tableRoom(view, kind, width, height, top, commit)
     local held = view.room
-    if held ~= nil and held.pass == view.pass and held.top == top then
-        return held.listH, held.bandH, held.gap, held.bandShown, held.rows
+    local fits = F.byDayRoom(view)
+    if held ~= nil and held.pass == view.pass and held.top == top and held.fits == fits
+        and (held.settled or not commit) then
+        return held.listH, held.bandH, held.gap, held.bandShown, held.rows, held.whole
     end
-    local listH, bandH, gap, bandShown, rows = F.measureRoom(view, kind, width, height, top)
+    local listH, bandH, gap, bandShown, rows, whole, settled =
+        F.measureRoom(view, kind, width, height, top, commit)
     if held == nil then
         held = {}
         view.room = held
     end
-    held.pass, held.top = view.pass, top
+    held.pass, held.top, held.fits, held.settled = view.pass, top, fits, settled
     held.listH, held.bandH, held.gap, held.bandShown, held.rows = listH, bandH, gap, bandShown,
         rows
-    return listH, bandH, gap, bandShown, rows
+    held.whole = whole
+    return listH, bandH, gap, bandShown, rows, whole
 end
 
-function F.measureRoom(view, kind, width, height, top)
+function F.measureRoom(view, kind, width, height, top, commit)
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local header, pitch = F.listPitch(view)
     local rows = F.shownRows(view)
@@ -1819,7 +1837,7 @@ function F.measureRoom(view, kind, width, height, top)
     local bandShown = not view.noSource and view.band ~= nil
         and (rows > 0 or noMatch or view.bandState ~= "idle")
     local room = height - top
-    local listH, bandH, gap = room, 0, md
+    local listH, bandH, gap, whole, settled = room, 0, md, nil, true
     if bandShown then
         bandH = F.bandHeight(view, kind, width)
         if view.geo.pad ~= md then gap = sm end
@@ -1829,10 +1847,16 @@ function F.measureRoom(view, kind, width, height, top)
         local cut = math.floor((room - gap - body - F.ONE_ROW - header) / pitch + 1e-6)
             > math.floor((room - gap - body - F.largeRow() - header) / pitch + 1e-6)
         if cut ~= (view.headCut == true) then
-            view.headCut = cut
-            bandH = F.bandHeight(view, kind, width)
+            if commit then
+                view.headCut = cut
+                bandH = F.bandHeight(view, kind, width)
+            else
+                bandH = body + (cut and F.ONE_ROW or F.largeRow())
+                settled = false
+            end
         end
-        local fit = math.max(1, math.floor((room - gap - bandH - header) / pitch + 1e-6))
+        whole = math.floor((room - gap - bandH - header) / pitch + 1e-6)
+        local fit = math.max(1, whole)
         if F.bandFolded(view) then
             -- Measured whole above, so what the first pick opens is held already; the rows
             -- take the room the sentence leaves, and the band what the whole rows leave.
@@ -1844,7 +1868,28 @@ function F.measureRoom(view, kind, width, height, top)
             listH = header + fit * pitch
         end
     end
-    return listH, bandH, gap, bandShown, rows
+    return listH, bandH, gap, bandShown, rows, whole, settled
+end
+
+-- Once a layout pass, at the table's final top, after the category pane was decided on the
+-- room without it: the market value by day stands where the table beside the band still lays
+-- F.BY_DAY_LEAST_ROWS whole rows and the pane, where it stands, its own least height
+-- (`paneNeed`), so the line never costs the pane. Held while the pointer is over the line.
+function F.decideByDay(view, kind, width, height, top, paneNeed, was)
+    local fits = false
+    if view.byDayHeld == true and type(UI.PriceLine) == "function" then
+        if was == true and F.byDayHovered(view) then
+            fits = true
+        else
+            view.byDayFits, view.byDayAsk = true, true
+            local listH, _, _, _, _, whole = F.tableRoom(view, kind, width, height, top)
+            view.byDayAsk = false
+            fits = whole ~= nil and whole >= F.BY_DAY_LEAST_ROWS
+                and (paneNeed == nil or listH >= paneNeed)
+        end
+    end
+    view.byDayFits = fits
+    F.settleByDay(view, was)
 end
 
 -- ── The detail band ─────────────────────────────────────────────────────────
@@ -1899,9 +1944,11 @@ function F.bandHeight(view, kind, width)
     if view.bandWidth ~= width or view.bandKind ~= kind or view.bandOver ~= over then
         view.bandWidth, view.bandKind, view.bandOver, view.bandHeld = width, kind, over, 0
     end
-    -- Held without its head row, which the table's room decides (F.measureRoom).
+    -- Held without its head row, which the table's room decides (F.measureRoom), and without
+    -- the market value by day's row, which stands at its foot where it is decided to.
     view.bandHeld = math.max(view.bandHeld or 0, geo.gridTop - title + grids + pad)
-    return view.bandHeld + title
+    local byDay = F.byDayRoom(view) and (md + (F.byDayHeight(view, width))) or 0
+    return view.bandHeld + byDay + title
 end
 
 -- The grids' height for the band's layout (`over`: one over the other): what they can
@@ -2410,6 +2457,7 @@ function F.layoutBand(view, width, height)
     F.shown(band.item, not idle)
     F.shown(band.meta, not idle)
     F.placeRefusal(view, gridTop, inner)
+    F.placeByDay(view, width, height)
 end
 
 F.REFUSAL_MARK = 16
@@ -2444,6 +2492,7 @@ function F.clearBand(view)
     F.setTrendRow(band, "change", band.changeValue, nil, nil)
     F.setCount(band.haveValue, nil)
     F.setCount(band.percentValue, nil)
+    F.clearByDay(view)
 end
 
 -- The player's own lists, read again only when one changed: item id -> the lists naming it
@@ -2559,6 +2608,7 @@ function F.paintBand(view)
         F.setCount(band.percentValue, percent)
         F.call(F.shareInFigures() and figures or counts, "ShowRow", "percent", percent ~= nil)
         F.shareAges(view, q)
+        F.paintByDay(view, id)
     end
     -- In the quality colour its row draws, as the model read it.
     F.call(band.item, "SetItem", id, F.qualityOf(id))
@@ -2572,6 +2622,309 @@ function F.paintBand(view)
     F.shown(band.primary, true)
     local carried = F.itemCounts(id) > 0 and F.canGo("auctioning")
     F.shown(band.auctioning, carried)
+end
+
+-- ── The market value by day ─────────────────────────────────────────────────
+--
+-- Where the line widget loaded (Retail and WoW Forever), a row at the band's foot: the
+-- label, the selected item's line over its fourteen days and a date under each end. The
+-- band holds the row's room only while the realm's delivery holds a line, so without one
+-- it is the band it was; with one, an item that has none leaves the room bare.
+
+-- The line's height; the least it takes across beside its label (six units a day), under
+-- which the label stands over it; and how often a hover reads the pointer.
+F.BY_DAY_PLOT = 28
+F.BY_DAY_LEAST = 84
+F.BY_DAY_LEAST_ROWS = 6
+F.BY_DAY_TICK = 0.05
+F.DAY = 86400
+
+function F.buildByDay(view, band)
+    local line = UI.PriceLine(band, {})
+    if line == nil then return end
+    band.byDay = line
+    band.byDayLabel = UI.Label(band, { font = "small", color = "text.mid" })
+    band.byDayFirst = UI.Label(band, { font = "small", color = "text.low" })
+    band.byDayLast = UI.Label(band, { font = "small", color = "text.low", justify = "RIGHT" })
+    line._mkView = view
+    F.call(line, "EnableMouse", true)
+    F.call(line, "SetScript", "OnEnter", F.byDayEnter)
+    F.call(line, "SetScript", "OnLeave", F.byDayLeave)
+    -- Hidden by any path (the line, the band, the window), the hover ends as leaving does: the
+    -- client need not send OnLeave to a frame that hides under the pointer.
+    if not F.call(line, "HookScript", "OnHide", F.byDayLeave) then
+        F.call(line, "SetScript", "OnHide", F.byDayLeave)
+    end
+    F.showByDay(view, false)
+end
+
+-- Hidden, the label carries no words: nothing is said where no line is drawn.
+function F.showByDay(view, on)
+    local band = view.band
+    if band._mkByDayWords ~= on then
+        band._mkByDayWords = on
+        if on then
+            F.call(band.byDayLabel, "SetResolver", TEXT.byDay)
+        else
+            F.call(band.byDayLabel, "Clear")
+        end
+    end
+    F.shown(band.byDay, on)
+    F.shown(band.byDayLabel, on)
+    F.shown(band.byDayFirst, on)
+    F.shown(band.byDayLast, on)
+end
+
+-- Asked once a paint: whether the realm's delivery holds a line the band can draw.
+function F.askByDay(view)
+    local band = view.band
+    if band == nil or type(UI.PriceLine) ~= "function" or type(market.byDayHeld) ~= "function" then
+        return false
+    end
+    local ok, held = pcall(market.byDayHeld)
+    return ok and held == true
+end
+
+-- Whether the band holds the row's room: a line held, the table still laying its least rows
+-- beside it (F.decideByDay), and the row built, or asked about by that decision. Until a line
+-- is first drawn the band is laid as on a realm with none.
+function F.byDayRoom(view)
+    local band = view.band
+    return view.byDayHeld == true and view.byDayFits == true and band ~= nil
+        and (band.byDay ~= nil or view.byDayAsk == true)
+end
+
+-- Whether the pointer is over the shown line now: the hold F.decideByDay honours.
+function F.byDayHovered(view)
+    local line = view.band and view.band.byDay
+    if line == nil or line._mkOver ~= true or type(line.IsVisible) ~= "function" then
+        return false
+    end
+    local ok, visible = pcall(line.IsVisible, line)
+    if not ok or BBB.PlainValue(visible) ~= true then return false end
+    if type(line.IsMouseOver) ~= "function" then return true end
+    local okOver, over = pcall(line.IsMouseOver, line)
+    return okOver and BBB.PlainValue(over) == true
+end
+
+-- After the layout's decision: the selected item's line drawn when the row comes to stand,
+-- cleared when it goes.
+function F.settleByDay(view, was)
+    local band = view.band
+    if band == nil then return end
+    if view.byDayFits == true then
+        local fresh = was ~= true or (band.byDay == nil and view.byDayMayBuild == true)
+        if fresh and view.bandState == "priced" and view.byDayId ~= nil then
+            F.paintByDay(view, view.byDayId, true)
+        end
+    elseif was == true and band.byDay ~= nil then
+        F.clearByDay(view)
+    end
+end
+
+-- The row's height across `width`, whether its label stands over the line, the label's
+-- width and one line of its text: measured off the words, shown or not, so an item without
+-- a line holds the same room.
+function F.byDayHeight(view, width)
+    local md, xs = F.space("md", 8), F.space("xs", 2)
+    local m = F.measures(view)
+    if m.byDayW == nil then
+        m.byDayW = math.ceil(F.measure(view, TEXT.byDay(), "small"))
+        m.byDayH = math.ceil(F.textHeight(F.probe(view, "small"), 12))
+    end
+    local labelW, lineH = m.byDayW, m.byDayH
+    local stacked = width - 2 * md - labelW - md < F.BY_DAY_LEAST
+    local height = F.BY_DAY_PLOT + xs + lineH
+    if stacked then height = height + lineH + xs end
+    return height, stacked, labelW, lineH
+end
+
+-- `units` on the band's pixel grid.
+function F.snap(frame, units)
+    local t = UI.Theme
+    if type(t) == "table" and type(t.snap) == "function" then
+        local ok, value = pcall(t.snap, frame, units)
+        if ok and type(value) == "number" then return value end
+    end
+    return units
+end
+
+-- The row at the band's foot, its line on whole pixels; shown only over a priced item whose
+-- line the delivery holds.
+function F.placeByDay(view, width, height)
+    local band = view.band
+    if band.byDay == nil then return end
+    local on = view.byDayShown == true and view.bandState == "priced" and not view.refused
+        and F.byDayRoom(view)
+    F.showByDay(view, on)
+    if not on then return end
+    local md, xs = F.space("md", 8), F.space("xs", 2)
+    local rowH, stacked, labelW, lineH = F.byDayHeight(view, width)
+    local inner = width - 2 * md
+    local top = F.snap(band, height - (view.geo.pad or md) - rowH)
+    local plotX, plotTop = md, top
+    if stacked then
+        F.place(band.byDayLabel, band, md, -top, inner, lineH)
+        plotTop = F.snap(band, top + lineH + xs)
+    else
+        F.line(band.byDayLabel, band, md, -(top + F.BY_DAY_PLOT / 2), labelW)
+        plotX = F.snap(band, md + labelW + md)
+    end
+    local plotW = F.snap(band, md + inner - plotX)
+    F.place(band.byDay, band, plotX, -plotTop, plotW, F.BY_DAY_PLOT)
+    local half = math.floor(plotW / 2)
+    local dateTop = plotTop + F.BY_DAY_PLOT + xs
+    F.place(band.byDayFirst, band, plotX, -dateTop, half, lineH)
+    F.place(band.byDayLast, band, plotX + plotW - half, -dateTop, half, lineH)
+end
+
+-- The selected item's line, or none: the room stays either way. The row is built the first
+-- time the player's own pick or resize has a line to draw (F.onSelect, F.onRootSize), never
+-- at an open or on a delivery, and only on the layout's own decision (`decided`, from
+-- F.settleByDay), taken over the band as it is now laid.
+function F.paintByDay(view, id, decided)
+    view.byDayId = id
+    local band = view.band
+    if band == nil then return end
+    local series, endDay = nil, nil
+    if view.byDayHeld == true and view.byDayFits == true and type(market.byDay) == "function" then
+        view.byDayPoints = view.byDayPoints or {}
+        series, endDay = market.byDay(id, view.byDayPoints)
+    end
+    if type(series) ~= "table" or type(endDay) ~= "number" then
+        F.clearByDay(view)
+        return
+    end
+    if band.byDay == nil and decided and view.byDayMayBuild == true then F.buildByDay(view, band) end
+    local line = band.byDay
+    if line == nil then return end
+    F.call(line, "Set", series)
+    if view.byDayEnd ~= endDay then
+        view.byDayEnd = endDay
+        local first, last = F.dayDate(endDay - 13), F.dayDate(endDay)
+        F.call(band.byDayFirst, "SetResolver", function() return first end)
+        F.call(band.byDayLast, "SetResolver", function() return last end)
+    end
+    view.byDayShown = true
+    -- A hover over the line names the day again from the new figures.
+    line._mkDay = nil
+end
+
+-- A day of the line is a UTC day: its date is read in UTC, the same in every time zone.
+function F.dayDate(day)
+    return UI.ShortDate(day * F.DAY, "!")
+end
+
+function F.clearByDay(view)
+    local band = view.band
+    local line = band and band.byDay
+    if line == nil then return end
+    F.call(line, "Clear")
+    view.byDayShown, view.byDayEnd = false, nil
+    F.call(band.byDayFirst, "Clear")
+    F.call(band.byDayLast, "Clear")
+    F.showByDay(view, false)
+    F.byDayLeave(line)
+end
+
+-- The hover: a tick armed while the pointer is over the line, never at rest.
+function F.byDayEnter(frame)
+    frame._mkOver = true
+    if type(_G.GetCursorPosition) ~= "function" then return end
+    frame._mkSince, frame._mkDay = F.BY_DAY_TICK, nil
+    F.call(frame, "SetScript", "OnUpdate", F.byDayTick)
+end
+
+function F.byDayLeave(frame)
+    F.call(frame, "SetScript", "OnUpdate", nil)
+    frame._mkSince, frame._mkDay, frame._mkOver = nil, nil, nil
+    F.byDayDrop(frame)
+end
+
+-- A plain number the client answers for `method`, or nil: a secret is no answer.
+function F.plainNumber(object, method)
+    local fn = type(object) == "table" and object[method] or nil
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn, object)
+    if not ok then return nil end
+    value = BBB.PlainValue(value)
+    if type(value) ~= "number" or value ~= value then return nil end
+    return value
+end
+
+-- The pointer's place across `frame` in its own units, or nil.
+function F.pointerAcross(frame)
+    local fn = _G.GetCursorPosition
+    if type(fn) ~= "function" then return nil end
+    local ok, x = pcall(fn)
+    if not ok then return nil end
+    x = BBB.PlainValue(x)
+    if type(x) ~= "number" or x ~= x then return nil end
+    local scale, left = F.plainNumber(frame, "GetEffectiveScale"), F.plainNumber(frame, "GetLeft")
+    if scale == nil or scale <= 0 or left == nil then return nil end
+    return x / scale - left
+end
+
+function F.byDayTick(frame, elapsed)
+    local since = (frame._mkSince or 0) + (tonumber(elapsed) or 0)
+    if since < F.BY_DAY_TICK then
+        frame._mkSince = since
+        return
+    end
+    frame._mkSince = 0
+    local x = F.pointerAcross(frame)
+    local day = nil
+    if x ~= nil and type(frame.IndexAt) == "function" then
+        local ok, at = pcall(frame.IndexAt, frame, x)
+        if ok then day = at end
+    end
+    if day == frame._mkDay then return end
+    frame._mkDay = day
+    if day == nil then
+        F.byDayDrop(frame)
+        return
+    end
+    F.byDayTip(frame._mkView, frame, day)
+end
+
+-- The day's date, then its market value or that it had none.
+function F.byDayTip(view, frame, day)
+    local tip = _G.GameTooltip
+    local points = type(view) == "table" and view.byDayPoints or nil
+    local endDay = type(view) == "table" and view.byDayEnd or nil
+    if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" or type(tip.Show) ~= "function"
+        or type(points) ~= "table" or type(endDay) ~= "number" then
+        return
+    end
+    pcall(tip.SetOwner, tip, frame, "ANCHOR_RIGHT")
+    F.tipLine(tip, F.dayDate(endDay - 14 + day), "title")
+    local copper = points[day]
+    local money = type(copper) == "number" and F.money(copper) or nil
+    if money == nil then
+        F.tipLine(tip, TEXT.byDayNone(), "note")
+    elseif type(tip.AddDoubleLine) == "function" then
+        F.tipLine(tip, TEXT.colMarket(), "pair", nil, money)
+    else
+        F.tipLine(tip, TEXT.join(TEXT.colMarket(), money), "pair")
+    end
+    pcall(tip.Show, tip)
+end
+
+-- The tooltip put away while the line owns it.
+function F.byDayDrop(frame)
+    local tip = _G.GameTooltip
+    if type(tip) ~= "table" or type(tip.GetOwner) ~= "function" or type(tip.Hide) ~= "function" then
+        return
+    end
+    local ok, owner = pcall(tip.GetOwner, tip)
+    if ok and BBB.PlainValue(owner) == frame then pcall(tip.Hide, tip) end
+end
+
+function F.money(copper)
+    if type(BBB.FormatMoneyIcons) ~= "function" then return nil end
+    local ok, text = pcall(BBB.FormatMoneyIcons, BBB, copper)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
 end
 
 -- The sales and change rows, display only: the tooltip's own words (BBB:SalesTrendRows)
@@ -2898,8 +3251,12 @@ function F.onSelect(view, announced)
         view.selectedAt = nil
     end
     local folded = F.bandFolded(view)
-    F.paintBand(view)
+    -- A pick may build the market value by day's row (F.paintByDay).
+    view.byDayMayBuild = true
+    local ok, err = pcall(F.paintBand, view)
     F.relayout(view)
+    view.byDayMayBuild = false
+    if not ok then error(err, 0) end
     if folded and not F.bandFolded(view) then F.revealSelected(view) end
     F.armRetraction(view)
 end
@@ -4346,6 +4703,7 @@ function F.paint(view)
     F.paintState(view)
     F.paintMeta(view)
     F.paintReset(view)
+    view.byDayHeld = F.askByDay(view)
     F.paintBand(view)
     pcall(F.layout, view)
     F.armRetraction(view)

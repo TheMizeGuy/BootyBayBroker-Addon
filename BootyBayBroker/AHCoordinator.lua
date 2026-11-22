@@ -64,8 +64,9 @@ BBB.AHC_THROTTLE_RECHECK_MAX = BBB.AHC_THROTTLE_RECHECK_MAX or 120
 BBB.AHC_THROTTLE_RECHECK_SLOW = BBB.AHC_THROTTLE_RECHECK_SLOW or 10
 
 -- The visit budget, spent across EVERY lane per auction-house visit
--- (`ECONOMY_MAX_TARGETED_SEARCHES_PER_VISIT`). Published here and REPORTED
--- elsewhere: this file owns the counter, not the sentence.
+-- (`ECONOMY_MAX_TARGETED_SEARCHES_PER_VISIT`) on the clients it binds on
+-- (Constants.lua `AHVisitUncounted`). Published here and REPORTED elsewhere: this file
+-- owns the counter, not the sentence.
 BBB.AHC_VISIT_SEARCH_BUDGET = BBB.AHC_VISIT_SEARCH_BUDGET or 60
 
 -- How long a P0 asks the crawl to stand aside, clamped again by SCAN_MAX_YIELD_DEFERRAL:
@@ -146,7 +147,7 @@ local requestSeq = 0
 local epoch = 0
 local active = nil            -- the one in-flight request, or nil
 local snapshot = nil          -- the rows the last claimed response produced
-local visitSearches = 0       -- spend against AHC_VISIT_SEARCH_BUDGET
+local visitSearches = 0       -- searches this visit, spent against AHC_VISIT_SEARCH_BUDGET
 local pauseCalls = 0          -- PauseScanForPlayerAction calls this run
 local runToken = nil          -- the P0b list run that owns those pause calls
 local lastLegacyQueryAt = nil
@@ -417,13 +418,24 @@ local function refuseOnGate(self)
     armGateWatch(self)
 end
 
+-- The visit budget's ceiling on this client, or nil where none binds (Constants.lua
+-- `AHVisitUncounted`: Retail and WoW Forever).
+local function visitCeiling()
+    local ok, uncounted = guarded(BBB.AHVisitUncounted, BBB)
+    if ok and uncounted == true then return nil end
+    return math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60)
+end
+
+local function visitSpent()
+    local ceiling = visitCeiling()
+    return ceiling ~= nil and visitSearches >= ceiling
+end
+
 --- Whether a `throttled` answer now is a wait on the client's own gate rather than a
 --- spent visit: false once the budget is spent, and false over a gate already open.
 function BBB:AHGateWaiting()
     if not gateWaiting then return false end
-    if visitSearches >= math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60) then
-        return false
-    end
+    if visitSpent() then return false end
     return not currentGateOpen(self)
 end
 
@@ -442,9 +454,7 @@ end
 -- visit budget answers no figure (only reopening the house frees it), nor does a legacy
 -- gate refusal.
 function BBB:AHPacingReady(generation)
-    if visitSearches >= math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60) then
-        return false, "throttled", nil
-    end
+    if visitSpent() then return false, "throttled", nil end
     local at = nowSeconds()
     if generation == "legacy" then
         -- The foreign-query yield, a pacing fact (legacy only; see openYieldWindow).
@@ -504,9 +514,10 @@ function BBB:AHTakeToken(generation)
     return true, nil, nil
 end
 
---- How much of this visit's targeted-search budget is spent, and the ceiling.
+--- How many targeted searches this visit has spent, and the ceiling: nil where no count of
+--- searches ends a visit (Constants.lua `AHVisitUncounted`).
 function BBB:AHVisitSearchBudget()
-    return visitSearches, math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60)
+    return visitSearches, visitCeiling()
 end
 
 --- How many throttled-message calls the trailing window is currently holding.
@@ -561,6 +572,14 @@ local function finish(self, request, ok, result, reason)
     request.done = true
     if ok then
         snapshot = result
+        -- The post lane hears that the item was read again, before the asker's own answer;
+        -- so does Shopping, whose lines keep readings of their own.
+        if type(request.itemKey) == "table" and callable(BBB.OnAHResultClaimed) then
+            pcall(BBB.OnAHResultClaimed, BBB, request.itemKey, request.family)
+        end
+        if type(request.itemKey) == "table" and callable(BBB.ShoppingResultClaimed) then
+            pcall(BBB.ShoppingResultClaimed, BBB, request.itemKey, request.family, request.band)
+        end
     else
         snapshot = nil
     end
@@ -608,6 +627,9 @@ end
 --               what answers it
 --   timeout     band W only: the seconds an unanswered request lives before it is
 --               cancelled `timeout`, in place of AHC_RESPONSE_TIMEOUT
+--   browse      band W only: a category browse (a query or a further page), answered by
+--               the browse events through BBB:AHRequestAnswered alone, never by an item
+--               or commodity event
 --
 -- Band W is refused `throttled` while anything is in flight or the client's gate reads
 -- shut, and never waits on that gate, spends the window or the visit budget, or pauses
@@ -620,6 +642,7 @@ function BBB:AHRequest(spec)
     if BANDS[band] == nil or band == "P2" then return nil, "adapter_disabled" end
     if not callable(spec.issue) then return nil, "adapter_disabled" end
     local watch = band == "W"
+    if spec.browse and not watch then return nil, "adapter_disabled" end
 
     local ready, reason, retryAfter = self:AHReady(spec.family, watch)
     if not ready then
@@ -694,6 +717,7 @@ function BBB:AHRequest(spec)
         runToken = spec.runToken,
         resume = spec.resume and true or false,
         timeout = watch and tonumber(spec.timeout) or nil,
+        browse = spec.browse == true,
         issuedAt = at,
         observedFingerprint = false,
     }
@@ -774,7 +798,7 @@ function BBB:AHActiveRequest()
     settleVisit(self)
     if not active then return nil end
     return {
-        id = active.id, epoch = active.epoch, band = active.band,
+        id = active.id, epoch = active.epoch, band = active.band, browse = active.browse,
         generation = active.generation, itemKey = active.itemKey,
         name = active.name, page = active.page, exactMatch = active.exactMatch,
     }
@@ -921,6 +945,12 @@ local APPEND_EVENTS = {
     COMMODITY_SEARCH_RESULTS_ADDED = true,
 }
 
+-- The events that answer a browse request, and nothing else.
+local BROWSE_EVENTS = {
+    AUCTION_HOUSE_BROWSE_RESULTS_UPDATED = true,
+    AUCTION_HOUSE_BROWSE_RESULTS_ADDED = true,
+}
+
 local function claimModern(self, payload, event)
     local request = active
     if not request or request.done then
@@ -935,6 +965,11 @@ local function claimModern(self, payload, event)
     -- An append answers only the request that asked for more; before a fresh query's
     -- answer it is the tail of somebody else's paging.
     if APPEND_EVENTS[event] and not request.resume then return end
+    -- A browse has no item key: an item or commodity event is never its answer.
+    if request.browse then
+        foreignResultsFor = request.id
+        return
+    end
     local matched = keyMatches(request, payload)
     if matched == false then
         -- Ignored, and remembered against this request: the zero-row completion after it
@@ -962,11 +997,14 @@ end
 --- A watch request's answer heard outside the results events (AHWatch.lua attributes
 --- a response-received or a results event the claim above does not take). Band W only:
 --- a shipped band is answered by its own event alone. `payload`, when given, is the
---- event's item key or item id and must match. Answers whether it took the answer.
+--- event's item key or item id and must match. A browse request is answered by a browse
+--- event alone, and a browse event answers nothing else. Answers whether it took the
+--- answer.
 function BBB:AHRequestAnswered(id, event, payload)
     local request = active
     if not request or request.done then return false end
     if request.id ~= id or request.band ~= "W" then return false end
+    if (BROWSE_EVENTS[event] == true) ~= (request.browse == true) then return false end
     if request.epoch ~= epoch then
         finish(self, request, false, nil, "invalidated_generation")
         return false
@@ -1021,9 +1059,43 @@ function BBB:OnAHCoordinatorCommodityResults(event, payload)
     claimModern(self, payload, event)
 end
 
---- The client dropped one of our throttled messages: halve the window's allowance
---- for the next minute and let the surface say the auction house is throttling.
+-- Our own messages that reach the client outside the coordinator, each told by its lane
+-- while it is out: a post, a purchase (or a commodity purchase standing), a cancel and the
+-- owned list's read. A lane that cannot be read counts as out: a drop then halves.
+local OWN_SENDS = {
+    { "AHPostQueueState", function(s) return type(s) == "table" and s.observing == true end },
+    { "AHBuyState", function(s)
+        return type(s) == "table" and (s.observing == true or s.purchase ~= nil)
+    end },
+    { "AHCancelObserving", function(s) return s == true end },
+    { "OwnedAuctionsState", function(s) return type(s) == "table" and s.outstanding == true end },
+}
+
+local function ownSendOut(self)
+    for _, lane in ipairs(OWN_SENDS) do
+        local fn = self[lane[1]]
+        if callable(fn) then
+            local ok, state = pcall(fn, self)
+            if not ok or lane[2](state) then return true end
+        end
+    end
+    return false
+end
+
+--- The client dropped a throttled message: halve the window's allowance for the next minute
+--- and let the surface say the auction house is throttling. The drop names no message, so on
+--- Retail and WoW Forever (AHVisitUncounted) it is ours only while a message of ours is out:
+--- a request of the coordinator's outside band W (a watch search or a page-by-page walk
+--- spends no window), or a post, a purchase, a cancel or the owned list's read. A search
+--- parked on the gate has sent nothing, so the message that gate holds for is one of those or
+--- another sender's, and the parked search claims no drop by itself.
 function BBB:OnAHCoordinatorThrottleDropped()
+    local ok, uncounted = guarded(BBB.AHVisitUncounted, BBB)
+    if ok and uncounted == true then
+        local ours = (active ~= nil and not active.done and active.band ~= "W")
+            or ownSendOut(self)
+        if not ours then return end
+    end
     local window = math.max(0, tonumber(BBB.AHC_MODERN_WINDOW) or 60)
     modernAllowanceUntil = nowSeconds() + window
 end

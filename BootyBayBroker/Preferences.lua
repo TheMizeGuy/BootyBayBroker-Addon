@@ -565,6 +565,33 @@ declare({
     end,
 }, cell("tooltip", "sell"))
 
+-- The tooltip's row for what the auction house showed the player this session or a
+-- page-by-page scan read (Tooltip.lua TooltipSeenOffered: Retail and WoW Forever), on until
+-- switched off, under the min buyout's switch: the row is a min buyout and hides with it. Drawn on the confidence line,
+-- after its range: the In game tab has no row to spare, and a line that holds one other
+-- switch keeps it in the tab's one second column. The cell declares no AceDB default, so
+-- Restore defaults clears it rather than writing one.
+declare({
+    id = "tooltip.seen", page = "game", group = "tooltip", kind = "toggle", default = true,
+    needs = "tooltip.buyout", beside = "tooltip.sold.high", apply = refillPinned,
+    offered = function(self)
+        return self:PreferenceOffered("tooltip.buyout") and answers(self, "TooltipSeenOffered")
+    end,
+    reset = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        t.seen = nil
+        return true
+    end,
+    label = function() return label("PREF_TOOLTIP_SEEN_LABEL", "Seen prices") end,
+    text = function() return label("PREF_TOOLTIP_SEEN", "Seen at the house") end,
+    hint = function()
+        return label("PREF_TOOLTIP_SEEN_HINT",
+            "Listings you looked at in the auction house this session, and your page-by-page"
+            .. " scans. Never uploaded.")
+    end,
+}, cell("tooltip", "seen"))
+
 declare({
     id = "bags", page = "game", group = "bags", kind = "toggle", default = true,
     command = "/bbb bags",
@@ -585,16 +612,51 @@ declare({
     end,
 }, cell("bags", "enabled", true))
 
+-- The crate and writ block on item tooltips (WaylaidTooltip.lua, WoW Forever), on until
+-- switched off. On the bag value line: the In game tab has no row to spare, and a third switch
+-- on a tooltip line would take that line's second switch out of the tab's one column. The cell
+-- declares no AceDB default, so Restore defaults clears it rather than writing one.
+declare({
+    id = "tooltip.crates", page = "game", group = "bags", kind = "toggle", default = true,
+    needs = "tooltip", beside = "bags", apply = refillPinned,
+    offered = function(self)
+        return self:PreferenceOffered("tooltip") and answers(self, "WaylaidTooltipOffered")
+    end,
+    reset = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        t.crates = nil
+        return true
+    end,
+    label = function() return label("PREF_TOOLTIP_CRATES_LABEL", "Crates") end,
+    text = function() return label("PREF_TOOLTIP_CRATES", "Crates and writs") end,
+    hint = function()
+        return label("PREF_TOOLTIP_CRATES_HINT",
+            "On a Waylaid Crate: what each bundle that fills it costs, the cheapest marked, and"
+            .. " the cost per Merchant's Favor. On a Craftsman's Writ: the ordered item and the"
+            .. " cost per reputation point.")
+    end,
+}, cell("tooltip", "crates"))
+
 -- The marks on carried items worth auctioning (BagHighlight.lua): the same cell as the
 -- tickbox beside the bag value line. The rules themselves are edited in their own group.
 declare({
-    id = "bags.highlight", page = "game", group = "bags", kind = "toggle", default = false,
+    id = "bags.highlight", page = "game", group = "bags", kind = "toggle",
     offered = function(self)
         return priceLines(self) and callable(self.SetBagHighlightEnabled)
             and self:ProfileTable("bags") ~= nil
     end,
     read = function(self) return self:BagHighlightEnabled() end,
     write = function(self, on) return self:SetBagHighlightEnabled(on) == true end,
+    -- Unset, the edition decides (BagHighlight.lua BagHighlightDefault), and putting the
+    -- default back clears the player's choice rather than storing one.
+    default = function(self) return self:BagHighlightDefault() end,
+    reset = function(self)
+        local t = self:ProfileTable("bags")
+        if not t then return false end
+        t.highlight = nil
+        return true
+    end,
     label = function() return label("PREF_BAGS_HIGHLIGHT_LABEL", "Highlight") end,
     text = function()
         return label("PREF_BAGS_HIGHLIGHT", "Mark items worth selling on the auction house")
@@ -642,6 +704,31 @@ declare({
     end,
 }, cell("craftOverlay", "rows", true))
 
+-- A recipe item's tooltip rows for the craft it teaches (CraftLearn.lua), WoW Forever only,
+-- on until switched off. On the Recipe list line: the In game tab has no row to spare. The
+-- cell declares no AceDB default, so Restore defaults clears it rather than writing one.
+declare({
+    id = "tooltip.recipe", page = "game", group = "professions", kind = "toggle",
+    default = true, needs = "tooltip", beside = "craft.rows",
+    offered = function(self)
+        return self:PreferenceOffered("craft.rows") and self:PreferenceOffered("tooltip")
+            and answers(self, "RecipeTooltipOffered")
+    end,
+    reset = function(self)
+        local t = self:ProfileTable("tooltip")
+        if not t then return false end
+        t.recipe = nil
+        return true
+    end,
+    label = function() return label("PREF_TOOLTIP_RECIPE_LABEL", "Recipe items") end,
+    text = function() return label("PREF_TOOLTIP_RECIPE", "On recipe items") end,
+    hint = function()
+        return label("PREF_TOOLTIP_RECIPE_HINT",
+            "A recipe's tooltip shows the profit of the craft it teaches and the crafts that"
+            .. " pay for it.")
+    end,
+}, cell("tooltip", "recipe"))
+
 declare({
     id = "craft.detail", page = "game", group = "professions", kind = "toggle",
     default = true, offered = overlayOffered, apply = overlayRepaint,
@@ -651,17 +738,21 @@ declare({
     end,
 }, cell("craftOverlay", "detail", true))
 
--- Whether the profession window's figures are priced by market value rather than min
--- buyout (CraftOverlay.lua's basis), on the clients whose window draws the choice: Retail
--- and WoW Forever. The window's own switch writes this cell through SetPreference. On the
--- table's line: the In game tab has no row to spare.
+-- Whether the profession window and the Crafting menu price by market value rather than
+-- min buyout (CraftOverlay.lua's basis), on the clients whose window draws the choice:
+-- Retail and WoW Forever. The window's own switch writes this cell through SetPreference.
+-- On the table's line: the In game tab has no row to spare.
 declare({
     id = "craft.market", page = "game", group = "professions", kind = "toggle",
-    default = false, beside = "craft.detail", apply = overlayRepaint,
+    beside = "craft.detail", apply = overlayRepaint,
     offered = function(self) return BBB.FIRST_OPEN == true and overlayOffered(self) end,
+    -- Unset, both price by market value, and putting the default back clears the player's
+    -- choice rather than storing one.
+    default = function(self) return self.FIRST_OPEN == true end,
     read = function(self)
         local t = self:ProfileTable("craftOverlay")
         if not t then return nil end
+        if callable(self.CraftOverlayBasis) then return self:CraftOverlayBasis() == "market" end
         return t.basis == "market"
     end,
     write = function(self, on)
@@ -670,11 +761,17 @@ declare({
         t.basis = on and "market" or "buyout"
         return true
     end,
+    reset = function(self)
+        local t = self:ProfileTable("craftOverlay")
+        if not t then return false end
+        t.basis = nil
+        return true
+    end,
     label = function() return label("CRAFT_OVERLAY_BASIS", "Priced by") end,
     text = function() return label("PREF_CRAFT_MARKET", "By market value") end,
     hint = function()
         return label("PREF_CRAFT_MARKET_HINT",
-            "Prices the profession window's cost, sale and profit by market value, where an"
+            "Prices the profession window and the Crafting menu by market value, where an"
             .. " item has one, instead of min buyout.")
     end,
 })
@@ -685,15 +782,32 @@ local PANELS = {
     { id = "merchant", section = "merchantdock",
       label = function() return label("PREF_PANEL_VENDOR_LABEL", "Vendor") end,
       text = function() return label("PREF_PANEL_VENDOR", "Show the panel beside a vendor") end,
-      -- Which of that panel's two tabs it opens on (VendorHistory.lua), where it has them.
-      child = { id = "worthMore", field = "worthMore",
-        offered = function(self)
-            return sellListClient() and callable(self.VendorDockListsWorthMore)
-        end,
-        label = function() return label("PREF_PANEL_VENDOR_LIST_LABEL", "Vendor list") end,
-        text = function()
-            return label("PREF_PANEL_VENDOR_OPEN_WORTH", "Open on Worth more")
-        end } },
+      children = {
+        -- Which of that panel's two tabs it opens on (VendorHistory.lua), where it has them.
+        { id = "worthMore", field = "worthMore",
+          offered = function(self)
+              return sellListClient() and callable(self.VendorDockListsWorthMore)
+          end,
+          label = function() return label("PREF_PANEL_VENDOR_LIST_LABEL", "Vendor list") end,
+          text = function()
+              return label("PREF_PANEL_VENDOR_OPEN_WORTH", "Open on Worth more")
+          end },
+        -- Whether its list to sell offers outgrown soulbound gear (BoundGear.lua), off until
+        -- asked for. On the list switch's line: the In game tab has no row to spare. Where it
+        -- takes a row of its own it wears the list switch's label, so the tab's label column
+        -- is as wide as it was in every language.
+        { id = "boundGear", field = "boundGear", beside = "panel.merchant.worthMore",
+          offered = function(self)
+              return sellListClient() and callable(self.BoundGearOffer)
+          end,
+          label = function() return label("PREF_PANEL_VENDOR_LIST_LABEL", "Vendor list") end,
+          text = function() return label("PREF_PANEL_VENDOR_BOUND", "Offer bound gear") end,
+          hint = function()
+              return label("PREF_PANEL_VENDOR_BOUND_HINT",
+                  "Lists soulbound white and green weapons and armor under the item level you"
+                  .. " wear in that slot, at vendor price. Never gear with a use, in one of the"
+                  .. " game's equipment sets, or a profession tool.")
+          end } } },
     { id = "bank", section = "bankdock",
       label = function() return label("PREF_PANEL_BANK_LABEL", "Bank") end,
       text = function() return label("PREF_PANEL_BANK", "Show the panel beside the bank") end },
@@ -714,11 +828,10 @@ for _, panel in ipairs(PANELS) do
             if type(UI) == "table" and callable(UI.DockSwitched) then UI.DockSwitched(dock, on) end
         end,
     }, cell(panel.section, "enabled"))
-    local child = panel.child
-    if child ~= nil then
+    for _, child in ipairs(panel.children or {}) do
         declare({
             id = "panel." .. dock .. "." .. child.id, page = "game", group = "panels",
-            kind = "toggle", default = false, needs = "panel." .. dock,
+            kind = "toggle", default = false, needs = "panel." .. dock, beside = child.beside,
             label = child.label, text = child.text, hint = child.hint,
             offered = function(self)
                 return self:PreferenceOffered("panel." .. dock) and child.offered(self) == true
