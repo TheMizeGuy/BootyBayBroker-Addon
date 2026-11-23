@@ -12033,6 +12033,14 @@ UI.SECTION_SEARCH_WIDTH = 220
 -- squeezing the section's name to nothing.
 UI.SECTION_TITLE_MIN = 120
 
+-- The units a band's text of `width` units may draw past its measure: a twentieth of it
+-- and two more.
+function UI.SectionTextSlack(width)
+    local w = tonumber(width) or 0
+    if w ~= w or w < 0 then w = 0 end
+    return math.ceil(w / 20) + 2
+end
+
 -- The meta is measured whole (UI.TextWidth): a meta truncated once would
 -- otherwise measure its cut width ever after on a modern client.
 function UI.SectionHeader(parent, opts)
@@ -12103,9 +12111,19 @@ function UI.SectionHeader(parent, opts)
                 room = room - slotW - md
             end
             if titled then
-                local reserve = math.min(math.ceil(UI.TextWidth(self.title, 0)),
-                    UI.SECTION_TITLE_MIN)
+                local own = math.ceil(UI.TextWidth(self.title, 0))
+                local reserve = math.min(own, UI.SECTION_TITLE_MIN)
+                -- A width read is the client's measure, and a face can draw a few units
+                -- wider than it measures: where the row has room past both texts, the
+                -- meta takes up to its slack of it, the title keeping its own.
+                local spare = room - own - md - natural
+                local titleSlack = UI.SectionTextSlack(own)
+                if spare > titleSlack then
+                    width = natural + math.min(UI.SectionTextSlack(natural), spare - titleSlack)
+                end
                 room = room - reserve - md
+            elseif room > natural then
+                width = natural + math.min(UI.SectionTextSlack(natural), room - natural)
             end
             if width > room then width = room end
         end

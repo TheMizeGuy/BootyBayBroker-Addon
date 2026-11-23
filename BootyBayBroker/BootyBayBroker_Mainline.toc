@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.79.0
+## Version: 0.79.2
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -10,6 +10,7 @@
 ## AddonCompartmentFuncOnLeave: BBB_OnAddonCompartmentLeave
 ## SavedVariables: BootyBayBrokerDB
 ## SavedVariablesPerCharacter: BootyBayBrokerCharDB
+## OptionalDeps: BootyBayBrokerFerryman
 ## X-BBB-Channel: stable
 ## X-Website: https://bootybaybroker.com
 
@@ -36,6 +37,8 @@ Libs\LibAHTab\LibAHTab.xml
 
 Constants.lua
 Pack.lua
+# Retail and WoW Forever only: the realm ladder Constants.lua's realm accessors answer through.
+Identity.lua
 Core.lua
 Bridge.lua
 # After Bridge.lua, whose ProfileTable every entry reads through.
@@ -124,6 +127,9 @@ Locales\ptBR.lua
 Locales\ruRU.lua
 # Retail and WoW Forever only, after every locale file, whose words it rewords.
 FirstOpen.lua
+# Retail and WoW Forever only: an identity that cannot key an upload, said once, and what
+# the desktop app carries for a running game (decisions 89 and 90).
+Notices.lua
 AHCoordinator.lua
 # Retail and WoW Forever: a bait listing is passed when pricing (decision 65).
 BaitListing.lua
@@ -187,6 +193,18 @@ FerrymanLink.lua [AllowLoadGameType camelot]
 WaylaidData_Camelot.lua [AllowLoadGameType camelot]
 WaylaidTooltip.lua [AllowLoadGameType camelot]
 CraftLearn.lua
+# WoW Forever only: the farm routes, offered where Ferryman is installed (camelot alone loads
+# these). The generated data, the reader and follower, which take it at login, then the section.
+FarmRouteData_Camelot.lua [AllowLoadGameType camelot]
+FarmRoute.lua [AllowLoadGameType camelot]
+FarmRouteView.lua [AllowLoadGameType camelot]
+# WoW Forever only: where chests have been found, drawn by the addon that draws the farm
+# routes' loop (camelot alone loads these). The generated data, then the file that takes it
+# at login and hands it over; FarmRoute.lua lends it that addon's two mark calls. Then the
+# world map's own button for them, built once the marks are offered.
+ChestData_Camelot.lua [AllowLoadGameType camelot]
+ChestMarks.lua [AllowLoadGameType camelot]
+ChestMapButton.lua [AllowLoadGameType camelot]
 MoveAdapter.lua
 Warehouse.lua
 MailAdapter.lua
@@ -204,6 +222,8 @@ PasteImport.lua
 Sightings.lua [AllowLoadGameType camelot]
 # Retail and WoW Forever only: the price call other addons may use (API.md).
 API.lua
+# Retail and WoW Forever only: the local stores' keys from the known realm, and their repair.
+IdentityRepair.lua
 # LAST of the addon's own sources (it takes every file's readers); the helper's
 # AppData.lua follows it.
 Introspect.lua

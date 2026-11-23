@@ -733,10 +733,17 @@ local function identityText(self)
             iface = tonumber(tocVersion)
         end
     end
+    -- With no realm known the data key would carry the realm placeholder.
+    local key
+    if type(self.KnownRealmKey) == "function" and guardedString(self, "KnownRealmKey") == nil then
+        key = BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+    else
+        key = token(guardedString(self, "GetDataKey"))
+    end
     return BBB.FormatLabel("RECORD_IDENTITY",
         "v%s · build %s · interface %s · project %s · key %s",
         tostring(BBB.version), token(version), token(iface),
-        token(globalValue("WOW_PROJECT_ID")), token(guardedString(self, "GetDataKey")))
+        token(globalValue("WOW_PROJECT_ID")), key)
 end
 
 -- Replace the stored record, never append. Rows are stored BY REFERENCE, so later

@@ -2113,6 +2113,12 @@ end
 --- is faction-blind and connected-realm-merged, and the row says so, but the key
 --- the server scoped the task by still carries the faction.
 function BBB:AHPostMarketKey()
+    -- Where IdentityRepair.lua loads, the known realm's key: nil while no realm is known,
+    -- never the sentence placeholder GetRealmName answers then.
+    if callable(self.KnownMarketKey) then
+        local ok, market = pcall(self.KnownMarketKey, self)
+        return ok and type(market) == "string" and market ~= "" and market or nil
+    end
     local realm = callable(self.GetRealmName) and self:GetRealmName() or nil
     local faction = callable(self.GetFactionKey) and self:GetFactionKey() or nil
     if type(realm) ~= "string" or realm == "" then return nil end
@@ -2128,7 +2134,7 @@ function BBB:AHPostTermsMarketKey()
     if market == nil or not callable(self.NeutralHouseKeyed) then return market end
     local ok, keyed = pcall(self.NeutralHouseKeyed, self)
     if not ok or keyed ~= true then return market end
-    return self:GetRealmName() .. "-Neutral"
+    return (market:gsub("%-[^%-]*$", "")) .. "-Neutral"
 end
 
 -- Does a task's `realm_faction` scope name the market this character stands in? Three

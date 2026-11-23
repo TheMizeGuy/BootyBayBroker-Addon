@@ -327,6 +327,12 @@ local function beginVisitRecord()
     local ok, key = pcall(function()
         local region = BBB:GetUploadRegionKey()
         if not region then return nil end
+        -- Where IdentityRepair.lua loads, no realm known keys no visit: GetRealmKey would
+        -- answer the placeholder.
+        if type(BBB.KnownRealmKey) == "function" then
+            local known = BBB:KnownRealmKey()
+            return known and (region .. "/" .. known) or nil
+        end
         return region .. "/" .. BBB:GetRealmKey()
     end)
     record.key = ok and key or nil

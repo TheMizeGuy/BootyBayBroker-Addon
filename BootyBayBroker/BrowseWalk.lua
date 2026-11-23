@@ -213,7 +213,14 @@ local function marketKey(self)
     if type(region) ~= "string" or region == "" then return nil end
     local faction = ask(self, "GetUploadFaction")
     if faction ~= "Alliance" and faction ~= "Horde" then return nil end
-    local realm = ask(self, "GetRealmKey")
+    -- Where IdentityRepair.lua loads, no realm known keys no walk: GetRealmKey would answer
+    -- the placeholder.
+    local realm
+    if callable(self.KnownRealmKey) then
+        realm = ask(self, "KnownRealmKey")
+    else
+        realm = ask(self, "GetRealmKey")
+    end
     if type(realm) ~= "string" or realm == "" then return nil end
     return region .. "/" .. realm, region
 end

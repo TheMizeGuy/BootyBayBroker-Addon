@@ -96,7 +96,15 @@ local function dataKey(self)
     local primed = primeDataKey(self)
     if primed then return primed end
     if not self:GetUploadRegionKey() then return nil end
-    return self:GetDataKey()
+    local key = self:GetDataKey()
+    -- Where the realm ladder runs, a realm no reading names keys no lookup: the
+    -- placeholder would build a key the desktop app never writes. A normalized realm keeps
+    -- no "-", and the ladder refuses the placeholder as a name, so this segment is it.
+    if BBB.FIRST_OPEN == true and type(key) == "string" then
+        local realm = key:match("/(.+)$")
+        if realm == "UnknownRealm" or (realm and realm:find("^UnknownRealm%-")) then return nil end
+    end
+    return key
 end
 
 -- The registry rows THIS session wrote, by key: what each key held before the
@@ -979,6 +987,164 @@ function BBB:HelperClientRegion()
     local region = p and p.clientRegion
     if region == "US" or region == "EU" then return region end
     return nil
+end
+
+--- The realm rows the desktop app carries for WoW Forever's GUID realm ids
+--- (`APP_INFO.realmRows`: region code -> realm id -> the realm's name as the client spelled
+--- it), a fresh copy, or nil. Identity.lua reads them ahead of the shipped rows. Anything
+--- malformed is no rows at all: a region that is not a code, an id that is not a positive
+--- whole number, a name BBB.PlausibleRealmName refuses, or more than 400 rows. Data, never
+--- authorization, and outside appInfoSemanticTuple and the helper's fingerprint.
+function BBB:HelperRealmRows()
+    local p = policy(self)
+    local carried = p and p.realmRows
+    local plausible = BBB.PlausibleRealmName
+    if type(carried) ~= "table" or type(plausible) ~= "function" then return nil end
+    local ok, rows = pcall(function()
+        local out, count = {}, 0
+        for region, ids in pairs(carried) do
+            if type(region) ~= "string" or not region:find("^%u%u$") or type(ids) ~= "table" then
+                return nil
+            end
+            local copy = {}
+            for id, name in pairs(ids) do
+                count = count + 1
+                if count > 400 or not validSafeInteger(id) or not plausible(name) then
+                    return nil
+                end
+                copy[id] = name
+            end
+            out[region] = copy
+        end
+        if count == 0 then return nil end
+        return out
+    end)
+    if ok then return rows end
+    return nil
+end
+
+--- The table APP_INFO carries as its realm rows, itself and unvalidated, or false: a
+--- reader that holds an answer compares it by identity to see a carried table arrive or
+--- leave, at no cost.
+function BBB:HelperRealmRowsSource()
+    local p = policy(self)
+    local carried = p and p.realmRows
+    if type(carried) == "table" then return carried end
+    return false
+end
+
+-- `BBB:HelperRealmRows`, validated once for each table APP_INFO carries and held on `live`
+-- beside it, or false.
+function live.heldRealmRows(self)
+    local carried = self:HelperRealmRowsSource()
+    if not carried then return false end
+    local held = live.realmRows
+    if type(held) ~= "table" or held.source ~= carried then
+        held = { source = carried, rows = self:HelperRealmRows() or false }
+        live.realmRows = held
+    end
+    return held.rows
+end
+
+--- One row of `BBB:HelperRealmRows`, for a reader that asks on every resolution: the name
+--- carried for `id` in `region` or nil, and whether a well-formed carried table stands at
+--- all.
+function BBB:HelperRealmRow(region, id)
+    local rows = live.heldRealmRows(self)
+    if not rows then return nil, false end
+    local byId = rows[region]
+    return type(byId) == "table" and byId[id] or nil, true
+end
+
+--- The carried rows of `region` as `BBB:HelperRealmRow` reads them (id -> name), the held
+--- table itself, or nil: for a reader that walks them, which must not write to it.
+function BBB:HelperRealmRowsOf(region)
+    local rows = live.heldRealmRows(self)
+    local byId = rows and rows[region]
+    if type(byId) == "table" then return byId end
+    return nil
+end
+
+--- Whether the website has switched WoW Forever's GUID realm rows off for this release
+--- (`APP_INFO.realmRowsOff`): only an explicit `true` counts. While it holds, Identity.lua
+--- reads no row, shipped or carried, and no realm id. A switch that only ever removes a
+--- reading, outside the semantic tuple and the helper's fingerprint, read at call time so a
+--- live slot's APP_INFO switches it without a /reload.
+function BBB:HelperRealmRowsOff()
+    local p = policy(self)
+    return p ~= nil and p.realmRowsOff == true
+end
+
+--- The addon version the desktop app installed here (`APP_INFO.addonOnDisk`, a
+--- MAJOR.MINOR.PATCH string), or false: on a standalone install and for any other value.
+--- Data, outside appInfoSemanticTuple and the helper's fingerprint.
+function BBB:HelperAddonOnDisk()
+    local okAlone, alone = pcall(self.IsStandalone, self)
+    if not okAlone or alone ~= false then return false end
+    local p = policy(self)
+    local version = p and p.addonOnDisk
+    if type(version) ~= "string" or #version > 32 or not version:find("^%d+%.%d+%.%d+$") then
+        return false
+    end
+    return version
+end
+
+-- The site a notice may name, with its own subdomains; any other address is refused.
+local NOTICE_HOME = "bootybaybroker.com"
+
+--- Whether a notice's text, already in form, may be said: a letter or digit in it, no web
+--- address, no domain but the site's own, and nothing shaped like a numeric address (four
+--- dotted numbers, or hex groups between two colons; a release's three stay sayable).
+--- Notices.lua asks it again before it prints.
+function BBB.NoticeTextSayable(text)
+    if type(text) ~= "string" or not text:find("%w") then return false end
+    local lower = text:lower()
+    if lower:find("://", 1, true) or lower:find("www.", 1, true) then return false end
+    if lower:find("%d+%.%d+%.%d+%.%d") or lower:find("%x*:%x*:") then return false end
+    for token in lower:gmatch("[%w%.%-]+") do
+        local bare = token:gsub("^[%.%-]+", ""):gsub("[%.%-]+$", "")
+        if bare:find("%w%.%a%a") and bare ~= NOTICE_HOME
+            and bare:sub(-#NOTICE_HOME - 1) ~= "." .. NOTICE_HOME then
+            return false
+        end
+    end
+    return true
+end
+
+--- The operator's notice the desktop app carries from the website (`APP_INFO.notice`), a
+--- fresh copy, or false: on a standalone install and for anything but `id` (1 to 40 of
+--- a-z, 0-9 and -), `text` (1 to 100 of A-Z, a-z, 0-9, the space and . , : ; ! ? ( ) / - +,
+--- and BBB.NoticeTextSayable), an optional MAJOR.MINOR.PATCH `untilAddonVersion` and
+--- `expiresAt` in epoch seconds at most 30 days past the server clock.
+--- Data that authorizes nothing, outside appInfoSemanticTuple and the helper's fingerprint.
+function BBB:HelperNotice()
+    local okAlone, alone = pcall(self.IsStandalone, self)
+    if not okAlone or alone ~= false then return false end
+    local p = policy(self)
+    local notice = p and p.notice
+    if type(notice) ~= "table" then return false end
+    local ok, copy = pcall(function()
+        local id, text = notice.id, notice.text
+        local untilVersion, expiresAt = notice.untilAddonVersion, notice.expiresAt
+        if type(id) ~= "string" or #id > 40 or not id:find("^[a-z0-9%-]+$") then return nil end
+        if type(text) ~= "string" or #text > 100
+            or not text:find("^[A-Za-z0-9 %.,:;!%?%(%)/%-%+]+$")
+            or not BBB.NoticeTextSayable(text) then
+            return nil
+        end
+        if untilVersion ~= nil and (type(untilVersion) ~= "string" or #untilVersion > 32
+            or not untilVersion:find("^%d+%.%d+%.%d+$")) then
+            return nil
+        end
+        local now = self:ServerNow()
+        if not validSafeInteger(expiresAt) or type(now) ~= "number"
+            or expiresAt > now + 30 * 24 * 60 * 60 then
+            return nil
+        end
+        return { id = id, text = text, untilAddonVersion = untilVersion, expiresAt = expiresAt }
+    end)
+    if ok and type(copy) == "table" then return copy end
+    return false
 end
 
 --- The highest per-envelope `svSchema` the helper's parser reads
@@ -1986,6 +2152,8 @@ function BBB:LiveResettle(kinds)
         run("ApplyCollectionPolicy")
         run("RecordRealm")
         run("WireVersionGatedCollectors")
+        -- What it carries for a running game (Notices.lua, Retail and WoW Forever).
+        run("SayHelperNotices")
         ran[#ran + 1] = "APP_INFO"
     end
     if want.WORKFLOW_PLAN then
@@ -3305,6 +3473,11 @@ end
 -- desktop's only authority for a Classic install's keys, and the build also shapes the
 -- KEY, so a row written during the silence would stay beside the healed one.
 function BBB:RecordRealm()
+    -- The character file's own record of its realm (Identity.lua, Retail and WoW Forever):
+    -- never uploaded, so ahead of every consent and registry gate.
+    if type(self.RecordIdentityWitness) == "function" then
+        pcall(self.RecordIdentityWitness, self)
+    end
     if not (self.db and self.db.global) then return end
     -- The ruleset re-check first, before the prime overwrites the session's record of
     -- the ruleset it was keyed under: a contradiction resets and re-runs this function

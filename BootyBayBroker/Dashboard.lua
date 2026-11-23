@@ -734,14 +734,16 @@ end
 local KIND_CODE = {
     sale_invoice_observed = "s", purchase_observed = "p", post_observed = "P",
     cancel_observed = "c", vendor_sale_observed = "v", vendor_purchase_observed = "w",
-    mail_sent_observed = "m", craft_observed = "k",
+    mail_sent_observed = "m", craft_observed = "k", sale_invoice_recovered = "r",
 }
 local CODE_KIND = {}
 for kind, code in pairs(KIND_CODE) do CODE_KIND[code] = kind end
 CODE_KIND.b = "sale_invoice_observed"
+CODE_KIND.R = "sale_invoice_recovered"
 
 local function rowCode(row)
     if row.kind == "sale_invoice_observed" and row.buyer then return "b" end
+    if row.kind == "sale_invoice_recovered" and row.buyer then return "R" end
     return KIND_CODE[row.kind]
 end
 
@@ -1037,7 +1039,7 @@ local function parseRollup(packed)
             if kind and at then
                 local name = #r > 5 and table.concat(r, ",", 6) or ""
                 out.rows[#out.rows + 1] = {
-                    at = at, kind = kind, buyer = r[2] == "b" or nil,
+                    at = at, kind = kind, buyer = (r[2] == "b" or r[2] == "R") or nil,
                     itemId = itemIdOf(dec(r[3])), qty = dec(r[4]),
                     signedNet = dec(r[5]) or 0, itemName = name ~= "" and name or nil,
                 }
@@ -1653,15 +1655,18 @@ end
 local TRADE_KIND = {
     sale_invoice_observed = true, purchase_observed = true,
     vendor_sale_observed = true, vendor_purchase_observed = true,
+    sale_invoice_recovered = true,
 }
 
 local function isSale(row)
     return (row.kind == "sale_invoice_observed" and not row.buyer)
+        or (row.kind == "sale_invoice_recovered" and not row.buyer)
         or row.kind == "vendor_sale_observed"
 end
 
 local function isPurchase(row)
     return (row.kind == "sale_invoice_observed" and row.buyer)
+        or (row.kind == "sale_invoice_recovered" and row.buyer)
         or row.kind == "purchase_observed" or row.kind == "vendor_purchase_observed"
 end
 
@@ -1850,7 +1855,8 @@ local function ledgerBlock(range, chars)
     block.soldAuctions = 0
     for i = 1, inScope do
         local row = rows[i]
-        if row.kind == "sale_invoice_observed" and not row.buyer then
+        if (row.kind == "sale_invoice_observed" or row.kind == "sale_invoice_recovered")
+            and not row.buyer then
             block.soldAuctions = block.soldAuctions + 1
         end
         local sale, purchase = isSale(row), isPurchase(row)
@@ -2414,6 +2420,19 @@ local function statusBlock()
     -- surface, and never under the price switch.
     block.delivered = not block.pricesOff and answer("PricesDeliveredWithoutScan") == true
         and (answer("IsScanUploadSupported") == true or answer("RetailOwnScanMarket") == true)
+    -- An identity that cannot key an upload (Notices.lua, Retail and WoW Forever): its
+    -- state, the parts the game does not name, and since when.
+    local health = answer("IdentityHealth")
+    if type(health) == "table" and type(health.missing) == "table" then
+        local missing = {}
+        for i, part in ipairs(health.missing) do
+            if type(part) == "string" then missing[#missing + 1] = part end
+            if i >= 4 then break end
+        end
+        block.identity = { state = health.state, fault = health.fault, missing = missing,
+            prices = (health.prices == "realm" or health.prices == "character") and health.prices
+                or nil, since = stampOf(health.since) }
+    end
     return block
 end
 

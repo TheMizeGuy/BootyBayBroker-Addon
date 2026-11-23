@@ -249,6 +249,62 @@ local function updatedClient(self)
     return ok and (version == "retail" or version == "forever")
 end
 
+-- The market the claim and pending rows record, GetRealmKey's shape. Where
+-- IdentityRepair.lua supplies the realm keys (Retail and WoW Forever) only the upload realm
+-- keys one: a client that names none answers nil and `unnamed`, whatever realm it knows,
+-- since a claim keyed under a realm the session only knew would not answer its mail once the
+-- realm settled elsewhere. Its rows then name no market, which counts as here for their own
+-- character, and its matches refuse none (`stand.anywhere`). `unkeyed` holds this session's
+-- rows written so, for `BBB:AHBuyRepairRealmRows` to key once the realm is named.
+local stand = { anywhere = {}, unkeyed = setmetatable({}, { __mode = "k" }) }
+
+function stand.key(self)
+    if callable(self.KnownRealmKey) then
+        local okUpload, upload = guarded(self.GetUploadRealmName, self)
+        if not okUpload or type(upload) ~= "string" or upload == "" then return nil, true end
+        local ok, key = guarded(self.KnownRealmKey, self)
+        if ok and type(key) == "string"
+            and (key == upload or key:sub(1, #upload + 1) == upload .. "-") then
+            return key, false
+        end
+        return nil, true
+    end
+    local ok, key = guarded(self.GetRealmKey, self)
+    if ok and type(key) == "string" and key ~= "" then return key, false end
+    return nil, false
+end
+
+-- Whether a claim keyed under `key`, another realm's market than `realmKey`, the one its mail
+-- is booked under, answers that mail all the same: on Retail and WoW Forever, for its own
+-- character (`character`, the mail's `who`) where the house is the same, a faction's, the
+-- neutral one or Retail's one, since the upload realm may change between a purchase and its
+-- mail.
+function stand.sameHouse(key, realmKey, character, who)
+    if BBB.FIRST_OPEN ~= true or type(key) ~= "string" or type(realmKey) ~= "string" then
+        return false
+    end
+    if type(character) ~= "string" or character ~= who then return false end
+    return stand.house(key) == stand.house(realmKey)
+end
+
+function stand.house(key)
+    local house = key:match("%-(%a+)$")
+    if house == "Alliance" or house == "Horde" or house == "Neutral" then return house end
+    return ""
+end
+
+-- The market a stored row names, or nil where it names none. On Retail and WoW Forever the
+-- realm placeholder an earlier build stamped names no market either, so such a row answers
+-- for its own character anywhere, as one with no market does, whether or not the repair has
+-- re-keyed it.
+function stand.named(key)
+    if BBB.FIRST_OPEN == true and type(key) == "string"
+        and (key == "UnknownRealm" or key:find("^UnknownRealm%-") ~= nil) then
+        return nil
+    end
+    return key
+end
+
 -- A remaining shown the lane can hold a purchase to: a whole number of zero or more. Anything
 -- else (NaN, a fraction, a string) would compare false both ways and be read as no bound.
 local function wholeCount(value)
@@ -2593,19 +2649,20 @@ local function bookConfirmed(self, row)
     -- Forever), and that invoice is this purchase, already booked: remembered so
     -- neither this lane's sweep nor the mail lane books it a second time.
     if total and count then
-        local okRealm, realmKey = guarded(self.GetRealmKey, self)
+        local realmKey, unnamed = stand.key(self)
         local who = BBB:GetPlayerName()
         local okNow, now = guarded(self.ServerNow, self)
-        rememberBooked(self, {
+        local held = {
             itemName = row.itemName,
             baseName = row.baseName,
             count = count,
             buyoutCopper = total,
-            realmFaction = (okRealm and type(realmKey) == "string" and realmKey ~= "")
-                and realmKey or nil,
+            realmFaction = realmKey,
             character = (type(who) == "string" and who ~= "") and who or nil,
             at = (okNow and type(now) == "number") and math.floor(now) or row.at,
-        }, (okNow and type(now) == "number") and math.floor(now) or nil)
+        }
+        if unnamed then stand.unkeyed[held] = true end
+        rememberBooked(self, held, (okNow and type(now) == "number") and math.floor(now) or nil)
     end
 end
 
@@ -2614,9 +2671,9 @@ end
 -- no task (`BBB:AHBuyPending` leaves it out), and only its invoice reads it.
 local function pendingRow(self, row, failedOnError)
     local isLocal = row.lane == "local"
-    local okRealm, realmKey = guarded(self.GetRealmKey, self)
+    local realmKey, unnamed = stand.key(self)
     local who = BBB:GetPlayerName()
-    return {
+    local held = {
         attemptKey = row.attemptKey,
         failedOnError = failedOnError or nil,
         -- The lane the attempt was made on, so the invoice that confirms it
@@ -2645,10 +2702,11 @@ local function pendingRow(self, row, failedOnError)
         -- invoice is read on one character standing at one mailbox, and Classic
         -- auction houses are faction-split — so without these an alt could
         -- confirm a purchase made on another realm's other faction.
-        realmFaction = (okRealm and type(realmKey) == "string" and realmKey ~= "")
-            and realmKey or nil,
+        realmFaction = realmKey,
         character = (type(who) == "string" and who ~= "") and who or nil,
     }
+    if unnamed then stand.unkeyed[held] = true end
+    return held
 end
 
 -- ── The late completion ─────────────────────────────────────────────────────
@@ -4088,7 +4146,8 @@ end
 -- Whether an outstanding attempt was made at THIS market. A row written before the
 -- field existed makes no claim about where it was made, so it counts as here.
 local function pendingIsThisMarket(held, realmKey)
-    return held.realmFaction == nil or held.realmFaction == realmKey
+    local key = stand.named(held.realmFaction)
+    return key == nil or realmKey == stand.anywhere or key == realmKey
 end
 
 -- Whether an outstanding attempt is THIS client's: made on this character at this
@@ -4115,8 +4174,8 @@ function BBB:AHBuyPending(opts)
     local market = type(opts) == "table" and opts.market == true
     local realmKey, character
     if here or market then
-        local okRealm, key = guarded(self.GetRealmKey, self)
-        realmKey = (okRealm and type(key) == "string") and key or nil
+        local key, unnamed = stand.key(self)
+        realmKey = unnamed and stand.anywhere or key
         local who = BBB:GetPlayerName()
         character = type(who) == "string" and who or nil
     end
@@ -4321,8 +4380,10 @@ end
 -- expiry is dated by when it was written (`sentForBooking`).
 local function markAnswers(row, mail, tolerance)
     if type(row) ~= "table" or row.digest ~= mail.digest then return false end
-    if row.realmFaction ~= nil and mail.realmKey ~= nil
-        and row.realmFaction ~= mail.realmKey then
+    local key = stand.named(row.realmFaction)
+    if key ~= nil and mail.realmKey ~= nil and mail.realmKey ~= stand.anywhere
+        and key ~= mail.realmKey
+        and not stand.sameHouse(key, mail.realmKey, row.character, mail.character) then
         return false
     end
     if row.character ~= nil and mail.character ~= nil and row.character ~= mail.character then
@@ -4361,11 +4422,12 @@ local function markConsumed(self, mail, now, boughtAt)
     local row = {
         digest = mail.digest,
         expiry = mail.expiry,
-        realmFaction = mail.realmKey,
+        realmFaction = mail.realmKey ~= stand.anywhere and mail.realmKey or nil,
         character = mail.character,
         at = now,
         boughtAt = tonumber(boughtAt),
     }
+    if mail.realmKey == stand.anywhere then stand.unkeyed[row] = true end
     consumed[#consumed + 1] = row
     pruneClaims(consumed, now)
     return row
@@ -4387,15 +4449,17 @@ end
 -- How far from when a mail expiring at `expiry` was sent the booked purchase or outstanding
 -- attempt `held` was made, or nil when that mail cannot be its invoice: the same item,
 -- count and amount paid, in the mailbox and market it was made from (an alt's mailbox, or
--- the other faction's market, never answers for it), sent no later than the match window
+-- the other faction's market, never answers for it; a `claim` of its own character, another
+-- realm's of the same house, does: stand.sameHouse), sent no later than the match window
 -- after it (`sentForBooking`) and no earlier than `notBefore` allows.
-local function invoiceGap(held, cells, expiry, notBefore)
+local function invoiceGap(held, cells, expiry, notBefore, claim)
     if type(held) ~= "table"
         or (held.itemName ~= cells.itemName
             and (held.baseName == nil or held.baseName ~= cells.itemName))
         or tonumber(held.count) ~= cells.count
         or tonumber(held.buyoutCopper) ~= cells.paid
-        or not pendingIsHere(held, cells.realmKey, cells.who)
+        or not (pendingIsHere(held, cells.realmKey, cells.who) or (claim and stand.sameHouse(
+            stand.named(held.realmFaction), cells.realmKey, held.character, cells.who)))
         or not sentForBooking(held.at, expiry) or not notBefore(held.at, expiry) then
         return nil
     end
@@ -4414,7 +4478,7 @@ local function takeBooked(self, cells, expiry, peek)
     pruneClaims(booked, cells.now)
     local best, bestGap
     for index, held in ipairs(booked) do
-        local gap = invoiceGap(held, cells, expiry, sentAfterBooking)
+        local gap = invoiceGap(held, cells, expiry, sentAfterBooking, true)
         if gap and (best == nil or gap < bestGap) then best, bestGap = index, gap end
     end
     if best == nil then return false end
@@ -4661,13 +4725,13 @@ local function locateMail(read, digest, reading, index)
     return first
 end
 
--- One mail's claim: a mark that answers it, else a purchase this lane booked when its
--- window confirmed it, else an outstanding attempt it confirms, booked NOW. A mark it
--- takes or writes goes into `used`, spent for the rest of the read.
-local function claimMail(self, used, cells, expiry)
+-- One mail's claim: a mark that answers it (not under `claimsOnly`), else a purchase this
+-- lane booked when its window confirmed it, else an outstanding attempt it confirms, booked
+-- NOW. A mark it takes or writes goes into `used`, spent for the rest of the read.
+local function claimMail(self, used, cells, expiry, claimsOnly)
     local mail = { digest = cells.digest, expiry = expiry, realmKey = cells.realmKey,
         character = cells.who }
-    if consumedMark(self, mail, used) then return true end
+    if not claimsOnly and consumedMark(self, mail, used) then return true end
     local booking = takeBooked(self, cells, expiry)
     if booking then
         local row = markConsumed(self, mail, cells.now, booking.at)
@@ -4786,7 +4850,7 @@ local function assignTwins(self, read, cells)
         for _, entry in ipairs(twins) do
             if read.assigned[entry.index] == nil then
                 for order, held in ipairs(booked) do
-                    local gap = invoiceGap(held, cells, entry.expiry, sentAfterBooking)
+                    local gap = invoiceGap(held, cells, entry.expiry, sentAfterBooking, true)
                     if gap then
                         options[#options + 1] = { entry = entry, row = held, order = order,
                             gap = gap }
@@ -4852,17 +4916,19 @@ end
 -- show has no read to be counted in, so it is answered on its own by every mark that
 -- could be its: the direction that never books a purchase twice. Answers exactly true or
 -- false. `daysLeft` is the mail header's own, which dates the mail (`markAnswers` says
--- why that matters); `index` is where the sweep read it.
+-- why that matters); `index` is where the sweep read it. `used` is the claims a pass over
+-- mails no inbox read shows (a booking of held invoices) has spent: each answers one of
+-- them, as each answers one twin of a read. `claimsOnly` asks such a pass's question of
+-- the bookings and attempts alone, never of the marks.
 local function claimInvoice(self, invoiceType, sender, subject, itemName, count, paid,
-                            daysLeft, index)
+                            daysLeft, index, used, claimsOnly)
     if invoiceType ~= "buyer" then return false end
     count, paid = tonumber(count), tonumber(paid)
     if not count or not paid then return false end
     local key = invoiceKey(sender, subject, itemName, count, paid)
     if not key then return false end
 
-    local okRealm, realmKey = guarded(self.GetRealmKey, self)
-    realmKey = (okRealm and type(realmKey) == "string") and realmKey or nil
+    local realmKey, unnamed = stand.key(self)
     local who = BBB:GetPlayerName()
     who = type(who) == "string" and who or nil
     local okNow, now = guarded(self.ServerNow, self)
@@ -4871,17 +4937,18 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     -- The mail as the mark knows it: what it says, when it expires, and whose
     -- mailbox it is in.
     local cells = { digest = digestOf(key), itemName = itemName, count = count, paid = paid,
-        now = now, realmKey = realmKey, who = who }
+        now = now, realmKey = unnamed and stand.anywhere or realmKey, who = who }
     local expiry = invoiceExpiry(now, daysLeft)
-    local mail = { digest = cells.digest, expiry = expiry, realmKey = realmKey,
+    local mail = { digest = cells.digest, expiry = expiry, realmKey = cells.realmKey,
         character = who }
     -- Nothing could own it: answered without a second look at the inbox.
-    if not consumedMark(self, mail, {}, true)
+    if (claimsOnly or not consumedMark(self, mail, used or {}, true))
         and not takeBooked(self, cells, expiry, true)
         and not matchPending(self, cells, expiry, true)
     then
         return false
     end
+    if used or claimsOnly then return claimMail(self, used or {}, cells, expiry, claimsOnly) end
 
     local read = currentRead()
     if read.census == nil then read.census = inboxCensus(now) or false end
@@ -4905,14 +4972,63 @@ end
 --- Whether the guided-buying lane owns this BUYER invoice — booked it already, or
 --- books it now — so the mail lane books nothing for it. `invoice` is the mail
 --- lane's own reading: `{ invoiceType, itemName, count, bid, sender, subject,
---- daysLeft }`, where `bid` is the invoice's amount paid and `daysLeft` the header's
---- (it dates the mail, so a later identical purchase is not taken for this one).
---- Answers exactly `true` or `false`, and never raises into the caller's walk.
+--- daysLeft, used, claimsOnly }`, where `bid` is the invoice's amount paid, `daysLeft` the
+--- header's (it dates the mail, so a later identical purchase is not taken for this one),
+--- `used`, where present, the claims spent so far by a pass over mails no inbox read shows,
+--- and `claimsOnly` a held mail asked again, which no mark answers. Answers exactly `true`
+--- or `false`, and never raises into the caller's walk.
 function BBB:AHBuyClaimsInvoice(invoice)
     if type(invoice) ~= "table" then return false end
+    local used = type(invoice.used) == "table" and invoice.used or nil
     local ok, claimed = pcall(claimInvoice, self, invoice.invoiceType, invoice.sender,
-        invoice.subject, invoice.itemName, invoice.count, invoice.bid, invoice.daysLeft)
+        invoice.subject, invoice.itemName, invoice.count, invoice.bid, invoice.daysLeft, nil,
+        used, invoice.claimsOnly == true)
     return ok and claimed == true
+end
+
+--- IdentityRepair.lua's pass over this lane's rows once the realm is known (`ctx` is
+--- its context). Only on an established identity (`ctx.legacy`: the upload realm is the
+--- known realm and the faction is read), so the market a row takes is the upload realm's and
+--- never a realm only known, which another could replace before its mail is read: a row this
+--- session wrote naming no market takes it, and so does a row an earlier build stamped with
+--- the realm placeholder where the row is this character's, no character of its name stands
+--- anywhere else and it can still answer a mail: an attempt inside the invoice match window,
+--- a claim inside the claim retention, so its invoice is claimed (or its attempt confirmed) as
+--- one. Answers how many rows it keyed.
+function BBB:AHBuyRepairRealmRows(ctx)
+    if type(ctx) ~= "table" or type(ctx.realmKey) ~= "string" then return 0 end
+    local store = select(2, pcall(function() return self.db.global.shopping end))
+    if type(store) ~= "table" then return 0 end
+    local claims = type(store.claims) == "table" and store.claims or {}
+    local window = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_MATCH_WINDOW, 48 * 60 * 60))
+    local retention = math.max(0,
+        BBB.StoredBound(BBB.AH_BUY_CLAIM_RETENTION, 31 * 24 * 60 * 60))
+    local now = tonumber(ctx.now)
+    local keyed = 0
+    for name, rows in pairs({ pending = store.pending, booked = claims.booked,
+        consumed = claims.consumed }) do
+        -- A claim answers its mail for as long as it is kept, so one left under the
+        -- placeholder lets the mail lane book that purchase again.
+        local reach = name == "pending" and window or retention
+        if type(rows) == "table" then
+            for _, row in ipairs(rows) do
+                if type(row) == "table" then
+                    local at = tonumber(row.at)
+                    if ctx.legacy == true and stand.unkeyed[row] and row.realmFaction == nil then
+                        row.realmFaction = ctx.realmKey
+                        keyed = keyed + 1
+                        stand.unkeyed[row] = nil
+                    elseif ctx.legacy == true and row.realmFaction == ctx.placeholderRealmKey
+                        and row.character == ctx.name and now and at and now - at <= reach
+                        and ctx.nameDecidable then
+                        row.realmFaction = ctx.realmKey
+                        keyed = keyed + 1
+                    end
+                end
+            end
+        end
+    end
+    return keyed
 end
 
 -- The bounded walk, run once per vouched inbox update.

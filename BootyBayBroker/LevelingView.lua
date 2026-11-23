@@ -402,6 +402,8 @@ function W.noPrices()
     end
     if cause == "off" then
         return label("CRAFT_LEVEL_NO_PRICES_OFF", "Prices are switched off in the addon.")
+    elseif cause == "identity" and callable(BBB.IdentityNoFiguresText) then
+        return BBB:IdentityNoFiguresText()
     elseif cause == "no_pool" then
         return label("CRAFT_LEVEL_NO_PRICES_NO_POOL", "This realm has no market prices.")
     elseif cause == "lapsed" then

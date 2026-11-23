@@ -7134,6 +7134,134 @@ L["DESTROY_STOP_IDENTITY"] = "The game would not name that stack."
 -- down: _ONE where the game has Disenchant alone (WoW Forever), _ALL where it has all three.
 L["DESTROY_NO_SPELL_ONE"] = "This character cannot disenchant."
 L["DESTROY_NO_SPELL_ALL"] = "This character cannot disenchant, mill or prospect."
+-- /bbb realm forget's answer (Identity.lua): the character file's record of its realm is gone.
+L["CMD_REALM_FORGOTTEN"] = "This character's realm record is cleared."
+-- Identity voice and the desktop app's notices (Notices.lua)
+-- What stops is sync (the Dashboard card's own word): sales, held invoices and gold are
+-- still kept in game. UNRESOLVED is said only where no realm is known at all; UNCONFIRMED
+-- for every known realm that keys no upload.
+L["IDENTITY_CHAT_UNRESOLVED"] = "Your realm is unreadable, so prices and sync are paused."
+L["IDENTITY_CHAT_UNCONFIRMED"] = "Your realm cannot be confirmed, so sync is paused."
+L["IDENTITY_CHAT_PARTIAL"] = "Your character is not fully readable, so sync is paused."
+-- PARTIAL where the unread part (the region, or a faction-keyed house's faction) shuts prices too.
+L["IDENTITY_CHAT_PARTIAL_PRICES"] = "Your character is not fully readable, so prices and sync are paused."
+-- On an install no desktop app has written nothing syncs: only a pause of prices is said.
+L["IDENTITY_CHAT_UNRESOLVED_STANDALONE"] = "Your realm is unreadable, so prices are paused."
+L["IDENTITY_CHAT_PARTIAL_PRICES_STANDALONE"] = "Your character is not fully readable, so prices"
+    .. " are paused."
+-- %s is the addon version the desktop app installed while the game ran ("0.77.0").
+L["NOTICE_ADDON_ON_DISK"] = "Version %s is installed. Type /reload to load it."
+-- /bbb status's first line while the identity cannot key an upload.
+L["CMD_STATUS_VERDICT_IDENTITY"] = "Your realm is unreadable, so prices and sync are paused"
+    .. " until it is readable."
+L["CMD_STATUS_VERDICT_IDENTITY_UNCONFIRMED"] = "Your realm cannot be confirmed, so sync is"
+    .. " paused until it is confirmed."
+-- %s lists the parts the game does not name, joined from IDENTITY_PART_*.
+L["CMD_STATUS_VERDICT_IDENTITY_PARTIAL"] = "Your character is not fully readable (%s), so sync"
+    .. " is paused until it is readable."
+L["CMD_STATUS_VERDICT_IDENTITY_PARTIAL_PRICES"] = "Your character is not fully readable (%s), so"
+    .. " prices and sync are paused until it is readable."
+-- IDENTITY and PARTIAL_PRICES on an install no desktop app has written, which syncs nothing.
+L["CMD_STATUS_VERDICT_IDENTITY_STANDALONE"] = "Your realm is unreadable, so prices are paused"
+    .. " until it is readable."
+L["CMD_STATUS_VERDICT_IDENTITY_PARTIAL_PRICES_STANDALONE"] = "Your character is not fully"
+    .. " readable (%s), so prices are paused until it is readable."
+L["IDENTITY_PART_REALM"] = "realm"
+L["IDENTITY_PART_REGION"] = "region"
+L["IDENTITY_PART_FACTION"] = "faction"
+L["IDENTITY_PART_NAME"] = "name"
+-- Where a status sentence would name the realm and none is known.
+L["STATUS_REALM_UNKNOWN"] = "realm unknown"
+-- CMD_STATUS_IDENTITY's row with no realm known: version, game version.
+L["CMD_STATUS_IDENTITY_NO_REALM"] = "v%s · %s · realm unknown"
+-- The collection verdict's closed rung (a short fact, no stop).
+L["STATUS_COLLECTION_REALM_UNREADABLE"] = "Realm unreadable: sync is paused"
+L["STATUS_COLLECTION_REALM_UNCONFIRMED"] = "Realm not confirmed: sync is paused"
+L["STATUS_COLLECTION_IDENTITY"] = "Character not fully readable: sync is paused"
+-- The Dashboard's status card: the warning row's name, its warning, and its hover's rows.
+L["UI_DASH_STATUS_IDENTITY_REALM"] = "Realm"
+L["UI_DASH_STATUS_IDENTITY_CHARACTER"] = "Character"
+L["UI_DASH_STATUS_IDENTITY_UNREADABLE"] = "Unreadable"
+L["UI_DASH_STATUS_IDENTITY_UNCONFIRMED"] = "Unconfirmed"
+L["UI_DASH_STATUS_IDENTITY_PARTLY"] = "Partly read"
+L["UI_DASH_IDENTITY_TIP_MISSING"] = "Unreadable"
+L["UI_DASH_IDENTITY_TIP_SINCE"] = "Since"
+-- The price row, the item value and the crafting, Leveling and Market empty states while no
+-- realm is known; each _PARTLY or _PARTIAL twin where the realm is known and the region or
+-- faction is not.
+L["UI_DASH_STATUS_REALM_UNKNOWN"] = "Realm unknown"
+L["UI_DASH_STATUS_CHARACTER_PARTLY"] = "Character partly read"
+L["UI_DASH_VALUE_IDENTITY"] = "No prices: this character's realm is unreadable"
+L["UI_DASH_VALUE_IDENTITY_PARTLY"] = "No prices: this character is not fully readable"
+L["CRAFT_NO_PRICES_IDENTITY"] = "This character's realm is unreadable, so no prices load."
+L["CRAFT_NO_PRICES_IDENTITY_PARTIAL"] = "This character is not fully readable, so no prices load."
+-- Identity resilience: what the game shows once is kept (a scan refusal, the Ledger's rebuilt rows).
+L["SCANMSG_IDENTITY_NOT_ASKED"] = "Not scanned: realm or faction could not be read."
+L["UI_LEDGER_KIND_RECOVERED"] = "%s*"
+L["UI_LEDGER_RECOVERED_HOVER"] = "Rebuilt from the mail history."
+L["UI_LEDGER_PRICE_NOT_RECORDED"] = "Price not recorded."
+
+-- ── Farm routes (FarmRoute.lua, FarmRouteView.lua; WoW Forever) ──────────────────
+-- The section's sidebar row and its hover; the loops are mining routes ridden on a mount.
+L["UI_NAV_FARM_ROUTES"] = "Farm routes"
+L["UI_NAV_HINT_FARM_ROUTES"] = "Mining loops on your minimap and world map, with an arrow that leads you round."
+-- A card's name: the route's size, the smallest around one stronghold, the largest across
+-- the zone.
+L["FARM_ROUTE_TIGHT"] = "Tight"
+L["FARM_ROUTE_MEDIUM"] = "Medium"
+L["FARM_ROUTE_WIDE"] = "Zone-wide"
+-- Under a card's name: the route's spot count, then one lap's time as ridden (riding, the stops
+-- to mine and the fights riders met), in seconds under two minutes, else in minutes.
+L["FARM_ROUTE_META_SECONDS"] = "%d spots · %d s a lap"
+L["FARM_ROUTE_META_MINUTES"] = "%d spots · %d min a lap"
+-- What the route's ores bring in an hour at the prices held; %s is the money. The figure's
+-- age follows it on its own.
+L["FARM_ROUTE_GOLD"] = "About %s an hour"
+-- A card's press: ride the route, or stop the one ridden.
+L["FARM_ROUTE_RIDE"] = "Ride"
+L["FARM_ROUTE_STOP"] = "Stop"
+-- In the lap line's place on the card ridden, while the route is not led along: why, as one
+-- clause. The loop is the whole route, drawn on the world map and the minimap; the arrow
+-- points the way round it, and the trail is the walked line back to it from off it.
+L["FARM_ROUTE_WAIT_FAR"] = "Too far: the loop is on your world map"
+-- Too far where the loop is not drawn on the world map.
+L["FARM_ROUTE_WAIT_AWAY"] = "Too far from the loop"
+L["FARM_ROUTE_WAIT_POSITION"] = "Waiting for your position"
+L["FARM_ROUTE_WAIT_DEAD"] = "Waiting while you are dead"
+L["FARM_ROUTE_WAIT_TAXI"] = "Waiting while you fly"
+L["FARM_ROUTE_WAIT_INSTANCE"] = "Waiting while you are in an instance"
+L["FARM_ROUTE_WAIT_HELD"] = "Another addon is using the arrow or trail"
+L["FARM_ROUTE_WAIT_REFUSED"] = "No way found back to the loop"
+-- The same line where the game gives the addon no timer or no clock to follow the route by
+-- (Ride then starts nothing).
+L["FARM_ROUTE_NO_TIMER"] = "The game gave no timer"
+L["FARM_ROUTE_NO_CLOCK"] = "The game gave no clock"
+-- The same line while a trip the card's Directions press handed Ferryman, the travel addon,
+-- leads the player to the loop; not a warning.
+L["FARM_ROUTE_WAIT_TRIP"] = "Ferryman is leading you to the loop"
+-- The hover of the section's zone chooser, where two or more zones have routes.
+L["FARM_ROUTE_ZONE_HINT"] = "Choose which zone's routes to show."
+-- The hover of a card's spots and lap line: what the lap's time counts.
+L["FARM_ROUTE_LAP_TIP"] = "With mining stops and the fights riders met."
+-- The help row of /bbb route, after "  route — "; lower case like the other meanings.
+L["CMD_HELP_MEANING_ROUTE"] = "your farm routes; /bbb route stop ends the one you ride"
+-- /bbb route stop's answers.
+L["CMD_ROUTE_STOPPED"] = "Farm route stopped."
+L["CMD_ROUTE_IDLE"] = "No farm route is running."
+
+-- ── Chests on the map (ChestMarks.lua; WoW Forever) ──────────────────────────────
+-- Settings, General tab: the heading over the two switches. The marks stand on the world
+-- map and the minimap.
+L["PREF_GROUP_MAP"] = "Map"
+-- The switch that marks each place where a chest has been found.
+L["PREF_CHESTS_LABEL"] = "Chests"
+L["PREF_CHESTS"] = "Chests on the map"
+-- Its hover. A chest moves among several places, so a mark promises none.
+L["PREF_CHESTS_HINT"] = "Places where players have found chests; one is not always there."
+-- Under it: also the boxes only a character who picks locks opens (footlockers, strongboxes).
+-- The label is the skill's name, or "locks" where that name would be the tab's longest label.
+L["PREF_CHESTS_LOCKED_LABEL"] = "Lockpicking"
+L["PREF_CHESTS_LOCKED"] = "Locked boxes too"
 
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────

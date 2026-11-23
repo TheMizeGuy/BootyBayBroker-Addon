@@ -1443,8 +1443,15 @@ end
 -- client could not answer; never raises.
 function BBB:CapabilityIdentity()
     local buildVersion, iface = buildInfo()
+    -- With no realm known the data key would carry the realm placeholder.
+    local realm
+    if type(self.KnownRealmKey) == "function" and guardedString(self, "KnownRealmKey") == nil then
+        realm = BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+    else
+        realm = guardedString(self, "GetDataKey")
+    end
     return {
-        realm = guardedString(self, "GetDataKey"),
+        realm = realm,
         faction = guardedString(self, "GetFactionKey"),
         gameVersion = guardedString(self, "GetGameVersion"),
         build = buildVersion,

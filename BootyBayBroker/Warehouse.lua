@@ -63,13 +63,17 @@ end
 
 -- This character's key for a "this character only" rule: Collectors.lua's key where the
 -- client names its upload region, else realm and name, since a rule is a local preference
--- that must work with no upload lane at all.
+-- that must work with no upload lane at all. Retail and WoW Forever build it from the known
+-- realm (IdentityRepair.lua), so a recalled realm keys a rule as a first-hand one does and
+-- a client that knows none names no character rather than a placeholder.
 local function characterKey(self)
-    local key = ask(self, "GetCharacterKey")
+    local known = callable(self.KnownCharacterKey)
+    local key = ask(self, known and "KnownCharacterKey" or "GetCharacterKey")
     if type(key) == "string" and key ~= "" and #key <= MAX_CHAR_BYTES then return key end
     local name = ask(self, "GetPlayerName")
-    local realm = ask(self, "GetRealmName")
+    local realm = ask(self, known and "GetKnownRealmName" or "GetRealmName")
     if type(name) ~= "string" or name == "" then return nil end
+    if known and (type(realm) ~= "string" or realm == "") then return nil end
     key = "local/" .. (type(realm) == "string" and realm or "?") .. "/" .. name
     if #key > MAX_CHAR_BYTES then return nil end
     return key
@@ -279,10 +283,11 @@ local function checkFields(fields, base)
     return { item = item, pol = pol, n = n, bankKeep = bankKeep }
 end
 
--- The stored index of rule `id`, or nil.
+-- The stored index of rule `id`, or nil. The id is read as readRule reads it, so a rule
+-- whose id was stored as text is found by the number the list shows.
 local function indexOf(section, id)
     for index, raw in ipairs(section.rules) do
-        if type(raw) == "table" and raw.id == id then return index end
+        if type(raw) == "table" and wholeNumber(raw.id, 1, 2 ^ 31) == id then return index end
     end
     return nil
 end
@@ -363,6 +368,67 @@ function BBB:WarehouseSetRule(id, fields)
     stored.char = char
     if fields.on ~= nil then stored.on = fields.on and true or false end
     return true
+end
+
+-- The name a character key an earlier build wrote under the realm placeholder names:
+-- "local/UnknownRealm/<Name>", "local/?/<Name>", or "<REGION>/UnknownRealm/<Name>" in
+-- this region.
+local function placeholderName(char, regionKey)
+    if type(char) ~= "string" then return nil end
+    local prefix, name = char:match("^([^/]+)/UnknownRealm/(.+)$")
+    if prefix ~= nil then
+        if prefix == "local" or prefix == regionKey then return name end
+        return nil
+    end
+    return char:match("^local/%?/(.+)$")
+end
+
+--- IdentityRepair.lua's pass once the identity is established (`ctx` is its context): a
+--- rule an earlier build limited to a placeholder character key naming this character is
+--- this character's again where no character of this name stands anywhere else. Where this
+--- character already has a rule for the item, the later of the two (the larger id: ids only
+--- grow) stays, as the player's edit would have kept it, and the other goes; of two
+--- placeholder rules for one item the later is kept. Answers how many rules it re-keyed or
+--- dropped.
+function BBB:WarehouseRepairRealmKey(ctx)
+    if type(ctx) ~= "table" or ctx.legacy ~= true or type(ctx.name) ~= "string" then return 0 end
+    local section = storeRead(self)
+    local mine = section and characterKey(self)
+    if mine == nil then return 0 end
+    -- One walk: the placeholder rules naming this character, and this character's own rule
+    -- for each item (the later where a hand-edited store holds two).
+    local found, held = {}, {}
+    for _, raw in ipairs(section.rules) do
+        local rule = readRule(raw)
+        if rule ~= nil and placeholderName(rule.char, ctx.regionKey) == ctx.name then
+            found[#found + 1] = { raw = raw, rule = rule }
+        elseif rule ~= nil and rule.char == mine and rule.item ~= nil
+            and (held[rule.item] == nil or held[rule.item].rule.id < rule.id) then
+            held[rule.item] = { raw = raw, rule = rule }
+        end
+    end
+    if #found == 0 or not ctx.nameDecidable then return 0 end
+    table.sort(found, function(a, b) return a.rule.id > b.rule.id end)
+    local gone = {}
+    for _, entry in ipairs(found) do
+        local standing = entry.rule.item ~= nil and held[entry.rule.item] or nil
+        if standing == nil or standing.rule.id < entry.rule.id then
+            if standing ~= nil then gone[standing.raw] = true end
+            entry.raw.char = mine
+            if entry.rule.item ~= nil then held[entry.rule.item] = entry end
+        else
+            gone[entry.raw] = true
+        end
+    end
+    if next(gone) ~= nil then
+        local kept = {}
+        for _, raw in ipairs(section.rules) do
+            if not gone[raw] then kept[#kept + 1] = raw end
+        end
+        for index = #section.rules, 1, -1 do section.rules[index] = nil end
+        for index, raw in ipairs(kept) do section.rules[index] = raw end
+    end
+    return #found
 end
 
 --- Remove a rule. Answers true, or nil and the refusal.

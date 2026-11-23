@@ -320,6 +320,48 @@ declare({
     end,
 }, cell("chat", "watch"))
 
+-- Where chests have been found, as marks on the map (ChestMarks.lua: WoW Forever, where the
+-- addon that draws them is installed), and under it, offered only while that is on, the
+-- kinds that take lockpicking. A change is handed over at once. On the General tab: In
+-- game has no row to spare. The world map's chest menu writes the same two cells.
+local function chestsOffered(self)
+    return answers(self, "ChestMarksOffered") and self:ProfileTable("chests") ~= nil
+end
+
+local function chestsApply(self)
+    if callable(self.ChestMarksRefresh) then self:ChestMarksRefresh() end
+end
+
+-- The kinds hidden one by one from the world map's chest menu (ChestMapButton.lua) belong to
+-- this switch: Restore defaults shows every kind again with the marks on.
+local function chestsHidden(self) return answers(self, "ChestKindsHidden") end
+
+declare({
+    id = "chests", page = "general", group = "map", kind = "toggle", default = true,
+    offered = chestsOffered, apply = chestsApply,
+    atDefault = function(self) return self:Preference("chests") ~= false and not chestsHidden(self) end,
+    reset = function(self)
+        local t = self:ProfileTable("chests")
+        if not t then return false end
+        t.marks, t.hidden = true, nil
+        return true
+    end,
+    label = function() return label("PREF_CHESTS_LABEL", "Chests") end,
+    text = function() return label("PREF_CHESTS", "Chests on the map") end,
+    hint = function()
+        return label("PREF_CHESTS_HINT",
+            "Places where players have found chests; one is not always there.")
+    end,
+}, cell("chests", "marks"))
+
+declare({
+    id = "chests.locked", page = "general", group = "map", kind = "toggle", default = false,
+    needs = "chests", apply = chestsApply,
+    offered = function(self) return chestsOffered(self) and self:Preference("chests") == true end,
+    label = function() return label("PREF_CHESTS_LOCKED_LABEL", "Lockpicking") end,
+    text = function() return label("PREF_CHESTS_LOCKED", "Locked boxes too") end,
+}, cell("chests", "locked", true))
+
 -- In the game: what the addon draws on the game's own windows.
 
 declare({

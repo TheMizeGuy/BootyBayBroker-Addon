@@ -91,7 +91,7 @@ local DOCK_MOUNTS = { auto = true, companion = true }
 
 -- ── The sidebar nav ─────────────────────────────────────────────────────────
 --
--- Fourteen sections, Leveling's optional, in five groups (headers not selectable). The
+-- Fifteen sections, Leveling's and Farm routes' optional, in five groups (headers not selectable). The
 -- ORDER is the contract, in one array the builder, the walker and the tests read. Every
 -- label is a resolver holding its literal key and fallback (the shape test_locales reads).
 -- An `optional` row is a section only once a file registers it (UI.RegisterSection): on a
@@ -117,6 +117,8 @@ local NAV = {
       text = function() return label("UI_NAV_CRAFTING", "Crafting") end },
     { id = "leveling", icon = "leveling", optional = true,
       text = function() return label("UI_NAV_LEVELING", "Leveling") end },
+    { id = "routes", icon = "routes", optional = true,
+      text = function() return label("UI_NAV_FARM_ROUTES", "Farm routes") end },
     { group = "logistics",
       text = function() return label("UI_GROUP_LOGISTICS", "Logistics") end },
     { id = "mail", icon = "mail",
@@ -177,6 +179,10 @@ local NAV_HINT = {
     leveling = function()
         return label("UI_NAV_HINT_LEVELING",
             "The cheapest route to the skill you choose, counting your crafting time, at your prices.")
+    end,
+    routes = function()
+        return label("UI_NAV_HINT_FARM_ROUTES",
+            "Mining loops on your minimap and world map, with an arrow that leads you round.")
     end,
     mail = function()
         return label("UI_NAV_HINT_MAIL",
@@ -3377,7 +3383,8 @@ end
 -- The tabs in order, each with the registry page it holds (Help holds none) and its
 -- groups in order; a group is `section[name]`.
 grid.SETTINGS_TABS = {
-    { id = "general", page = "general", groups = { "window", "display", "sound", "chat" } },
+    { id = "general", page = "general",
+      groups = { "window", "display", "sound", "chat", "map" } },
     { id = "game", page = "game",
       groups = { "tooltip", "bags", "professions", "panels", "vendor" } },
     { id = "auction", page = "auction",
@@ -3389,6 +3396,7 @@ grid.SETTINGS_TABS = {
 grid.PREF_GROUPS = {
     sound = function() return label("PREF_GROUP_SOUND", "Sound") end,
     chat = function() return label("PREF_GROUP_CHAT", "Chat") end,
+    map = function() return label("PREF_GROUP_MAP", "Map") end,
     tooltip = function() return label("PREF_GROUP_TOOLTIP", "Item tooltips") end,
     bags = function() return label("PREF_GROUP_BAGS", "Bags") end,
     professions = function() return label("PREF_GROUP_PROFESSIONS", "Profession window") end,
@@ -3746,12 +3754,12 @@ local function layoutWindowPanel(section, width)
     placeAt(section.scale, "LEFT", panel, column, y + rowH / 2)
     if section.reset then
         -- After the stepper it resets, on the same row; under it where the row has
-        -- no room.
+        -- no room, from the group's left edge where the column leaves too little.
         local resetW = section.reset:FitWidth()
         local x = grid.besideColumn(section, column)
         if x + resetW > width then
             y = y + rowH + gapY
-            x = column
+            x = column + resetW > width and 0 or column
         end
         placeAt(section.reset, "LEFT", panel, x, y + rowH / 2)
     end
@@ -5550,6 +5558,16 @@ function grid.prefs.tabRoom(section)
     return width
 end
 
+-- The tabs laid out, folded into rows where one row leaves the press no room, and the
+-- row they stand on as tall as those rows.
+function grid.prefs.layTabs(section)
+    local tabs = section.tabs
+    if tabs == nil then return end
+    tabs:Layout()
+    local _, tall = tabs:Rows()
+    call(section.tabRow, "SetHeight", math.max(tonumber(tall) or 0, themeRow("header", 22)))
+end
+
 -- A tab chosen: its groups, the press for its page, and the page back at its top.
 function grid.prefs.showTab(win, section, id)
     if section.tab == id then return false end
@@ -5558,7 +5576,7 @@ function grid.prefs.showTab(win, section, id)
     if section.syncing then return true end
     grid.prefs.showGroups(section)
     grid.prefs.paintRestore(section)
-    if section.tabs ~= nil then section.tabs:Layout() end
+    grid.prefs.layTabs(section)
     section:Reflow()
     section:ScrollTo(0)
     return true
@@ -5607,7 +5625,7 @@ function grid.prefs.sync(section)
     end
     grid.prefs.showGroups(section)
     grid.prefs.paintRestore(section)
-    if tabs ~= nil then tabs:Layout() end
+    grid.prefs.layTabs(section)
     return moved
 end
 
@@ -6071,14 +6089,14 @@ local function buildSettings(win, host)
             { id = "help", key = "UI_SETTINGS_TAB_HELP", fallback = "Help" },
         },
         -- As wide as their words; the chosen tab wears the card it opens into.
-        fit = true, ground = "bg.card", selected = section.tab,
+        fit = true, wrap = true, ground = "bg.card", selected = section.tab,
         room = function() return grid.prefs.tabRoom(section) end,
         point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
         onSelect = function(id) grid.prefs.showTab(win, section, id) end,
     })
     call(tabRow, "SetScript", "OnSizeChanged", function(self, width)
         self._width = tonumber(width)
-        if section.tabs ~= nil then section.tabs:Layout() end
+        grid.prefs.layTabs(section)
     end)
 
     function section:PreferenceControl(id) return grid.prefs.control(self, id) end
@@ -6087,7 +6105,7 @@ local function buildSettings(win, host)
     -- moves every caption's measured width, so the section re-lays itself.
     function section:OnThemeChanged(kind)
         if kind ~= nil and kind ~= "scale" then return end
-        if self.tabs ~= nil then self.tabs:Layout() end
+        grid.prefs.layTabs(self)
         self:Reflow()
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(section) end

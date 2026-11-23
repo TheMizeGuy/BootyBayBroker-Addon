@@ -2015,10 +2015,16 @@ end
 -- the data key (the bare realm on Retail) and the display spelling.
 local function realmFactionScopeMatches(self, value)
     if type(value) ~= "string" or value == "" then return false end
-    local marketOk, marketKey = pcall(self.GetMarketKey, self)
-    if marketOk and marketKey == value then return true end
-    local realmOk, realmKey = pcall(self.GetRealmKey, self)
-    if realmOk and realmKey == value then return true end
+    -- The known-realm keys where IdentityRepair.lua supplies them: with no realm known they
+    -- answer nil, where GetMarketKey and GetRealmKey would answer the placeholder's key.
+    local marketOf = type(self.KnownMarketKey) == "function" and self.KnownMarketKey
+        or self.GetMarketKey
+    local realmOf = type(self.KnownRealmKey) == "function" and self.KnownRealmKey
+        or self.GetRealmKey
+    local marketOk, marketKey = pcall(marketOf, self)
+    if marketOk and marketKey ~= nil and marketKey == value then return true end
+    local realmOk, realmKey = pcall(realmOf, self)
+    if realmOk and realmKey ~= nil and realmKey == value then return true end
     local displayKey = displayMarketKey(self)
     return displayKey ~= nil and displayKey == value
 end

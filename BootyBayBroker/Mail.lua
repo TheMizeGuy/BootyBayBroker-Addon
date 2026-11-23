@@ -83,6 +83,85 @@ local MAX_INVOICE_OCCURRENCE = 64
 -- across a reload.
 local MAX_INVOICE_RETIRED = 256
 
+-- ── Invoices held for want of a realm ───────────────────────────────────────
+--
+-- Retail and WoW Forever: a sweep that cannot name an upload realm (a realm only known,
+-- recalled or disputed counts as none) still reads every invoice, matches identities among
+-- the mails it holds, and keeps each new one's cells with its sweep's server clock and walk
+-- order in the character file, so a mail taken meanwhile does not take its sale with it.
+-- They are booked through the same writer, each at its own time, once the upload realm is
+-- named (bookHeld).
+local HELD = {
+    KEY = "heldInvoices",
+    SHAPE = 1,
+    -- What a held identity starts with: a control byte no realm key starts with.
+    PREFIX = "\031held" .. INVOICE_SEPARATOR,
+}
+local MAX_HELD_INVOICES = 200
+-- A sender or subject longer than this could never fit a stored pre-image.
+local MAX_HELD_TEXT_BYTES = 256
+-- The ledger's refusals no later booking turns: the row leaves the journal, counted.
+HELD.FINAL = { unsupported_kind = true, invalid_basis = true, invalid_details = true }
+
+-- The character this file is, through the addon's own reader, or nil.
+function HELD.live()
+    if type(BBB.GetPlayerName) ~= "function" then return nil end
+    local ok, name = pcall(BBB.GetPlayerName, BBB)
+    if not (ok and type(name) == "string" and name ~= "" and #name <= MAX_HELD_TEXT_BYTES) then
+        return nil
+    end
+    return name
+end
+
+-- How the journal's stamp stands to the live character (BBB.KeptStanding's words).
+function HELD.standing(store, live)
+    if type(BBB.KeptStanding) == "function" then
+        local ok, standing = pcall(BBB.KeptStanding, store.owner, live)
+        if ok then return standing end
+    end
+    if store.owner == nil then return "none" end
+    return store.owner == live and "mine" or "foreign"
+end
+
+-- The journal, or nil; created on first need. It is one character's, by its name alone. A
+-- character file copied to a character of another name brings its journal, which is never
+-- booked there, and a sweep that holds starts that character's own in its place. One stamped
+-- with no character is taken by the first that opens it. While the name is unreadable it is
+-- neither opened nor replaced.
+function HELD.store(create)
+    local makeDb = BBB.CharacterDb
+    if type(makeDb) ~= "function" then return nil end
+    local live = HELD.live()
+    if not live then return nil end
+    local db = makeDb(create)
+    if type(db) ~= "table" then return nil end
+    local store = db[HELD.KEY]
+    if type(store) == "table" and HELD.standing(store, live) == "foreign" then
+        if not create then return nil end
+        store = nil
+    end
+    if store == nil and create then
+        store = { v = HELD.SHAPE, owner = live, seq = 0, dropped = 0, rows = {} }
+        db[HELD.KEY] = store
+    end
+    if type(store) ~= "table" or store.v ~= HELD.SHAPE or type(store.rows) ~= "table" then
+        return nil
+    end
+    if store.owner == nil then store.owner = live end
+    return store
+end
+
+-- A held mail a later held sweep saw leave: its booking retires it.
+function HELD.markGone(preImage)
+    local store = HELD.store(false)
+    for _, row in ipairs(store and store.rows or {}) do
+        if type(row) == "table" and row.h == preImage then row.g = true end
+    end
+end
+
+-- Assigned below the invoice pass, which it books through.
+local bookHeld
+
 -- Monotonic seconds: GetTime, then time, then 0, each called only if it is a function and
 -- trusted only if it answers a number.
 local function nowSeconds()
@@ -131,9 +210,14 @@ end
 
 local state = freshState(nil)
 
--- Discard RAM state captured under another character; the stored fields stay.
+-- Discard RAM state captured under another character; the stored fields stay. A state no
+-- character owned yet is this character's own visit, named late: it is kept.
 local function claimStateFor(key)
     if not key or key == state.owner then return end
+    if state.owner == nil then
+        state.owner = key
+        return
+    end
     state = freshState(key)
 end
 
@@ -514,11 +598,44 @@ local function hookInvoiceTakes()
     end
 end
 
+-- Whether, on Retail and WoW Forever, the key's faction half cannot be read: a key that
+-- carries one keys nothing with no upload faction, rather than a "Neutral" market no house is.
+function HELD.noFaction(self)
+    return BBB.FIRST_OPEN == true and self.IS_CLASSIC == true
+        and not addonAnswer(self, "GetUploadFaction")
+end
+
+-- The pre-image's first two components with their separators (the realm's market key and
+-- the character), or nil. Only the upload realm keys it: a mail keyed under a realm the
+-- session merely knew and keyed again once the realm settled differs in that component
+-- alone, and would be booked twice. On Retail and WoW Forever the key is spelled from the
+-- upload realm itself, never from GetRealmKey's display fallback.
+local function keyedPrefix(self)
+    local named = componentText(addonAnswer(self, "GetUploadRealmName"), MAX_INVOICE_TEXT_BYTES)
+    if not named or HELD.noFaction(self) then return nil end
+    local realmFactionKey
+    if BBB.FIRST_OPEN == true then
+        local faction = addonAnswer(self, "GetUploadFaction")
+        realmFactionKey = named
+        if self.IS_CLASSIC == true then
+            realmFactionKey = type(faction) == "string"
+                and componentText(named .. "-" .. faction, MAX_INVOICE_TEXT_BYTES) or nil
+        end
+    else
+        realmFactionKey = componentText(addonAnswer(self, "GetRealmKey"), MAX_INVOICE_TEXT_BYTES)
+    end
+    if not realmFactionKey then return nil end
+    local characterName = componentText(BBB:GetPlayerName(), MAX_INVOICE_TEXT_BYTES)
+    if not characterName then return nil end
+    return realmFactionKey .. INVOICE_SEPARATOR .. characterName .. INVOICE_SEPARATOR
+end
+
 -- Everything ONE sweep's invoice pass needs, or nil. The kill switch, a build without
--- Ledger.lua and a client without the reader leave the mails unread for a later sweep;
--- an unresolved realm or character (during a loading screen) waits rather than keying a
--- sale under a blank identity. The server clock is read once; a nil still lets the pass
--- COUNT what it could not key.
+-- Ledger.lua and a client without the reader leave the mails unread for a later sweep; a
+-- named realm with no character (during a loading screen) waits rather than keying a sale
+-- under a blank identity, and with no upload realm, or no faction for a key that carries
+-- one, a Retail or WoW Forever sweep holds what it reads (HELD). The server clock is read
+-- once; a nil still lets the pass COUNT what it could not key.
 local function openInvoicePass(self)
     if BBB.LEDGER_ENABLED == false then return nil end
     if type(self.RecordLedgerObservation) ~= "function" then return nil end
@@ -532,18 +649,9 @@ local function openInvoicePass(self)
     self.ledgerInvoiceApi = "present"
     hookInvoiceTakes()
 
-    -- Fail-closed identity: GetRealmKey would key a sale under the display placeholder.
-    if not addonAnswer(self, "GetUploadRealmName") then return nil end
-    local realmFactionKey = componentText(addonAnswer(self, "GetRealmKey"),
-        MAX_INVOICE_TEXT_BYTES)
-    if not realmFactionKey then return nil end
-    local characterName = componentText(BBB:GetPlayerName(),
-        MAX_INVOICE_TEXT_BYTES)
-    if not characterName then return nil end
-
-    return {
-        realmFactionKey = realmFactionKey,
-        characterName = characterName,
+    local pass = {
+        -- The pre-image's first two components (keyedPrefix), or HELD.PREFIX.
+        prefix = keyedPrefix(self),
         serverNow = identityClock(),
         -- A client that refuses one invoice read refuses them all.
         readable = true,
@@ -555,13 +663,119 @@ local function openInvoicePass(self)
         candidates = {},
         queued = {},
     }
+    if pass.prefix then
+        -- What earlier sweeps held is booked first, so this sweep matches against it.
+        bookHeld(self, pass.prefix)
+        return pass
+    end
+    if BBB.FIRST_OPEN ~= true then return nil end
+    if addonAnswer(self, "GetUploadRealmName") and not HELD.noFaction(self) then return nil end
+    local store = HELD.store(false)
+    pass.hold = true
+    pass.prefix = HELD.PREFIX
+    pass.seq = (store and readCount(store.seq) or 0) + 1
+    -- The held identities, standing in for the seen-set this sweep cannot key into.
+    pass.held = {}
+    for _, row in ipairs(store and store.rows or {}) do
+        if type(row) == "table" and type(row.h) == "string" then pass.held[row.h] = row end
+    end
+    return pass
 end
 
--- The eleven components as the two halves that do not move; the bucket (component 3)
--- and the occurrence (11) are what the probes vary.
-local function preImageHalves(pass, cells)
-    local S = INVOICE_SEPARATOR
-    return pass.realmFactionKey .. S .. pass.characterName .. S, cells.tuple
+-- The live clock's restatement of a held mail's `daysLeft`, read at `heldAt`: the same
+-- expiry, which is what the guided-buying lane dates a mail by.
+local function heldDaysLeft(heldAt, daysLeft)
+    local days, now = tonumber(daysLeft), identityClock()
+    if not days or days ~= days or not now then return daysLeft end
+    return math.max(0, (heldAt + math.floor(days * 86400) - now) / 86400)
+end
+
+-- One bookable invoice into the pass, read live or held: `invoice` carries the invoice's
+-- cells and its header's sender, subject, money (absent stays absent), daysLeft and walk
+-- position; `serverNow` is the clock of the sweep that read it. Answers the candidate.
+local function considerInvoice(self, pass, invoice, serverNow)
+    -- A BUYER invoice may already be AHBuy.lua's: a guided purchase confirmed from this
+    -- same invoice is booked there as purchase_observed, and booking it here too counted
+    -- it twice. Only a `true` answer cedes it (the evidence is destroyed by use). A
+    -- claimed invoice takes part in identity matching only as a HOLDER: it keeps an
+    -- identity it holds, mints none, and is never booked here. The claim is asked about
+    -- `bid`, the amount paid, never `buyout`, which carries the count on WoW Forever. A
+    -- held invoice is asked when it is booked.
+    local claimed = false
+    if invoice.invoiceType == "buyer" and not pass.hold and not invoice.unclaimed then
+        claimed = addonAnswer(self, "AHBuyClaimsInvoice", {
+            invoiceType = invoice.invoiceType,
+            itemName = invoice.itemName,
+            count = readCount(invoice.count),
+            bid = readCopper(invoice.bid),
+            sender = invoice.sender,
+            subject = invoice.subject,
+            -- The header's expiry dates THIS mail apart from a later identical purchase.
+            daysLeft = pass.booking and heldDaysLeft(serverNow, invoice.daysLeft)
+                or invoice.daysLeft,
+            -- A booking's one claim budget: a mark or booking answers one held mail.
+            used = pass.used,
+            claimsOnly = invoice.claimsOnly,
+        }) == true
+    end
+
+    -- From here every refusal of an unclaimed invoice is a counted LOSS.
+    if not serverNow then
+        -- The counter Ledger.lua bumps for the same fact, so the footer shows one number.
+        if not claimed then
+            self.ledgerUnkeyableObservations =
+                faultCount(self.ledgerUnkeyableObservations) + 1
+        end
+        return nil
+    end
+
+    local epoch, bucket = invoiceExpiry(serverNow, invoice.daysLeft)
+    local cells = epoch and invoiceCells(invoice.sender, invoice.subject, invoice)
+    -- A PRESENT cell out of contract is refused visibly, not treated as absent; so is a
+    -- held text no stored pre-image could carry.
+    if not cells or (pass.hold and (#invoice.sender > MAX_HELD_TEXT_BYTES
+        or #invoice.subject > MAX_HELD_TEXT_BYTES)) then
+        pass.partial = true
+        if not claimed then bumpFault(self, "ledgerInvoiceRefusals") end
+        return nil
+    end
+
+    local details
+    if pass.hold then
+        -- What a booking reads back (bookHeld), in short keys: the journal is billed.
+        details = { at = serverNow, w = invoice.walk, s = invoice.sender, j = invoice.subject,
+            m = invoice.money, d = tonumber(invoice.daysLeft), t = invoice.invoiceType,
+            n = componentText(invoice.itemName, MAX_INVOICE_ITEM_NAME_BYTES),
+            c = cells.count, b = cells.bid, o = cells.buyout, p = cells.deposit,
+            x = cells.consignment, k = invoice.commerceAuction and true or nil }
+    else
+        details = {
+            -- No itemId: the server catalogue resolves it, as it must for a null id.
+            itemName = componentText(invoice.itemName, MAX_INVOICE_ITEM_NAME_BYTES),
+            count = cells.count,
+            bidCopper = cells.bid,
+            buyoutCopper = cells.buyout,
+            depositCopper = cells.deposit,
+            -- Absent stays absent, never 0: 0 says the sale cost no cut.
+            consignmentCopper = cells.consignment,
+            attachedMoneyCopper = invoice.money,
+            -- An absent commerceAuction is a legacy client with no commodity category,
+            -- and the wire field is required, so it reads as false.
+            commodity = not not invoice.commerceAuction,
+            invoiceType = invoice.invoiceType,
+            -- The unbucketed instant, so the server can reconcile a straddling pair.
+            expiryEpoch = epoch,
+        }
+    end
+    local candidate = {
+        prefix = pass.prefix,
+        suffix = cells.tuple,
+        bucket = bucket,
+        claimed = claimed,
+        details = details,
+    }
+    pass.candidates[#pass.candidates + 1] = candidate
+    return candidate
 end
 
 -- Observe ONE answering mail; it never touches the copper sum or the sweep's gates.
@@ -601,78 +815,9 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
     end
     if invoice.invoiceType ~= "buyer" and invoice.invoiceType ~= "seller" then return end
 
-    -- A BUYER invoice may already be AHBuy.lua's: a guided purchase confirmed from this
-    -- same invoice is booked there as purchase_observed, and booking it here too counted
-    -- it twice. Only a `true` answer cedes it (the evidence is destroyed by use). A
-    -- claimed invoice takes part in identity matching only as a HOLDER: it keeps an
-    -- identity it holds, mints none, and is never booked here. The claim is asked about
-    -- `bid`, the amount paid, never `buyout`, which carries the count on WoW Forever.
-    local claimed = false
-    if invoice.invoiceType == "buyer" then
-        claimed = addonAnswer(self, "AHBuyClaimsInvoice", {
-            invoiceType = invoice.invoiceType,
-            itemName = invoice.itemName,
-            count = readCount(invoice.count),
-            bid = readCopper(invoice.bid),
-            sender = sender,
-            subject = subject,
-            -- The header's expiry dates THIS mail apart from a later identical purchase.
-            daysLeft = rawDaysLeft,
-        }) == true
-    end
-
-    -- From here every refusal of an unclaimed invoice is a counted LOSS.
-    if not pass.serverNow then
-        -- The counter Ledger.lua bumps for the same fact, so the footer shows one number.
-        if not claimed then
-            self.ledgerUnkeyableObservations =
-                faultCount(self.ledgerUnkeyableObservations) + 1
-        end
-        return
-    end
-
-    local epoch, bucket = invoiceExpiry(pass.serverNow, rawDaysLeft)
-    if not epoch then
-        pass.partial = true
-        if not claimed then bumpFault(self, "ledgerInvoiceRefusals") end
-        return
-    end
-
-    local cells = invoiceCells(sender, subject, invoice)
-    if not cells then
-        -- A PRESENT cell out of contract is refused visibly, not treated as absent.
-        pass.partial = true
-        if not claimed then bumpFault(self, "ledgerInvoiceRefusals") end
-        return
-    end
-    local count, bid, buyout = cells.count, cells.bid, cells.buyout
-    local deposit, consignment = cells.deposit, cells.consignment
-
-    local prefix, suffix = preImageHalves(pass, cells)
-
-    pass.candidates[#pass.candidates + 1] = {
-        prefix = prefix,
-        suffix = suffix,
-        bucket = bucket,
-        claimed = claimed,
-        details = {
-            -- No itemId: the server catalogue resolves it, as it must for a null id.
-            itemName = componentText(invoice.itemName, MAX_INVOICE_ITEM_NAME_BYTES),
-            count = count,
-            bidCopper = bid,
-            buyoutCopper = buyout,
-            depositCopper = deposit,
-            -- Absent stays absent, never 0: 0 says the sale cost no cut.
-            consignmentCopper = consignment,
-            attachedMoneyCopper = attachedMoney,
-            -- An absent commerceAuction is a legacy client with no commodity category,
-            -- and the wire field is required, so it reads as false.
-            commodity = not not invoice.commerceAuction,
-            invoiceType = invoice.invoiceType,
-            -- The unbucketed instant, so the server can reconcile a straddling pair.
-            expiryEpoch = epoch,
-        },
-    }
+    invoice.sender, invoice.subject, invoice.money = sender, subject, attachedMoney
+    invoice.daysLeft, invoice.walk = rawDaysLeft, index
+    considerInvoice(self, pass, invoice, pass.serverNow)
 end
 
 -- ── Identity: which pre-image each mail of a sweep holds ─────────────────────
@@ -696,12 +841,19 @@ end
 -- retired set outlives the session in the ledger store.
 local function resolveInvoiceIdentities(self, pass)
     local held = {}
+    for preImage in pairs(pass.preheld or {}) do held[preImage] = true end
     local previous = state.invoicePresent
     local seenCache = {}
+    -- A held sweep's seen-set is the journal itself.
+    local journal = pass.held
     local function seen(preImage)
         local known = seenCache[preImage]
         if known == nil then
-            known = addonAnswer(self, "LedgerObservationSeen", preImage) and true or false
+            if journal then
+                known = journal[preImage] ~= nil
+            else
+                known = addonAnswer(self, "LedgerObservationSeen", preImage) and true or false
+            end
             seenCache[preImage] = known
         end
         return known
@@ -711,7 +863,11 @@ local function resolveInvoiceIdentities(self, pass)
         if state.invoiceRetired[preImage] then return true end
         local known = retiredCache[preImage]
         if known == nil then
-            known = addonAnswer(self, "LedgerObservationRetired", preImage) and true or false
+            if journal then
+                known = journal[preImage] ~= nil and journal[preImage].g == true
+            else
+                known = addonAnswer(self, "LedgerObservationRetired", preImage) and true or false
+            end
             retiredCache[preImage] = known
         end
         return known
@@ -809,7 +965,11 @@ end
 -- Retire one identity: a bounded FIFO in RAM, and the ledger store's bounded copy, which
 -- survives a /reload.
 local function retireInvoice(self, preImage)
-    addonAnswer(self, "RetireLedgerObservation", preImage)
+    if preImage:sub(1, #HELD.PREFIX) == HELD.PREFIX then
+        HELD.markGone(preImage)
+    else
+        addonAnswer(self, "RetireLedgerObservation", preImage)
+    end
     if state.invoiceRetired[preImage] then return end
     state.invoiceRetired[preImage] = true
     local order = state.invoiceRetiredOrder
@@ -832,15 +992,24 @@ end
 -- This sweep's held set becomes the previous sweep for the next one. What the previous
 -- sweep held and this one does not is retired on a COMPLETE sweep, or against a take of
 -- a mail that held it (its tuple, its bucket first, then one either side); otherwise it
--- carries forward. A take answers at most one missing identity.
-local function settleInvoicePresence(self, held, visible, complete)
+-- carries forward. A take answers at most one missing identity. A sweep that holds (`hold`)
+-- and one that books keep identities of their own kind: neither keys the other's, so neither
+-- can have seen the other's mail leave, and those carry forward.
+local function settleInvoicePresence(self, held, visible, complete, hold)
     local previous = state.invoicePresent
     local shown = state.invoiceVisible
     local takes = state.invoiceTakes
     if previous then
         local gone = {}
         for preImage in pairs(previous) do
-            if not held[preImage] then gone[#gone + 1] = preImage end
+            if not held[preImage] then
+                if (preImage:sub(1, #HELD.PREFIX) == HELD.PREFIX) == (hold == true) then
+                    gone[#gone + 1] = preImage
+                else
+                    held[preImage] = true
+                    if shown and shown[preImage] then visible[preImage] = shown[preImage] end
+                end
+            end
         end
         table.sort(gone)
         local taken = {}
@@ -865,6 +1034,24 @@ local function settleInvoicePresence(self, held, visible, complete)
     state.invoiceVisible = visible
 end
 
+-- A held sweep's new mails into the journal, under their held identity, oldest dropped and
+-- counted past MAX_HELD_INVOICES.
+local function holdInvoices(pass, partial)
+    if #pass.queued == 0 then return end
+    local store = HELD.store(true)
+    if not store then return end
+    store.seq = pass.seq
+    for _, held in ipairs(pass.queued) do
+        held.h, held.q, held.u = held.preImage, pass.seq, partial or nil
+        held.preImage, held.expiryBucket, held.occurrence = nil, nil, nil
+        store.rows[#store.rows + 1] = held
+    end
+    while #store.rows > MAX_HELD_INVOICES do
+        table.remove(store.rows, 1)
+        store.dropped = faultCount(store.dropped) + 1
+    end
+end
+
 -- Settle the sweep's identities and hand its new observations to the one admission gate,
 -- after the walk because identity and `inboxTruncated` need the whole sweep. Truncation
 -- is a coverage fact on the row, never an identity one: a seller whose inbox is always a
@@ -874,9 +1061,10 @@ local function flushInvoicePass(self, pass, truncated)
     if pass.serverNow then
         local held, visible = resolveInvoiceIdentities(self, pass)
         settleInvoicePresence(self, held, visible,
-            not truncated and not pass.partial and pass.readable)
+            not truncated and not pass.partial and pass.readable, pass.hold)
     end
     local partial = truncated or pass.partial
+    if pass.hold then return holdInvoices(pass, partial) end
     for i = 1, #pass.queued do
         local details = pass.queued[i]
         details.inboxTruncated = partial
@@ -889,6 +1077,100 @@ local function flushInvoicePass(self, pass, truncated)
             bumpFault(self, "ledgerInvoiceRefusals")
         end
     end
+end
+
+-- Book every invoice the journal holds through the same writer, each at its own sweep's
+-- time: one pass over them in the order they were read, its identities matched against the
+-- store alone (as a session's first sweep is), a buyer one asked of the guided-buying lane
+-- now, the pass spending each claim once. A held mail a later sweep saw leave is retired
+-- under its real identity; one still in the inbox is held under it by this session's sweeps.
+-- One the store refused keeps the identity it was given, so a twin booked before it cannot
+-- take its place at the next booking; one the store can never take leaves, counted.
+-- Answers how many rows it booked.
+bookHeld = function(self, prefix)
+    local store = HELD.store(false)
+    if not store or #store.rows == 0 then return 0 end
+    local pass = { prefix = prefix, booking = true, readable = true, partial = false,
+        candidates = {}, queued = {}, used = {}, preheld = {} }
+    local fixed = {}
+    for _, held in ipairs(store.rows) do
+        if type(held) == "table" and readCount(held.at) and type(held.h) == "string" then
+            -- Given under another upload realm: resolved again under this one, and asked of
+            -- guided buying's claims again, since one that did not answer there may answer here;
+            -- never of its marks, since only a mail no claim took was given an identity, so a
+            -- mark that answers it is a twin's.
+            local again = type(held.r) == "string" and held.r:sub(1, #prefix) ~= prefix
+            if again then held.r, held.rb, held.ro = nil, nil, nil end
+            -- Only a mail no claim took was given an identity, so it is not asked again: the
+            -- mark a claimed twin left would answer it.
+            local unclaimed = type(held.r) == "string"
+            local candidate = considerInvoice(self, pass, {
+                invoiceType = held.t, itemName = held.n, count = held.c, bid = held.b,
+                buyout = held.o, deposit = held.p, consignment = held.x,
+                commerceAuction = held.k, sender = held.s, subject = held.j,
+                money = held.m, daysLeft = held.d, unclaimed = unclaimed,
+                claimsOnly = again or nil }, held.at)
+            if candidate then
+                candidate.held = held
+                candidate.details.observedAt = held.at
+                candidate.details.inboxTruncated = held.u == true
+                if type(held.r) == "string" and not candidate.claimed then
+                    table.remove(pass.candidates)
+                    candidate.holds = held.r
+                    candidate.details.preImage = held.r
+                    candidate.details.expiryBucket = held.rb
+                    candidate.details.occurrence = held.ro
+                    pass.preheld[held.r] = true
+                    fixed[#fixed + 1] = candidate
+                end
+            end
+        end
+    end
+    local live = state
+    state = freshState(live.owner)
+    local resolved = pcall(resolveInvoiceIdentities, self, pass)
+    state = live
+    if not resolved then return 0 end
+    for _, candidate in ipairs(fixed) do
+        pass.candidates[#pass.candidates + 1] = candidate
+        pass.queued[#pass.queued + 1] = candidate.details
+    end
+    local booked, refused, gone = 0, {}, {}
+    for _, details in ipairs(pass.queued) do
+        local ok, recorded, why = pcall(self.RecordLedgerObservation, self,
+            "sale_invoice_observed", details)
+        if ok and recorded then
+            booked = booked + 1
+            bumpFault(self, "ledgerInvoiceRows")
+        else
+            bumpFault(self, "ledgerInvoiceRefusals")
+            if ok and HELD.FINAL[why] then
+                store.dropped = faultCount(store.dropped) + 1
+                gone[details] = true
+            else
+                refused[details] = true
+            end
+        end
+    end
+    local kept = {}
+    local present, shown = state.invoicePresent, state.invoiceVisible
+    for _, candidate in ipairs(pass.candidates) do
+        local held, real = candidate.held, candidate.holds
+        if refused[candidate.details] then
+            held.r, held.rb = real, candidate.details.expiryBucket
+            held.ro = candidate.details.occurrence
+            kept[#kept + 1] = held
+        elseif held and real and not gone[candidate.details] then
+            if held.g then
+                retireInvoice(self, real)
+            else
+                if present and present[held.h] then present[held.h], present[real] = nil, true end
+                if shown and shown[held.h] then shown[real], shown[held.h] = shown[held.h], nil end
+            end
+        end
+    end
+    store.rows = kept
+    return booked
 end
 
 -- Read the open mailbox and record this character's mail gold and items. Built into
@@ -1009,6 +1291,11 @@ local function sweepInbox(self, atClose)
         -- No gold tier: on the ledger's own arm that is ordinary. A sweep whose invoice
         -- pass ran has done all it can, so it answers the deferral.
         if invoices then state.rescanArmed = false end
+        -- No record while no realm keys one: the gold history, this computer's own, still
+        -- files the visit under the known realm (GoldSeries.lua, Retail and WoW Forever).
+        if writeGold and not addonAnswer(self, "GetUploadRealmName") then
+            addonAnswer(self, "RecordUnkeyedGoldVisit", copper, truncated)
+        end
         return
     end
     -- One stamp for both readings of this visit: mail can only be refreshed at a mailbox,
@@ -1235,6 +1522,31 @@ function BBB:CaptureMailGold()
     sweepInbox(self)
 end
 
+--- Book the invoices sweeps held for want of a realm, once one is known (MailHistory.lua runs
+--- it at login and at the realm edge; a sweep with a realm books them first itself).
+--- Answers how many rows it booked.
+function BBB:BookHeldInvoices()
+    if BBB.LEDGER_ENABLED == false or type(self.RecordLedgerObservation) ~= "function"
+        or type(self.LedgerObservationSeen) ~= "function" then
+        return 0
+    end
+    local prefix = keyedPrefix(self)
+    if not prefix then return 0 end
+    return bookHeld(self, prefix)
+end
+
+--- How many invoices wait in the journal to be booked, how many its bound dropped, and
+--- whether a purchase is among them.
+function BBB:HeldInvoiceCount()
+    local store = HELD.store(false)
+    if not store then return 0, 0, false end
+    local buyer = false
+    for _, held in ipairs(store.rows) do
+        if type(held) == "table" and held.t == "buyer" then buyer = true end
+    end
+    return #store.rows, faultCount(store.dropped), buyer
+end
+
 -- What the invoice pass has seen this session, for the Ledger footer, /bbb probe and the
 -- suite: counts and one word about the reader, nothing a money figure or a counterparty
 -- could hide in. Session-scoped (diagnostics about a client, not evidence), except
@@ -1250,5 +1562,8 @@ function BBB:MailInvoiceState()
         rows = faultCount(self.ledgerInvoiceRows),
         refused = faultCount(self.ledgerInvoiceRefusals),
         claimedByGuidedBuy = faultCount(self.ledgerInvoicesClaimed),
+        -- Held for want of a realm (stored, not session-scoped), and dropped past the bound.
+        held = (self:HeldInvoiceCount()),
+        heldDropped = select(2, self:HeldInvoiceCount()),
     }
 end

@@ -1260,14 +1260,24 @@ function BBB:CraftQuote(itemId, memo, vendor)
     return market
 end
 
---- Why a paint shows no figure: `off` (the addon's price switch), `no_pool` (no market
---- prices here: Classic Era in China), `no_scan` (a client with no scanner, priced only
+--- Why a paint shows no figure: `off` (the addon's price switch), `identity` (Retail and
+--- WoW Forever: no reading names this character's realm, or the region or the faction a
+--- market key carries is unread, so nothing can price it: `BBB:IdentityFiguresShut`),
+--- `no_pool` (no market prices here: Classic Era in China), `no_scan` (a client with no scanner, priced only
 --- by what arrives), `delivered` (an install the desktop app delivers with no scan, on a
 --- realm it delivers, which a scan may also price) or `scan` (a scan prices it: an install
 --- running without the app, Retail included, one an older app writes, and the own-sweep
 --- markets; no window open yet or one lapsed). Reads no price.
 function BBB:CraftNoFiguresCause()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return "off" end
+    if BBB.FIRST_OPEN == true and callable(self.GetKnownRealmName) then
+        local ok, realm = pcall(self.GetKnownRealmName, self)
+        if ok and realm == nil then return "identity" end
+        if callable(self.IdentityFiguresShut) then
+            local okClosed, closed = pcall(self.IdentityFiguresShut, self)
+            if okClosed and closed ~= nil then return "identity" end
+        end
+    end
     local pool = nil
     if callable(self.HasPricePool) then
         local ok, answer = pcall(self.HasPricePool, self)
@@ -1311,14 +1321,30 @@ function BBB:CraftNoFiguresLapsedCause()
     return cause
 end
 
+--- The `identity` cause's one sentence, on every surface that gives it: the realm where no
+--- reading names it, else the character, read in part.
+function BBB:IdentityNoFiguresText()
+    if callable(self.GetKnownRealmName) then
+        local ok, realm = pcall(self.GetKnownRealmName, self)
+        if ok and realm ~= nil then
+            return label("CRAFT_NO_PRICES_IDENTITY_PARTIAL",
+                "This character is not fully readable, so no prices load.")
+        end
+    end
+    return label("CRAFT_NO_PRICES_IDENTITY",
+        "This character's realm is unreadable, so no prices load.")
+end
+
 --- The short sentence for a surface whose figures are absent for a reason no scan of its
---- own needs to fix (`CraftNoFiguresCause`): the addon's own switch, a realm with no
---- market prices, a client priced by what arrives. nil where only a scan prices it,
---- which the surface says in its own words.
+--- own needs to fix (`CraftNoFiguresCause`): the addon's own switch, a character no reading
+--- names in full, a realm with no market prices, a client priced by what arrives. nil where
+--- only a scan prices it, which the surface says in its own words.
 function BBB:NoFiguresReasonText(cause)
     if cause == nil then cause = self:CraftNoFiguresCause() end
     if cause == "off" then
         return label("CRAFT_OVERLAY_NO_PRICES_OFF", "Prices are switched off in the addon.")
+    elseif cause == "identity" then
+        return self:IdentityNoFiguresText()
     elseif cause == "no_pool" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_POOL", "This realm has no market prices.")
     elseif cause == "no_scan" or cause == "delivered" then

@@ -1013,6 +1013,17 @@ function BBB:GetLastScanRows()
     return exportRowCount(e)
 end
 
+-- Whether a sweep ending now could be banked as far as this character's identity goes:
+-- StoreExport's realm and faction reads. ReplicateScan.lua asks it on Retail and WoW
+-- Forever before a whole-market request, which a store refusing the rows would spend for
+-- nothing. A read that raises is no identity.
+function shared.identityBankable()
+    local okRealm, realm = pcall(BBB.GetUploadRealmName, BBB)
+    if not okRealm or not realm then return false end
+    local okFaction, faction = pcall(BBB.GetFactionKey, BBB)
+    return okFaction and (faction == "Alliance" or faction == "Horde")
+end
+
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
 -- unless a fragment would replace a larger, still-fresh one. Returns false and the
 -- refusal ("identity", "ruleset", "no-clock", "kept-better"), or true, nil, the key

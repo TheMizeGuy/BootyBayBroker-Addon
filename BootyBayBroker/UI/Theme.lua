@@ -1690,6 +1690,7 @@ local ICONS = {
     market     = "Interface\\Icons\\INV_Misc_Spyglass_02",
     crafting   = "Interface\\GossipFrame\\TrainerGossipIcon",
     leveling   = "Interface\\Icons\\Trade_BlackSmithing",
+    routes     = "Interface\\Icons\\Trade_Mining",
     mail       = "Interface\\Minimap\\Tracking\\Mailbox",
     vendor     = "Interface\\Minimap\\Tracking\\Repair",
     warehouse  = "Interface\\GossipFrame\\BankerGossipIcon",
@@ -1707,8 +1708,8 @@ end
 -- ── Glyphs ──────────────────────────────────────────────────────────────────
 --
 -- Three shipped sheets of one atlas, drawn by scripts/make-glyph-atlas.mjs from the same
--- shapes: white glyphs on transparent in a grid of eight columns by four rows, at 16, 32
--- and 64 texels a cell (Media\Glyphs8x4_16, _32 and _64), each mark clear of its
+-- shapes: white glyphs on transparent in a grid of eight columns by eight rows, at 16, 32
+-- and 64 texels a cell (Media\Glyphs8x8_16, _32 and _64), each mark clear of its
 -- cell's edge by a gutter so a neighbour never bleeds into it, tinted by the caller with
 -- SetVertexColor. The client samples an addon file without mipmaps, so a mark drawn from
 -- a cell more than twice its size breaks up: a caller names the physical pixels its cell
@@ -1725,13 +1726,13 @@ local GLYPH_ORDER = {
     "external", "sortDown", "sortUp", "grip",
     "spinner", "ok", "navDashboard", "navMarket", "navTasks", "navShopping", "navAuctioning",
     "navCancel", "navCrafting", "navMail", "navVendor", "navWarehouse", "navDestroy",
-    "navLedger", "navSettings", "navLeveling",
+    "navLedger", "navSettings", "navLeveling", "navRoutes",
 }
-local GLYPH_COLUMNS, GLYPH_ROWS = 8, 4
+local GLYPH_COLUMNS, GLYPH_ROWS = 8, 8
 local GLYPH_INDEX = {}
 for i = 1, #GLYPH_ORDER do GLYPH_INDEX[GLYPH_ORDER[i]] = i - 1 end
 local GLYPH_STEM = (type(ADDON_NAME) == "string" and ADDON_NAME ~= "")
-    and ("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Glyphs8x4") or nil
+    and ("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Glyphs8x8") or nil
 -- Texels per cell, smallest first, each sheet's file named for its cell too.
 local GLYPH_SHEETS = { 16, 32, 64 }
 local GLYPH_PATHS = GLYPH_STEM and {

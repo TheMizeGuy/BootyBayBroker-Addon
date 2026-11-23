@@ -719,6 +719,27 @@ local function parseStamp(stamp)
     return readCount(generation), owner
 end
 
+-- Retail and WoW Forever stamp a row only with an owner (IdentityRepair.lua's
+-- `KnownCharacterKey`). A sweep by a character that cannot be named yet leaves each row's
+-- stamp as it was and holds its generation here, key -> generation, for `landStamps` to
+-- write once the character is named; meanwhile the rows count as this character's.
+local stampsHeld = {}
+
+local function landStamps(section, owner)
+    local seen = type(section.schematicsSeen) == "table" and section.schematicsSeen or nil
+    local landed = 0
+    for key, generation in pairs(stampsHeld) do
+        local held = seen and parseStamp(seen[key])
+        if seen and type(section.schematics) == "table" and section.schematics[key] ~= nil
+            and (held == nil or held <= generation) then
+            seen[key] = ("%d@%s"):format(generation, owner)
+            landed = landed + 1
+        end
+        stampsHeld[key] = nil
+    end
+    return landed
+end
+
 -- Whether this key may be taken to make room, re-read at eviction time: never a row this
 -- sweep wrote or refreshed, nor one of the character being captured (else every alt login
 -- would evict what the last one stored).
@@ -726,6 +747,7 @@ local function evictable(state, key)
     local generation, owner = parseStamp(state.section.schematicsSeen[key])
     if generation and generation == state.generation then return false end
     if state.characterKey and owner == state.characterKey then return false end
+    if stampsHeld[key] then return false end
     return true
 end
 
@@ -781,7 +803,11 @@ local function storeRow(state, row)
         state.count = state.count + 1
     end
     state.section.schematics[key] = encodeSchematic(row)
-    state.section.schematicsSeen[key] = state.stamp
+    if state.stamp then
+        state.section.schematicsSeen[key] = state.stamp
+    else
+        stampsHeld[key] = state.generation
+    end
     return true
 end
 
@@ -847,14 +873,20 @@ function BBB:CaptureCraftSchematics(options)
     local generation = (readCount(section.schematicsGeneration) or 0) + 1
     section.schematicsGeneration = generation
     local characterKey = self.GetCharacterKey and self:GetCharacterKey() or nil
+    local owner, named = characterKey, type(self.KnownCharacterKey) == "function"
+    if named then
+        local ok, key = pcall(self.KnownCharacterKey, self)
+        owner = (ok and type(key) == "string" and key ~= "") and key or nil
+        if owner then landStamps(section, owner) end
+    end
 
     local count = 0
     for _ in pairs(section.schematics) do count = count + 1 end
 
     local state = {
         section = section, result = result, cap = schematicCap(), count = count,
-        generation = generation, characterKey = characterKey,
-        stamp = ("%d@%s"):format(generation, characterKey or ""),
+        generation = generation, characterKey = owner,
+        stamp = (owner or not named) and ("%d@%s"):format(generation, owner or "") or nil,
     }
 
     for _, row in ipairs(keepable) do
@@ -1070,6 +1102,39 @@ function BBB:CraftSchematicFor(key)
     local section = professionsSection(false)
     if not section or type(section.schematics) ~= "table" then return nil end
     return decodeSchematic(section.schematics[key])
+end
+
+--- IdentityRepair.lua's pass once the realm is known (`ctx` is its context): this
+--- session's held stamps are written with the character's key. On an established identity
+--- a stamp an earlier build wrote naming this character under the realm placeholder
+--- ("<generation>@<REGION>/UnknownRealm/<Name>"), and the store's owner so named, take its
+--- key where no character of the name stands anywhere else; a stamp with no owner at all
+--- ("<generation>@") takes it only where the account's roster names this character alone,
+--- since any character's sweep could have written it. Answers how many stamps it wrote.
+function BBB:CraftSchematicsRepairStamps(ctx)
+    local owner = type(ctx) == "table" and ctx.character or nil
+    if type(owner) ~= "string" or owner == "" then return 0 end
+    local section = professionsSection(false)
+    if not section then return 0 end
+    local count = landStamps(section, owner)
+    local seen = section.schematicsSeen
+    if ctx.legacy ~= true or type(seen) ~= "table" then return count end
+    local placeholder = (type(ctx.regionKey) == "string" and type(ctx.name) == "string")
+        and (ctx.regionKey .. "/UnknownRealm/" .. ctx.name) or false
+    for key, stamp in pairs(seen) do
+        local generation, by = nil, nil
+        if type(stamp) == "string" then generation, by = stamp:match("^(%d+)@(.*)$") end
+        if generation and ((by == "" and ctx.ownerDecidable)
+            or (by == placeholder and ctx.nameDecidable)) then
+            seen[key] = generation .. "@" .. owner
+            count = count + 1
+        end
+    end
+    if section.schematicsOwner == placeholder and ctx.nameDecidable then
+        section.schematicsOwner = owner
+        count = count + 1
+    end
+    return count
 end
 
 -- The whole store, decoded, for the upload arm — plus the two facts that travel

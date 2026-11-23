@@ -10,9 +10,10 @@
 -- `RecordMailSent`), which a take or send reported by two observers writes once.
 --
 -- `mailHistory` (BootyBayBrokerCharDB) is the player's own record: never uploaded and
--- never read by the desktop app, never a money figure (the ledger books mail money), and
--- never dropped by the logout net. At its cap the oldest row goes, but never one this
--- session wrote: past that a new row is refused and counted.
+-- never read by the desktop app, never a money figure of its own (the ledger books mail
+-- money, and on Retail and WoW Forever rebuilds from this record an auction mail no invoice
+-- pass booked), and never dropped by the logout net. At its cap the oldest row goes, but
+-- never one this session wrote: past that a new row is refused and counted.
 --
 -- It only reads the client: every client call here is a read or a post-hook.
 
@@ -133,15 +134,29 @@ local function charDb(create)
     return db
 end
 
+-- The character this file is, through the addon's own reader, or nil.
+local function liveName()
+    if not callable(BBB.GetPlayerName) then return nil end
+    local ok, name = pcall(BBB.GetPlayerName, BBB)
+    if not (ok and type(name) == "string" and name ~= "" and #name <= PARTY_BYTES) then
+        return nil
+    end
+    return name
+end
+
 -- The store, or nil. One whose rows are unreadable is refused rather than replaced: it
--- is the player's record.
+-- is the player's record. On Retail and WoW Forever a new one is stamped with its character's
+-- name, since a character file copied to another character carries it, and while that name is
+-- unreadable none is written.
 local function historyStore(create)
+    if create and BBB.FIRST_OPEN == true and liveName() == nil then return nil end
     local db = charDb(create)
     if db == nil then return nil end
     local store = db.mailHistory
     if store == nil then
         if not create then return nil end
         store = { v = 1, refused = 0, rows = {} }
+        if BBB.FIRST_OPEN == true then store.owner = liveName() end
         db.mailHistory = store
     end
     if type(store) ~= "table" or type(store.rows) ~= "table" then return nil end
@@ -207,6 +222,9 @@ local function readRow(row, index)
         cod = whole(row.cod, 0, MAX_COPPER - 1) or 0,
         letterKind = (kind == "opened" and KINDS[row.t]) and row.t or nil,
         items = items, itemCount = count,
+        -- The recovery's marks (R.mark): the moment of the ledger row that accounted for this
+        -- auction mail, or that a row was rebuilt from it.
+        bookedAt = whole(row.b, 1, 2 ^ 40), rebuilt = row.r == true or nil,
     }
 end
 
@@ -311,10 +329,13 @@ local function subjectPattern(global)
     return "^" .. escaped .. "$"
 end
 
+-- A letter a player can reply to is never the auction house's, whatever its subject says.
 local function kindOfHeader(letter)
-    for _, pair in ipairs(SUBJECT_KINDS) do
-        local pattern = subjectPattern(pair[1])
-        if pattern and letter.subject:match(pattern) then return pair[2] end
+    if not letter.canReply then
+        for _, pair in ipairs(SUBJECT_KINDS) do
+            local pattern = subjectPattern(pair[1])
+            if pattern and letter.subject:match(pattern) then return pair[2] end
+        end
     end
     if letter.returned then return "returned" end
     if letter.isGM then return "system" end
@@ -993,6 +1014,359 @@ local function installHooks()
     end
 end
 
+-- ── What no ledger row kept: the mail history's account ─────────────────────
+--
+-- Retail and WoW Forever (BBB.FIRST_OPEN). As the world first loads, and at the realm edge
+-- (BBB.OnRealmSettled): the auction invoices the mail pass held for want of a
+-- realm are booked (Mail.lua), recovered rows move into the upload store once the desktop
+-- app reads them (Ledger.lua), and every opened auction mail of the last 30 days this
+-- history keeps that no ledger row accounts for becomes a recovered row
+-- (docs/superpowers/specs/2026-11-20-identity-resilience.md § 7).
+
+local R = {
+    DAY = 86400,
+    LOOK_BACK_DAYS = 30,
+    -- A native row is booked by the sweep before its mail's take, so a take is vouched for
+    -- only where the ledger keeps every row from this long before it.
+    BOOKING_REACH = 60,
+    MAX_OCCURRENCE = 64,
+    -- A recovered row's key starts with a control byte no realm key starts with, so it never
+    -- equals a mail invoice's.
+    KEY_PREFIX = "\031mail" .. SEP,
+}
+
+function R.answer(self, name, ...)
+    local f = self[name]
+    if type(f) ~= "function" then return nil end
+    local ok, first, second, third = pcall(f, self, ...)
+    if not ok then return nil end
+    return first, second, third
+end
+
+-- A subject this record clipped (SUBJECT_BYTES) is compared on what it kept.
+function R.subjectKey(subject)
+    return subject:sub(1, SUBJECT_BYTES - 4)
+end
+
+function R.sameSubject(native, kept)
+    if native == kept then return true end
+    return #kept >= SUBJECT_BYTES - 4 and native:sub(1, #kept) == kept
+end
+
+-- The item a mail names: its name and count off the subject, the id and count off the
+-- history's one attachment where it kept one.
+function R.itemOf(self, mail)
+    local name, count = R.answer(self, "MailHistoryAuctionItem", mail.subject, mail.letterKind)
+    local itemId = nil
+    if type(mail.items) == "table" and #mail.items == 1 then
+        itemId, count = mail.items[1].itemId, mail.items[1].count
+    end
+    return name, count or 1, itemId
+end
+
+-- Whether `native` can be the row that booked `mail`: an invoice of the same subject and
+-- side (a sale the seen-set names, of either), with the same money taken for a sale where
+-- the client reported it; or, for a won mail, the guided purchase of the same item and
+-- count, which claimed that mail's invoice.
+function R.books(self, native, mail)
+    local buyer = mail.letterKind == "won"
+    if native.buyer ~= nil and native.buyer ~= buyer then return false end
+    if native.subject then
+        return R.sameSubject(native.subject, mail.subject)
+            and (buyer or native.money == nil or native.money == mail.money)
+    end
+    local name, count, itemId = R.itemOf(self, mail)
+    if not buyer or native.qty ~= count then return false end
+    if itemId and native.itemId then return native.itemId == itemId end
+    return name ~= nil and native.itemName == name
+end
+
+-- Whether `native` books `mail` on what the mail itself carries: a won mail's, or a sale's
+-- whose money the native names. A native that names no money (a sale the seen-set alone
+-- still names, or one whose money the client did not report) books any sale of its subject.
+function R.exact(native, mail)
+    return mail.letterKind == "won" or native.money ~= nil
+end
+
+-- The keys a mail is filed under: its subject's, and a won mail's item id's and name's.
+function R.keysOf(self, mail)
+    local keys = { "s" .. R.subjectKey(mail.subject) }
+    if mail.letterKind == "won" then
+        local name, _, itemId = R.itemOf(self, mail)
+        if itemId then keys[#keys + 1] = "i" .. itemId end
+        if name then keys[#keys + 1] = "n" .. name end
+    end
+    return keys
+end
+
+-- Of the unused natives `eligible` admits that book `mail`, the latest; for a sale's mail the
+-- latest that names the money it carried where one does, since a row that names none books any
+-- sale of its subject and may be the only row a later one has.
+function R.pick(self, index, natives, used, mail, eligible)
+    local best, bestNamed = nil, false
+    for _, key in ipairs(R.keysOf(self, mail)) do
+        for _, i in ipairs(index[key] or {}) do
+            local native = natives[i]
+            if not used[i] and eligible(native) and R.books(self, native, mail) then
+                local named = mail.letterKind ~= "won" and native.money ~= nil
+                if best == nil or (named and not bestNamed)
+                    or (named == bestNamed and native.at > natives[best].at) then
+                    best, bestNamed = i, named
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- The mails, oldest first, that no native row accounts for; each mail a native accounts for
+-- gets `pairedAt`, that native's moment. A mail an earlier run marked (R.mark) is accounted
+-- already and takes back first a native at its marked moment where one still stands. Each
+-- other mail takes one native booked at or before its take, the latest first, so an identical
+-- sale taken later is not paired with an earlier one's row. A mail older than `from` takes
+-- only a row of its own visit, booked within BOOKING_REACH before its take on the money the
+-- mail carried: its own row may be gone, and one booked earlier, or one that names no money,
+-- may be a later mail's.
+function R.unaccounted(self, natives, mails, from)
+    local index = {}
+    local function under(key, i)
+        index[key] = index[key] or {}
+        table.insert(index[key], i)
+    end
+    for i, native in ipairs(natives) do
+        if native.subject then
+            under("s" .. R.subjectKey(native.subject), i)
+        else
+            if native.itemId then under("i" .. native.itemId, i) end
+            if native.itemName then under("n" .. native.itemName, i) end
+        end
+    end
+    local used, out = {}, {}
+    for _, mail in ipairs(mails) do
+        if mail.bookedAt then
+            local i = R.pick(self, index, natives, used, mail, function(native)
+                return native.at == mail.bookedAt
+            end)
+            if i then used[i] = true end
+        end
+    end
+    for _, mail in ipairs(mails) do
+        if not (mail.bookedAt or mail.rebuilt) then
+            local old = mail.at < from
+            local i = R.pick(self, index, natives, used, mail, function(native)
+                if native.at > mail.at then return false end
+                return not old
+                    or (mail.at - native.at <= R.BOOKING_REACH and R.exact(native, mail))
+            end)
+            if i then
+                used[i] = true
+                mail.pairedAt = natives[i].at
+            else
+                out[#out + 1] = mail
+            end
+        end
+    end
+    return out
+end
+
+-- Mark the history's row of `mail` (MailHistoryRows' `index`): `b`, the moment of the
+-- native that accounted for it, which the ledger reads before it lets a row go
+-- (BBB:MailHistoryMarked); `r`, rebuilt, so it is never rebuilt again even once its rebuilt
+-- row has left every store.
+function R.mark(store, mail, field, value)
+    local row = store.rows[mail.index]
+    if type(row) == "table" and row.at == mail.at and row[field] == nil then row[field] = value end
+end
+
+-- Whether `mail` came from a sender the ledger's own invoice rows name (`senders`,
+-- LedgerInvoiceEvidence's), where they name any: a letter from anyone else filed as an
+-- auction's by an earlier build is no sale of this character's.
+function R.fromHouse(senders, mail)
+    if type(senders) ~= "table" or next(senders) == nil or senders[mail.party] then return true end
+    if #mail.party < PARTY_BYTES - 4 then return false end
+    for sender in pairs(senders) do
+        if sender:sub(1, #mail.party) == mail.party then return true end
+    end
+    return false
+end
+
+-- What makes mails taken in one second identical: the second, the kind, the subject and the
+-- money.
+function R.familyOf(mail)
+    return table.concat({ ("%.0f"):format(mail.at), mail.letterKind, mail.subject,
+        ("%.0f"):format(mail.money) }, SEP)
+end
+
+-- The recovered row one mail makes: what the history holds and nothing it does not.
+function R.details(self, mail, character, occurrence)
+    local buyer = mail.letterKind == "won"
+    local name, count, itemId = R.itemOf(self, mail)
+    local side = buyer and "buyer" or "seller"
+    return {
+        invoiceType = side,
+        count = count,
+        itemId = itemId,
+        itemName = name,
+        moneyCopper = (not buyer) and mail.money or nil,
+        occurrence = occurrence,
+        observedAt = mail.at,
+        preImage = R.KEY_PREFIX .. table.concat({ character, ("%.0f"):format(mail.at), side,
+            mail.subject, ("%.0f"):format(mail.money), tostring(occurrence) }, SEP),
+    }
+end
+
+-- Whether `name` names the live character (BBB.KeptSameName where the ledger loaded).
+function R.sameName(name, live)
+    if callable(BBB.KeptSameName) then
+        local ok, same = pcall(BBB.KeptSameName, name, live)
+        return ok and same == true
+    end
+    return name == live
+end
+
+-- Whether the history is this character's to rebuild from: stamped with its name
+-- (BBB.KeptStanding), or, an ownerless one an earlier version wrote, where no ledger store of
+-- the file names another character and the upload store's owner stamp names no realm but the
+-- one this session knows (a file copied from another character carries those), which it then
+-- takes.
+function R.owned(self, store, evidence)
+    local live = liveName()
+    if live == nil then return false end
+    local standing
+    if callable(BBB.KeptStanding) then
+        standing = BBB.KeptStanding(store.owner, live)
+    else
+        standing = store.owner == nil and "none" or (store.owner == live and "mine" or "foreign")
+    end
+    if standing == "mine" then return true end
+    if standing ~= "none" then return false end
+    for name in pairs(type(evidence.characters) == "table" and evidence.characters or {}) do
+        if not R.sameName(name, live) then return false end
+    end
+    local realm = R.answer(self, "GetKnownRealmName")
+    for named in pairs(type(evidence.realms) == "table" and evidence.realms or {}) do
+        if named ~= realm then return false end
+    end
+    store.owner = live
+    return true
+end
+
+--- Rebuild every opened auction mail of the window no ledger row accounts for, where the
+--- history is this character's (R.owned). The window is the last 30 days, and starts no
+--- earlier than a minute after the oldest row the ledger still keeps every row since
+--- (LedgerInvoiceEvidence's horizon) and after any moment up to which a row since removed may
+--- have booked any mail (its lostThrough); the mails are paired over the whole history first,
+--- with the rows removed since their mails were marked standing as tombstones, so an older
+--- mail keeps its own row. A sale letter that carried no money is no sale and is never
+--- rebuilt. Answers how many rows it wrote.
+function BBB:RecoverMailHistory()
+    if BBB.FIRST_OPEN ~= true then return 0 end
+    local evidence = R.answer(self, "LedgerInvoiceEvidence")
+    if type(evidence) ~= "table" or type(evidence.horizon) ~= "number" then return 0 end
+    local now = R.answer(self, "ServerNow")
+    local store = historyStore(false)
+    if type(now) ~= "number" or store == nil or not R.owned(self, store, evidence) then
+        return 0
+    end
+    local character = store.owner
+    now = math.floor(now)
+    local from = math.max(now - R.LOOK_BACK_DAYS * R.DAY, evidence.horizon + R.BOOKING_REACH)
+    if type(evidence.lostThrough) == "number" then
+        from = math.max(from, evidence.lostThrough + 1)
+    end
+    local mails = {}
+    local rows = R.answer(self, "MailHistoryRows", { kind = "opened" })
+    for _, row in ipairs(type(rows) == "table" and rows or {}) do
+        if (row.letterKind == "sale" or row.letterKind == "won") and row.at <= now then
+            mails[#mails + 1] = row
+        end
+    end
+    table.sort(mails, function(a, b)
+        if a.at ~= b.at then return a.at < b.at end
+        return a.index < b.index
+    end)
+    local unaccounted = R.unaccounted(self, evidence.natives or {}, mails, from)
+    for _, mail in ipairs(mails) do
+        if mail.pairedAt then R.mark(store, mail, "b", mail.pairedAt) end
+    end
+    -- A mail's occurrence is its rank among the identical mails taken in its second over the
+    -- whole history, whatever an earlier run wrote or was refused, so two never share a key.
+    local written, family, rank = 0, {}, {}
+    for _, mail in ipairs(mails) do
+        local id = R.familyOf(mail)
+        family[id] = (family[id] or 0) + 1
+        rank[mail] = family[id]
+    end
+    for _, mail in ipairs(unaccounted) do
+        if mail.at >= from and (mail.letterKind == "won" or mail.money >= 1)
+            and R.fromHouse(evidence.senders, mail) then
+            local occurrence = rank[mail]
+            if occurrence and occurrence <= R.MAX_OCCURRENCE then
+                local ok, done, why = pcall(self.RecordRecoveredInvoice, self,
+                    R.details(self, mail, character, occurrence))
+                if ok and done then
+                    R.mark(store, mail, "r", true)
+                    if why ~= "held" then written = written + 1 end
+                end
+            end
+        end
+    end
+    return written
+end
+
+--- How many opened auction mails the recovery marked as accounted for by a ledger row booked at
+--- `native.at` that `native` (LedgerInvoiceEvidence's shape) could have booked: Ledger.lua
+--- asks as a row leaves, and keeps a tombstone where the row's own mail is not among them.
+function BBB:MailHistoryMarked(native)
+    if type(native) ~= "table" or type(native.at) ~= "number" then return 0 end
+    local store = historyStore(false)
+    if store == nil then return 0 end
+    local count = 0
+    for index, raw in ipairs(store.rows) do
+        if type(raw) == "table" and raw.b == native.at then
+            local row = readRow(raw, index)
+            if row and (row.letterKind == "sale" or row.letterKind == "won")
+                and R.books(self, native, row) then
+                count = count + 1
+            end
+        end
+    end
+    return count
+end
+
+--- The whole run: book the held invoices, a held purchase once what an earlier build keyed
+--- by the realm placeholder is re-keyed (so a guided purchase's claim answers its invoice),
+--- move the waiting recovered rows, then rebuild from the mail history once nothing is held
+--- (a held invoice's mail has no row yet).
+function BBB:RecoverKeptObservations()
+    if BBB.FIRST_OPEN ~= true or BBB.LEDGER_ENABLED == false then return end
+    if select(3, R.answer(self, "HeldInvoiceCount")) then
+        R.answer(self, "RepairIdentityStores")
+    end
+    R.answer(self, "BookHeldInvoices")
+    R.answer(self, "MoveRecoveredInvoices")
+    if (R.answer(self, "HeldInvoiceCount") or 0) > 0 then return end
+    R.answer(self, "RecoverMailHistory")
+end
+
+-- The realm edge: chained, so a file that defined the hook first still hears it, and one
+-- that defines it after this file can chain to it.
+do
+    local previous = BBB.OnRealmSettled
+    BBB.OnRealmSettled = function(addon)
+        if type(previous) == "function" then pcall(previous, addon) end
+        pcall(BBB.RecoverKeptObservations, BBB)
+    end
+end
+
+-- The login run, once a session, on the event that ends the first loading screen: a login
+-- arms no timer of its own.
+function R.atLogin()
+    if R.ran or BBB.FIRST_OPEN ~= true then return end
+    R.ran = true
+    pcall(BBB.RecoverKeptObservations, BBB)
+end
+
 local HANDLERS = {
     MAIL_SHOW = function()
         resetVisit()
@@ -1001,6 +1375,7 @@ local HANDLERS = {
     PLAYER_ENTERING_WORLD = function()
         resetVisit()
         dropUnsent()
+        R.atLogin()
     end,
     MAIL_SEND_SUCCESS = function() onSendSuccess(BBB) end,
     MAIL_FAILED = onMailFailed,
@@ -1043,6 +1418,24 @@ function BBB:MailHistoryRows(filter)
         if row ~= nil and (want == nil or row.kind == want) then out[#out + 1] = row end
     end
     return out
+end
+
+--- The item an auction mail's subject names, read through the client's own subject formats
+--- (SUBJECT_KINDS) for `kind` ("sale" or "won"): its name and the count the subject
+--- carries ("Name (12)"), 1 where it carries none; nil where no format reads the subject.
+function BBB:MailHistoryAuctionItem(subject, kind)
+    if type(subject) ~= "string" then return nil end
+    for _, pair in ipairs(SUBJECT_KINDS) do
+        local pattern = pair[2] == kind and subjectPattern(pair[1]) or nil
+        local item = pattern and subject:match(pattern)
+        if item then
+            local name, count = item:match("^(.-) %((%d+)%)$")
+            count = whole(count, 1, MAX_COUNT)
+            if name and name ~= "" and count then return name, count end
+            return item, 1
+        end
+    end
+    return nil
 end
 
 --- How many rows are kept (`held`, `opened`, `sent`), how many this session could not

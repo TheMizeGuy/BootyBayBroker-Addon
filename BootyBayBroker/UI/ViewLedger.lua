@@ -94,7 +94,7 @@ local ALL_RANGE = "all"
 local RANGE_BY_ID = {}
 for i = 1, #RANGES do RANGE_BY_ID[RANGES[i].id] = RANGES[i] end
 
--- The eight admissible kinds, in the store's own code order. A word a later build
+-- The admissible kinds, in the store's own code order. A word a later build
 -- adds resolves to nil and renders as the muted glyph rather than leaking the wire
 -- token onto a frame, which is the rule `BBB.WorkflowEnumLabel` states.
 local KIND_TEXT = {
@@ -124,7 +124,22 @@ local KIND_TEXT = {
     craft_observed = function()
         return label("UI_LEDGER_KIND_CRAFT", "Crafted")
     end,
+    -- A row rebuilt from the mail history reads as the sale it was, marked (kindText).
+    sale_invoice_recovered = function()
+        return label("UI_LEDGER_KIND_SALE", "Sold")
+    end,
 }
+
+-- The mark a rebuilt row's word carries, and what its hover says.
+function TEXT.recoveredKindText(word)
+    return BBB.FormatLabel("UI_LEDGER_KIND_RECOVERED", "%s*", word)
+end
+function TEXT.recoveredText()
+    return label("UI_LEDGER_RECOVERED_HOVER", "Rebuilt from the mail history.")
+end
+function TEXT.priceNotRecordedText()
+    return label("UI_LEDGER_PRICE_NOT_RECORDED", "Price not recorded.")
+end
 
 -- A BUYER invoice is the same kind as a seller's and the opposite money flow, so
 -- the two read differently on screen.
@@ -145,6 +160,8 @@ local DASHES = {
     listing = { gross = true, unit = true },
     mail = { fee = true, unit = true },
     mailNoGold = { fee = true, gross = true, unit = true },
+    -- A row rebuilt from the mail history: no bid, cut or price was recorded.
+    recovered = { fee = true, gross = true, unit = true },
 }
 
 local SUMMARY_TEXT = {
@@ -818,14 +835,19 @@ end
 --- The Type column's word. The BUYER bit is resolved by the store — `row.buyer` off
 --- `BBB:LedgerSummary` — rather than transcribed here.
 local function kindText(row)
-    if row.kind == "sale_invoice_observed" and row.buyer then
-        return TEXT.buyerKindText()
+    local recovered = row.kind == "sale_invoice_recovered"
+    local text
+    if (row.kind == "sale_invoice_observed" or recovered) and row.buyer then
+        text = TEXT.buyerKindText()
+    else
+        local resolver = KIND_TEXT[row.kind]
+        if type(resolver) ~= "function" then return nil end
+        local ok, said = pcall(resolver)
+        if not ok or type(said) ~= "string" then return nil end
+        text = said
     end
-    local resolver = KIND_TEXT[row.kind]
-    if type(resolver) ~= "function" then return nil end
-    local ok, text = pcall(resolver)
-    if ok and type(text) == "string" then return text end
-    return nil
+    if recovered then return TEXT.recoveredKindText(text) end
+    return text
 end
 
 --- The words for an item: the name the store kept, else the client's for its id, else
@@ -868,6 +890,10 @@ local function displayRow(record)
             row.dashes = DASHES.listing
         elseif row.kind == "mail_sent_observed" then
             row.dashes = row.gross > 0 and DASHES.mail or DASHES.mailNoGold
+        elseif row.kind == "sale_invoice_recovered" then
+            row.dashes = DASHES.recovered
+            -- A rebuilt purchase has no price: its Net is a dash, never a zero.
+            row.unpriced = row.buyer or nil
         end
         shown[record] = row
     end
@@ -1259,7 +1285,9 @@ local function makeProvider()
         for i = 1, #self.rows do
             local row = self.rows[i]
             local text = row.netKey == key and row.netText or nil
-            if text == nil then
+            if row.unpriced then
+                text = "—"
+            elseif text == nil then
                 local copper = row.signedNet
                 text = moneyString(copper, size, tight)
                 if text ~= nil and copper ~= 0 then text = signPrefix(copper) .. text end
@@ -1301,6 +1329,11 @@ local function makeProvider()
         if tonumber(record.itemId) ~= nil then
             write:Head(self:hoverHead(id))
             view.sayCutWho(record, write)
+        end
+        if record.kind == "sale_invoice_recovered" then
+            write:Text(TEXT.recoveredText())
+            if record.buyer then write:Text(TEXT.priceNotRecordedText()) end
+            return
         end
         local function dropped(key)
             if list == nil or type(list.ColumnShown) ~= "function" then return false end
@@ -1687,7 +1720,10 @@ local function classCounts(rows)
     for i = 1, #rows do
         local row = rows[i]
         if (row.sale or 0) > 0 then counts.sales = counts.sales + 1 end
-        if (row.purchase or 0) > 0 then counts.purchases = counts.purchases + 1 end
+        -- A purchase rebuilt from the mail history is a purchase with no price.
+        if (row.purchase or 0) > 0 or (row.kind == "sale_invoice_recovered" and row.buyer) then
+            counts.purchases = counts.purchases + 1
+        end
         if (row.cost or 0) ~= 0 then counts.fees = counts.fees + 1 end
     end
     return counts
@@ -3072,6 +3108,27 @@ function view.revision()
     return nil
 end
 
+-- The rows newest first. The store hands them back in arrival order, which is time order
+-- save for a row booked late at its own moment (a mail rebuilt from the history, a held
+-- invoice): only then are they ordered, by time, arrival breaking a tie.
+function view.newestFirst(rows)
+    local ordered = true
+    for i = 2, #rows do
+        if (rows[i].at or 0) > (rows[i - 1].at or 0) then
+            ordered = false
+            break
+        end
+    end
+    if ordered then return end
+    local arrival = {}
+    for i = 1, #rows do arrival[rows[i]] = i end
+    table.sort(rows, function(a, b)
+        local x, y = a.at or 0, b.at or 0
+        if x ~= y then return x > y end
+        return arrival[a] < arrival[b]
+    end)
+end
+
 --- Repaint the whole section from the store as it reads now: ONE walk per paint,
 --- `BBB:LedgerSummary`'s (the store keeps each row's record), serving the summary, the
 --- breakdowns, the tiles and the provider. The RANGE is the store's to apply; `classes`
@@ -3111,6 +3168,7 @@ function BBB:RefreshLedgerView()
         ranged[#ranged + 1] = displayRow(rows[i])
         if oldest == nil or rows[i].at < oldest then oldest = rows[i].at end
     end
+    view.newestFirst(ranged)
     view.rangeRows = ranged
     local mixed, names = keepWho(ranged)
     view.mixed = mixed

@@ -244,11 +244,36 @@ BBB.LOGISTICS_MAX_IGNORED_MARKETS = BBB.LOGISTICS_MAX_IGNORED_MARKETS or 16
 -- truncated: a truncated key matches a DIFFERENT item.
 local MAX_IGNORED_KEY_BYTES = 128
 
+-- Retail and WoW Forever key the list by the known realm (IdentityRepair.lua's
+-- `KnownMarketKey`), so a client that knows none has no scope rather than a placeholder;
+-- a skip pressed then holds for the session in `ignoredHeld` and is written once a
+-- scope reads (`ignoredHeld.land`).
 local function ignoredScope(self)
-    if type(self.GetMarketKey) ~= "function" then return nil end
-    local ok, key = pcall(self.GetMarketKey, self)
+    local reader = type(self.KnownMarketKey) == "function" and self.KnownMarketKey
+        or self.GetMarketKey
+    if type(reader) ~= "function" then return nil end
+    local ok, key = pcall(reader, self)
     if not ok or type(key) ~= "string" or key == "" then return nil end
     return key
+end
+
+local ignoredHeld = { keys = {}, order = {} }
+
+function ignoredHeld.on(self)
+    return type(self.KnownMarketKey) == "function"
+end
+
+function ignoredHeld.put(key, on)
+    if on then
+        if ignoredHeld.keys[key] then return end
+        ignoredHeld.keys[key] = true
+        ignoredHeld.order[#ignoredHeld.order + 1] = key
+        return
+    end
+    ignoredHeld.keys[key] = nil
+    for index = #ignoredHeld.order, 1, -1 do
+        if ignoredHeld.order[index] == key then table.remove(ignoredHeld.order, index) end
+    end
 end
 
 -- The profile section, READ ONLY: absent is the ordinary state and answers nil,
@@ -330,48 +355,8 @@ local function entryCount(map)
     return count
 end
 
---- Whether the player asked this addon to skip `itemKey` on this market; the four
---- families read it through a feature detect.
-function BBB:LogisticsIgnored(itemKey)
-    local key = ignoredKey(itemKey)
-    if key == nil then return false end
-    local rows = ignoredRows(self)
-    return rows ~= nil and stampOf(rows[key]) ~= nil
-end
-
---- Every key skipped on this market, sorted. A FRESH array: a caller that sorts or
---- truncates what it is handed cannot rewrite the stored preference through it.
-function BBB:LogisticsIgnoredList()
-    local out = {}
-    local rows = ignoredRows(self)
-    if rows == nil then return out end
-    for key, value in pairs(rows) do
-        if type(key) == "string" and stampOf(value) ~= nil then out[#out + 1] = key end
-    end
-    table.sort(out)
-    return out
-end
-
---- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed word
---- (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`, `markets_full`),
---- the shape `BBB:AllowMailRecipient` answers in. A full store refuses; nothing is dropped.
-function BBB:SetLogisticsIgnored(itemKey, on)
-    local key = ignoredKey(itemKey)
-    if key == nil then return false, "invalid_key" end
-    local scope = ignoredScope(self)
-    if scope == nil then return false, "no_scope" end
-    if not on then
-        local rows = ignoredRows(self)
-        if rows == nil or rows[key] == nil then return false, "not_ignored" end
-        rows[key] = nil
-        -- An emptied market goes whole: kept, it would cost the saved file a table
-        -- and a key for a setting that holds nothing.
-        local section = ignoredSection(self)
-        if next(rows) == nil and section ~= nil and type(section.ignored) == "table" then
-            section.ignored[scope] = nil
-        end
-        return true
-    end
+-- The write a skip press makes on a named scope: true, or false and the closed word.
+function ignoredHeld.add(self, scope, key)
     local section, store = ignoredSectionForWrite(self)
     if store == nil then return false, "store_unreadable" end
     local rows = store[scope]
@@ -401,6 +386,130 @@ function BBB:SetLogisticsIgnored(itemKey, on)
     return true
 end
 
+-- Write the session's held skips once a scope reads, in the order they were pressed; one
+-- the store refuses (full) stays held and still applies. Answers how many it wrote.
+function ignoredHeld.land(self)
+    if #ignoredHeld.order == 0 then return 0 end
+    local scope = ignoredScope(self)
+    if scope == nil then return 0 end
+    local pressed, landed = {}, 0
+    for index, key in ipairs(ignoredHeld.order) do pressed[index] = key end
+    for _, key in ipairs(pressed) do
+        if ignoredHeld.add(self, scope, key) then
+            ignoredHeld.put(key, false)
+            landed = landed + 1
+        end
+    end
+    return landed
+end
+
+--- Whether the player asked this addon to skip `itemKey` on this market; the four
+--- families read it through a feature detect. A skip held for the session counts.
+function BBB:LogisticsIgnored(itemKey)
+    local key = ignoredKey(itemKey)
+    if key == nil then return false end
+    ignoredHeld.land(self)
+    if ignoredHeld.keys[key] then return true end
+    local rows = ignoredRows(self)
+    return rows ~= nil and stampOf(rows[key]) ~= nil
+end
+
+--- Every key skipped on this market, sorted. A FRESH array: a caller that sorts or
+--- truncates what it is handed cannot rewrite the stored preference through it.
+function BBB:LogisticsIgnoredList()
+    local out = {}
+    ignoredHeld.land(self)
+    for _, key in ipairs(ignoredHeld.order) do out[#out + 1] = key end
+    local rows = ignoredRows(self)
+    if rows == nil then
+        table.sort(out)
+        return out
+    end
+    for key, value in pairs(rows) do
+        if type(key) == "string" and stampOf(value) ~= nil and not ignoredHeld.keys[key] then
+            out[#out + 1] = key
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+--- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed word
+--- (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`, `markets_full`),
+--- the shape `BBB:AllowMailRecipient` answers in. A full store refuses; nothing is dropped.
+--- On a client that knows no realm yet the press holds for the session (`ignoredHeld`).
+function BBB:SetLogisticsIgnored(itemKey, on)
+    local key = ignoredKey(itemKey)
+    if key == nil then return false, "invalid_key" end
+    local scope = ignoredScope(self)
+    if scope == nil then
+        if not ignoredHeld.on(self) then return false, "no_scope" end
+        if not on and not ignoredHeld.keys[key] then return false, "not_ignored" end
+        ignoredHeld.put(key, on)
+        return true
+    end
+    ignoredHeld.land(self)
+    if not on then
+        if ignoredHeld.keys[key] then
+            ignoredHeld.put(key, false)
+            return true
+        end
+        local rows = ignoredRows(self)
+        if rows == nil or rows[key] == nil then return false, "not_ignored" end
+        rows[key] = nil
+        -- An emptied market goes whole: kept, it would cost the saved file a table
+        -- and a key for a setting that holds nothing.
+        local section = ignoredSection(self)
+        if next(rows) == nil and section ~= nil and type(section.ignored) == "table" then
+            section.ignored[scope] = nil
+        end
+        return true
+    end
+    return ignoredHeld.add(self, scope, key)
+end
+
+--- IdentityRepair.lua's pass once the realm is known (`ctx` is its context): the
+--- session's held skips are written, and on an established identity the skips an earlier
+--- build kept under the placeholder market join this market's where no other realm of this
+--- faction could have been meant (`ctx.marketDecidable`), this market's own skip standing
+--- for a key both hold and what does not fit staying where it was. Answers how many skips
+--- it wrote, moved or found already here.
+function BBB:LogisticsRepairRealmKey(ctx)
+    local count = ignoredHeld.land(self)
+    if type(ctx) ~= "table" or ctx.legacy ~= true or type(ctx.market) ~= "string"
+        or type(ctx.placeholderMarket) ~= "string" or ctx.placeholderMarket == ctx.market then
+        return count
+    end
+    local section = ignoredSection(self)
+    local store = section and section.ignored
+    local from = type(store) == "table" and store[ctx.placeholderMarket] or nil
+    if type(from) ~= "table" or not ctx.marketDecidable then return count end
+    local to = store[ctx.market]
+    if to == nil then
+        store[ctx.market], store[ctx.placeholderMarket] = from, nil
+        return count + entryCount(from)
+    end
+    if type(to) ~= "table" then return count end
+    local skips = 0
+    for _, value in pairs(to) do
+        if stampOf(value) ~= nil then skips = skips + 1 end
+    end
+    local cap = math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200))
+    for key, value in pairs(from) do
+        local stamp, held = stampOf(value), stampOf(to[key])
+        if stamp ~= nil and (held ~= nil or skips < cap) then
+            if held == nil then
+                skips = skips + 1
+                to[key] = value
+            end
+            from[key] = nil
+            count = count + 1
+        end
+    end
+    if next(from) == nil then store[ctx.placeholderMarket] = nil end
+    return count
+end
+
 --- Stop skipping what `/bbb logistics unskip` names on this market: an item key as the
 --- list prints it (with or without `i:`), an item link (its base item), or `all`. The row's
 --- own undo reaches only items the plan still sends, so this is the way to make room.
@@ -409,12 +518,16 @@ function BBB:UnskipLogistics(word)
     if type(word) ~= "string" then return false, "invalid_key" end
     if word == "all" then
         local scope = ignoredScope(self)
-        if scope == nil then return false, "no_scope" end
+        if scope == nil and not ignoredHeld.on(self) then return false, "no_scope" end
         local count = #self:LogisticsIgnoredList()
+        local held = #ignoredHeld.order
+        ignoredHeld.keys, ignoredHeld.order = {}, {}
         local section = ignoredSection(self)
-        if count == 0 or section == nil or type(section.ignored) ~= "table" then
-            return false, "not_ignored"
+        if scope == nil or section == nil or type(section.ignored) ~= "table" then
+            if held == 0 then return false, "not_ignored" end
+            return held
         end
+        if count == 0 then return false, "not_ignored" end
         section.ignored[scope] = nil
         return count
     end

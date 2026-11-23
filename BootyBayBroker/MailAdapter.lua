@@ -494,11 +494,25 @@ end
 -- every flavor), never the data key, which drops the faction on Retail; mail is not
 -- faction-blind. Nil where unreadable, which refuses (`no_scope`) rather than reading an
 -- unscoped row as permission.
+-- Retail and WoW Forever take the known realm (IdentityRepair.lua's `KnownMarketKey`), so
+-- a client that knows none has no scope rather than a placeholder; a name allowed then
+-- holds for the session in `allowHeld` and is written once a scope reads.
 local function allowScope(self)
-    if not callable(self.GetMarketKey) then return nil end
-    local ok, key = pcall(self.GetMarketKey, self)
+    local reader = callable(self.KnownMarketKey) and self.KnownMarketKey or self.GetMarketKey
+    if not callable(reader) then return nil end
+    local ok, key = pcall(reader, self)
     if not ok or type(key) ~= "string" or key == "" then return nil end
     return key
+end
+
+-- The names allowed this session while no scope read: folded key -> spelling as typed.
+local allowHeld = { names = {}, order = {} }
+
+function allowHeld.drop(folded)
+    allowHeld.names[folded] = nil
+    for index = #allowHeld.order, 1, -1 do
+        if allowHeld.order[index] == folded then table.remove(allowHeld.order, index) end
+    end
 end
 
 local function allowStore(self)
@@ -582,28 +596,8 @@ local function allowChanged(self)
     end
 end
 
---- Every allowed recipient on this realm-faction, as the names the player typed,
---- sorted. A FRESH array: a caller cannot empty the store by holding its list.
-function BBB:MailRecipientAllowlist()
-    local out = {}
-    local scope = allowScope(self)
-    local store = allowStore(self)
-    local rows = scope and store and store[scope]
-    if type(rows) ~= "table" then return out end
-    for _, value in pairs(rows) do
-        if type(value) == "string" then out[#out + 1] = value end
-    end
-    table.sort(out)
-    return out
-end
-
---- Allow one recipient on this realm-faction. Returns true, or false plus a closed
---- word (`invalid_name`, `no_scope`, `store_unreadable`, `full`, `markets_full`).
-function BBB:AllowMailRecipient(name)
-    local folded, typed = allowKeyOf(name)
-    if not folded then return false, "invalid_name" end
-    local scope = allowScope(self)
-    if not scope then return false, "no_scope" end
+-- The write an allow makes on a named scope: true, or false and the closed word.
+function allowHeld.add(self, scope, folded, typed)
     local store = allowStore(self)
     if not store then return false, "store_unreadable" end
     local rows = store[scope]
@@ -624,19 +618,82 @@ function BBB:AllowMailRecipient(name)
     return true
 end
 
+-- Write the session's held names once a scope reads, in the order they were allowed; one
+-- the store refuses stays held and still applies. Answers how many it wrote.
+function allowHeld.land(self)
+    if #allowHeld.order == 0 then return 0 end
+    local scope = allowScope(self)
+    if not scope then return 0 end
+    local allowed, landed = {}, 0
+    for index, folded in ipairs(allowHeld.order) do allowed[index] = folded end
+    for _, folded in ipairs(allowed) do
+        if allowHeld.add(self, scope, folded, allowHeld.names[folded]) then
+            allowHeld.drop(folded)
+            landed = landed + 1
+        end
+    end
+    return landed
+end
+
+--- Every allowed recipient on this realm-faction, as the names the player typed,
+--- sorted. A FRESH array: a caller cannot empty the store by holding its list.
+function BBB:MailRecipientAllowlist()
+    local out = {}
+    allowHeld.land(self)
+    for _, folded in ipairs(allowHeld.order) do out[#out + 1] = allowHeld.names[folded] end
+    local scope = allowScope(self)
+    local store = allowStore(self)
+    local rows = scope and store and store[scope]
+    if type(rows) ~= "table" then
+        table.sort(out)
+        return out
+    end
+    for key, value in pairs(rows) do
+        if type(value) == "string" and allowHeld.names[key] == nil then out[#out + 1] = value end
+    end
+    table.sort(out)
+    return out
+end
+
+--- Allow one recipient on this realm-faction. Returns true, or false plus a closed
+--- word (`invalid_name`, `no_scope`, `store_unreadable`, `full`, `markets_full`).
+--- On a client that knows no realm yet the name holds for the session (`allowHeld`).
+function BBB:AllowMailRecipient(name)
+    local folded, typed = allowKeyOf(name)
+    if not folded then return false, "invalid_name" end
+    local scope = allowScope(self)
+    if not scope then
+        if not callable(self.KnownMarketKey) then return false, "no_scope" end
+        if allowHeld.names[folded] == nil then
+            allowHeld.names[folded] = typed
+            allowHeld.order[#allowHeld.order + 1] = folded
+        end
+        allowChanged(self)
+        return true
+    end
+    allowHeld.land(self)
+    return allowHeld.add(self, scope, folded, typed)
+end
+
 --- Forget one allowed recipient. True when a row was removed.
 function BBB:ForgetMailRecipient(name)
     local folded = allowKeyOf(name)
     if not folded then return false end
+    -- A name held this session may also stand in the store: the revocation reaches both.
+    local held = allowHeld.names[folded] ~= nil
+    if held then
+        allowHeld.drop(folded)
+        allowChanged(self)
+    end
     local scope = allowScope(self)
     local store = allowStore(self)
     local rows = scope and store and store[scope]
-    if type(rows) ~= "table" then return false end
+    if type(rows) ~= "table" then return held end
     -- A qualified entry recorded before the key split the realm off was stored
     -- under its whole folded spelling; it matched nothing then, and it is still
     -- the player's to remove.
     local legacy = foldName(name)
-    if rows[folded] == nil and (legacy == nil or rows[legacy] == nil) then return false end
+    if rows[folded] == nil and (legacy == nil or rows[legacy] == nil) then return held end
     rows[folded] = nil
     if legacy ~= nil then rows[legacy] = nil end
     -- A market left with no names goes whole, an earlier build's stamp and all: kept,
@@ -652,22 +709,73 @@ end
 -- realm, so a qualified entry for either spelling of that realm matches it.
 -- `ownRealm` says the recipient is on that realm, the only place a bare entry reaches.
 local function allowlisted(self, name, realm, sender, ownRealm)
+    allowHeld.land(self)
     local scope = allowScope(self)
     local store = allowStore(self)
     local rows = scope and store and store[scope]
-    if type(rows) ~= "table" then return false end
+    if type(rows) ~= "table" then
+        if next(allowHeld.names) == nil then return false end
+        rows = {}
+    end
+    local held = allowHeld.names
     local bare = allowKey(name, nil)
     if bare == nil then return false end
-    if ownRealm and rows[bare] ~= nil then return true end
+    if ownRealm and (rows[bare] ~= nil or held[bare] ~= nil) then return true end
     local realms = { realm }
     if realm == nil and type(sender) == "table" then
         realms = { sender.realm, sender.displayRealm }
     end
     for index = 1, 2 do
         local key = realms[index] and allowKey(name, realms[index]) or nil
-        if key ~= nil and rows[key] ~= nil then return true end
+        if key ~= nil and (rows[key] ~= nil or held[key] ~= nil) then return true end
     end
     return false
+end
+
+--- IdentityRepair.lua's pass once the realm is known (`ctx` is its context): the
+--- session's held names are written, and on an established identity the list an earlier
+--- build kept under the placeholder market is settled where no other realm of this faction
+--- could have been meant (`ctx.marketDecidable`). An entry is a permission to send, and
+--- that evidence is not enough to grant one: a realm-qualified name, which reaches its
+--- own realm alone, joins this market's (this market's spelling kept for a name both hold,
+--- a name past the bound staying where it was), and a bare name, which would reach this
+--- realm, is dropped for the player to allow again, and so is one qualified by the
+--- placeholder, which reaches no realm. Answers how many names it wrote, moved or dropped.
+function BBB:MailAllowRepairRealmKey(ctx)
+    local count = allowHeld.land(self)
+    if type(ctx) ~= "table" or ctx.legacy ~= true or type(ctx.market) ~= "string"
+        or type(ctx.placeholderMarket) ~= "string" or ctx.placeholderMarket == ctx.market then
+        return count
+    end
+    local store = select(2, pcall(function() return self.db.global.mailAllowedRecipients end))
+    local from = type(store) == "table" and store[ctx.placeholderMarket] or nil
+    if type(from) ~= "table" or not ctx.marketDecidable then return count end
+    local to = store[ctx.market]
+    if to == nil then
+        to = {}
+        store[ctx.market] = to
+    end
+    if type(to) ~= "table" then return count end
+    local cap = math.max(1, math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENTS_MAX) or 24))
+    local names = nameCount(to)
+    for key, value in pairs(from) do
+        if type(key) == "string" and (not key:find("-", 1, true)
+            or key:find("%-unknownrealm$")) then
+            from[key] = nil
+            count = count + 1
+        elseif key ~= ALLOW_STAMP_KEY and (to[key] ~= nil or names < cap) then
+            if to[key] == nil then
+                to[key] = value
+                names = names + 1
+            end
+            from[key] = nil
+            count = count + 1
+        end
+    end
+    if nameCount(from) == 0 then store[ctx.placeholderMarket] = nil end
+    if nameCount(to) == 0 then store[ctx.market] = nil end
+    allowChanged(self)
+    return count
 end
 
 -- ── The recipient rule ──────────────────────────────────────────────────────

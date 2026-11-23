@@ -316,13 +316,30 @@ end
 
 -- ── The writer ──────────────────────────────────────────────────────────────
 
+-- The character's series key: GetCharacterKey's, else on Retail and WoW Forever the same
+-- spelling under the known realm. The series is this computer's own history and never
+-- uploaded, so a realm the session knows without keying an upload by it may key a cell.
+local function seriesKey(self)
+    local key = self:GetCharacterKey()
+    if key or BBB.FIRST_OPEN ~= true then return key end
+    local okRegion, region = pcall(self.GetUploadRegionKey, self)
+    local okRealm, realm = pcall(self.GetKnownRealmName, self)
+    local okName, name = pcall(self.GetPlayerName, self)
+    if not (okRegion and okRealm and okName) then return nil end
+    if type(region) ~= "string" or type(realm) ~= "string" or realm == ""
+        or type(name) ~= "string" or name == "" then
+        return nil
+    end
+    return region .. "/" .. realm .. "/" .. name
+end
+
 -- Record one balance reading, from Gold.lua's CaptureGold and SampleLocalGold and
 -- Mail.lua's sweep. A truncated mail sum contributes NOTHING to the cell: gold plus part
 -- of the mail is a wrong balance, gold alone a known-smaller one, and the flag says which.
 function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
     if not validCopper(copper) then return nil end
     if not validIndex(at) then return nil end
-    local key = self:GetCharacterKey()
+    local key = seriesKey(self)
     if not key then return nil end
     local store = seriesStore(self)
     if not store then return nil end
@@ -359,6 +376,16 @@ function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
     return true
 end
 
+--- A mailbox visit's balance where no character record keys one (Mail.lua, on Retail and
+--- WoW Forever while no realm keys an upload): the live balance with the mail the sweep
+--- read, under the known realm (seriesKey). Answers whether a cell was written.
+function BBB:RecordUnkeyedGoldVisit(mailCopper, mailTruncated)
+    if BBB.FIRST_OPEN ~= true or type(self.LocalGoldNow) ~= "function" then return nil end
+    local ok, copper, at = pcall(self.LocalGoldNow, self)
+    if not ok then return nil end
+    return self:RecordGoldSample(copper, at, mailCopper, mailTruncated)
+end
+
 -- ── The reads ───────────────────────────────────────────────────────────────
 
 -- One character's series on one scale, as a bounded COPY: a caller editing it must not
@@ -368,7 +395,7 @@ function BBB:GoldSeries(charKey, scale)
     if not scale then return nil end
     local store = peekStore(self)
     if not store then return nil end
-    local key = charKey or self:GetCharacterKey()
+    local key = charKey or seriesKey(self)
     if type(key) ~= "string" then return nil end
     local entry = store.chars[key]
     if type(entry) ~= "table" then return nil end

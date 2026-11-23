@@ -64,7 +64,7 @@ end
 -- so Locations.lua applies the same test. Inert where either level is absent.
 function BBB.CharacterRecordRecreated(entry, level)
     local storedLevel = type(entry) == "table" and tonumber(entry.level) or nil
-    level = tonumber(level)
+    level = tonumber(BBB.PlainValue(level))
     return (storedLevel and level and level > 0 and level < storedLevel) and true or false
 end
 
@@ -98,7 +98,7 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     local entry = chars[key]
     local generation = self:CollectionGeneration()
     -- Read once, before the replace decision, and reused by the level stamp below.
-    local level = tonumber(BBB.ClientCall(_G.UnitLevel, "player"))
+    local level = tonumber(BBB.PlainValue(BBB.ClientCall(_G.UnitLevel, "player")))
     -- A character deleted and RECREATED under the same name lands on the dead one's record
     -- and would inherit its bank rows (seedBankCacheFromStored keys only on
     -- `includesBank`). A level that went down proves a different character without storing
@@ -288,12 +288,14 @@ end
 -- One report per (event, method), not one per dispatch.
 BBB._eventListenerFaults = BBB._eventListenerFaults or {}
 
+-- The events whose fan-out is running, by depth: Core.lua's realm edge leaves a loading
+-- screen's captures to that screen's own listeners.
+BBB._eventDispatching = BBB._eventDispatching or {}
+
 -- Each listener runs in its own pcall: AceEvent's safecall wraps only the outer
 -- dispatch, so one throw would skip every later listener, which on PLAYER_LOGOUT has no
 -- retry.
-function BBB:DispatchEvent(event, ...)
-    local list = self._eventListeners and self._eventListeners[event]
-    if not list then return end
+local function runListeners(self, list, event, ...)
     for _, listener in ipairs(list) do
         local method = listener.method
         local fn = self[method]
@@ -323,6 +325,22 @@ function BBB:DispatchEvent(event, ...)
             end
         end
     end
+end
+
+function BBB:DispatchEvent(event, ...)
+    local list = self._eventListeners and self._eventListeners[event]
+    if not list then return end
+    local dispatching = BBB._eventDispatching
+    dispatching[event] = (dispatching[event] or 0) + 1
+    local ok, err = pcall(runListeners, self, list, event, ...)
+    dispatching[event] = dispatching[event] - 1
+    if not ok then error(err, 0) end
+end
+
+-- Whether `event`'s fan-out is running now.
+function BBB:EventDispatching(event)
+    local depth = BBB._eventDispatching[event]
+    return type(depth) == "number" and depth > 0
 end
 
 -- A Classic realm running the MODERN auction house, said once per session: AuctionTab

@@ -44,6 +44,13 @@ end
 TEXT.reading = function() return label("MARKET_READING_TITLE", "Reading prices") end
 TEXT.offTitle = function() return label("MARKET_STATE_OFF_TITLE", "No prices to show") end
 TEXT.off = function() return label("MARKET_STATE_OFF", "Prices are switched off in the addon.") end
+TEXT.identity = function()
+    if type(BBB.IdentityNoFiguresText) == "function" then
+        local ok, text = pcall(BBB.IdentityNoFiguresText, BBB)
+        if ok and type(text) == "string" then return text end
+    end
+    return label("CRAFT_NO_PRICES_IDENTITY", "This character's realm is unreadable, so no prices load.")
+end
 TEXT.noPoolTitle = function()
     return label("MARKET_STATE_NO_POOL_TITLE", "No prices for this realm")
 end
@@ -4327,6 +4334,16 @@ end
 
 F.OFF = { titleResolver = TEXT.offTitle, becauseResolver = TEXT.off }
 F.NO_POOL = { titleResolver = TEXT.noPoolTitle, becauseResolver = TEXT.noPool }
+F.IDENTITY = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.identity }
+
+-- Whether no reading names this character's realm (CraftQueue.lua's `identity` cause):
+-- no source of any kind can open, whatever would price the realm.
+function F.identityUnread()
+    local fn = BBB.CraftNoFiguresCause
+    if type(fn) ~= "function" then return false end
+    local ok, cause = pcall(fn, BBB)
+    return ok and cause == "identity"
+end
 -- An install the desktop app writes: its prices load on their own while a live slot can
 -- still carry them in this session (the rung /bbb status words), else at the next
 -- /reload; where a scan can run, it prices the realm at once. A Classic realm the app has
@@ -4448,6 +4465,7 @@ end
 -- The closed state's words, by what this install can be priced by. The enumeration has
 -- already said no source is open; these answers only say why, and what would open one.
 function F.closedModel(view)
+    if F.identityUnread() then return "empty", F.IDENTITY end
     local sweep = F.answers("HasSweepLane")
     local scanModel = view.scanModel
     if not F.answers("CanReceivePriceDelivery") then

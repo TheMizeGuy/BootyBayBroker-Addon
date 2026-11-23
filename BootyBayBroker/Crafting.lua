@@ -4069,6 +4069,8 @@ function BBB:CraftNoFiguresText(cause)
     if cause == "off" then
         return label("CRAFT_NO_PRICES_OFF",
             "Prices are switched off in the addon; counts and materials still work.")
+    elseif cause == "identity" and callable(self.IdentityNoFiguresText) then
+        return self:IdentityNoFiguresText()
     elseif cause == "no_pool" then
         return label("CRAFT_NO_PRICES_NO_POOL",
             "This realm has no market prices; counts and materials still work.")

@@ -51,6 +51,11 @@ local DB_DEFAULTS = {
         -- have NO default: unset reads on at 20 (Preferences.lua), and AceDB would strip a
         -- stored value equal to a default at logout.
         bait = {},
+        -- Where chests have been found, as marks on the map (ChestMarks.lua, WoW Forever).
+        -- `marks`, the switch, and `locked`, the kinds that take lockpicking, have NO
+        -- default: unset reads on and off (Preferences.lua), and AceDB would strip a stored
+        -- value equal to a default at logout.
+        chests = {},
         -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
         -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
         -- value equal to a default at logout, losing the player's choice. `getAll` is an
@@ -377,11 +382,51 @@ end
 -- never wired out of boot order. RecordRealm leads: the desktop plans a Classic
 -- install's price keys from the slug it records (sync::plan_realm_keys_with_authority),
 -- and it writes nothing while the build is unread.
+-- The realm the settle sequence last ran for, how many settles are running, and whether a
+-- realm edge arrived inside one: that settle's own steps run with the realm named, so the
+-- edge owes only BBB.OnRealmSettled, called once at the outer settle's foot.
+local realmEdge = { realm = nil, settling = 0, owed = false }
+
+-- What the login's loading screen captures, captured again for a realm named after it (the
+-- roster row, the gold hour, the location record): each collector's own entering-world
+-- handler, behind its own consent gate, where this enable cycle wired it.
+realmEdge.captures = {
+    { seam = "gold", handler = "OnGoldEvent" },                    -- Gold.lua
+    { seam = "inventory", handler = "OnInventoryEnteringWorld" },  -- Inventory.lua
+    { seam = "locations", handler = "OnLocationsEnteringWorld" },  -- Locations.lua
+}
+
+local function realmSettledHook()
+    -- Inside a loading screen's own fan-out its listeners capture under the realm.
+    local inScreen = type(BBB.EventDispatching) == "function"
+        and BBB:EventDispatching("PLAYER_ENTERING_WORLD")
+    for _, capture in ipairs(realmEdge.captures) do
+        local run = BBB[capture.handler]
+        if not inScreen and wiredSeams[capture.seam] and type(run) == "function" then
+            pcall(run, BBB, "PLAYER_ENTERING_WORLD")
+        end
+    end
+    -- The account file's record of how the identity stands (Notices.lua), said nothing: an
+    -- edge runs inside whatever turn first read the realm.
+    if type(BBB.CheckIdentity) == "function" then pcall(BBB.CheckIdentity, BBB, false) end
+    local settled = BBB.OnRealmSettled
+    if type(settled) == "function" then pcall(settled, BBB) end
+end
+
+local function settleClosed()
+    realmEdge.settling = realmEdge.settling - 1
+    if realmEdge.settling == 0 and realmEdge.owed then
+        realmEdge.owed = false
+        realmSettledHook()
+    end
+end
+
 function BBB:OnIdentitySettled()
     if not identityWiringReady then
         identityHealPending = true
         return
     end
+    realmEdge.settling = realmEdge.settling + 1
     step(self, "realm registry", self.RecordRealm)     -- Bridge.lua
     -- The price settle OnEnable ran before the build answered held every chunk
     -- (primeDataKey). The price memos are reset first: a Forever client answering
@@ -394,6 +439,92 @@ function BBB:OnIdentitySettled()
     -- Forever yet.
     step(self, "ruleset watch", self.WireRulesetWatch)
     step(self, "collectors", self.WireVersionGatedCollectors)
+    settleClosed()
+end
+
+-- ── The realm edge ──────────────────────────────────────────────────────────
+-- Where Identity.lua is loaded (Retail and WoW Forever) it announces an upload realm named
+-- late in the session, or named anew (a move). If it is not the realm the settle sequence
+-- last ran for, the sequence runs once more, a move first forgetting what the session
+-- memoized under the old realm, then BBB.OnRealmSettled where another file defines it.
+-- Where it is that realm named again after none was (`regained`), only what was kept while
+-- none was named is owed: the money lane's recovery alone.
+local function uploadRealm(self)
+    local ok, realm = pcall(self.GetUploadRealmName, self)
+    if ok then return realm end
+    return nil
+end
+
+local REALM_MOVE_RESETS = { "ResetPriceIdentity", "ResetScanIdentity", "ResetReplicateVisitRegion" }
+
+function BBB:OnRealmEdge(regained)
+    if not identityWiringReady or type(self.RecordIdentityWitness) ~= "function" then return end
+    local settledFor = realmEdge.realm
+    -- The read can itself announce the edge, which then settles before this compares.
+    local realm = uploadRealm(self)
+    if realm == nil then return end
+    if realm == realmEdge.realm then
+        -- Counted as a settle, so an edge its own reads announce starts no second one.
+        if regained == true and realm == settledFor and realmEdge.settling == 0
+            and type(self.RecoverKeptObservations) == "function" then
+            realmEdge.settling = realmEdge.settling + 1
+            pcall(self.RecoverKeptObservations, self)
+            settleClosed()
+        end
+        return
+    end
+    local moved = realmEdge.realm ~= nil
+    realmEdge.realm = realm
+    if realmEdge.settling > 0 then
+        realmEdge.owed = true
+        return
+    end
+    if moved then
+        for _, name in ipairs(REALM_MOVE_RESETS) do
+            local run = self[name]
+            if type(run) == "function" then pcall(run, self) end
+        end
+    end
+    self:OnIdentitySettled()
+    realmSettledHook()
+end
+
+-- ── An identity that cannot key an upload, in the status words ──────────────
+-- Where Notices.lua loaded (Retail and WoW Forever): which parts of this character's
+-- identity cannot key an upload, read for a status line.
+local identityWords = {}
+
+function identityWords.health(self)
+    if type(self.IdentityHealth) ~= "function" then return nil end
+    local ok, health = pcall(self.IdentityHealth, self)
+    if ok and type(health) == "table" then return health end
+    return nil
+end
+
+-- Whether a sentence would name the realm with the placeholder: where the realm ladder
+-- runs, no reading names one.
+function identityWords.realmUnknown(self)
+    if BBB.FIRST_OPEN ~= true then return false end
+    local ok, realm = pcall(self.GetKnownRealmName, self)
+    return ok and realm == nil
+end
+
+local IDENTITY_PARTS = {
+    realm = function() return BBB.LocaleLabel("IDENTITY_PART_REALM", "realm") end,
+    region = function() return BBB.LocaleLabel("IDENTITY_PART_REGION", "region") end,
+    faction = function() return BBB.LocaleLabel("IDENTITY_PART_FACTION", "faction") end,
+    name = function() return BBB.LocaleLabel("IDENTITY_PART_NAME", "name") end,
+}
+
+--- The parts of an identity that cannot key an upload (`IdentityHealth`'s `missing`), in
+--- the player's words, joined.
+function BBB:IdentityPartsText(missing)
+    local words = {}
+    for _, part in ipairs(type(missing) == "table" and missing or {}) do
+        local word = IDENTITY_PARTS[part]
+        if word then words[#words + 1] = word() end
+    end
+    return table.concat(words, ", ")
 end
 
 -- ── The WoW Forever ruleset reset ───────────────────────────────────────────
@@ -426,6 +557,7 @@ local RULESET_RETRACTIONS = {
 function BBB:ResetRulesetIdentity()
     if rulesetResetting then return end
     rulesetResetting = true
+    realmEdge.settling = realmEdge.settling + 1
     for _, list in ipairs({ RULESET_RESETS, RULESET_RETRACTIONS }) do
         for _, name in ipairs(list) do
             local run = self[name]
@@ -433,12 +565,19 @@ function BBB:ResetRulesetIdentity()
         end
     end
     if identityWiringReady then
+        -- These steps are the settle a realm named since the last one would run, so they
+        -- answer that edge too and the edge's own hook follows them once.
+        local realm = uploadRealm(self)
+        if realm ~= nil and realm ~= realmEdge.realm then
+            realmEdge.realm, realmEdge.owed = realm, true
+        end
         step(self, "realm registry", self.RecordRealm)     -- Bridge.lua
         step(self, "prices", self.SettlePrices)            -- Bridge.lua
         step(self, "price surfaces", self.NotifyPriceSourcesChanged)  -- Bridge.lua
         step(self, "collectors", self.WireVersionGatedCollectors)
     end
     rulesetResetting = false
+    settleClosed()
 end
 
 -- A ruleset reading that answers again after one that could not (Constants.lua
@@ -496,6 +635,9 @@ function BBB:OnEnable()
     -- Every seam below runs through step(): a raise left to safecall would abandon the
     -- rest of OnEnable, including the identity latch and the held edges at its foot.
     for key in pairs(wiredSeams) do wiredSeams[key] = nil end
+    -- Whether the realm-bearing steps below run with a realm to key: if not, the realm
+    -- edge runs them again once one is named.
+    realmEdge.realm = uploadRealm(self)
     -- Also registered on PLAYER_LOGIN: this call covers an enable after PLAYER_LOGIN
     -- has passed. Idempotent (a keyed upsert), so the redundant run is harmless.
     step(self, "realm registry", self.RecordRealm)
@@ -561,6 +703,8 @@ function BBB:OnEnable()
     if type(self.AddEventListener) == "function" then
         pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnLoginNote")
     end
+    -- The identity's decision point and what the desktop app carries (Notices.lua).
+    step(self, "notices", self.InitNotices)
     -- Last: arm the repair latch, re-register the watches (a :Disable() dropped them
     -- and OnInitialize does not re-run), then consume any identity edge announced
     -- before the latch.
@@ -576,6 +720,8 @@ function BBB:OnEnable()
         rulesetReadablePending = false
         self:ResetRulesetIdentity()
     end
+    -- A realm named during the wiring itself: the realm edge has nothing to announce.
+    self:OnRealmEdge()
 end
 
 -- Coarse relative age of a stored scan stamp, shared by /bbb status and AuctionTab.lua.
@@ -868,6 +1014,20 @@ function BBB:CollectionStatusText()
                 .. " app and follow its prompts, then /reload"),
             "sharing_off"
     end
+    -- An identity that cannot key an upload (Notices.lua): sync is paused, whatever the
+    -- consent says. A standalone install syncs nothing anyway.
+    local health = identityWords.health(self)
+    if health and not self:IsStandalone() then
+        if health.fault == "unresolved" then
+            return BBB.LocaleLabel("STATUS_COLLECTION_REALM_UNREADABLE",
+                "Realm unreadable: sync is paused"), "identity"
+        elseif health.fault ~= "partial" then
+            return BBB.LocaleLabel("STATUS_COLLECTION_REALM_UNCONFIRMED",
+                "Realm not confirmed: sync is paused"), "identity"
+        end
+        return BBB.LocaleLabel("STATUS_COLLECTION_IDENTITY",
+            "Character not fully readable: sync is paused"), "identity"
+    end
     if foreverHardcore(self) then
         -- Neither the version (WoW Forever uploads) nor the region (US/EU) is the
         -- closed axis: the Hardcore ruleset has no market on the wire.
@@ -994,6 +1154,9 @@ function BBB:OnLoginNote()
     local armed = BBB.ClientAfter(loginNote.delay, function()
         local g = loginNoteDue(self)
         if not g then return end
+        -- An identity that cannot key an upload has this turn's line (Notices.lua); the
+        -- note stays owed for a later login.
+        if identityWords.health(self) then return end
         g[loginNote.stamp] = true
         g[loginNote.owed] = nil
         if not loginNoteFresh(self) then return end
@@ -2036,6 +2199,9 @@ end
 
 local function displayRealmKey(self)
     local name = displayRealmName(self)
+    if not name and identityWords.realmUnknown(self) then
+        return BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+    end
     if not name then return self:GetRealmKey() end
     if not self.IS_CLASSIC then return name end
     return name .. "-" .. self:GetFactionKey()
@@ -2092,7 +2258,11 @@ end
 
 -- The realm as a sentence names it: the player's spelling, no faction.
 function loginNote.realm(self)
-    return displayRealmName(self) or self:GetRealmKey()
+    local name = displayRealmName(self)
+    if not name and identityWords.realmUnknown(self) then
+        return BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+    end
+    return name or self:GetRealmKey()
 end
 
 -- The first-login line on an install the desktop app writes: its prices in, with their
@@ -2925,6 +3095,10 @@ function slash.statusReport(self)
     local identity = { BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · realm %s",
         BBB.version, slash.gameVersionName(self),
         self:GetRegionKey() .. "/" .. displayRealmKey(self)) }
+    if identityWords.realmUnknown(self) then
+        identity[1] = BBB.FormatLabel("CMD_STATUS_IDENTITY_NO_REALM", "v%s · %s · realm unknown",
+            BBB.version, slash.gameVersionName(self))
+    end
     local newer = BBB.FilesNewerThanManifest and BBB.FilesNewerThanManifest()
     if newer then
         local loaded = BBB.LoadedManifestVersion and BBB.LoadedManifestVersion() or "?"
@@ -3430,6 +3604,57 @@ end
 -- row's own words for that arm (slash.VERDICTS). An arm with no sentence of its own keeps
 -- its row under a plain "no prices right now".
 function slash.leadWithVerdict(self, said, priceRow, priceArm)
+    -- An identity that cannot key an upload leads; where it shuts the price lookup too (no
+    -- realm known, or an unread region or faction) and the price row has nothing more to say
+    -- than that this realm is not served, no price row or verdict stands under it.
+    local health = identityWords.health(self)
+    if health and (identityWords.realmUnknown(self)
+        or (health.prices ~= nil and (priceArm == nil or priceArm == "NO_LANE"))) then
+        if priceRow ~= nil and said[priceRow] ~= nil then table.remove(said, priceRow) end
+        table.insert(said, 1, slash.identityVerdict(self, health))
+        return
+    end
+    slash.priceVerdict(self, said, priceRow, priceArm)
+    if health then table.insert(said, 1, slash.identityVerdict(self, health)) end
+end
+
+-- The verdict for an identity that cannot key an upload (`IdentityHealth`). An install no
+-- desktop app has written syncs nothing, so its verdicts name prices alone (IdentityHealth
+-- answers there only where they are paused). A partial fault's realm is known, so only the
+-- parts unread are listed.
+function slash.identityVerdict(self, health)
+    local okAlone, alone = pcall(self.IsStandalone, self)
+    alone = okAlone and alone == true
+    if health.fault == "unresolved" and alone then
+        return BBB.LocaleLabel("CMD_STATUS_VERDICT_IDENTITY_STANDALONE", "Your realm is"
+            .. " unreadable, so prices are paused until it is readable.")
+    elseif health.fault == "unresolved" then
+        return BBB.LocaleLabel("CMD_STATUS_VERDICT_IDENTITY", "Your realm is unreadable, so"
+            .. " prices and sync are paused until it is readable.")
+    elseif health.fault ~= "partial" then
+        return BBB.LocaleLabel("CMD_STATUS_VERDICT_IDENTITY_UNCONFIRMED", "Your realm cannot"
+            .. " be confirmed, so sync is paused until it is confirmed.")
+    end
+    local unread = {}
+    for _, part in ipairs(type(health.missing) == "table" and health.missing or {}) do
+        if part ~= "realm" then unread[#unread + 1] = part end
+    end
+    local parts = self:IdentityPartsText(unread)
+    if health.prices ~= nil and alone then
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_IDENTITY_PARTIAL_PRICES_STANDALONE", "Your"
+            .. " character is not fully readable (%s), so prices are paused until it is readable.",
+            parts)
+    elseif health.prices ~= nil then
+        return BBB.FormatLabel("CMD_STATUS_VERDICT_IDENTITY_PARTIAL_PRICES", "Your character is"
+            .. " not fully readable (%s), so prices and sync are paused until it is readable.",
+            parts)
+    end
+    return BBB.FormatLabel("CMD_STATUS_VERDICT_IDENTITY_PARTIAL", "Your character is not fully"
+        .. " readable (%s), so sync is paused until it is readable.", parts)
+end
+
+-- The price verdict: prices in, else why none draw.
+function slash.priceVerdict(self, said, priceRow, priceArm)
     local realm = loginNote.realm(self)
     if loginNote.priced(self) then
         local age, words = loginNote.newestAge(self)
@@ -3638,6 +3863,11 @@ function slash.helpBlock(self, ctx, all)
         commands[#commands + 1] = { "watch", BBB.LocaleLabel("CMD_HELP_MEANING_WATCH",
             "what Watch is doing and how fast the auction house answers it; /bbb watch stop"
             .. " ends it") }
+    end
+    -- The route arm's own condition: the farm routes offered (FarmRoute.lua).
+    if type(self.FarmRouteOffered) == "function" and self:FarmRouteOffered() then
+        commands[#commands + 1] = { "route", BBB.LocaleLabel("CMD_HELP_MEANING_ROUTE",
+            "your farm routes; /bbb route stop ends the one you ride") }
     end
     -- No shell gate: both auctioning arms answer with a sentence where no window
     -- opened.
@@ -4391,6 +4621,20 @@ function slash.arms.leveling(self, arg)
     slash.showSection("leveling")
     return true
 end
+-- WoW Forever's farm routes (FarmRoute.lua), only where they are offered: the bare form
+-- opens the section, and `stop` ends the route ridden.
+function slash.arms.route(self, arg)
+    if type(self.FarmRouteOffered) ~= "function" or not self:FarmRouteOffered() then return false end
+    if arg == "" then
+        if not openedShell(self) then return false end
+        slash.showSection("routes")
+        return true
+    end
+    local line = self:FarmRouteCommand(arg)
+    if line == nil then return false end
+    self:Print(line)
+    return true
+end
 
 -- THE COVERAGE READ-OUT: `/bbb locations` prints what this character's stock was read
 -- from and when (the blocks, verdicts, row counts and Retail bonus-id ambiguity).
@@ -4684,6 +4928,15 @@ end
 function slash.arms.status(self, arg)
     if arg ~= "" then return false end
     slash.statusReport(self)
+    return true
+end
+
+-- The realm rule's hatch, off the help list, where Identity.lua loaded: clears this
+-- character's record of its realm on the player's word.
+function slash.arms.realm(self, arg)
+    if arg ~= "forget" or type(self.ForgetIdentityRecord) ~= "function" then return false end
+    self:ForgetIdentityRecord()
+    self:Print(BBB.LocaleLabel("CMD_REALM_FORGOTTEN", "This character's realm record is cleared."))
     return true
 end
 

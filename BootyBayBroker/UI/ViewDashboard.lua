@@ -229,6 +229,31 @@ local TEXT = {
     standalone = function() return label("UI_DASH_STATUS_STANDALONE", "Not in use") end,
     -- The app has written this install; nothing says it is running now.
     connected = function() return label("UI_DASH_STATUS_APP_ON", "Set up") end,
+    -- An identity that cannot key an upload (Notices.lua): the warning row and its hover,
+    -- and the price surfaces' cause while no realm is known.
+    identityRealm = function() return label("UI_DASH_STATUS_IDENTITY_REALM", "Realm") end,
+    identityCharacter = function()
+        return label("UI_DASH_STATUS_IDENTITY_CHARACTER", "Character")
+    end,
+    identityUnreadable = function()
+        return label("UI_DASH_STATUS_IDENTITY_UNREADABLE", "Unreadable")
+    end,
+    identityUnconfirmed = function()
+        return label("UI_DASH_STATUS_IDENTITY_UNCONFIRMED", "Unconfirmed")
+    end,
+    identityPartly = function() return label("UI_DASH_STATUS_IDENTITY_PARTLY", "Partly read") end,
+    identityMissing = function() return label("UI_DASH_IDENTITY_TIP_MISSING", "Unreadable") end,
+    identitySince = function() return label("UI_DASH_IDENTITY_TIP_SINCE", "Since") end,
+    pricesIdentity = function() return label("UI_DASH_STATUS_REALM_UNKNOWN", "Realm unknown") end,
+    pricesIdentityPartly = function()
+        return label("UI_DASH_STATUS_CHARACTER_PARTLY", "Character partly read")
+    end,
+    valueIdentity = function()
+        return label("UI_DASH_VALUE_IDENTITY", "No prices: this character's realm is unreadable")
+    end,
+    valueIdentityPartly = function()
+        return label("UI_DASH_VALUE_IDENTITY_PARTLY", "No prices: this character is not fully readable")
+    end,
     taskExpired = function()
         return label("UI_DASH_STATUS_TASKS_EXPIRED", "Task list expired")
     end,
@@ -446,6 +471,7 @@ local KIND_TEXT = {
     vendor_purchase_observed = function()
         return label("UI_LEDGER_KIND_VENDOR_PURCHASE", "Bought from a vendor")
     end,
+    sale_invoice_recovered = function() return label("UI_LEDGER_KIND_SALE", "Sold") end,
 }
 
 local function buyerKindText() return label("UI_LEDGER_KIND_SALE_BUYER", "Bought") end
@@ -895,6 +921,68 @@ end
 
 function tips.gap(tooltip)
     if type(tooltip.AddLine) == "function" then pcall(tooltip.AddLine, tooltip, " ") end
+end
+
+-- Whether the model's identity shuts the price lookup, so nothing on the page can be
+-- priced: "realm" where no realm is known (the one fault Notices.lua gives only then),
+-- "character" where the realm is known and the region or faction is not; else nil.
+function tips.pricesShut(status)
+    local identity = type(status) == "table" and status.identity or nil
+    if type(identity) ~= "table" then return nil end
+    if identity.fault == "unresolved" then return "realm" end
+    if identity.prices == "character" then return "character" end
+    return nil
+end
+
+-- The status card's identity row's hover: what the game does not name, and since when.
+function tips.identity(tip)
+    local status = type(view.model) == "table" and view.model.status or nil
+    local identity = type(status) == "table" and status.identity or nil
+    if type(identity) ~= "table" then return false end
+    if type(BBB.IdentitySentence) == "function" then
+        local ok, sentence = pcall(BBB.IdentitySentence, BBB, identity.fault, identity.prices)
+        if ok and type(sentence) == "string" then tips.head(tip, sentence) end
+    end
+    if type(BBB.IdentityPartsText) == "function" then
+        -- A realm the session knows is not unread, though it keys no upload.
+        local unread = {}
+        for _, part in ipairs(type(identity.missing) == "table" and identity.missing or {}) do
+            if part ~= "realm" or identity.fault == "unresolved" then unread[#unread + 1] = part end
+        end
+        local ok, parts = pcall(BBB.IdentityPartsText, BBB, unread)
+        if ok and type(parts) == "string" and parts ~= "" then
+            tips.row(tip, TEXT.identityMissing(), parts)
+        end
+    end
+    local okNow, now = pcall(BBB.ServerNow, BBB)
+    local since = whenText(identity.since, okNow and now or nil)
+    if since then tips.row(tip, TEXT.identitySince(), since) end
+    return true
+end
+
+-- The identity row's name and its warning: a realm no reading names, or one the session
+-- knows but cannot confirm, else a character it reads only in part.
+function tips.identityRow(identity)
+    if identity.fault == "unresolved" then return TEXT.identityRealm, TEXT.identityUnreadable() end
+    if identity.fault == "unconfirmed" then
+        return TEXT.identityRealm, TEXT.identityUnconfirmed()
+    end
+    return TEXT.identityCharacter, TEXT.identityPartly()
+end
+
+-- The identity row's hover region over line `index` of the status card, or put away.
+function tips.placeIdentity(card, index)
+    local hover = card.identityHover
+    if hover == nil then return end
+    local line = index and card.lines[index] or nil
+    if line == nil then
+        show(hover, false)
+        return
+    end
+    call(hover, "ClearAllPoints")
+    call(hover, "SetPoint", "TOPLEFT", line.name, "TOPLEFT", 0, 0)
+    call(hover, "SetPoint", "BOTTOMRIGHT", line.value, "BOTTOMRIGHT", 0, 0)
+    show(hover, true)
 end
 
 -- A label with the age of its own reading, in the one age form (BBB.AgeAgoText), joined as
@@ -2035,9 +2123,12 @@ local function valueReason(items)
     local state = items.state
     if state == "off" then return TEXT.valueOff end
     if state == "closed" then
-        if items.pool == false then return TEXT.valueNoPool end
         local status = type(view.model) == "table" and view.model.status or nil
         if type(status) ~= "table" then status = {} end
+        local shut = tips.pricesShut(status)
+        if shut == "realm" then return TEXT.valueIdentity end
+        if shut == "character" then return TEXT.valueIdentityPartly end
+        if items.pool == false then return TEXT.valueNoPool end
         if status.delivered then return TEXT.valueClosed end
         if flavorScans() then return TEXT.valueClosedScan end
         return TEXT.valueClosed
@@ -2690,12 +2781,22 @@ local function paintFlow(model)
 end
 
 local function kindText(row)
-    if row.kind == "sale_invoice_observed" and row.buyer then return buyerKindText() end
-    local resolver = KIND_TEXT[row.kind]
-    if resolver == nil then return nil end
-    local ok, text = pcall(resolver)
-    if ok then return text end
-    return nil
+    local recovered = row.kind == "sale_invoice_recovered"
+    local text
+    if (row.kind == "sale_invoice_observed" or recovered) and row.buyer then
+        text = buyerKindText()
+    else
+        local resolver = KIND_TEXT[row.kind]
+        if resolver == nil then return nil end
+        local ok, said = pcall(resolver)
+        if not ok then return nil end
+        text = said
+    end
+    -- A row rebuilt from the mail history carries the Ledger's mark.
+    if recovered and type(text) == "string" then
+        return BBB.FormatLabel("UI_LEDGER_KIND_RECOVERED", "%s*", text)
+    end
+    return text
 end
 
 local function paintTop(model)
@@ -2793,7 +2894,12 @@ local function paintRecent(model)
             end
             setValue(row.kind, kindText(entry))
             setValue(row.qty, entry.qty and countText(entry.qty) or nil)
-            setSigned(row.amount, entry.signedNet or 0, numberSize("num"))
+            if entry.kind == "sale_invoice_recovered" and entry.buyer then
+                -- A rebuilt purchase has no price: a dash, never a zero.
+                setValue(row.amount, "—")
+            else
+                setSigned(row.amount, entry.signedNet or 0, numberSize("num"))
+            end
             show(row.stripe, true)
         else
             setText(row.when, nil)
@@ -2957,6 +3063,10 @@ local function paintStatus(model)
     local prices
     if items.state == "off" or status.pricesOff then
         prices = TEXT.off()
+    elseif tips.pricesShut(status) == "realm" then
+        prices = TEXT.pricesIdentity()
+    elseif tips.pricesShut(status) == "character" then
+        prices = TEXT.pricesIdentityPartly()
     elseif items.state == "closed" then
         if items.pool == false then
             prices = TEXT.valueNoPool()
@@ -2987,6 +3097,14 @@ local function paintStatus(model)
         app = TEXT.notConnected()
     end
     paintLine(card, i, TEXT.app, app)
+    -- An identity that cannot key an upload: one warning row, its detail on hover.
+    local identity = type(status.identity) == "table" and status.identity or nil
+    if identity then
+        i = i + 1
+        local name, warning = tips.identityRow(identity)
+        paintLine(card, i, name, BBB.PaletteText("state", "warn", "ff8000", warning))
+    end
+    tips.placeIdentity(card, identity and i or nil)
     -- The website task list is the To do card's foot, not a line here.
     clearLines(card, i + 1)
     setText(card.empty, nil)
@@ -4791,7 +4909,12 @@ local function buildSection(container, win)
     if view.auctions then buildLines(view.auctions, TRIO_LINES) end
     view.todo = buildTodoCard(surface)
     view.status = newCard(surface, TEXT.statusTitle)
-    if view.status then buildLines(view.status, TRIO_LINES, "body", true) end
+    if view.status then
+        buildLines(view.status, TRIO_LINES, "body", true)
+        view.status.identityHover = UI.Frame(view.status, {})
+        hookTooltip(view.status.identityHover, tips.identity)
+        show(view.status.identityHover, false)
+    end
     view.chars = buildCharsCard(surface)
 
     for _, card in ipairs({ view.gold, view.flow }) do
@@ -5023,7 +5146,7 @@ lay.MARKED = { "ledger", "gold", "deadline", "openEnded", "scanAt", "autoscan", 
     "unwritten", "standalone", "delivered", "generation", "app", "planStatus",
     "planSequence", "planExpires", "planTasks", "taskSync", "pricesOn", "ledgerOn", "clock",
     "day", "ended", "posted", "roster", "row", "rowGold", "rowGoldAt", "mailGold",
-    "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems" }
+    "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems", "identity" }
 
 -- The roster row's fields the model reads with no notice of their own, by reading key.
 lay.ROW = { rowGold = "gold", rowGoldAt = "goldAt", mailGold = "mailGold",
@@ -5083,6 +5206,10 @@ function lay.reading(model, out)
     out.ended = lay.ended(model, now)
     local asker = ask("OwnedAuctionsState")
     out.posted = type(asker) == "table" and (tonumber(asker.pendingCreated) or 0) > 0
+    -- An identity that cannot key an upload (Notices.lua): its fault and missing parts.
+    local identity = ask("IdentityHealth")
+    out.identity = type(identity) == "table" and (tostring(identity.fault) .. ":"
+        .. table.concat(type(identity.missing) == "table" and identity.missing or {}, ",")) or nil
     lay.own(out)
     return out
 end

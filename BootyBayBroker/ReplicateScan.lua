@@ -249,6 +249,12 @@ local function recordKey()
             local realm = BBB:GetUploadRealmName()
             return realm and (region .. "/" .. realm .. "-Neutral") or nil
         end
+        -- Where IdentityRepair.lua loads, no realm known keys no visit: GetRealmKey would
+        -- answer the placeholder.
+        if type(BBB.KnownRealmKey) == "function" then
+            local known = BBB:KnownRealmKey()
+            return known and (region .. "/" .. known) or nil
+        end
         return region .. "/" .. BBB:GetRealmKey()
     end)
     return keyed and key or nil
@@ -758,6 +764,8 @@ end
 --                           request went out, or a request to another market was still
 --                           owed its answer (requestMarket), so it was never sent
 --   "ruleset"               the WoW Forever ruleset reading moved under the visit
+--   "identity"              the realm or faction the store keys by could not be read
+--                           (Retail and WoW Forever, identityRefused), so it was never sent
 -- and, for a price-only visit (settlePrices), which publishes only a whole read:
 --   "replicate-list-gone"   the client stopped answering the list it advertised before
 --                           every row was read (the house closed and took it away)
@@ -2056,6 +2064,24 @@ local function armGateRecheck()
     if not armed then visit.gateRecheckArmed = false end
 end
 
+-- Whether a scan is refused for an identity the store could not bank it under (Retail and
+-- WoW Forever, ScanStore's identityBankable), before anything reaches the wire, so the
+-- account's allowance is not spent on rows the store would refuse. `current`: the visit in
+-- hand is settled unsent. Leaves a verdict for the status surfaces and says one clause to a
+-- player who asked.
+local function identityRefused(manual, current)
+    if BBB.FIRST_OPEN ~= true or type(shared.identityBankable) ~= "function" then return false end
+    local ok, bankable = pcall(shared.identityBankable)
+    if ok and bankable then return false end
+    if current then settle("identity", false) end
+    if manual then
+        BBB:Print(BBB.LocaleLabel("SCANMSG_IDENTITY_NOT_ASKED",
+            "Not scanned: realm or faction could not be read."))
+    end
+    records.settleEmpty(manual, "identity")
+    return true
+end
+
 -- Put the visit's one whole-market request on the wire, or park on the throttle. Answers
 -- whether anything is now in flight. `announce` is a player waiting on this call with no
 -- surface showing the scan's state (a typed command); the automatic path never passes it.
@@ -2070,6 +2096,7 @@ local function requestMarket(announce)
         if manual then sayNeutralHouse() end
         return false
     end
+    if identityRefused(visit.manual, true) then return false end
     -- Before a first send, never the resend a drop owes (`resent`): an answer heard while
     -- the visit waited (a late one to our last request, or another addon's) may have spent
     -- the allowance, and a request inside it is ignored; and a request to another market
@@ -2178,6 +2205,7 @@ local function beginVisit(manual, foreign)
         end
         return nil
     end
+    if identityRefused(manual) then return nil end
     -- A manual scan needs an auctioneer (as StartScan): a request away from one spends
     -- the allowance on nothing, so only a house known open is asked (houseSeenNow).
     if manual and not houseSeenNow() then

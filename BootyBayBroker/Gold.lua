@@ -135,7 +135,12 @@ function BBB:CaptureGold(teardown)
     if copper == nil then return end
     -- Gold is the one field allowed under the local-only tier.
     local entry = self:EnsureCharacterEntry(true)
-    if not entry then return end
+    if not entry then
+        -- No record while no realm keys an upload, and the local half stands down for this
+        -- one: the hour is filed under the known realm (GoldSeries.lua), no mail read.
+        if self.RecordUnkeyedGoldVisit then self:RecordUnkeyedGoldVisit(nil, true) end
+        return
+    end
     entry.gold = copper
     -- When this balance was read: capturedAt is re-stamped by every lane. Crosses as
     -- `gold.observedAt` (protocol.rs GoldCapture), so changing its meaning is a wire

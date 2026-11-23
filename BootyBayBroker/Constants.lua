@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.79.0"
+BBB.PACKAGE_VERSION = "0.79.2"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -359,18 +359,40 @@ function BBB.SafeEcho(token, limit)
     return token
 end
 
+-- `value`, or nil where the client handed it back as a secret: `type` answers a secret's
+-- real type, and a comparison, arithmetic, truth test or setter call on one raises. The
+-- predicate is asked inside a pcall, and one that raises cannot vouch for the value.
+function BBB.PlainValue(value)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret then return nil end
+    end
+    return value
+end
+
 -- GetBuildInfo()'s 4th return is the interface number; major = floor(iface / 10000)
 -- (1 Vanilla, 2 TBC, 3 Wrath, 4 Cata, 5 Mists, >= 10 Retail). pcall'd because this
 -- runs at file scope in the first addon file: a raise here would leave every accessor
--- below uncreated. nil is supported (GetGameVersion falls to classic-era).
+-- below uncreated. nil is supported (GetGameVersion falls to classic-era). The secret
+-- test sits inside the pcall: `tonumber` of a secret raises.
+local function buildInterface(f)
+    local _, _, _, iface = f()
+    iface = tonumber(BBB.PlainValue(iface))
+    -- Only a whole number in the band every client's interface lies in is a reading: NaN,
+    -- an infinity, zero or a negative would key a WoW Forever client as another edition.
+    if iface and iface >= 10000 and iface < 1000000 and iface == math.floor(iface) then
+        return iface
+    end
+    return nil
+end
+
 local function interfaceNumber()
     local f = _G.GetBuildInfo
     if type(f) ~= "function" then return nil end
-    -- pcall's own success flag shifts the tuple by one, so GetBuildInfo's FOURTH
-    -- return (version, build, date, interface) lands fifth here.
-    local ok, _, _, _, iface = pcall(f)
+    local ok, iface = pcall(buildInterface, f)
     if not ok then return nil end
-    return tonumber(iface)
+    return iface
 end
 BBB.INTERFACE = interfaceNumber()
 
@@ -652,6 +674,17 @@ local REGION_BY_ID = {
 -- a second row needs a second observation (test_constants pins the count).
 local FOREVER_TEST_REGION_BY_ID = { [90] = "US" }
 
+-- The realm ladder (Identity.lua), installed by the one manifest that lists that file,
+-- Retail's and WoW Forever's; nil on every other client, which keeps the rules below.
+local identityLadder
+
+-- A ladder that raises answers nothing: every realm read fails closed rather than out.
+local function ladderAnswer(read, self, ...)
+    local ok, answer = pcall(identityLadder[read], self, ...)
+    if ok then return answer end
+    return nil
+end
+
 -- The carve-out ends at the Forever launch (2026-11-04T23:00:00Z): after it a beta or
 -- PTR client is a copy beside a live population whose scans are the canonical feed.
 -- Both halves (the public-test exemption and the region-90 row) close together, and an
@@ -701,6 +734,7 @@ local function readForeverRuleset()
     if not read or type(f) ~= "function" then return nil end
     local ok, active = pcall(f)
     if not ok then return nil end
+    active = BBB.PlainValue(active)
     if active == true then return "HC-" end
     if active == false then return "" end
     return nil
@@ -741,7 +775,7 @@ local function specialModePrefix()
     local cgr = _G.C_GameRules
     if type(cgr) == "table" and type(cgr.IsHardcoreActive) == "function" then
         local ok, active = pcall(cgr.IsHardcoreActive)
-        if ok and active then return "HC-" end
+        if ok and BBB.PlainValue(active) then return "HC-" end
     end
     -- Season of Discovery: an active C_Seasons season equal to
     -- Enum.SeasonID.SeasonOfDiscovery; `sod ~= nil` keeps a renamed member from silently
@@ -759,7 +793,8 @@ local function specialModePrefix()
         and type(seasonId) == "table" then
         local sod = seasonId.SeasonOfDiscovery
         local ok, season = pcall(cs.GetActiveSeason)
-        if ok and sod ~= nil and season ~= nil and season == sod then
+        season = ok and BBB.PlainValue(season) or nil
+        if sod ~= nil and season ~= nil and season == sod then
             return "SoD-"
         end
     end
@@ -773,11 +808,12 @@ function BBB:GetRegionKey()
     local f = _G.GetCurrentRegion
     local ok, id = false, nil
     if type(f) == "function" then ok, id = pcall(f) end
-    local code = ok and id and REGION_BY_ID[id] or nil
+    id = ok and BBB.PlainValue(id) or nil
+    local code = id and REGION_BY_ID[id] or nil
     -- On Forever an unmapped id resolves as GetUploadRegionKey resolves it: this is the
     -- price-bucket half of GetDataKey, and another spelling would look every delivered
     -- chunk up under the wrong region.
-    if not code and ok and BBB:GetGameVersion() == "forever" then
+    if not code and (ok or identityLadder) and BBB:GetGameVersion() == "forever" then
         if foreverBetaWindowOpen() then code = FOREVER_TEST_REGION_BY_ID[id] end
         code = code or helperClientRegion()
     end
@@ -796,7 +832,7 @@ local function isPublicTestClient()
     local f = _G.IsPublicTestClient
     if type(f) ~= "function" then return false end
     local ok, isPtr = pcall(f)
-    return ok and isPtr == true
+    return ok and BBB.PlainValue(isPtr) == true
 end
 
 -- Exposed so /bbb status can name this refusal apart from an unresolved region.
@@ -811,10 +847,18 @@ local function uploadRegionKey()
     -- be confused with. Every other client, the Classic Era PTR included, is refused.
     local foreverBeta = BBB:GetGameVersion() == "forever" and foreverBetaWindowOpen()
     if isPublicTestClient() and not foreverBeta then return nil end
-    if type(_G.GetCurrentRegion) ~= "function" then return nil end
-    local ok, id = pcall(_G.GetCurrentRegion)
-    if not ok then return nil end
-    local code = REGION_BY_ID[id]
+    -- Under the ladder an unread build keys no upload: a WoW Forever client may answer
+    -- MAINLINE, and until its build reads it would upload as Retail.
+    if identityLadder and BBB.INTERFACE == nil then return nil end
+    local f, ok, id = _G.GetCurrentRegion, false, nil
+    if type(f) == "function" then ok, id = pcall(f) end
+    -- An absent or raising call answers nothing; under the ladder WoW Forever still
+    -- takes the helper's region below, as it does for an unmapped id.
+    if not ok and not (identityLadder and BBB:GetGameVersion() == "forever") then
+        return nil
+    end
+    id = ok and BBB.PlainValue(id) or nil
+    local code = id and REGION_BY_ID[id] or nil
     -- The Forever beta's own id, only after the base map declined and only inside the
     -- pre-launch window; the same id on any other client stays unmapped.
     if not code and foreverBeta then
@@ -861,18 +905,6 @@ end
 BBB.ClientCall = clientCall
 BBB.ClientCallAll = clientCallAll
 
--- `value`, or nil where the client handed it back as a secret: `type` answers a secret's
--- real type, and a comparison, arithmetic, truth test or setter call on one raises. The
--- predicate is asked inside a pcall, and one that raises cannot vouch for the value.
-function BBB.PlainValue(value)
-    local isSecret = rawget(_G, "issecretvalue")
-    if type(isSecret) == "function" then
-        local ok, secret = pcall(isSecret, value)
-        if not ok or secret then return nil end
-    end
-    return value
-end
-
 -- The player's name, normalized across the two Forever shapes: FrameXML reads
 -- `name, surname = UnitName(unit)` and joins them, while a live beta SavedVariables
 -- file shows slot one may already hold the joined name. On every other client slot two
@@ -887,12 +919,28 @@ local function foreverNameSeparator()
     return separator
 end
 
-function BBB:GetPlayerName()
-    local ok, first, surname = clientCallAll(rawget(_G, "UnitName"), "player")
-    if not ok or type(first) ~= "string" or first == "" then return nil end
+local function readPlayerName(self)
+    local ok, first, answered = clientCallAll(rawget(_G, "UnitName"), "player")
+    if not ok then return nil end
+    local surname
+    first, surname = BBB.PlainValue(first), BBB.PlainValue(answered)
+    if type(first) ~= "string" or first == "" then return nil end
 
     local version = clientCall(self.GetGameVersion, self)
+    -- A surname the client hands as a secret is a name this session cannot read, not a
+    -- missing one: the first name alone would be another character's record.
+    if identityLadder and version == "forever" and answered ~= nil and surname == nil then
+        return nil
+    end
     if version ~= "forever" or type(surname) ~= "string" or surname == "" then
+        -- Under the ladder a WoW Forever first name with no surname names no character
+        -- where this file's witness or the roster knows a character of that first name with
+        -- one: full names are unique in a region, first names are not.
+        local separator = version == "forever" and identityLadder and foreverNameSeparator()
+        if separator and not first:find(separator, 1, true)
+            and ladderAnswer("surnameKnown", self, first, separator) == true then
+            return nil
+        end
         return first
     end
 
@@ -905,9 +953,28 @@ function BBB:GetPlayerName()
     local nameUtil = rawget(_G, "NameUtil")
     local formatter = type(nameUtil) == "table"
         and rawget(nameUtil, "GetFullNameWithoutRealm") or nil
-    local joined = clientCall(formatter, first, surname)
+    local joined = BBB.PlainValue(clientCall(formatter, first, surname))
     if type(joined) == "string" and joined ~= "" then return joined end
     return first .. separator .. surname
+end
+
+-- Under the ladder a character name must be one: at most 64 bytes, no control byte, not
+-- digits, punctuation or spaces alone, and not the word the client gives a unit it cannot
+-- name. Anything else is an unreadable name, which keys no record and rewrites no witness.
+local CHARACTER_NAME_MAX_BYTES = 64
+
+local function characterNamed(name)
+    if #name > CHARACTER_NAME_MAX_BYTES or name:find("%c") or name:find("^[%d%p%s]+$") then
+        return false
+    end
+    local unknown = rawget(_G, "UNKNOWNOBJECT")
+    return name ~= "Unknown" and not (type(unknown) == "string" and name == unknown)
+end
+
+function BBB:GetPlayerName()
+    local name = readPlayerName(self)
+    if name and identityLadder and not characterNamed(name) then return nil end
+    return name
 end
 
 -- What /bbb perf reads of the timers armed below: the due times of those not yet due,
@@ -996,7 +1063,20 @@ end
 -- Pandaren exist, so a fallback here would upload as fact; Collectors.lua omits the
 -- field on nil instead.
 function BBB:GetUploadFaction()
-    return clientCall(_G.UnitFactionGroup, "player")
+    local faction = BBB.PlainValue(clientCall(_G.UnitFactionGroup, "player"))
+    -- Under the ladder only a faction is one: Alliance or Horde, and Neutral on Retail
+    -- alone, where a Pandaren is neutral until it picks a side.
+    if identityLadder then
+        if faction == "Alliance" or faction == "Horde" then return faction end
+        if faction == "Neutral" and clientCall(self.GetGameVersion, self) == "retail" then
+            return faction
+        end
+        return nil
+    end
+    if type(faction) == "string" then return faction end
+    -- A number concatenates into a key as it always did; any other type would raise there.
+    if type(faction) == "number" and not identityLadder then return faction end
+    return nil
 end
 
 -- The faction as a key component. "Neutral" covers both a neutral Pandaren and an
@@ -1109,23 +1189,60 @@ local function foreverRealmByGuid(self)
     return nil
 end
 
+-- What a realm name must be to name a realm, in its normalized spelling, or nil: a plain
+-- string of at most 64 bytes that, normalized and without punctuation, is not empty, not
+-- digits only (a client has answered a realm id there) and not one of the words a client
+-- answers for no realm.
+local REALM_NAME_MAX_BYTES = 64
+local NOT_REALM_NAMES = { unknownrealm = true, unknown = true, realm = true }
+
+function BBB.PlausibleRealmName(v)
+    v = BBB.PlainValue(v)
+    if type(v) ~= "string" or #v > REALM_NAME_MAX_BYTES then return nil end
+    -- Letters of any script, digits, spaces, apostrophes, hyphens, periods and parentheses:
+    -- a control byte or a key delimiter ("/", "|", ":") names no realm.
+    if v:find("[^%w '%-%.%(%)\128-\255]") then return nil end
+    local name = normalizedRealmFrom(v)
+    if not name then return nil end
+    local bare = name:gsub("%p", "")
+    if bare == "" or bare:find("^%d+$") or NOT_REALM_NAMES[bare:lower()] then return nil end
+    return name
+end
+
+-- Identity.lua takes this at its own load and installs the ladder; no other manifest
+-- lists that file, so there the accessors below keep their own rules.
+BBB._identityShared = {
+    rows = FOREVER_REALM_BY_GUID_ID,
+    install = function(ladder) identityLadder = ladder end,
+}
+
 -- Fail-closed realm identity for every upload-bound record: nil means the client cannot
 -- name its realm yet (the realm registry is append-only, so a placeholder would be
--- polled forever). GetNormalizedRealmName is nil before PLAYER_LOGIN and between
--- loading screens, so the fallback NORMALIZES the display name rather than passing it
--- through: a second spelling would fork the character key. Last, on WoW Forever, the
--- realm its GUID's id names (foreverRealmByGuid), normalized the same way.
+-- polled forever). Under the ladder, its upload realm. Elsewhere GetNormalizedRealmName
+-- first; it is nil before PLAYER_LOGIN and between loading screens, so the fallback
+-- NORMALIZES the display name rather than passing it through: a second spelling would
+-- fork the character key. Last, on WoW Forever, the realm its GUID's id names
+-- (foreverRealmByGuid), normalized the same way.
 function BBB:GetUploadRealmName()
+    if identityLadder then return ladderAnswer("upload", self) end
     return nonEmptyString(BBB.PlainValue(clientCall(_G.GetNormalizedRealmName)))
         or normalizedRealmFrom(BBB.PlainValue(clientCall(_G.GetRealmName)))
         or normalizedRealmFrom(foreverRealmByGuid(self))
+end
+
+-- The realm this character is known to be on, normalized, or nil: the upload realm, or
+-- under the ladder also a realm it holds without keying uploads (a recalled witness, a
+-- conflict's best reading). Local keys and price lookups only, never an upload.
+function BBB:GetKnownRealmName()
+    if identityLadder then return ladderAnswer("known", self) end
+    return self:GetUploadRealmName()
 end
 
 -- Realm name without the faction suffix, normalized. DISPLAY and local lookup only: the
 -- placeholder keeps /bbb status and the AppData bucket key renderable. Anything that
 -- persists or uploads uses GetUploadRealmName and refuses the nil.
 function BBB:GetRealmName()
-    return self:GetUploadRealmName() or "UnknownRealm"
+    return self:GetKnownRealmName() or "UnknownRealm"
 end
 
 -- The realm as the client spells it, for a sentence, or nil. This addon's GetRealmName
@@ -1135,9 +1252,63 @@ end
 -- pcall'd: Tooltip.lua calls it from OnTooltipSetItem after spending its once-per-
 -- session latch, so a raise would cost the hover and the explanation.
 function BBB:GetDisplayRealmName()
+    if identityLadder then return ladderAnswer("display", self) end
     local name = BBB.PlainValue(clientCall(_G.GetRealmName))
     if type(name) == "string" and not name:match("^%s*$") then return name end
     return foreverRealmByGuid(self)
+end
+
+-- Which parts of this character's identity cannot key an upload, by name.
+local IDENTITY_PARTS = {
+    { part = "realm", accessor = "GetUploadRealmName" },
+    { part = "region", accessor = "GetUploadRegionKey" },
+    { part = "faction", accessor = "GetUploadFaction" },
+    { part = "name", accessor = "GetPlayerName" },
+}
+-- A faction names one where it is Alliance or Horde, and Neutral where a Pandaren can be
+-- neutral, Retail and Mists of Pandaria.
+local NEUTRAL_FACTION_VERSIONS = { retail = true, mists = true }
+
+local function factionNamed(self, value)
+    if value == "Alliance" or value == "Horde" then return true end
+    return value == "Neutral"
+        and NEUTRAL_FACTION_VERSIONS[clientCall(self.GetGameVersion, self)] == true
+end
+
+--- How this session's identity stands, a fresh table each call:
+---   realm       "first-hand", "recalled", "conflict" or "unresolved";
+---   source      the reading the known realm came from: "client", "guid", "client+guid",
+---               "witness" (the record) or "legacy" (the older stores), or nil where
+---               nothing names one;
+---   note        "moved", "mismatch", "uncorroborated" or "unnamed" where one applies;
+---   confirmed   true where both origins have named the upload realm;
+---   clientNamed true where the client's two name calls agreed in this session;
+---   missing     which of "realm", "region", "faction" and "name" cannot key an upload.
+--- Under the ladder it comes whole from Identity.lua, which holds it with a held miss;
+--- `fresh` true resolves past that miss. Elsewhere the client's names are the only reading,
+--- so a named realm is confirmed.
+function BBB:IdentityState(fresh)
+    local state
+    if identityLadder then
+        state = ladderAnswer("state", self, fresh == true)
+    end
+    if type(state) ~= "table" then
+        local realm = clientCall(self.GetUploadRealmName, self)
+        state = { realm = realm and "first-hand" or "unresolved",
+            source = realm and "client" or nil, confirmed = realm ~= nil,
+            clientNamed = realm ~= nil }
+    end
+    if type(state.missing) ~= "table" then
+        local missing = {}
+        for _, row in ipairs(IDENTITY_PARTS) do
+            local value = clientCall(self[row.accessor], self)
+            local named = type(value) == "string" and value ~= ""
+            if row.part == "faction" then named = named and factionNamed(self, value) end
+            if not named then missing[#missing + 1] = row.part end
+        end
+        state.missing = missing
+    end
+    return state
 end
 
 -- A clock answer fit to stamp a record with: positive and finite (`> 0` also rejects
@@ -1158,7 +1329,7 @@ local function clockFrom(f)
     if type(f) ~= "function" then return nil end
     local ok, seconds = pcall(f)
     if not ok then return nil end
-    return usableClock(seconds)
+    return usableClock(BBB.PlainValue(seconds))
 end
 
 function BBB:ServerNow()
