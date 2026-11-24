@@ -42,6 +42,13 @@ local scanPricePoolEligible = false
 -- The snapshot's identity key, memoized on success like Bridge's dataKey (it runs on
 -- every priced slot); refused while identity settles, and cleared with the snapshot.
 local scanKeyMemo = nil
+-- On a WoW Forever market only the player's own scan prices, the key (ScanStore.lua
+-- OwnScanKey) can change within the session whatever its kind, so there it is held for
+-- KEY_HOLD_SECONDS of the frame clock instead; `built` is the held key the snapshot was last
+-- built or adopted for, installed or not, `rebuilding` guards that build and `telling` its
+-- one deferred notice.
+local heldKey = { key = nil, at = nil, built = nil, rebuilding = false, telling = false }
+local KEY_HOLD_SECONDS = 1
 
 -- One item's lowest unit buyout into a caller-owned map: positive and at most
 -- SCAN_PRICE_MAX_COPPER, Bridge's MAX_COPPER render ceiling, or a snapshot could report an
@@ -125,8 +132,37 @@ end
 -- The key StoreExport writes under, or nil where it would refuse (GetUploadRegionKey, never
 -- GetRegionKey's "US" fallback). Checked against the snapshot's key on every read, so an
 -- identity change closes the source. Memoized on success only.
+local function frameNow()
+    local ok, now = pcall(rawget(_G, "GetTime"))
+    now = ok and BBB.PlainValue(now) or nil
+    if type(now) ~= "number" or now ~= now or now < 0 or now >= math.huge then return nil end
+    return now
+end
+
+-- Whether the key is held rather than memoized: WoW Forever, on a market only the player's
+-- own scan prices, where the realm ladder loads (Identity.lua's scan key).
+local function keyHeldHere()
+    if type(BBB.OwnScanRealm) ~= "function" then return false end
+    local okVersion, version = pcall(BBB.GetGameVersion, BBB)
+    if not okVersion or version ~= "forever" then return false end
+    local okLocal, only = pcall(BBB.LocalSweepOnlyMarket, BBB)
+    return okLocal and only == true
+end
+
 local function scanExportKey()
     if scanKeyMemo then return scanKeyMemo end
+    if heldKey.at ~= nil then
+        local now = frameNow()
+        if now and now >= heldKey.at and now - heldKey.at < KEY_HOLD_SECONDS then
+            return heldKey.key
+        end
+        heldKey.key, heldKey.at = nil, nil
+    end
+    if keyHeldHere() then
+        local key = BBB:OwnScanKey()
+        if key then heldKey.key, heldKey.at = key, frameNow() end
+        return key
+    end
     local region = BBB:GetUploadRegionKey()
     if not region then return nil end
     if not BBB:GetUploadRealmName() then return nil end
@@ -134,6 +170,12 @@ local function scanExportKey()
     if faction ~= "Alliance" and faction ~= "Horde" then return nil end
     scanKeyMemo = region .. "/" .. BBB:GetRealmKey()
     return scanKeyMemo
+end
+
+-- Forget the memo and the held key, so the next read asks the identity again.
+local function forgetScanKey()
+    scanKeyMemo = nil
+    heldKey.key, heldKey.at = nil, nil
 end
 
 -- ── Snapshot listeners: the lanes that act when the scan-fresh snapshot moves ──
@@ -159,7 +201,7 @@ end
 -- Forget the key and pool memos, which read the Forever ruleset (Core's
 -- ResetRulesetIdentity); the snapshot closes if its key no longer matches.
 function BBB:ResetScanIdentity()
-    scanKeyMemo = nil
+    forgetScanKey()
     scanPricePoolEligible = false
     notifyScanSnapshotChanged(nil)
     for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], nil) end
@@ -192,6 +234,11 @@ end
 local function adoptScanPrices(holder, stored, writtenKey, writtenEnvelope)
     if not stored then return end
     local key = scanExportKey()
+    -- A held key can trail the identity the write was keyed by: it is asked once more.
+    if writtenKey ~= nil and writtenKey ~= key and key ~= scanKeyMemo then
+        forgetScanKey()
+        key = scanExportKey()
+    end
     if not key then return end
     if writtenKey ~= nil and writtenKey ~= key then return end
     local envelope = writtenEnvelope
@@ -199,6 +246,7 @@ local function adoptScanPrices(holder, stored, writtenKey, writtenEnvelope)
         envelope = currentEnvelope(key, localStoreOnly() and LOCAL_SCAN_STORE or nil)
     end
     installScanPrices(holder and holder.priceMap, key, envelope, holder and holder.owned)
+    if key ~= scanKeyMemo then heldKey.built = key end
     notifyScanSnapshotChanged(scanPriceMap and key or nil, scanPriceMap and envelope or nil)
 end
 
@@ -257,6 +305,7 @@ local function rebuildScanPrices(armRetry)
         return
     end
     scanRebuildPending = false
+    if key ~= scanKeyMemo then heldKey.built = key end
     -- The newer of the two stores prices this market (a connected install keeps its
     -- standalone readings); NormalizeStamp, so a corrupt stamp sorts oldest.
     local envelope = currentEnvelope(key)
@@ -334,6 +383,26 @@ end
 local function openScanPrices()
     -- The login rebuild's deferred attempt; it clears itself once identity answers.
     if scanRebuildPending then rebuildScanPrices() end
+    -- A held key that has moved: the source is rebuilt once for the key it reads under now.
+    if (heldKey.built ~= nil or heldKey.at ~= nil) and not heldKey.rebuilding then
+        local key = scanExportKey()
+        if key ~= nil and key ~= scanKeyMemo and key ~= heldKey.built then
+            local before = scanPriceEnvelope
+            heldKey.rebuilding = true
+            pcall(rebuildScanPrices)
+            heldKey.rebuilding = false
+            -- The listeners hear the new snapshot once, after this read has returned.
+            if scanPriceEnvelope ~= before and not heldKey.telling then
+                heldKey.telling = true
+                local armed = BBB.ClientAfter(0, function()
+                    heldKey.telling = false
+                    notifyScanSnapshotChanged(scanPriceMap and scanPriceKey or nil,
+                        scanPriceMap and scanPriceEnvelope or nil)
+                end)
+                if not armed then heldKey.telling = false end
+            end
+        end
+    end
     if not scanPriceMap then return nil end
     if not scanPricePoolEligible then
         if not (BBB:HasPricePool() or BBB:LocalSweepOnlyMarket()) then return nil end
@@ -404,6 +473,8 @@ end
 -- window rules. `stampOnly` skips the copy.
 function BBB:ScanSnapshotForPeers(stampOnly)
     local key = scanExportKey()
+    -- Only the upload realm's key is ever offered: a scan key it is not never leaves here.
+    if key ~= scanKeyMemo then return nil, nil, nil, nil end
     local prices, at = openScanPrices()
     if not prices or not key or key ~= scanPriceKey or type(scanPriceEnvelope) ~= "table" then
         return nil, nil, key, nil
@@ -429,6 +500,44 @@ function BBB:ScanSnapshotForPeers(stampOnly)
     return copy, at, key, version
 end
 
+-- Both of a WoW Forever realm's faction houses, which the move below takes together.
+local FACTION_HOUSES = { "Alliance", "Horde" }
+
+--- The own scan's local store on its realm's own key, on a WoW Forever market only the
+--- player's own scan prices and nowhere else (IdentityRepair.lua's pass, `ctx` its context,
+--- and `/bbb realm forget` with none). Where the session's upload realm is the realm the
+--- repair established and `BBB:OwnScanRealm` answers an id key to move, what the local store
+--- holds under that key in this region moves to the realm's key (ScanStore.lua rekeyLocal),
+--- and the scan-fresh source is rebuilt from what stands. Every key is the live session's
+--- own: `ctx` only says the identity is established and which realm it named. Answers how
+--- many entries moved.
+function BBB:ScanStoreRepairRealmKey(ctx)
+    if not keyHeldHere() then return 0 end
+    local okScan, realm, kind, moveKey = pcall(BBB.OwnScanRealm, BBB)
+    -- The key may have moved: the next read asks the identity again and rebuilds for it.
+    heldKey.key, heldKey.at = nil, nil
+    if not okScan then return 0 end
+    local count = 0
+    local region = BBB:GetUploadRegionKey()
+    if type(ctx) == "table" and ctx.legacy == true and kind == "upload" and realm == ctx.realm
+        and type(moveKey) == "string" and type(region) == "string"
+        and type(shared.rekeyLocal) == "function" then
+        for _, faction in ipairs(FACTION_HOUSES) do
+            count = count + shared.rekeyLocal(region .. "/" .. moveKey .. "-" .. faction,
+                region .. "/" .. realm .. "-" .. faction, realm)
+        end
+    end
+    if count > 0 then
+        local before = scanPriceEnvelope
+        rebuildScanPrices(true)
+        if scanPriceEnvelope ~= nil or before ~= nil then
+            notifyScanSnapshotChanged(scanPriceMap and scanPriceKey or nil,
+                scanPriceMap and scanPriceEnvelope or nil)
+        end
+    end
+    return count
+end
+
 -- This file's half of the shared seam.
 shared.noteScanPrice = noteScanPrice
 shared.adoptScanPrices = adoptScanPrices
@@ -452,6 +561,6 @@ end
 -- The login rebuild InitScanner runs: the key memo is valid for one enable, so it is
 -- re-minted first.
 function shared.rebuildScanPricesAtEnable()
-    scanKeyMemo = nil
+    forgetScanKey()
     rebuildScanPrices(true)
 end

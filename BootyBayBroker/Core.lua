@@ -509,6 +509,26 @@ function identityWords.realmUnknown(self)
     return ok and realm == nil
 end
 
+-- Whether the player's own scan keys its store here with no realm known (ScanStore.lua
+-- OwnScanKey under the realm ladder): a price sentence then says "this realm".
+function identityWords.scanKeyed(self)
+    if type(self.OwnScanRealm) ~= "function" or type(self.OwnScanKey) ~= "function" then
+        return false
+    end
+    local ok, key = pcall(self.OwnScanKey, self)
+    return ok and type(key) == "string"
+end
+
+-- The realm a price sentence names while none is known: as the object of a verdict's
+-- "for", or, with `row`, standing first in a status row ("in-game prices: %s ...").
+function identityWords.unknownRealm(self, row)
+    if identityWords.scanKeyed(self) then
+        if row then return BBB.LocaleLabel("STATUS_REALM_HERE_ROW", "this realm") end
+        return BBB.LocaleLabel("STATUS_REALM_HERE", "this realm")
+    end
+    return BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+end
+
 local IDENTITY_PARTS = {
     realm = function() return BBB.LocaleLabel("IDENTITY_PART_REALM", "realm") end,
     region = function() return BBB.LocaleLabel("IDENTITY_PART_REGION", "region") end,
@@ -1017,7 +1037,7 @@ function BBB:CollectionStatusText()
     -- An identity that cannot key an upload (Notices.lua): sync is paused, whatever the
     -- consent says. A standalone install syncs nothing anyway.
     local health = identityWords.health(self)
-    if health and not self:IsStandalone() then
+    if health and not self:IsStandalone() and not localSweepOnly(self) then
         if health.fault == "unresolved" then
             return BBB.LocaleLabel("STATUS_COLLECTION_REALM_UNREADABLE",
                 "Realm unreadable: sync is paused"), "identity"
@@ -1434,10 +1454,10 @@ local function replicateVisitText(self, visit)
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_EMPTY", "empty answer")
     elseif reason == "replicate-refused" or reason == "no-replicate-api"
         or reason == "no-consent" or reason == "neutral-house" or reason == "ah-closed"
-        or reason == "allowance-spent" then
+        or reason == "allowance-spent" or reason == "unidentified-house" then
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NOT_SENT", "not sent")
     elseif reason == "ruleset" or reason == "replicate-list-gone"
-        or reason == "replicate-cut-short" then
+        or reason == "replicate-cut-short" or reason == "unidentified-answer" then
         -- The ruleset moved under the visit or could not be read at its write; or a
         -- price-only read ended before its last listing, and a part of one is no price.
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NOT_SAVED", "not saved")
@@ -2200,7 +2220,7 @@ end
 local function displayRealmKey(self)
     local name = displayRealmName(self)
     if not name and identityWords.realmUnknown(self) then
-        return BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+        return identityWords.unknownRealm(self, true)
     end
     if not name then return self:GetRealmKey() end
     if not self.IS_CLASSIC then return name end
@@ -2260,7 +2280,7 @@ end
 function loginNote.realm(self)
     local name = displayRealmName(self)
     if not name and identityWords.realmUnknown(self) then
-        return BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+        return identityWords.unknownRealm(self)
     end
     return name or self:GetRealmKey()
 end
@@ -3336,6 +3356,15 @@ function slash.statusReport(self)
             end
         end
     end
+    -- A WoW Forever house the reading cannot name (IsUnidentifiedAuctionHouse): the lane
+    -- stands down there too.
+    if self.IsUnidentifiedAuctionHouse then
+        local okUnnamed, unnamed = pcall(self.IsUnidentifiedAuctionHouse, self)
+        if okUnnamed and unnamed == true then
+            scan[#scan + 1] = BBB.LocaleLabel("CMD_STATUS_UNIDENTIFIED_HOUSE",
+                "auction house not identified — not scanned")
+        end
+    end
     -- A sweep in flight needs no flush to report, so a player told "last scan:
     -- never" can see one running. Feature-detected (Scanner.lua only), and no policy
     -- predicate contradicts an observed running sweep.
@@ -3619,13 +3648,12 @@ function slash.leadWithVerdict(self, said, priceRow, priceArm)
 end
 
 -- The verdict for an identity that cannot key an upload (`IdentityHealth`). An install no
--- desktop app has written syncs nothing, so its verdicts name prices alone (IdentityHealth
--- answers there only where they are paused). A partial fault's realm is known, so only the
--- parts unread are listed.
+-- desktop app has written, like a market whose sweeps stay local, syncs nothing, so its
+-- verdicts name prices alone (IdentityHealth answers there only where they are paused). A
+-- partial fault's realm is known, so only the parts unread are listed.
 function slash.identityVerdict(self, health)
-    local okAlone, alone = pcall(self.IsStandalone, self)
-    alone = okAlone and alone == true
-    if health.fault == "unresolved" and alone then
+    local alone = keptLocally(self)
+    if alone and (health.fault == "unresolved" or health.prices == "realm") then
         return BBB.LocaleLabel("CMD_STATUS_VERDICT_IDENTITY_STANDALONE", "Your realm is"
             .. " unreadable, so prices are paused until it is readable.")
     elseif health.fault == "unresolved" then
@@ -4162,8 +4190,11 @@ function slash.arms.tasks(self, arg)
     return false
 end
 
--- The read-only capability probe (Probe.lua), gated on the method alone.
+-- The read-only capability probe (Probe.lua), gated on the method alone; `run`, `run on` and
+-- `run off` are its post run recorder (BBB:ProbeRunCommand), which answers false for any other word.
 function slash.arms.probe(self, arg)
+    local run = arg:match("^run(.*)$")
+    if run ~= nil and self.ProbeRunCommand then return self:ProbeRunCommand(run) end
     if arg ~= "" or not self.RunCapabilityProbe then return false end
     self:RunCapabilityProbe()
     return true
@@ -4647,9 +4678,14 @@ function slash.arms.locations(self, arg, ctx)
     end
     local okState, state = pcall(self.LocationsState, self)
     if not okState or type(state) ~= "table" then state = {} end
-    self:Print(BBB.FormatLabel("CMD_LOCATIONS_HEADER",
-        "Where this character's stock was read from on %s:",
-        displayRealmKey(self)))
+    if identityWords.realmUnknown(self) and identityWords.scanKeyed(self) then
+        self:Print(BBB.LocaleLabel("CMD_LOCATIONS_HEADER_HERE",
+            "Where this character's stock was read from on this realm:"))
+    else
+        self:Print(BBB.FormatLabel("CMD_LOCATIONS_HEADER",
+            "Where this character's stock was read from on %s:",
+            displayRealmKey(self)))
+    end
     -- The indent is layout.
     self:Print("  " .. BBB.FormatLabel("CMD_LOCATIONS_STATE",
         "bank %s, mailbox %s, settings %s",
@@ -4936,6 +4972,10 @@ end
 function slash.arms.realm(self, arg)
     if arg ~= "forget" or type(self.ForgetIdentityRecord) ~= "function" then return false end
     self:ForgetIdentityRecord()
+    -- The own scan's prices follow the key the identity now gives (ScanPrices.lua).
+    if type(self.ScanStoreRepairRealmKey) == "function" then
+        pcall(self.ScanStoreRepairRealmKey, self)
+    end
     self:Print(BBB.LocaleLabel("CMD_REALM_FORGOTTEN", "This character's realm record is cleared."))
     return true
 end

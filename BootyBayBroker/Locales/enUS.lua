@@ -596,6 +596,11 @@ L["SCANMSG_NEUTRAL_HOUSE"] = "Neutral auction houses are not scanned: use your f
 -- market and prices none of this client's tooltips, so it must not read as the faction's.
 L["SCANMSG_NEUTRAL_HOUSE_KEYED"] = "This is a neutral auction house. Its scan is saved"
     .. " separately from your faction's."
+-- WoW Forever: the auctioneer is neither of the player's own faction nor one of the goblin
+-- auctioneers the addon recognises (Scanner.lua's IsUnidentifiedAuctionHouse), so the house
+-- could be the neutral goblin one and is not scanned. Said to a typed /bbb scan and on the
+-- Scan tab.
+L["SCANMSG_UNIDENTIFIED_HOUSE"] = "Can't tell which auction house this is, so it is not scanned."
 L["SCANMSG_ALREADY_RUNNING"] = "A scan is already running. It will report when it finishes."
 L["SCANMSG_THROTTLE_BUSY"] = "Can't query the auction house right now. Wait a few seconds."
 L["SCANMSG_QUERY_REFUSED"] = "The game refused the auction-house query. Try /reload."
@@ -1043,6 +1048,8 @@ L["LOGIN_NOTE_WINDOW"] = "Type /bbb to open the window."
 -- the first three by item id.
 L["CMD_STATUS_NEUTRAL_HOUSE"] = "neutral auction house — not scanned"
 L["CMD_STATUS_NEUTRAL_HOUSE_KEYED"] = "neutral auction house — scanned as its own market"
+-- A WoW Forever house the scan lane cannot name, for the same reason as SCANMSG_UNIDENTIFIED_HOUSE.
+L["CMD_STATUS_UNIDENTIFIED_HOUSE"] = "auction house not identified — not scanned"
 L["CMD_STATUS_REPLICATE_UNRESOLVED"] = "%s unresolved"
 L["CMD_STATUS_REPLICATE_UNRESOLVED_ITEMS"] = "%s unresolved (items %s)"
 L["CMD_STATUS_REPLICATE_UNRESOLVED_MORE"] = "%s unresolved (items %s and %d more)"
@@ -2911,6 +2918,9 @@ L["AH_POST_BLOCK_LOWEST_UNKNOWN"] =
 -- say what to do rather than implying something went wrong.
 L["AH_POST_OUTCOME_CONFIRMED"] = "Listed"
 L["AH_POST_OUTCOME_FAILED"] = "the game refused the post; nothing was listed"
+-- Said once after the game refused a press that set out to list several identical items:
+-- for the rest of this visit at the auction house each press lists one.
+L["AH_POST_ONE_A_PRESS"] = "posting one at a time for the rest of this visit"
 L["AH_POST_OUTCOME_UNKNOWN"] = "the post could not be confirmed; check My auctions, then press Price all items to carry on"
 -- The three differences a revalidation can find. Each is confirmed on its OWN
 -- fresh click, so each carries the number that click is agreeing to.
@@ -4198,6 +4208,9 @@ L["AUC_QTY_STACKS"] = "%d (×%d)"
 L["AUC_DEPOSIT_AT_STAGING"] = "deposit charged when it lists; returned if it sells"
 L["AUC_OUTCOME_DEPOSIT"] = "deposit %s"
 L["AUC_LISTED_NAMED"] = "listed %s ×%d for %s"
+-- A press that set out to list several identical items, of which the game listed fewer:
+-- the item, how many listed, how many the press asked for, and for what.
+L["AUC_LISTED_PART"] = "listed %s ×%d of %d for %s"
 L["AUC_POSTED_ITEM_FALLBACK"] = "Item %d"
 -- The cancel-scan section's own sentences.
 L["AUC_CANCEL_TITLE"] = "Cancel scan"
@@ -4364,6 +4377,8 @@ L["CMD_LOGISTICS_UNSKIP_NOT_SKIPPED"] = "%s is not skipped on this market."
 L["CMD_LOGISTICS_UNSKIP_CLEARED"] = "Items cleared from this market's skip list: %d."
 L["CMD_LOGISTICS_UNSKIP_USAGE"] = "Name a skipped item as the list below shows it, or all, as in /bbb logistics unskip i:2589."
 L["CMD_LOCATIONS_HEADER"] = "Where this character's stock was read from on %s:"
+-- CMD_LOCATIONS_HEADER where only the own scan's key names the realm.
+L["CMD_LOCATIONS_HEADER_HERE"] = "Where this character's stock was read from on this realm:"
 L["CMD_LOCATIONS_STATE"] = "bank %s, mailbox %s, settings %s"
 L["CMD_LOCATIONS_OPEN"] = "open"
 L["CMD_LOCATIONS_SHUT"] = "shut"
@@ -4420,6 +4435,7 @@ L["SHOP_LIST_DELETE_CONFIRM"] = "Delete %s and its %d items?"
 L["SHOP_LIST_DELETE_CONFIRM_ONE"] = "Delete %s and its %d item?"
 L["SHOP_LIST_MOVED"] = "%s is now list %d of %d."
 L["SHOP_ITEM_ADDED"] = "Added %s to %s."
+L["SHOP_ITEM_ADDED_SHORT"] = "Added %s."
 L["SHOP_ITEM_RAISED"] = "Raised %s on %s to %d."
 L["SHOP_LIST_COPIED"] = "Copied %d items to your list %s."
 L["SHOP_LIST_COPIED_ONE"] = "Copied %d item to your list %s."
@@ -4485,6 +4501,7 @@ L["SHOP_SLASH_ADDED"] = "Added %d of %s to your list '%s'."
 L["SHOP_SLASH_ADDED_CAP"] = "Added %d of %s to your list '%s', at up to %s each."
 L["SHOP_SLASH_BAD_PRICE"] = "That max price could not be read. Type it like %s."
 L["SHOP_SLASH_ADD_VARIANT"] = "%s comes in versions a shopping list cannot tell apart, so it was not added."
+L["SHOP_SLASH_ADD_NEEDS_VARIANT"] = "%s comes in variants: add one by its link."
 L["SHOP_BUY_DRAFT"] = "Press Enter to save your changes first."
 L["SHOP_BUY_CAP_REFUSED"] = "Fix the max price in the box first."
 -- Why Buy next is greyed over a reading with nothing to buy, on the press's hover: a
@@ -4658,6 +4675,9 @@ L["AUC_CANCEL_COL_LOWEST_EACH"] = "Lowest each"
 L["AUC_STATE_NEEDS_PRICE"] = "type a price or use the price on offer."
 L["AUC_STATE_NEEDS_PRICE_TYPED"] = "type a price above."
 L["AUC_PRESS_STACK"] = "stack %d of %d"
+-- A row of identical single items whose next press lists only part of what is left (its
+-- cap, the game's own count or the deposit allows no more): how many of how many.
+L["AUC_PRESS_LISTS"] = "lists %d of %d"
 L["AUC_DETAIL_POST"] = "%d × %s each"
 L["AUC_PLAN_TAG"] = "task list"
 L["AUC_PLAN_TERMS"] = "set by your task list"
@@ -7172,6 +7192,10 @@ L["IDENTITY_PART_FACTION"] = "faction"
 L["IDENTITY_PART_NAME"] = "name"
 -- Where a status sentence would name the realm and none is known.
 L["STATUS_REALM_UNKNOWN"] = "realm unknown"
+-- The same where the player's own scan prices the market with no realm known.
+L["STATUS_REALM_HERE"] = "this realm"
+-- The same where it stands first in a status row ("in-game prices: %s ...").
+L["STATUS_REALM_HERE_ROW"] = "this realm"
 -- CMD_STATUS_IDENTITY's row with no realm known: version, game version.
 L["CMD_STATUS_IDENTITY_NO_REALM"] = "v%s · %s · realm unknown"
 -- The collection verdict's closed rung (a short fact, no stop).

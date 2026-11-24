@@ -7,8 +7,8 @@
 -- schematics stamp with no owner. The pass runs once the world has loaded with the realm
 -- known, and again whenever the upload realm names itself late (BBB.OnRealmSettled).
 -- Each store's own file owns its repair (STORE_REPAIRS); each is idempotent, touches only
--- the placeholder shapes, leaves a store it cannot read alone, and never writes over what
--- the real key already holds.
+-- the placeholder shapes (and the own scan's id key, ScanPrices.lua), leaves a store it
+-- cannot read alone, and never writes over what the real key already holds.
 --
 -- The pass has two halves. What this session held while no realm was known lands under the
 -- known realm, save guided buying's rows, which take a market only once the identity is
@@ -431,6 +431,7 @@ local STORE_REPAIRS = {
     "MailAllowRepairRealmKey",      -- MailAdapter.lua: the recipient allow-list
     "WarehouseRepairRealmKey",      -- Warehouse.lua: this character's rules
     "CraftSchematicsRepairStamps",  -- CraftSchematics.lua: the recency stamps
+    "ScanStoreRepairRealmKey",      -- ScanPrices.lua: the own scan's local store, by its id key
 }
 
 local OWN_REPAIRS = {

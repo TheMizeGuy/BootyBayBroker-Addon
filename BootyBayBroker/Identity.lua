@@ -505,6 +505,26 @@ function rule.lines(self, region, C, G, I, E, D, now, rowsOff)
     return out
 end
 
+-- The scan key on WoW Forever, the realm part of the own scan's local key where no upload
+-- realm is named: the known realm where it is established and this session does not
+-- contradict it (a pair's candidate, the id's row or another id than the one it was last
+-- seen with), else the id key, "#" and the session's id, which no realm parser accepts.
+-- Answers its `id` key wherever the session read one.
+function rule.scan(live, known, established, C, id, idG)
+    if live.version ~= "forever" then return nil end
+    local out = { id = id and ("#%.0f"):format(id) or nil }
+    if known and established then
+        local against = (C and C.key ~= known.key) or (idG and idG.key ~= known.key)
+            or (id and not idG and known.id ~= nil and known.id ~= id)
+        if not against then
+            out.name, out.kind = known.name, "known"
+            return out
+        end
+    end
+    if out.id then out.name, out.kind = out.id, "id" end
+    return out
+end
+
 -- The realm established when the session began, for `moved`: read at the first resolution
 -- once the record writer is armed, so after the character file has loaded.
 local began = { set = false, armed = false }
@@ -566,6 +586,8 @@ local function decide(self, inputs)
     end
     local I, heldId = read.liveId(live, inputs.guid)
     local G = rows.candidate(self, live, I)
+    -- The scan key reads the session's id before a held id is narrowed to upholding.
+    local sessionId, sessionG = I, G
     local okParse, parsed = pcall(record.parse, inputs.home)
     if not okParse then parsed = nil end
     local mine = parsed ~= nil and record.holds(parsed, live)
@@ -597,12 +619,16 @@ local function decide(self, inputs)
     local now = clock.server(self)
     local out = rule.lines(self, live.region, C, G, I, E, D, now, live.rowsOff)
     local upload, known = out.upload, out.E
-    if not known and out.state ~= "conflict" then known = stores or single end
+    local unestablished
+    if not known and out.state ~= "conflict" then
+        known = stores or single
+        unestablished = known
+    end
     res.realm = out.state
     if live.name == nil then
         -- The record cannot be held to a name: nothing keys an upload and nothing is
-        -- written; the known realm is the one both origins name live where they agree, and
-        -- the record's otherwise.
+        -- written; the known realm is the one both origins name live where they agree, else
+        -- the record's, else the one speaking origin's candidate.
         upload = nil
         if res.realm == "first-hand" then res.realm = "unresolved" end
         if not (C and G and C.key == G.key) then known = E or known end
@@ -613,6 +639,19 @@ local function decide(self, inputs)
         res.note = "moved"
     elseif mismatch then
         res.note = "mismatch"
+    end
+    res.scan = rule.scan(live, known, known ~= nil and known ~= unestablished, C, sessionId,
+        sessionG)
+    -- The id key to move into the upload realm's: the session's id where it agrees with that
+    -- realm, its row naming it or, unrowed, the id the realm is established with now.
+    if res.scan and res.scan.id and upload then
+        local agrees
+        if sessionG then
+            agrees = sessionG.key == upload.key
+        else
+            agrees = out.E ~= nil and out.E.id == sessionId
+        end
+        if agrees then res.scan.move = res.scan.id end
     end
     res.upload, res.known = upload, known
     res.source = sourceOf(known, C, G, single,
@@ -889,6 +928,20 @@ function ladder.display(self)
     return res.display
 end
 
+-- The own scan's realm, which reading named it and the id key to move, for this client's
+-- own region only: the upload realm wherever one is named; else, only on a market where the
+-- player's own sweep alone prices (LocalSweepOnlyMarket), the scan key. The id key to move
+-- is answered on such a market alone, beside the upload realm.
+function ladder.scan(self, region)
+    local res, live = resolve(self)
+    if region ~= nil and region ~= live.regionKey then return nil end
+    local scan = res.scan
+    local here = scan ~= nil and clientCall(self.LocalSweepOnlyMarket, self, live.regionKey) == true
+    if res.upload then return res.upload.name, "upload", here and scan.move or nil end
+    if not (here and scan.name) then return nil end
+    return scan.name, scan.kind, nil
+end
+
 -- Which of realm, region, faction and name cannot key an upload, from the readings the
 -- answer was resolved from.
 local function missingParts(self, res, live)
@@ -971,6 +1024,16 @@ function BBB:RecordIdentityWitness()
     local ok, written = pcall(writer.persist, self, res, live)
     if ok then hold.wrote(res, written) end
     return writer.writes ~= before
+end
+
+--- The realm the own scan's local store is keyed by (the spec's § 3, the scan key), which
+--- reading named it ("upload", "known" or "id") and the id key to move into the upload
+--- realm's, or nil; nothing for a region that is not this client's. Never a realm for a
+--- sentence, an upload or any other store.
+function BBB:OwnScanRealm(region)
+    local ok, realm, kind, idKey = pcall(ladder.scan, self, region)
+    if not ok then return nil end
+    return realm, kind, idKey
 end
 
 --- Clears this character's record on the player's word (`/bbb realm forget`), then resolves

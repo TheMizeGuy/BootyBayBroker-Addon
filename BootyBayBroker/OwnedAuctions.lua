@@ -596,6 +596,11 @@ end
 -- would send wait for the run to rest; then one goes out, and activity noted meanwhile
 -- moves it on. Without a timer it goes out at once, as before.
 local function posting(now)
+    -- A run the post lane settles on a read waits on the very ask this would hold back.
+    if type(BBB.AHPostAwaitsRead) == "function" then
+        local ok, waits = pcall(BBB.AHPostAwaitsRead, BBB)
+        if ok and waits == true then return false end
+    end
     if asker.activeAt == nil or now == nil then return false end
     if now - asker.activeAt < BBB.StoredBound(BBB.OWNED_AUCTIONS_REST_SECONDS, 8) then return true end
     -- A multisell the post lane is still listing keeps the run going, however long it takes.

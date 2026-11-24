@@ -535,6 +535,10 @@ local PROBES = {
     -- scan lane keys that house as its own market.
     { system = "auction", kind = "readout", name = "neutralHouse",
         method = "neutralHouse" },
+    -- And the scanner's own reading of the open house, which a scan on WoW Forever needs,
+    -- beside whether this install has proven it reads a faction house on this build.
+    { system = "auction", kind = "readout", name = "houseKind", method = "houseKind" },
+    { system = "auction", kind = "readout", name = "factionRead", method = "factionRead" },
 
     -- Mail. GetInboxInvoiceInfo is the ledger's backbone, so its arity is the most
     -- valuable mail row.
@@ -751,6 +755,10 @@ local function guardedAccessor(self, method)
     return value
 end
 
+local function onForever(self)
+    return guardedAccessor(self, "GetGameVersion") == "forever"
+end
+
 local READOUTS = {
     -- U1's verdict as the addon resolved it, beside the evidence that decided it.
     auctionGeneration = function(self)
@@ -777,6 +785,25 @@ local READOUTS = {
         local neutral = guardedAccessor(self, "IsNeutralAuctionHouse")
         local keyed = guardedAccessor(self, "NeutralHouseKeyed")
         return ("neutral=%s/keyed=%s"):format(token(neutral), token(keyed))
+    end,
+    -- The open house as the scanner read it (AuctionHouseKind): `unknown` for one it
+    -- cannot name or none open; `absent` off WoW Forever, the one edition whose scan
+    -- turns on it, and where this client loads no scanner.
+    houseKind = function(self)
+        if not onForever(self) or type(self.AuctionHouseKind) ~= "function" then
+            return "absent"
+        end
+        local kind = guardedAccessor(self, "AuctionHouseKind")
+        if kind == "faction" or kind == "neutral" then return kind end
+        return "unknown"
+    end,
+    -- Whether the lanes may stand down at a house they cannot name (FactionHouseReadProven);
+    -- `absent` off WoW Forever as above.
+    factionRead = function(self)
+        if not onForever(self) or type(self.FactionHouseReadProven) ~= "function" then
+            return "absent"
+        end
+        return guardedAccessor(self, "FactionHouseReadProven") == true and "proven" or "unproven"
     end,
     -- The mail attachment ceiling the send lane stages against (a client constant).
     attachmentsMaxSend = function()
@@ -1614,6 +1641,275 @@ function BBB:RunCapabilityProbe()
         or BBB.LocaleLabel("PROBE_NOT_RECORDED",
             "Copy the lines above into the probe result file."
             .. " This client could not store the record."))
+end
+
+-- ── The post run recorder (`/bbb probe run`) ────────────────────────────────
+-- Retail and WoW Forever: what the game says around the posting lane's call, one line an
+-- event, timed from the recording's first line, for one paste. Nothing is registered until
+-- `on`; `off` unregisters and clears, and a reload starts it off and empty. The lane marks
+-- its call through BBB.ProbeRunMark, published only while recording, and reads nothing back.
+-- The lines live in this table alone, never in a saved one.
+local Run = {
+    MAX_LINES = 120,
+    MAX_ARGS = 4,
+    MAX_SLOTS = 200,
+    OWNED_CAP = 500,
+    EVENTS = {
+        "AUCTION_MULTISELL_START", "AUCTION_MULTISELL_UPDATE", "AUCTION_MULTISELL_FAILURE",
+        "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_ERROR", "AUCTION_HOUSE_SHOW_ERROR",
+        "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "OWNED_AUCTIONS_UPDATED",
+        "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN", "PLAYER_ENTERING_WORLD",
+        "BAG_UPDATE_DELAYED",
+    },
+    NAMES = {
+        AUCTION_MULTISELL_START = "multisell-start", AUCTION_MULTISELL_UPDATE = "multisell-update",
+        AUCTION_MULTISELL_FAILURE = "multisell-failure", AUCTION_HOUSE_AUCTION_CREATED = "created",
+        AUCTION_HOUSE_POST_ERROR = "post-error", AUCTION_HOUSE_SHOW_ERROR = "show-error",
+        AUCTION_HOUSE_SHOW = "show", AUCTION_HOUSE_CLOSED = "closed",
+        OWNED_AUCTIONS_UPDATED = "owned", ADDON_ACTION_BLOCKED = "blocked",
+        ADDON_ACTION_FORBIDDEN = "forbidden", PLAYER_ENTERING_WORLD = "world",
+        BAG_UPDATE_DELAYED = "bags",
+    },
+    -- The lines that end on the carried count of the item the lane's call named.
+    COUNTED = {
+        AUCTION_MULTISELL_START = true, AUCTION_MULTISELL_UPDATE = true,
+        AUCTION_MULTISELL_FAILURE = true, AUCTION_HOUSE_AUCTION_CREATED = true,
+    },
+    REFUSALS = { ADDON_ACTION_BLOCKED = true, ADDON_ACTION_FORBIDDEN = true },
+    on = false,
+    lines = {},
+    dropped = 0,
+    created = 0,
+    unknown = {},
+}
+
+-- A payload value as a token, `secret` where the client marks it so: nothing but `type`
+-- touches it before the predicate has cleared it.
+function Run.cell(value)
+    if type(value) == "nil" then return token(nil) end
+    local plain = value
+    if type(BBB.PlainValue) == "function" then plain = BBB.PlainValue(value) end
+    if type(plain) == "nil" then return "secret" end
+    return token(plain)
+end
+
+-- A finite plain number, or nil.
+function Run.number(value)
+    if type(value) ~= "number" then return nil end
+    local plain = value
+    if type(BBB.PlainValue) == "function" then plain = BBB.PlainValue(value) end
+    if type(plain) ~= "number" or plain ~= plain or plain == math.huge or plain == -math.huge then
+        return nil
+    end
+    return plain
+end
+
+function Run.now()
+    local ok, value = pcall(Run.clock)
+    if not ok then return nil end
+    return Run.number(value)
+end
+
+-- How many of `itemId` the carried bags hold, through the container reader the rest of the
+-- addon reads with. Raw: its caller contains it.
+function Run.carried(itemId)
+    local C = BBB.Containers
+    local api = C.readApi()
+    if api == nil then return nil end
+    local total, into = 0, {}
+    for _, bag in ipairs(C.carriedBags()) do
+        for slot = 1, C.slotCountOf(api, bag, Run.MAX_SLOTS) do
+            local held = C.readSlot(api, bag, slot, into)
+            if held ~= nil and held.itemId == itemId then total = total + held.count end
+        end
+    end
+    return total
+end
+
+-- `bags N` for the item the lane's last call named, read now; `bags ?` before any call or
+-- where the read failed.
+function Run.bagsCell()
+    if Run.itemId == nil then return "bags ?" end
+    local ok, count = pcall(Run.carried, Run.itemId)
+    if not ok or type(count) ~= "number" then return "bags ?" end
+    Run.bags = count
+    return "bags " .. token(count)
+end
+
+function Run.log(name, cells, counted)
+    local now = Run.now()
+    if Run.t0 == nil then Run.t0 = now end
+    local parts = { now ~= nil and Run.t0 ~= nil and ("%.2f"):format(now - Run.t0) or "?", name }
+    for _, cell in ipairs(cells or {}) do parts[#parts + 1] = cell end
+    if Run.inCall then parts[#parts + 1] = "in call" end
+    if counted then parts[#parts + 1] = Run.bagsCell() end
+    local lines = Run.lines
+    lines[#lines + 1] = table.concat(parts, " ")
+    if #lines > Run.MAX_LINES then
+        table.remove(lines, 1)
+        Run.dropped = Run.dropped + 1
+    end
+end
+
+-- A created auction's id is not printed: whether the player's own list names it yet is,
+-- beside how many the recording has heard.
+function Run.createdCell(id)
+    local plain = Run.number(id)
+    if plain == nil then
+        local cell = Run.cell(id)
+        return "id=" .. ((cell == "secret" or cell == "absent") and cell or type(id))
+    end
+    local reader = BBB.ReadModernOwnedList
+    if type(reader) ~= "function" then return "id own=?" end
+    local ok, list = pcall(reader, Run.OWNED_CAP)
+    if not ok or type(list) ~= "table" then return "id own=?" end
+    for _, row in ipairs(list) do
+        if type(row) == "table" and Run.number(row.auctionID) == plain then return "id own=yes" end
+    end
+    return "id own=no"
+end
+
+function Run.heard(event, ...)
+    if not Run.on then return end
+    if event == "BAG_UPDATE_DELAYED" then
+        if Run.itemId == nil then return end
+        local ok, count = pcall(Run.carried, Run.itemId)
+        if ok and type(count) == "number" and count ~= Run.bags then
+            Run.bags = count
+            Run.log(Run.NAMES[event], { token(count) })
+        end
+        return
+    end
+    if Run.REFUSALS[event] then
+        local addon = Run.cell((...))
+        if addon ~= ADDON_NAME then return end
+        return Run.log(Run.NAMES[event], { addon, Run.cell((select(2, ...))) })
+    end
+    if event == "AUCTION_HOUSE_AUCTION_CREATED" then
+        Run.created = Run.created + 1
+        return Run.log(Run.NAMES[event], { "#" .. Run.created, Run.createdCell((...)) }, true)
+    end
+    local cells = {}
+    for i = 1, math.min(select("#", ...), Run.MAX_ARGS) do cells[i] = Run.cell((select(i, ...))) end
+    Run.log(Run.NAMES[event] or token(event), cells, Run.COUNTED[event])
+end
+
+function Run.onEvent(_, event, ...)
+    pcall(Run.heard, event, ...)
+end
+
+-- What the lane's call answered, as plain facts: `ok=` (false where it raised or was
+-- refused), the lane's refusal word, whether the game asked for a second press, and whether it
+-- answered nothing.
+function Run.answer(ok, result)
+    local cells = { "ok=" .. Run.cell(ok) }
+    if type(result) == "string" then
+        cells[#cells + 1] = "refusal=" .. Run.cell(result)
+    elseif type(result) == "table" then
+        if type(result.refusal) == "table" then
+            cells[#cells + 1] = "refusal=" .. Run.cell(result.refusal.reason)
+        end
+        if result.needsConfirmation == true then cells[#cells + 1] = "confirm" end
+        if result.unanswered == true then cells[#cells + 1] = "unanswered" end
+    end
+    return cells
+end
+
+-- The lane's two marks: `("call", itemId, quantity)` just before its post call and
+-- `("answered", ok, result)` just after; every line between them is tagged `in call`.
+function Run.mark(kind, first, second)
+    if not Run.on then return end
+    if kind == "call" then
+        Run.inCall = false
+        Run.itemId = Run.number(first)
+        Run.log("call", { "item=" .. Run.cell(first), "q=" .. Run.cell(second) }, true)
+        Run.inCall = true
+    elseif kind == "answered" then
+        Run.inCall = false
+        Run.log("answered", Run.answer(first, second))
+    end
+end
+
+-- The one function the lane calls. It answers nothing and never raises into the lane.
+function Run.marker(...)
+    pcall(Run.mark, ...)
+end
+
+function Run.clear()
+    Run.lines, Run.dropped, Run.created = {}, 0, 0
+    Run.t0, Run.itemId, Run.bags, Run.inCall = nil, nil, nil, false
+end
+
+function Run.say(self, text)
+    self:Print("  " .. BBB.FormatLabel("PROBE_ROW", "%s: %s", "run", text))
+end
+
+function Run.start(self)
+    if Run.on then return Run.say(self, "on") end
+    if Run.frame == nil then
+        local create = globalValue("CreateFrame")
+        local made, frame = false, nil
+        if type(create) == "function" then made, frame = pcall(create, "Frame") end
+        if not made or type(frame) ~= "table" then return Run.say(self, "unreadable") end
+        pcall(frame.SetScript, frame, "OnEvent", Run.onEvent)
+        Run.frame = frame
+    end
+    local unknown = {}
+    for _, name in ipairs(Run.EVENTS) do
+        if not pcall(Run.frame.RegisterEvent, Run.frame, name) then unknown[#unknown + 1] = name end
+    end
+    Run.unknown = unknown
+    Run.clear()
+    local precise = globalValue("GetTimePreciseSec")
+    if type(precise) == "function" then
+        Run.clock, Run.clockName = precise, "precise"
+    else
+        Run.clock, Run.clockName = globalValue("GetTime"), "frame"
+    end
+    Run.on = true
+    BBB.ProbeRunMark = Run.marker
+    Run.say(self, #unknown > 0 and ("on · unknown=" .. table.concat(unknown, ",")) or "on")
+end
+
+function Run.stop(self)
+    local frame = Run.frame
+    if frame ~= nil then
+        for _, name in ipairs(Run.EVENTS) do pcall(frame.UnregisterEvent, frame, name) end
+    end
+    Run.on = false
+    Run.clear()
+    if BBB.ProbeRunMark == Run.marker then BBB.ProbeRunMark = nil end
+    Run.say(self, "off")
+end
+
+-- One header line (the addon, the client, whether the press of several is armed, the clock,
+-- what the ring holds and dropped), then the lines packed as the probe packs its cells.
+function Run.print(self)
+    if not Run.on then return Run.say(self, "off") end
+    if #Run.lines == 0 then return Run.say(self, "on · empty") end
+    local build, iface = buildInfo()
+    local unknown = #Run.unknown > 0 and (" · unknown=" .. table.concat(Run.unknown, ",")) or ""
+    Run.say(self, ("v%s · build %s · interface %s · several=%s · clock=%s · held=%d · dropped=%d%s")
+        :format(tostring(BBB.version), token(build), token(iface),
+            token(BBB.AH_POST_SEVERAL_ENABLED == true), tostring(Run.clockName), #Run.lines,
+            Run.dropped, unknown))
+    emitCells(self, "run", Run.lines)
+end
+
+--- `/bbb probe run` (`word` ""), `run on` and `run off`, on Retail and WoW Forever; one line
+--- elsewhere, registering nothing. False for any other word, so the command list answers it.
+--- Never raises.
+function BBB:ProbeRunCommand(word)
+    if word ~= "" and word ~= "on" and word ~= "off" then return false end
+    local read, offered = pcall(self.AHPostRetailOrForever, self)
+    if not read or offered ~= true then
+        Run.say(self, "not offered on this client")
+        return true
+    end
+    local act = Run.print
+    if word == "on" then act = Run.start elseif word == "off" then act = Run.stop end
+    if not pcall(act, self) then Run.say(self, "unreadable") end
+    return true
 end
 
 -- A copy of the descriptor table the probe runs (a transcribed list could not falsify

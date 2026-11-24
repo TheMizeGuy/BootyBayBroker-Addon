@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.79.2"
+BBB.PACKAGE_VERSION = "0.80.2"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -55,6 +55,15 @@ function BBB.FormatLabel(key, fallback, ...)
     ok, text = pcall(string.format, fallback, ...)
     if ok then return text end
     return fallback
+end
+
+-- What AUC_STATUS_JOIN puts between two facts in this client's language, which is where a
+-- composed sentence breaks: the Russian client's face draws no middle dot, so Russian joins
+-- with another mark.
+function BBB.JoinSeparator()
+    local joined = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", "\1", "\2")
+    local sep = type(joined) == "string" and joined:match("\1(.-)\2") or nil
+    return (sep ~= nil and sep ~= "") and sep or " · "
 end
 
 -- ── Colours for text this addon writes outside its own window ──────────────

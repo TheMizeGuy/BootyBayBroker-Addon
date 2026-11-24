@@ -582,6 +582,13 @@ local function neutralHouse()
     return ask("IsNeutralAuctionHouse") == true and not neutralKeyed()
 end
 
+-- Is it a WoW Forever house the scanner's reading cannot name
+-- (`BBB:IsUnidentifiedAuctionHouse`)? The lane stands down there as at a neutral house it
+-- does not key, and the section says so in the lane's sentence.
+local function unnamedHouse()
+    return ask("IsUnidentifiedAuctionHouse") == true
+end
+
 -- How old the newest delivered price is ("6 m ago"), where the desktop app delivers this
 -- install with no scan, on Retail or WoW Forever, away from a goblin house (the delivery
 -- is the faction market's), while the delivery holds rows and is no older than
@@ -664,6 +671,12 @@ local function thisHouseKey()
         realm = ask("GetUploadRealmName")
         if type(realm) == "string" then realm = realm .. "-Neutral" end
     else
+        -- With no upload realm named, the own scan's key where the realm ladder answers one
+        -- (ScanStore.lua OwnScanKey).
+        if type(BBB.OwnScanRealm) == "function" and ask("GetUploadRealmName") == nil then
+            local own = ask("OwnScanKey")
+            if type(own) == "string" then return own end
+        end
         realm = ask("GetRealmKey")
     end
     if type(region) ~= "string" or type(realm) ~= "string" then return nil end
@@ -818,6 +831,11 @@ local function scanVerdict()
     -- AHEAD OF THE LAST VERDICT: that verdict belongs to another house the player
     -- visited, and the question at a neutral auctioneer is why nothing runs HERE.
     if neutralHouse() then return neutralText(), "muted", SCAN_STATE.neutral end
+    if unnamedHouse() then
+        return label("SCANMSG_UNIDENTIFIED_HOUSE",
+            "Can't tell which auction house this is, so it is not scanned."), "muted",
+            SCAN_STATE.unavailable
+    end
     local last = ask("ReplicateLastVisit")
     -- How this visit's walk ended here: read to the end, stopped with what it read kept,
     -- or stopped with nothing kept (BrowseWalk.lua's `kept`); unless a whole-market scan
@@ -1358,6 +1376,9 @@ local function paintScan(view)
     local liveState = shutKey == nil and ask("ReplicateScanState") or nil
     local live = type(liveState) == "table"
     local neutral = shutKey == nil and not live and neutralHouse()
+    -- A house the reading cannot name stands down the same way, under its own reason.
+    local unnamed = shutKey == nil and not live and not neutral and unnamedHouse()
+    local standDown = neutral or unnamed
     -- The last scan banked is the faction house's, and a neutral house is never
     -- scanned: under its verdict the line could only promise a scan that cannot come.
     -- Where the neutral house IS scanned as its own market, the row says that instead,
@@ -1369,10 +1390,10 @@ local function paintScan(view)
     if keyed then
         showCell(view.last, neutralKeyedText, true)
     else
-        showCell(view.last, scanLastText, not neutral and finished)
+        showCell(view.last, scanLastText, not standDown and finished)
     end
     local wait = nil
-    if shutKey == nil and not live and not neutral then wait = replicateWait() end
+    if shutKey == nil and not live and not standDown then wait = replicateWait() end
     -- Over an allowance an answer that read nothing here spent, Scan now reads page by
     -- page: the countdown says so and the press stays live. A walk under way is busy.
     local walking = shutKey == nil and not live and type(ask("BrowseWalkState")) == "table"
@@ -1396,7 +1417,7 @@ local function paintScan(view)
     -- never beside a wait, a stop, a result or delivered prices, which need no scan. It
     -- names no window on any edition, and it is said only until this house has a
     -- finished scan: once the player has scanned here it explains nothing new.
-    local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
+    local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not standDown
         and not keyed and not live and title == SCAN_STATE.ready and not delivered
         and not finished
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
@@ -1404,7 +1425,7 @@ local function paintScan(view)
     -- RELOAD TO SAVE, only over a sweep this session reached and has not written out yet
     -- (`scanCaptured`): before the first scan, with the lane shut or at a neutral house
     -- there is nothing a reload would keep.
-    local captured = shutKey == nil and not live and not neutral and scanCaptured()
+    local captured = shutKey == nil and not live and not standDown and scanCaptured()
     -- In a fight the reload press greys (below): its line says so, and when it comes
     -- back, as Cancel scan's and Auctioning's do. In the companion it stands in the row
     -- the stack holds while the press stands (`stackScan`): the dock does not refit in a
@@ -1452,6 +1473,9 @@ local function paintScan(view)
                 "A scan is already running.")
         elseif neutral then
             pcall(button.SetReason, button, neutralPair())
+        elseif unnamed then
+            pcall(button.SetReason, button, "SCANMSG_UNIDENTIFIED_HOUSE",
+                "Can't tell which auction house this is, so it is not scanned.")
         elseif wait and not walkable then
             pcall(button.SetReason, button, SCAN_PAIR.waitReason[1],
                 SCAN_PAIR.waitReason[2])
@@ -3262,13 +3286,16 @@ local function hostTabRow(host)
     return namedHostTabs(host) or tabs
 end
 
--- The row as the player sees it: the host's own, then another addon's tabs that
+-- The row as the player sees it: the host's own, then, on the auction house alone, the tabs
 -- LibAHTab keeps in its own state after the house's last tab (UI/AHPane.lua reads them).
--- Also answers the last of those shown, the row's end where no edge can be read.
+-- Those stay shown at their last edges while the house is closed, so no other window's row
+-- takes them. Also answers the last of those shown, the row's end where no edge can be read.
 function PANE.row(host)
     local tabs = hostTabRow(host)
     local api = UI.AHPane
-    if type(api) ~= "table" or type(api.ForeignTabs) ~= "function" then return tabs end
+    if host ~= HOSTS.auction() or type(api) ~= "table" or type(api.ForeignTabs) ~= "function" then
+        return tabs
+    end
     local ok, foreign = pcall(api.ForeignTabs)
     if not ok or type(foreign) ~= "table" or #foreign == 0 then return tabs end
     local row, last = {}, nil

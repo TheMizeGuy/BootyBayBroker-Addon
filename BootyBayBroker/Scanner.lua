@@ -1417,6 +1417,8 @@ end
 -- WoW Forever publishes no deposit rate, so there the reading is the auctioneer's own
 -- faction: the player's is "faction"; neither faction is "neutral" only beside a goblin
 -- auctioneer's NPC id or one of the three zones (docs/game-versions.md names the ids).
+-- Anything else there is a house the lanes cannot name, where they stand down once this
+-- install has read a faction house on the running build (IsUnidentifiedAuctionHouse).
 local readAuctionHouseKind
 do
     local FACTION_HOUSE_DEPOSIT_RATE = 5
@@ -1438,7 +1440,7 @@ do
         return nil
     end
     local function auctioneerNpcId()
-        local guid = BBB.ClientCall(_G.UnitGUID, "npc")
+        local guid = BBB.PlainValue(BBB.ClientCall(_G.UnitGUID, "npc"))
         if type(guid) ~= "string" then return nil end
         return tonumber(guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
     end
@@ -1448,12 +1450,12 @@ do
         if type(maps) ~= "table" then return nil end
         local read, best = pcall(function() return maps.GetBestMapForUnit end)
         if not read then return nil end
-        return BBB.ClientCall(best, "player")
+        return BBB.PlainValue(BBB.ClientCall(best, "player"))
     end
     local function foreverHouseKind()
         local mine = sideOf(BBB:GetUploadFaction())
         if not mine then return nil end
-        local theirs = BBB.ClientCall(_G.UnitFactionGroup, "npc")
+        local theirs = BBB.PlainValue(BBB.ClientCall(_G.UnitFactionGroup, "npc"))
         if theirs == mine then return "faction" end
         if sideOf(theirs) then return nil end
         local npcId, mapId = auctioneerNpcId(), playerMapId()
@@ -1482,16 +1484,105 @@ do
     end
 end
 
+-- ── The proof that this client names a faction auctioneer ───────────────────
+--
+-- WoW Forever's faction reading rests on UnitFactionGroup("npc") answering the player's own
+-- side, which a client build can change, and that edition's price feed is these scans. So
+-- the lanes stand down at a house they cannot name only on an install that has itself read
+-- a faction house on the build now running (scanner.factionReadBuild, the build string).
+local noteFactionRead
+do
+    -- GetBuildInfo's second return as a plain string in the shape a client answers
+    -- ("71037"), or nil.
+    local function runningBuild()
+        local ok, _, build = BBB.ClientCallAll(rawget(_G, "GetBuildInfo"))
+        if not ok then return nil end
+        build = BBB.PlainValue(build)
+        if type(build) == "number" and build >= 0 and build < 2 ^ 31
+            and build == math.floor(build) then
+            build = tostring(build)
+        end
+        if type(build) == "string" and #build <= 16 and build:find("^%d[%d%.]*$") then
+            return build
+        end
+        return nil
+    end
+    -- Through GlobalTable, guarded: a saved scalar in the section's place must not raise.
+    local function scannerSection()
+        if type(BBB.GlobalTable) ~= "function" then return nil end
+        local ok, scanner = pcall(BBB.GlobalTable, BBB, "scanner")
+        if not ok or type(scanner) ~= "table" then return nil end
+        return scanner
+    end
+    noteFactionRead = function()
+        if not foreverClient() then return end
+        local build, scanner = runningBuild(), scannerSection()
+        if build == nil or scanner == nil then return end
+        if BBB.PlainValue(scanner.factionReadBuild) ~= build then
+            scanner.factionReadBuild = build
+        end
+    end
+    -- True only on WoW Forever where the recorded build is the one running now.
+    function BBB:FactionHouseReadProven()
+        local ok, proven = pcall(function()
+            if not foreverClient() then return false end
+            local build, scanner = runningBuild(), scannerSection()
+            if build == nil or scanner == nil then return false end
+            local held = BBB.PlainValue(scanner.factionReadBuild)
+            return type(held) == "string" and held == build
+        end)
+        return ok and proven == true
+    end
+end
+
+-- An opening this file did not hear on WoW Forever (it was wired after the house opened, or
+-- the house stayed open across a /reload) but the lane sees (shared.houseSeenNow) is read
+-- now, once, as OnAuctionHouseShow reads one: the auctioneer is the "npc" unit while it is
+-- open. Never off WoW Forever, where an unheard opening keeps its meaning, and never from
+-- IsAuctionHouseOpen, which houseSeenNow asks.
+local function adoptUnheardOpening()
+    if visitState.ahOpen ~= nil or not foreverClient() then return end
+    local seen = shared.houseSeenNow
+    if type(seen) ~= "function" then return end
+    local ok, open = pcall(seen)
+    if not ok or open ~= true then return end
+    local read, kind = pcall(readAuctionHouseKind)
+    visitState.ahOpen = true
+    visitState.houseKind = read and kind or nil
+    if visitState.houseKind == "faction" then noteFactionRead() end
+end
+
 -- Whether the open auction house is neutral by the positive reading above; false for a
 -- faction house, an unreadable one, or none. For the surfaces that explain the stand-down.
 function BBB:IsNeutralAuctionHouse()
+    adoptUnheardOpening()
     return visitState.ahOpen == true and visitState.houseKind == "neutral"
+end
+
+-- Whether the open auction house is one WoW Forever's scan lanes stand down at: a house is
+-- open (an opening this file did not hear is read first, adoptUnheardOpening), the reading
+-- above names neither the player's faction's house nor a goblin house, and this install has
+-- proven it can read a faction house. The one definition the lane, the Scan tab and
+-- /bbb status all ask. False on every other client (Retail reads no house by design; the
+-- Classic editions scan a house their deposit rate cannot name) and with no house open.
+function BBB:IsUnidentifiedAuctionHouse()
+    adoptUnheardOpening()
+    if visitState.ahOpen ~= true or not foreverClient() then return false end
+    local kind = visitState.houseKind
+    if kind == "faction" or kind == "neutral" then return false end
+    return BBB:FactionHouseReadProven()
 end
 
 -- The open house's kind ("faction", "neutral", or nil for none open or one that cannot
 -- be told), for ReplicateScan.lua, which holds a visit to the house its request went to.
 function shared.houseKind()
+    adoptUnheardOpening()
     return visitState.ahOpen == true and visitState.houseKind or nil
+end
+
+-- The same reading for /bbb probe's auction lines.
+function BBB:AuctionHouseKind()
+    return shared.houseKind()
 end
 
 -- The client's AUCTION_HOUSE_SCRIPT_DEPRECATED answer alone, without legacyAuctionClient's
@@ -1907,6 +1998,7 @@ function BBB:OnAuctionHouseShow()
     visitState.scanPaused = false
     -- Which house, read while the auctioneer is the "npc" unit (/bbb scan reads it too).
     visitState.houseKind = readAuctionHouseKind()
+    if visitState.houseKind == "faction" then noteFactionRead() end
     -- A new visit gets a fresh step-aside budget and no open episode.
     visitState.yields = 0
     visitState.yieldEpisodeStart = nil

@@ -1261,8 +1261,9 @@ function BBB:CraftQuote(itemId, memo, vendor)
 end
 
 --- Why a paint shows no figure: `off` (the addon's price switch), `identity` (Retail and
---- WoW Forever: no reading names this character's realm, or the region or the faction a
---- market key carries is unread, so nothing can price it: `BBB:IdentityFiguresShut`),
+--- WoW Forever: no reading names this character's realm and the player's own scan keys no
+--- store either, or the region or the faction a market key carries is unread, so nothing
+--- can price it: `BBB:IdentityFiguresShut`),
 --- `no_pool` (no market prices here: Classic Era in China), `no_scan` (a client with no scanner, priced only
 --- by what arrives), `delivered` (an install the desktop app delivers with no scan, on a
 --- realm it delivers, which a scan may also price) or `scan` (a scan prices it: an install
@@ -1272,7 +1273,14 @@ function BBB:CraftNoFiguresCause()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return "off" end
     if BBB.FIRST_OPEN == true and callable(self.GetKnownRealmName) then
         local ok, realm = pcall(self.GetKnownRealmName, self)
-        if ok and realm == nil then return "identity" end
+        if ok and realm == nil then
+            -- On a market only the player's own scan prices, its key prices with no realm.
+            local okKey, key = false, nil
+            if callable(self.OwnScanRealm) and callable(self.OwnScanKey) then
+                okKey, key = pcall(self.OwnScanKey, self)
+            end
+            if not (okKey and type(key) == "string") then return "identity" end
+        end
         if callable(self.IdentityFiguresShut) then
             local okClosed, closed = pcall(self.IdentityFiguresShut, self)
             if okClosed and closed ~= nil then return "identity" end
@@ -1326,7 +1334,12 @@ end
 function BBB:IdentityNoFiguresText()
     if callable(self.GetKnownRealmName) then
         local ok, realm = pcall(self.GetKnownRealmName, self)
-        if ok and realm ~= nil then
+        -- Where only the own scan prices, a realm known with no key of its scan is unreadable.
+        local okShut, shut = false, nil
+        if ok and realm ~= nil and callable(self.IdentityFiguresShut) then
+            okShut, shut = pcall(self.IdentityFiguresShut, self)
+        end
+        if ok and realm ~= nil and not (okShut and shut == "realm") then
             return label("CRAFT_NO_PRICES_IDENTITY_PARTIAL",
                 "This character is not fully readable, so no prices load.")
         end

@@ -175,6 +175,11 @@ local function retailOrForever()
     return ok and (version == "retail" or version == "forever")
 end
 
+local function onForever()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and version == "forever"
+end
+
 -- This client's answer deadline, in seconds.
 local function answerDeadline()
     return retailOrForever() and MODERN_ANSWER_DEADLINE_SECONDS or ANSWER_DEADLINE_SECONDS
@@ -248,6 +253,13 @@ local function recordKey()
         if visit and visit.house == "Neutral" then
             local realm = BBB:GetUploadRealmName()
             return realm and (region .. "/" .. realm .. "-Neutral") or nil
+        end
+        -- With no upload realm named, the key the own scan is stored under (ScanStore.lua
+        -- OwnScanKey) where the realm ladder answers one.
+        if type(BBB.OwnScanRealm) == "function" and type(BBB.OwnScanKey) == "function"
+            and not BBB:GetUploadRealmName() then
+            local own = BBB:OwnScanKey(region)
+            if own then return own end
         end
         -- Where IdentityRepair.lua loads, no realm known keys no visit: GetRealmKey would
         -- answer the placeholder.
@@ -334,6 +346,9 @@ local function houseSeenNow()
     end
     return houseFrameShown() or atAuctioneer()
 end
+
+-- Scanner.lua's IsUnidentifiedAuctionHouse reads an opening it did not hear through this.
+shared.houseSeenNow = houseSeenNow
 
 -- The visit in flight met the auction house (its opening, or an answer): its record
 -- opens now.
@@ -758,6 +773,10 @@ end
 --   "no-consent"            the gate had closed by the write
 --   "neutral-house"         a parked request would have gone out at a goblin house this
 --                           lane does not key (requestMarket)
+--   "unidentified-house"    a parked request would have gone out at a WoW Forever house
+--                           the reading cannot name (requestMarket)
+--   "unidentified-answer"   the answer belongs to a request whose own reading was not the
+--                           faction house's, so it is not banked under the faction key
 --   "ah-closed"             a request parked on the throttle met the gate's reopening
 --                           after the house was seen to close, so it was never sent
 --   "allowance-spent"       an answer spent the allowance before the visit's first
@@ -942,6 +961,22 @@ settle = function(stopReason, complete)
         end
         settleRecord(current, false)
         return stopReason
+    end
+    -- On an install that has proven it reads a faction house on WoW Forever
+    -- (FactionHouseReadProven, asked here at the bank, so an answer from a house that could
+    -- not be named is refused once a later opening proved the reading), rows go under the
+    -- faction key only where the reading taken with their request named that house: the
+    -- visit's own (houseKind, never re-read once its request went out) or another addon's
+    -- request's noted kind.
+    if current.house == nil then
+        local kind = current.houseKind
+        if current.foreign then kind = current.askedKind end
+        if kind ~= "faction" and answersTrue("FactionHouseReadProven") then
+            if record then record.stopReason = "unidentified-answer" end
+            if reported then records.settleEmpty(current.manual, nil, current.listingsSeen) end
+            settleRecord(current, false)
+            return "unidentified-answer"
+        end
     end
     local storeStartedAt = profileNow()
     local stored, refused = records.store(rows, {
@@ -1873,6 +1908,12 @@ local function sayNeutralHouse()
         "Neutral auction houses are not scanned: use your faction's."))
 end
 
+-- And at a house it cannot name (IsUnidentifiedAuctionHouse).
+local function sayUnidentifiedHouse()
+    BBB:Print(BBB.LocaleLabel("SCANMSG_UNIDENTIFIED_HOUSE",
+        "Can't tell which auction house this is, so it is not scanned."))
+end
+
 -- The allowance's sentence, with the minutes left of `wait` (allowanceWait).
 local function sayAllowanceWait(wait)
     BBB:Print(BBB.FormatLabel("SCANMSG_REPLICATE_WAIT",
@@ -1917,9 +1958,20 @@ local function wireEvents()
 end
 
 -- A request going out now to the market (`region`, `house`), in the shape ownAsked and
--- foreignAsked hold.
-local function noteAsked(region, house)
-    return { at = BBB:ServerNow(), frame = frameNow(), region = region, house = house }
+-- foreignAsked hold; `kind` is the reading of the house it went to (houseKind, false for
+-- one that could not tell, nil for one not noted).
+local function noteAsked(region, house, kind)
+    return { at = BBB:ServerNow(), frame = frameNow(), region = region, house = house,
+        kind = kind }
+end
+
+-- A noted kind as it may be kept: "faction", "neutral", false or "mixed" (noteForeignRequest),
+-- else nil (not noted).
+local function notedKind(kind)
+    if kind == "faction" or kind == "neutral" or kind == false or kind == "mixed" then
+        return kind
+    end
+    return nil
 end
 
 -- An owed request in the scanner section, as scalars under `prefix` (ownAsked,
@@ -1931,6 +1983,8 @@ local function saveAsked(prefix, asked)
     scanner[prefix .. "Region"] = asked and asked.region or nil
     scanner[prefix .. "House"] = asked and asked.house or nil
     scanner[prefix .. "Unread"] = asked and asked.unread or nil
+    -- The kind is read on WoW Forever alone (otherMarketWait, noteForeignRequest).
+    if onForever() then scanner[prefix .. "Kind"] = asked and notedKind(asked.kind) end
 end
 
 local function savedAsked(scanner, prefix)
@@ -1944,7 +1998,8 @@ local function savedAsked(scanner, prefix)
     -- An unread one stays unread: the opening its readings belonged to is over.
     local unread = scanner[prefix .. "Unread"] == true or nil
     return { at = at, region = type(region) == "string" and region or nil,
-        house = house == "Neutral" and house or nil, unread = unread, closed = unread }
+        house = house == "Neutral" and house or nil, unread = unread, closed = unread,
+        kind = notedKind(scanner[prefix .. "Kind"]), restored = true }
 end
 
 -- The owed requests an earlier session saved, read back once: one whose window has run out
@@ -1987,6 +2042,49 @@ local function readForeignAsked()
     saveAsked("foreignAsked", asked)
 end
 
+-- Seconds left of the allowance window `asked` opened, the server clock's age else the
+-- frame clock's, and one neither can read the whole window.
+local function askedWait(asked)
+    local age = stampAge(asked.at, BBB:ServerNow())
+    if not age then
+        local frame = frameNow()
+        age = asked.frame and frame and frame >= asked.frame and frame - asked.frame or 0
+    end
+    return REPLICATE_ALLOWANCE_SECONDS - age
+end
+
+-- Which market a noted request names on WoW Forever beyond its tag, by its kind: "faction"
+-- for the faction house's (kind "faction", or false on an install not proven: the lenient
+-- rule), "goblin" for a goblin house (kind "neutral": under tag nil one the lane does not
+-- key, whatever the proof), "unnamed" for a house that cannot be named (kind false on a
+-- proven install), "mixed" for a slot two markets' requests met in (noteForeignRequest);
+-- nil for a note with no kind (an unread one never resolved, or one an older version
+-- saved), which compares by region and tag alone, as before.
+local function noteClass(asked)
+    local kind = asked.kind
+    if kind == "mixed" or kind == "faction" then return kind end
+    if kind == "neutral" then return "goblin" end
+    if kind == false then
+        return answersTrue("FactionHouseReadProven") and "unnamed" or "faction"
+    end
+    return nil
+end
+
+-- Whether a request noted now (`asked`) names the market of the note the slot holds
+-- (`held`), in three steps: a held note with no kind is replaced by anything, as before; a
+-- new one with no kind (noted before its house was read: another addon's AUCTION_HOUSE_SHOW
+-- handler can run before Scanner.lua's) replaces only a held note of the faction house's
+-- class, which holds no faction-house visit; else the same tag and, under it, the same class
+-- (noteClass). So a kind-less note adds no wait of its own: over a goblin, unnamed or mixed
+-- note the slot stays held, at the cost that where both requests were at one goblin house
+-- no visit there reads the list this window.
+local function sameMarket(held, asked)
+    local heldClass, askedClass = noteClass(held), noteClass(asked)
+    if heldClass == nil then return true end
+    if askedClass == nil then return heldClass == "faction" end
+    return held.house == asked.house and heldClass == askedClass
+end
+
 -- Seconds until a request may go out to the market (`region`, `house`), or nil when one
 -- may go now. REPLICATE_ITEM_LIST_UPDATE names no request, so while a request to another
 -- market is owed its answer the next list may be that market's, and a visit that read it
@@ -1995,25 +2093,33 @@ end
 -- server answers no second request anyway. The age is the server clock's, else the frame
 -- clock's, and one neither can read keeps the gate shut. A request to the same market
 -- passes: whichever is answered, the list is that market's. An unread request's missing
--- region or tag is the market being asked, never another one.
+-- region or tag is the market being asked, never another one. On WoW Forever a request
+-- under the asking visit's region and tag is still another market where its note says so
+-- (noteClass): for a visit under tag nil, one noted at a goblin house, at a house that
+-- cannot be named on a proven install, or "mixed"; under "Neutral" the tag decides, save
+-- that an unread note, whose tag was never read, names the goblin house only where its
+-- class is "goblin" (one with no kind stays the market being asked); a mixed note's tag is
+-- nil, so it holds every visit.
 local function otherMarketWait(region, house)
     restoreAsked()
     readForeignAsked()
+    local forever = onForever()
     local longest = nil
     local function owed(asked)
         if not asked then return end
         local unread = asked.unread
-        if (asked.region == region or (unread and asked.region == nil))
+        local same = (asked.region == region or (unread and asked.region == nil))
             and (asked.house == house or (unread and asked.house == nil))
-        then
-            return
+        if same and forever then
+            local class = noteClass(asked)
+            if house == nil then
+                same = class == nil or class == "faction"
+            elseif unread and class ~= nil then
+                same = class == "goblin"
+            end
         end
-        local age = stampAge(asked.at, BBB:ServerNow())
-        if not age then
-            local frame = frameNow()
-            age = asked.frame and frame and frame >= asked.frame and frame - asked.frame or 0
-        end
-        local wait = REPLICATE_ALLOWANCE_SECONDS - age
+        if same then return end
+        local wait = askedWait(asked)
         if wait > 0 and (not longest or wait > longest) then longest = wait end
     end
     owed(ownAsked)
@@ -2025,18 +2131,33 @@ end
 -- One sent inside the spent window is ignored by the server, so only one past it is
 -- noted, with the market of the house open now, and the events are wired so its answer
 -- is heard. With no house read for this opening, or no region, its market is not known
--- yet: it is noted unread (readForeignAsked). `kind` (houseKind, false for a house that
--- cannot be told) is this session's alone, never saved: a request read back after a
--- /reload is never read (foreignReadable).
+-- yet: it is noted unread (readForeignAsked). `kind` is houseKind, false for a house that
+-- cannot be told; a request read back after a /reload is never read (foreignReadable). On
+-- WoW Forever the kind is saved with the note for otherMarketWait, an unread note made at
+-- an open house takes that house's kind too, so it can be classed, and there is one slot:
+-- a request noted while the held one is inside its window and does not name its market
+-- (sameMarket) leaves neither, and the slot takes a "mixed" note at the later request's
+-- time, which holds every visit until its window ends and is never read. One that names
+-- it replaces the held note, as everywhere else.
 local function noteForeignRequest()
     if sendingOwn or not replicateLaneSupported() or allowanceWait() then return end
     local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
     local atOpen = answersTrue("IsAuctionHouseOpen")
     local asked = noteAsked(region, houseTag())
+    local forever = onForever()
     if type(region) ~= "string" or not atOpen then
         asked.house, asked.unread, asked.atOpen = nil, true, atOpen or nil
+        if forever and atOpen then asked.kind = houseKind() or false end
     else
         asked.kind = houseKind() or false
+    end
+    if forever then
+        restoreAsked()
+        readForeignAsked()
+        local held = foreignAsked
+        if held and askedWait(held) > 0 and not sameMarket(held, asked) then
+            asked = noteAsked(asked.region, nil, "mixed")
+        end
     end
     setForeignAsked(asked)
     wireEvents()
@@ -2087,6 +2208,20 @@ end
 -- surface showing the scan's state (a typed command); the automatic path never passes it.
 local function requestMarket(announce)
     if not visit or visit.requested then return true end
+    -- On WoW Forever a first request asks the house open now (Scanner.lua's reading, an
+    -- opening it did not hear read first): where that house's tag or kind differs from the
+    -- visit's, the visit takes them and its record's key is read again, so the gates below
+    -- judge the house really asked; a resend keeps the house its first request went to.
+    if not visit.resent and onForever() then
+        local kind = houseKind()
+        if answersTrue("IsAuctionHouseOpen") then
+            local tag = houseTag()
+            if tag ~= visit.house or kind ~= visit.houseKind then
+                visit.house, visit.houseKind = tag, kind
+                if visit.record then visit.record.key = recordKey() end
+            end
+        end
+    end
     -- Every send passes here, so a visit parked elsewhere and carried to a goblin house
     -- this lane does not key (beginVisit's stand-down) settles unsent, its allowance
     -- unspent.
@@ -2094,6 +2229,13 @@ local function requestMarket(announce)
         local manual = visit.manual
         settle("neutral-house", false)
         if manual then sayNeutralHouse() end
+        return false
+    end
+    -- Nor at a house the reading cannot name (Scanner.lua's IsUnidentifiedAuctionHouse),
+    -- whatever tag the visit carries: its listing could be any market's.
+    if answersTrue("IsUnidentifiedAuctionHouse") then
+        settle("unidentified-house", false)
+        if announce then sayUnidentifiedHouse() end
         return false
     end
     if identityRefused(visit.manual, true) then return false end
@@ -2147,7 +2289,10 @@ local function requestMarket(announce)
         settle("replicate-refused", false)
         return false
     end
-    setOwnAsked(noteAsked(visit.region, visit.house))
+    -- The house's kind is noted on WoW Forever alone (otherMarketWait).
+    local ownKind
+    if onForever() then ownKind = visit.houseKind or false end
+    setOwnAsked(noteAsked(visit.region, visit.house, ownKind))
     -- The request is on the wire and the server owes an answer: re-armed over the
     -- park's deadline, so the visit gets its own whole deadline.
     armAnswerDeadline()
@@ -2220,6 +2365,12 @@ local function beginVisit(manual, foreign)
     local house = houseTag()
     if not house and answersTrue("IsNeutralAuctionHouse") then
         if manual then sayNeutralHouse() end
+        return nil
+    end
+    -- On WoW Forever a house the reading cannot name is asked nothing and spends nothing
+    -- (IsUnidentifiedAuctionHouse).
+    if answersTrue("IsUnidentifiedAuctionHouse") then
+        if manual then sayUnidentifiedHouse() end
         return nil
     end
     -- Inside the allowance window nothing is asked or written: the last answer is still
@@ -2529,8 +2680,13 @@ end
 -- region, tag and kind, never a goblin house's, and no request of ours to another market
 -- still owed its answer (otherMarketWait): the list may be that one's.
 local function foreignReadable(asked)
-    if type(asked) ~= "table" or asked.unread or asked.house ~= nil then return false end
+    if type(asked) ~= "table" or asked.unread or asked.restored or asked.house ~= nil then
+        return false
+    end
     if asked.kind == nil or asked.kind == "neutral" then return false end
+    -- On WoW Forever, once the install has proven it reads a faction house, only one noted
+    -- so with the request and read so now (below); Retail's reading is no house at all.
+    if asked.kind ~= "faction" and answersTrue("FactionHouseReadProven") then return false end
     if not retailOrForever() or not houseSeenNow() then return false end
     local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
     if type(region) ~= "string" or region ~= asked.region or houseTag() ~= nil
@@ -2540,11 +2696,13 @@ local function foreignReadable(asked)
     return otherMarketWait(region, nil) == nil
 end
 
--- Read another addon's answer as the player's own scan: a visit opened answered, through
--- the reader, caps and whole-read rule of the lane's own, that sends nothing.
-local function readForeign()
+-- Read another addon's answer to `asked` as the player's own scan: a visit opened
+-- answered, through the reader, caps and whole-read rule of the lane's own, that sends
+-- nothing. It carries the request's noted kind to the bank (settle).
+local function readForeign(asked)
     if not beginVisit(false, true) then return end
     visit.requested, visit.read = true, true
+    visit.askedKind = asked.kind
     local forGeneration = visit.generation
     local ok = pcall(function()
         noteHouseSeen()
@@ -2576,7 +2734,7 @@ function BBB:OnReplicateListUpdate()
             setForeignAsked(nil)
             setOwnAsked(nil)
             stampAllowance(true)
-            if readable then readForeign() end
+            if readable then readForeign(asked) end
             notifyScanState()
         elseif ownAge and ownAge < REPLICATE_ALLOWANCE_SECONDS then
             setOwnAsked(nil)

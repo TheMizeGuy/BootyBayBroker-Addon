@@ -872,6 +872,44 @@ local function retractSessionExports(self)
     end
 end
 
+-- The key each reading the move below carried now stands under, for a pass still running over
+-- it (setAsideLowListings). Weak-keyed: it keeps no reading alive.
+local movedTo = setmetatable({}, { __mode = "k" })
+
+-- Move what the local store holds under `from` (an id key) to `to`, the realm's own key,
+-- its `realm` set: of two readings the one scanned later stays, the one at `to` on a tie,
+-- since each is a whole market's summary and nothing merges. A last-visit record under
+-- `from` takes `to`. Answers how many entries moved, dropped or were re-keyed.
+function shared.rekeyLocal(from, to, realm)
+    local g = BBB.db and BBB.db.global
+    if type(g) ~= "table" or type(from) ~= "string" or type(to) ~= "string" or from == to then
+        return 0
+    end
+    local count = 0
+    local store, writes = g[LOCAL_SCAN_STORE], sessionWrites[LOCAL_SCAN_STORE]
+    local moving = nil
+    if type(store) == "table" then moving = store[from] end
+    if moving ~= nil then
+        local held = store[to]
+        if type(moving) == "table" and (type(held) ~= "table"
+            or BBB.NormalizeStamp(moving, "scannedAt") > BBB.NormalizeStamp(held, "scannedAt")) then
+            moving.realm = realm
+            store[to] = moving
+            writes[to] = rawequal(writes[from], moving) and moving or nil
+            movedTo[moving] = to
+        end
+        store[from], writes[from] = nil, nil
+        count = count + 1
+    end
+    local scanner = g.scanner
+    local visit = type(scanner) == "table" and scanner.lastVisit or nil
+    if type(visit) == "table" and visit.key == from then
+        visit.key = to
+        count = count + 1
+    end
+    return count
+end
+
 function BBB:RetractRulesetExports()
     if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
         return
@@ -964,6 +1002,33 @@ function BBB:GetLastScanEviction()
     }
 end
 
+-- The realm the own scan is keyed by and which reading named it: the upload realm, read as
+-- every upload reads it, else where the realm ladder loads its other scan keys
+-- (Identity.lua OwnScanRealm), which name a realm for the local store alone.
+local function scanRealm(region)
+    local upload = BBB:GetUploadRealmName()
+    if upload then return upload, "upload" end
+    if type(BBB.OwnScanRealm) ~= "function" then return nil end
+    local realm, kind = BBB:OwnScanRealm(region)
+    if kind == "upload" then return nil end
+    return realm, kind
+end
+
+--- The key StoreExport writes the player's own sweep under and the scan-fresh source reads
+--- it from, `<REGION>/<scan key>-<Faction>`, with the scan key and its kind (OwnScanRealm),
+--- or nil without a region, a scan key or an Alliance or Horde faction. The upload realm's
+--- key is GetRealmKey's, as the upload export's.
+function BBB:OwnScanKey(region)
+    region = region or BBB:GetUploadRegionKey()
+    if type(region) ~= "string" then return nil end
+    local realm, kind = scanRealm(region)
+    if type(realm) ~= "string" then return nil end
+    local faction = BBB:GetFactionKey()
+    if faction ~= "Alliance" and faction ~= "Horde" then return nil end
+    if kind == "upload" then return region .. "/" .. BBB:GetRealmKey(), realm, kind end
+    return region .. "/" .. realm .. "-" .. faction, realm, kind
+end
+
 -- The stored reading of this realm key and whether it is the standalone summary: the
 -- newer of the two stores by rebuildScanPrices' rule, so the status line names what
 -- prices the tooltips. A table beats a scalar. Keyed by StoreExport's identity.
@@ -971,8 +1036,17 @@ local function lastScanEnvelope(self)
     local g = self.db and self.db.global
     if type(g) ~= "table" then return nil end
     local region = BBB:GetUploadRegionKey()
-    if not region or not BBB:GetUploadRealmName() then return nil end
-    local key = region .. "/" .. BBB:GetRealmKey()
+    if not region then return nil end
+    local key
+    if BBB:GetUploadRealmName() then
+        key = region .. "/" .. BBB:GetRealmKey()
+    elseif type(BBB.OwnScanRealm) == "function" then
+        -- With no upload realm named, the own scan's key where one answers.
+        key = BBB:OwnScanKey(region)
+        if not key then return nil end
+    else
+        return nil
+    end
     local exports, held = g.exports, g[LOCAL_SCAN_STORE]
     local e = type(exports) == "table" and exports[key] or nil
     local h = type(held) == "table" and held[key] or nil
@@ -1014,14 +1088,17 @@ function BBB:GetLastScanRows()
 end
 
 -- Whether a sweep ending now could be banked as far as this character's identity goes:
--- StoreExport's realm and faction reads. ReplicateScan.lua asks it on Retail and WoW
--- Forever before a whole-market request, which a store refusing the rows would spend for
--- nothing. A read that raises is no identity.
+-- StoreExport's key, and a scan key other than the upload realm only where the write is
+-- local. ReplicateScan.lua asks it on Retail and WoW Forever before a whole-market request,
+-- which a store refusing the rows would spend for nothing. A read that raises is no identity.
 function shared.identityBankable()
-    local okRealm, realm = pcall(BBB.GetUploadRealmName, BBB)
+    local okRealm, realm, kind = pcall(scanRealm)
     if not okRealm or not realm then return false end
     local okFaction, faction = pcall(BBB.GetFactionKey, BBB)
-    return okFaction and (faction == "Alliance" or faction == "Horde")
+    if not (okFaction and (faction == "Alliance" or faction == "Horde")) then return false end
+    if kind == "upload" then return true end
+    local okLocal, kept = pcall(localStoreOnly)
+    return okLocal and kept == true
 end
 
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
@@ -1046,7 +1123,7 @@ local function StoreExport(rows, region, stats)
         return false, "ruleset"
     end
     -- Fail closed on identity: the realm is part of the export key and an uploaded field.
-    local realm = BBB:GetUploadRealmName()
+    local realm, kind = scanRealm(region)
     if not realm then return false, "identity" end
     -- GetFactionKey's Neutral is an unreadable faction, never a market: the desktop drops
     -- it off WoW Forever and would misfile it on Forever. A neutral house's own market
@@ -1054,9 +1131,16 @@ local function StoreExport(rows, region, stats)
     local faction = BBB:GetFactionKey()
     if faction ~= "Alliance" and faction ~= "Horde" then return false, "identity" end
     local localOnly = (stats and stats.localOnly == true) or localStoreOnly(region)
+    -- A scan key the upload realm is not keys the local store alone.
+    if kind ~= "upload" and not localOnly then return false, "identity" end
     local exports = self:GlobalTable(localOnly and LOCAL_SCAN_STORE or "exports")
     if not exports then return false, "identity" end
-    local key = region .. "/" .. BBB:GetRealmKey()
+    local key
+    if kind == "upload" then
+        key = region .. "/" .. BBB:GetRealmKey()
+    else
+        key = region .. "/" .. realm .. "-" .. faction
+    end
     -- A neutral goblin house's own market, named only by the caller's tag (the visit's
     -- positive reading): WoW Forever, the player's own faction readable, and never the
     -- local store, which prices this client's faction market alone. The faction gate
@@ -1154,7 +1238,8 @@ local function StoreExport(rows, region, stats)
     if localOnly then
         local envelope = {
             region = region,
-            realm = realm,
+            -- An id key names no realm, so no field calls it one.
+            realm = kind ~= "id" and realm or nil,
             faction = faction,
             gameVersion = BBB:GetGameVersion(),
             addonVersion = BBB.version,
@@ -1514,12 +1599,15 @@ local function setAsideLowListings(rows, prices, key, envelope)
         if levelPassFinish == finishNow then levelPassFinish = nil end
         local levels = capLevels(pass:levels(), prices)
         if next(levels) == nil then return end
+        local at = key
         if not (rawequal(currentEnvelope(key), envelope)
             or rawequal(currentEnvelope(key, LOCAL_SCAN_STORE), envelope)) then
-            return
+            -- The repair can move a local reading to its realm's key while the pass runs.
+            at = movedTo[envelope]
+            if not rawequal(currentEnvelope(at, LOCAL_SCAN_STORE), envelope) then return end
         end
         envelope.lowLevelsPacked = packSummaryPairs(levels)
-        shared.adoptScanLevels(key, envelope)
+        shared.adoptScanLevels(at, envelope)
     end
     finishNow = function()
         pass:step(math.huge)

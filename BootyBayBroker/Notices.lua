@@ -7,6 +7,7 @@
 local _, BBB = ...
 
 local clientCall = BBB.ClientCall
+local EMPTY = {}
 
 -- Past the loading screen, as Core.lua's login note: the realm calls answer nothing between
 -- loading screens.
@@ -118,12 +119,30 @@ local function faultOf(self, state)
     return "unconfirmed"
 end
 
+-- A WoW Forever market only the player's own scan prices: there nothing but the own scan's
+-- key (ScanStore.lua OwnScanKey) keys a price, whatever realm is known.
+local function ownScanOnly(self)
+    return clientCall(self.GetGameVersion, self) == "forever"
+        and clientCall(self.LocalSweepOnlyMarket, self) == true
+end
+
 -- Whether the identity keeps the price lookup shut, and why: "realm" where no realm is
 -- known, "character" where the realm is known and the upload region is unread, or the
 -- faction where the market key carries one (every house but Retail's). An unread name
--- keys no price, so it shuts none.
+-- keys no price, so it shuts none. Where only the own scan prices, the lookup is shut
+-- unless its key answers: "character" where a realm is known and the faction is the part
+-- unread, else "realm".
 local function pricesClosed(self, state)
-    if clientCall(self.GetKnownRealmName, self) == nil then return "realm" end
+    local known = clientCall(self.GetKnownRealmName, self)
+    if known ~= nil and #(state and state.missing or EMPTY) == 0 then return nil end
+    if ownScanOnly(self) then
+        if type(clientCall(self.OwnScanKey, self)) == "string" then return nil end
+        for _, part in ipairs(known ~= nil and state and state.missing or {}) do
+            if part == "faction" then return "character" end
+        end
+        return "realm"
+    end
+    if known == nil then return "realm" end
     for _, part in ipairs(state and state.missing or {}) do
         if part == "region" or (part == "faction" and BBB.IS_RETAIL ~= true) then
             return "character"
@@ -160,12 +179,15 @@ local SENTENCE = {
 }
 
 -- The sentence key for a fault, or nil where it is told nowhere: a character read in part
--- whose prices are shut too says so, and an install no desktop app has written syncs
--- nothing, so there a fault is told only where it pauses prices.
+-- whose prices are shut too says so, and an install no desktop app has written, like a
+-- market only the player's own scan prices, syncs nothing, so there a fault is told only
+-- where it pauses prices.
 local function sentenceKey(self, fault, closed)
-    if clientCall(self.IsStandalone, self) == true then
+    if clientCall(self.IsStandalone, self) == true
+        or clientCall(self.LocalSweepOnlyMarket, self) == true then
         if closed == nil then return nil end
-        return fault == "unresolved" and "unresolvedStandalone" or "partialPricesStandalone"
+        if fault == "unresolved" or closed == "realm" then return "unresolvedStandalone" end
+        return "partialPricesStandalone"
     end
     if fault == "partial" and closed ~= nil then return "partialPrices" end
     return fault
@@ -228,12 +250,12 @@ local function recordHealth(self, state, fault)
 end
 
 --- How this session's identity stands while a part of it cannot key an upload, or nil (also
---- where no surface tells it: on an install no desktop app has written, a fault that pauses
---- no price): `state` (IdentityState's realm word), `fault` ("unresolved", "unconfirmed"
---- or "partial"), `missing` (a fresh list of "realm", "region", "faction", "name"),
---- `prices` ("realm" or "character" where the identity shuts the price lookup too, else
---- nil) and `since` (when the run began, as the account file keeps it, else when this
---- session first found it).
+--- where no surface tells it: on an install no desktop app has written, and on a market only
+--- the player's own scan prices, a fault that pauses no price): `state` (IdentityState's
+--- realm word), `fault` ("unresolved", "unconfirmed" or "partial"), `missing` (a fresh
+--- list of "realm", "region", "faction", "name"), `prices` ("realm" or "character" where
+--- the identity shuts the price lookup too, else nil) and `since` (when the run began, as
+--- the account file keeps it, else when this session first found it).
 function BBB:IdentityHealth()
     local state = heldReading(self)
     if state == nil then return nil end
@@ -264,9 +286,12 @@ end
 
 --- Whether this character's identity keeps the price lookup shut: "realm" (no realm is
 --- known), "character" (the realm is known and the region, or the faction a market key
---- carries, is not), or nil. Not asked of a build not yet read or a public-test client.
+--- carries, is not), or nil; where only the own scan prices, as pricesClosed reads it. Not asked of a build not yet read or a
+--- public-test client.
 function BBB:IdentityFiguresShut()
-    if clientCall(self.GetKnownRealmName, self) == nil then return "realm" end
+    if clientCall(self.GetKnownRealmName, self) == nil and not ownScanOnly(self) then
+        return "realm"
+    end
     local state = heldReading(self)
     if state == nil then return nil end
     return pricesClosed(self, state)

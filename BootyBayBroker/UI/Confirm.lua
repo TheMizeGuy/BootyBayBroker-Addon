@@ -3086,7 +3086,31 @@ function UI.ActionBar(parent, opts)
         item:SetCellWidth(whole)
         call(item, "Show")
         item._contextKept = true
+        self._lineSplit = true
         return drawn
+    end
+
+    -- A NAME THAT DOES NOT STAND WHOLE BESIDE ITS FIGURES TAKES ITS OWN ROW (opts.splitName, on
+    -- Retail and WoW Forever, in the hugging form outside a fixed pane and the snug form): the
+    -- first layout of a line carrying its figures decides, and the line keeps that answer while
+    -- it stands (SetContext keys it by its item and name), so no later state moves the name.
+    -- Answers whether this layout holds or decides that row, and the figures' own width where
+    -- the line holds it.
+    local function nameRowFor(self, width)
+        local item, unit, total = self.contextItem, self.contextUnit, self.contextTotal
+        local version = registryAnswer("GetGameVersion")
+        if not self._splitName or self._nameRow == nil or width == nil or not self._hug
+            or self._fixed or self._snug or (version ~= "retail" and version ~= "forever")
+            or item == nil or not item._contextShown or not contextLive(self)
+            or (self._primary == nil and self._secondary == nil and #self._tertiaries == 0)
+            or not ((unit ~= nil and unit._contextShown) or (total ~= nil and total._contextShown)) then
+            return false, nil
+        end
+        if self._nameRow.split ~= true then return true, nil end
+        item._contextShown = false
+        local drawn = self:LayoutContext(nil) - gap
+        item._contextShown = true
+        return true, drawn > 0 and drawn or nil
     end
 
     local function layLine(self, width, slotWidth)
@@ -3133,6 +3157,10 @@ function UI.ActionBar(parent, opts)
         local presses, leftmost, downWidth, tryDown, tryWidth
         -- The figures' width while the line is split across two rows (splitNeed), else nil.
         local split = nil
+        -- A line holding its name's own row (nameRowFor) is split from the first pass.
+        local deciding, held = nameRowFor(self, width)
+        if held ~= nil then split, up = held, true end
+        self._lineSplit = nil
         for pass = 1, 2 do
             -- The secondary at its caption's width within its ceiling, from its declared
             -- width (read before the bar anchored it); it stands against the primary's
@@ -3336,7 +3364,13 @@ function UI.ActionBar(parent, opts)
                 and splitLine(self, width, width - presses - gutter) ~= nil then
                 break
             end
+            -- A held row whose figures the press row cannot hold is given up for this line.
+            if held ~= nil then
+                self._nameRow.split = false
+                return self:Layout()
+            end
             split = nil
+            self._lineSplit = nil
             layLine(self, contextWidth, slotWidth)
             -- On the row the host asked for, a line cut there splits where its figures stand
             -- whole beside the presses as they are; the bar is no taller for it.
@@ -3361,6 +3395,18 @@ function UI.ActionBar(parent, opts)
                 end
             end
             up = true
+        end
+        -- The first layout of a line with its figures decides its name's row (nameRowFor).
+        if deciding and self._nameRow.split == nil then
+            local item = self.contextItem
+            if self._lineSplit then
+                self._nameRow.split = true
+            elseif item._contextKept and self._contextCut == nil then
+                self._nameRow.split = false
+            else
+                self._nameRow.split = true
+                return self:Layout()
+            end
         end
         self._contextUp = up
 
@@ -3814,6 +3860,13 @@ function UI.ActionBar(parent, opts)
     -- optional. Numbers only the current task carries; this bar reads no price.
     function frame:SetContext(ctx)
         ctx = type(ctx) == "table" and ctx or {}
+        -- Another item, or another version of it, is a line of its own (nameRowFor); a context
+        -- taken down and put back on the same line keeps its answer.
+        if ctx.item ~= nil then
+            local key = table.concat({ tostring(ctx.item), tostring(ctx.itemName),
+                tostring(ctx.itemTail) }, "\1")
+            if self._nameRow == nil or self._nameRow.key ~= key then self._nameRow = { key = key } end
+        end
         if self.contextItem then
             -- The cell holds the client's whole name again before it is asked for it.
             wholeName(self)
@@ -4054,6 +4107,8 @@ function UI.ActionBar(parent, opts)
         for handle in pairs(CONTEXT_WORDS) do
             if self[handle] ~= nil then self[handle]._spacedW = nil end
         end
+        -- A text size the player chose decides the name's row again (nameRowFor).
+        if self._nameRow ~= nil then self._nameRow.split = nil end
         self:Layout()
     end
     -- The money form the bar's figures and its stop's ledger draw now, for figures beside
@@ -4087,6 +4142,8 @@ function UI.ActionBar(parent, opts)
         local outer = tonumber(w)
         if outer == nil or outer == self._outer then return end
         self._outer = outer
+        -- So does a width the bar is given: the window resized, never a state it passes through.
+        if self._nameRow ~= nil then self._nameRow.split = nil end
         local inset, _, row, over, between = confirmKit.barMetrics(outer)
         pad, lift, rowGap = inset, over, between
         if row ~= rowHeight then
@@ -5073,6 +5130,14 @@ local function pendingDeadline(button, st, generation)
         end)
         return false
     end
+    -- The action's own lane still follows what the click handed the game, and ends that by
+    -- itself: the wait is the lane's, looked at again a full window later.
+    if confirmKit.stillWatching(st) then
+        armTimer(UI.CONFIRM_PENDING_TIMEOUT, function()
+            pendingDeadline(button, st, generation)
+        end)
+        return false
+    end
     -- One more look before giving up: a refusal delivered late is still a refusal,
     -- and "unknown" is the answer only when nothing named us.
     if probeRefusal(button, st, generation) then return true end
@@ -5143,6 +5208,13 @@ end
 
 -- The words a quiet wait is named in once it has lasted: the pending title, no sentence.
 confirmKit.QUIET_NAMED = { becauseResolver = function() return "" end }
+
+-- Whether this press's lane still follows what its click handed the game (`opts.stillWatching`).
+function confirmKit.stillWatching(st)
+    if type(st.stillWatching) ~= "function" then return false end
+    local ok, watching = pcall(st.stillWatching, st.ctx)
+    return ok and watching == true
+end
 
 -- The seconds this press's waits stand quiet (`opts.quietWait`), or nil for none.
 function confirmKit.quietWait(st)
@@ -5813,6 +5885,9 @@ function UI.ConfirmButton(parent, opts)
         -- `opts.figuresOf(ctx)`: what a click on this context acts on, as one value, or nil
         -- for none to hold (confirmKit.noteStood).
         figuresOf = type(opts.figuresOf) == "function" and opts.figuresOf or nil,
+        -- `opts.stillWatching(ctx)`: true while the action's own lane still follows what a
+        -- click on this context handed the game; the pending deadline settles nothing then.
+        stillWatching = type(opts.stillWatching) == "function" and opts.stillWatching or nil,
         generation = 0, phase = "idle", stageIndex = 1,
     }
     confirmState[frame] = st

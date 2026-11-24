@@ -1868,7 +1868,13 @@ function BBB:AuctioningConfirmClient()
         shown = { quantity = shownHeld.quantity, unitCopper = shownHeld.unitCopper }
     end
     local ok, reason = ask("AHPostConfirmPostItem", selected, shown)
-    if reason == "client_busy" then
+    if reason == "refused_by_client" then
+        -- The game refused the confirm for this addon: the guided row takes every mount.
+        if type(UI.DegradeMechanism) == "function" then
+            pcall(UI.DegradeMechanism, "post", "refused_by_client", selected)
+        end
+        surface.remountPosts()
+    elseif reason == "client_busy" then
         surface.gateWait = { taskUid = selected }
         surface.watchGate()
     elseif reason == "sell_slot" or reason == "slot_locked" then
@@ -3125,15 +3131,16 @@ end
 -- provider and whether every name stands whole beside every column.
 --
 -- A HOLD NEVER COSTS A COLUMN: where the held measures would drop a column the live ones
--- keep, the hold goes for this paint and starts afresh from the live measures, so a pane
--- with room never moves and a squeezed one shows what its rows now need.
+-- keep, the hold gives up what cost it: for In bags only the names' room, and only where that
+-- stands it again, so it comes back in the room a leaving name gave up; for any other column
+-- every measure but the cut, so a squeezed pane shows what its rows now need.
 function surface.paneBaseFor(view)
     local list = view.queuePane and view.queuePane.list
     local width = tonumber(call(list, "LaidWidth")) or widthOf(list)
     local hold = surface.paneHoldFor(width)
     local names = surface.paneSet(width, hold)
     if hold == nil then return surface.pane.provider, names end
-    surface.paneCut(list, hold)
+    surface.paneCut(list, hold, names)
     local held = UI.ListShownFor(list, surface.pane.columns)
     if type(held) ~= "table" then return surface.pane.provider, names end
     local whole = true
@@ -3141,23 +3148,34 @@ function surface.paneBaseFor(view)
         if not held[column.key] then whole = false end
     end
     if whole then return surface.pane.provider, names end
-    surface.paneSet(width, nil)
-    surface.paneCut(list, nil)
+    surface.paneCut(list, nil, surface.paneSet(width, nil))
     local live = UI.ListShownFor(list, surface.pane.columns)
-    -- In bags gives way before the cut (surface.paneCut), and the cut holds for the visit: past
-    -- it, In bags standing without the hold is no column the hold costs, and a hold that does
-    -- cost one starts afresh at the cut it reached.
+    -- In bags gives way before the cut (surface.paneCut) and the cut holds for the visit, so In
+    -- bags comes back only for the names: once the name that cost it leaves, the names are
+    -- measured again from the rows held now, every other measure and the cut kept, and where
+    -- that does not stand In bags again the hold stays as it was. A hold that would cost any
+    -- other column starts afresh at the cut it reached.
     local cut = tonumber(hold.cut) or 0
-    local costs = false
+    local costs = nil
     for key in pairs(type(live) == "table" and live or surface.pane.none) do
-        if not held[key] and not (key == "have" and cut > 0) then costs = true end
+        if not held[key] then costs = (key ~= "have" or costs == "column") and "column" or "have" end
     end
-    if costs then
+    if costs == "column" then
+        local every = hold.every
         hold = surface.paneHoldFor(width, true)
+        hold.every = every
         if cut > 0 then hold.cut = cut end
+    elseif costs == "have" then
+        local need, keep, was = hold.need, hold.keep, hold.cut
+        hold.need, hold.keep = nil, nil
+        surface.paneCut(list, hold, surface.paneSet(width, hold))
+        local back = UI.ListShownFor(list, surface.pane.columns)
+        if not (type(back) == "table" and back.have) then
+            hold.need, hold.keep, hold.cut = need, keep, was
+        end
     end
     names = surface.paneSet(width, hold)
-    surface.paneCut(list, hold)
+    surface.paneCut(list, hold, names)
     return surface.pane.provider, names
 end
 
@@ -3187,20 +3205,35 @@ function surface.paneCutTo(level)
     if level < 2 then pane.state.floorSample = nil end
 end
 
--- Whether `list` laid with the set as it stands now drops Qty, Unit or Total.
-function surface.paneLosesFigure(list)
-    local shown = UI.ListShownFor(list, surface.pane.columns)
-    if type(shown) ~= "table" then return false end
+-- Whether `list` laid with the set as it stands now drops Qty, Unit or Total; `every`: with
+-- State at the width of every word it can say, as a row's state may turn to any of them.
+function surface.paneLosesFigure(list, every)
+    local state = surface.pane.state
+    local floor = state.floorSample
+    if every then state.floorSample = nil end
+    local ok, shown = pcall(UI.ListShownFor, list, surface.pane.columns)
+    state.floorSample = floor
+    if not ok or type(shown) ~= "table" then return false end
     for _, key in ipairs(surface.PANE_FIGURES) do
         if not shown[key] then return true end
     end
     return false
 end
 
-function surface.paneCut(list, hold)
+-- `whole`: every name stands whole (surface.paneSet). Where one is cut, a wider State word later
+-- takes its room from the names, which surface.paneSet measures at every paint; where none is,
+-- nothing would give it back, so no cut is left only where every figure would stand beside
+-- State at its widest word and a row's state turning never forces a cut mid-visit. The first
+-- paint with rows decides which for the visit (`hold.every`).
+function surface.paneCut(list, hold, whole)
     local level = hold ~= nil and tonumber(hold.cut) or 0
+    local every = whole == true
+    if hold ~= nil and #queueProvider.rows > 0 then
+        if hold.every == nil then hold.every = every end
+        every = hold.every
+    end
     surface.paneCutTo(level)
-    while level < 2 and surface.paneLosesFigure(list) do
+    while level < 2 and surface.paneLosesFigure(list, level == 0 and every) do
         level = level + 1
         surface.paneCutTo(level)
     end
@@ -3641,6 +3674,12 @@ local function stackOfText(row)
     local stacks = tonumber(row.numStacks) or 1
     local left, press = tonumber(row.leftQty), tonumber(row.pressQty)
     if size <= 0 or stacks <= 1 or left == nil or press == nil then return nil end
+    -- A row of single items one press lists several of (Retail and WoW Forever): what it
+    -- lists of what is left, where that is not all of it.
+    if size == 1 and row.commodity == false and ask("AHPostSeveralPerPress") == true then
+        if press >= left then return nil end
+        return BBB.FormatLabel("AUC_PRESS_LISTS", "lists %d of %d", press, left)
+    end
     if press >= left and left >= size * stacks then return nil end
     local index = stacks - math.ceil(left / size) + 1
     if index < 1 then index = 1 end
@@ -6063,6 +6102,7 @@ function surface.notePosted(uid, press)
     end
     surface.lastPosted = { taskUid = uid, bar = barOf(press), itemId = itemId,
         quantity = outcome and outcome.quantity or nil,
+        asked = outcome and outcome.asked or nil,
         totalCopper = outcome and outcome.totalCopper or nil,
         depositCopper = outcome and outcome.depositCopper or nil }
 end
@@ -6081,7 +6121,14 @@ function surface.lastPostedText()
         local name = type(UI.ItemName) == "function" and UI.ItemName(rec.itemId, scheduleRefresh)
             or nil
         if type(name) ~= "string" or name == "" then name = TEXT.itemFallback(rec.itemId) end
-        text = TEXT.listedNamed(name, math.floor(qty), coins)
+        local asked = tonumber(rec.asked)
+        if asked ~= nil and asked > qty then
+            -- A press of several the game listed only part of: the rest stays on the row.
+            text = BBB.FormatLabel("AUC_LISTED_PART", "listed %s ×%d of %d for %s", name,
+                math.floor(qty), math.floor(asked), coins)
+        else
+            text = TEXT.listedNamed(name, math.floor(qty), coins)
+        end
     else
         text = ask("AHPostOutcomeText", "confirmed") or ""
     end
@@ -6392,6 +6439,15 @@ local function postOutcome(pressRef)
     end
 end
 
+-- A press the game refused hands the bar to the guided row its refusal mounts, on the same
+-- row and the same visit, as Shopping's Buy next does: the refused press's ending goes with it.
+function surface.dropRefusedEnding()
+    if lastSettle ~= nil and lastSettle.code == "refused_by_client" then
+        spent[lastSettle.taskUid] = nil
+        lastSettle = nil
+    end
+end
+
 -- The try press's words over the game's refusal of Post: the guided row shows it
 -- greyed with them (UI.TryMechanismRow) until the visit ends, as Shopping's Buy next.
 surface.TRY_REFUSED = { key = "AUC_TRY_REFUSED", fallback = "The game refused Post on"
@@ -6439,13 +6495,15 @@ local function mountPostConfirms(view)
         freshnessMax = surface.pressWindow,
         drawSettle = surface.drawsSettle,
         figuresOf = surface.pressFigures,
+        stillWatching = surface.followsRun,
         -- The remount arms Post inside the click that moved the mechanism, on
         -- the spot the guided row's "Enable Post" stood (the bar's right edge, with
         -- no secondary beside it): the press it brings back waits out the dwell
-        -- (surface.noteHandOn), or the double-click's second click posts.
+        -- (surface.noteHandOn), or the double-click's second click posts. Every mount
+        -- follows the family, the one not on screen too.
         onMechanismChanged = function()
-            surface.noteHandOn(view, false)
-            mountPostConfirms(view)
+            surface.dropRefusedEnding()
+            surface.remountPosts(view)
             BBB:AuctioningRefresh()
         end,
         -- THE GUIDED FALLBACK, declared at build: the mechanism is a runtime answer, and
@@ -6536,10 +6594,11 @@ local function mountPostConfirms(view)
         freshnessMax = surface.pressWindow,
         drawSettle = surface.drawsSettle,
         figuresOf = surface.pressFigures,
+        stillWatching = surface.followsRun,
         -- The same remount, and the same dwell on the press it brings back.
         onMechanismChanged = function()
-            surface.noteHandOn(view, false)
-            mountPostConfirms(view)
+            surface.dropRefusedEnding()
+            surface.remountPosts(view)
             BBB:AuctioningRefresh()
         end,
         -- The same declared fallback the Post button carries, and for the same
@@ -6613,6 +6672,43 @@ local function mountPostConfirms(view)
         bar:SetPrimary(nil)
     end
     return post ~= nil
+end
+
+-- Both posting presses of every mount (Retail and WoW Forever; elsewhere `view`'s alone, as
+-- before), built again for the family's mechanism as it now stands, each press it brings back
+-- waiting out the dwell (surface.noteHandOn).
+function surface.remountPosts(view)
+    local mounts = { view }
+    if ask("AHPostRetailOrForever") == true or view == nil then mounts = views end
+    for _, mount in ipairs(mounts) do
+        surface.noteHandOn(mount, false)
+        mountPostConfirms(mount)
+    end
+end
+
+-- A post the game refused for this addon that no press of the bar settles (the client's own
+-- second press, Retail and WoW Forever): the guided row takes every mount, as it does when a
+-- press's own refusal moves the family.
+function surface.followGuided()
+    if postWatch ~= nil or ask("AHPostRetailOrForever") ~= true or type(UI.ConfirmMechanism) ~= "function"
+        or UI.ConfirmMechanism("post") ~= "player-executes" then
+        return
+    end
+    local outcome = ask("AHPostOutcome")
+    if type(outcome) ~= "table" or outcome.reasonCode ~= "refused_by_client" then return end
+    local stale = false
+    for _, view in ipairs(views) do
+        local press = type(view.bar) == "table" and view.bar.post or nil
+        if press ~= nil and not inFlight(press) and call(press, "Mechanism") ~= "player-executes" then
+            stale = true
+        end
+    end
+    if not stale then return end
+    if type(UI.DegradeMechanism) == "function" then
+        pcall(UI.DegradeMechanism, "post", "refused_by_client", outcome.taskUid)
+    end
+    surface.remountPosts()
+    surface.lateFailed = surface.lateFailed or { taskUid = outcome.taskUid }
 end
 
 -- ── The market sweep's hold, on the three auction-house bars ────────────────
@@ -8402,8 +8498,8 @@ function surface.passed(text, bait)
     if type(bait) ~= "table" or tonumber(bait.units) == nil or tonumber(bait.percent) == nil then
         return text
     end
-    return text .. " · " .. BBB.FormatLabel("AUC_BAIT_PASSED", "skipped %s listed %s%% lower",
-        tostring(bait.farUnits or bait.units), tostring(bait.percent))
+    return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", text, BBB.FormatLabel("AUC_BAIT_PASSED",
+        "skipped %s listed %s%% lower", tostring(bait.farUnits or bait.units), tostring(bait.percent)))
 end
 
 -- The undercut a line names under `lowest` for a price of `unit`: the amount the player
@@ -8590,12 +8686,9 @@ function surface.facts(text)
     return #parts > 1 and parts or nil
 end
 
--- What AUC_STATUS_JOIN puts between two facts in this client's language: the Russian client's
--- face has no middle dot, so its translation joins with another mark.
+-- What AUC_STATUS_JOIN puts between two facts in this client's language (BBB.JoinSeparator).
 function surface.joinSeparator()
-    local joined = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", "\1", "\2")
-    local sep = type(joined) == "string" and joined:match("\1(.-)\2") or nil
-    return (sep ~= nil and sep ~= "") and sep or " · "
+    return BBB.JoinSeparator()
 end
 
 -- The facts on one line: a sentence a clause follows ends at the separator, not at its
@@ -8794,6 +8887,7 @@ local function paintDetail(view, row, name, asOf)
     if source ~= nil and live.cheaperCopper ~= nil then add(cheaperText(live.cheaperCopper)) end
     add(surface.typedUnderText(row))
     add(surface.taskShortText(row))
+    add(ask("AHPostOneAPressNote", row.taskUid))
     add(stackOf)
     if hours ~= nil and not view.editorShown then add(surface.listingHours(hours)) end
     local text = nil
@@ -8820,11 +8914,38 @@ local function sectionLine(bar, state, row)
             becauseResolver = function() return said end, tone = "warn" })
         return true
     end
+    -- A row its second press listed in full waits out the second the game may still refuse it in.
+    if row ~= nil and (tonumber(row.leftQty) or 0) <= 0 and ask("AHPostConfirmWaits", row.taskUid) == true then
+        bar:SetState("pending")
+        return true
+    end
     -- A post the game never confirmed holds its item to review; on Retail and WoW Forever
     -- the bar names the way past it.
     if surface.unknownHeld(row, phase) then
         bar:SetState("unknown", { becauseResolver = TEXT.unknownWayOut })
         return true
+    end
+    -- A press still waiting on a run of auctions the lane follows for another row: the row
+    -- picked meanwhile is told what still lists, over the press standing not ready.
+    if phase == "pending" and row ~= nil then
+        local ctx = call(primary, "Context")
+        if type(ctx) == "table" and ctx.taskUid ~= row.taskUid and surface.followsRun(ctx) then
+            bar:SetState("pending", { becauseResolver = surface.stillListingText })
+            return true
+        end
+        -- Its own run gone quiet past the lane's wait: the house's close is the way out, until
+        -- the game is heard again and the press's own wait comes back.
+        if type(ctx) == "table" and ctx.taskUid == row.taskUid then
+            surface.quietLine = surface.quietLine or { becauseResolver = TEXT.unknownWayOut }
+            if ask("AHPostQuiet", row.taskUid) == true then
+                bar:SetState("unknown", surface.quietLine)
+                return true
+            end
+            if bar:Model() == surface.quietLine then
+                bar:SetState("pending")
+                return true
+            end
+        end
     end
     -- The press speaks for itself while it waits, stops, ages or has ended, and a
     -- guided row armed on the bar says "Your move" with its own instruction.
@@ -9090,6 +9211,7 @@ local function settlePost()
     end
     local state = ask("AHPostQueueState")
     if type(state) == "table" and state.observing == true then return false end
+    if surface.followsRun(watch) then return false end
     local outcome = ask("AHPostOutcome")
     if type(outcome) ~= "table" or outcome.taskUid ~= watch.taskUid then return false end
     postWatch = nil
@@ -9098,9 +9220,14 @@ local function settlePost()
     if outcome.outcome == "confirmed" or outcome.basis == "confirm_time_unverified" then
         call(press, "Settle", "confirmed")
         if bar ~= nil then
-            bar:SetState("done", {
-                becauseResolver = postOutcomeSentence("confirmed", outcome) })
+            bar:SetState("done", { becauseResolver = surface.settledText(outcome) })
         end
+    elseif outcome.outcome == "failed" and outcome.reasonCode == "refused_by_client" then
+        -- The game refused the call for this addon: the settle hands every mount to the guided
+        -- row, whose own instruction the bar says, as a refusal inside the click does, until the
+        -- call's own answer names the post listed (surface.followLate).
+        call(press, "Settle", "failed", outcome.reasonCode)
+        surface.lateFailed = { taskUid = watch.taskUid, press = press }
     elseif outcome.outcome == "failed" then
         call(press, "Settle", "failed", outcome.reasonCode or "client_error")
         if bar ~= nil then
@@ -9117,6 +9244,13 @@ local function settlePost()
     return true
 end
 
+-- Whether the lane still follows the run of auctions the press over `ctx` set the client listing
+-- (Retail and WoW Forever): the press waits on it, and settles from its end.
+function surface.followsRun(ctx)
+    local uid = type(ctx) == "table" and ctx.taskUid or nil
+    return uid ~= nil and ask("AHPostFollowsRun", uid) == true
+end
+
 -- An unknown the press's own deadline settled while the lane was still observing,
 -- decided by what the lane saw once its window closed: an observed listing clears the
 -- latch (`UI.ClearUnknownLatch`) and the bar says Done; a refusal clears it too;
@@ -9125,6 +9259,7 @@ local RECONCILE_TRIES = 3
 
 local function reconcilePost()
     surface.releaseUnknowns()
+    if surface.releaseCarried() then scheduleRefresh() end
     local pending = reconcile
     if pending == nil then return false end
     local state = ask("AHPostQueueState")
@@ -9147,14 +9282,13 @@ local function reconcilePost()
     local clear = type(UI.ClearUnknownLatch) == "function" and UI.ClearUnknownLatch or nil
     if outcome.outcome == "confirmed" or outcome.basis == "confirm_time_unverified" then
         if clear ~= nil then pcall(clear, pending.taskUid) end
+        surface.notePosted(pending.taskUid, pending.press)
         if bar ~= nil then
-            bar:SetState("done", {
-                becauseResolver = postOutcomeSentence("confirmed", outcome) })
+            bar:SetState("done", { becauseResolver = surface.settledText(outcome) })
         end
         -- The lane saw the listing after the press had settled, so the press played none.
         if type(UI.Sound) == "function" then UI.Sound("coin") end
         advanceFrom = pending.taskUid
-        surface.notePosted(pending.taskUid, pending.press)
         surface.noteHandOn(surface.viewOfPress(pending.press), false)
         scheduleRefresh()
     elseif outcome.outcome == "failed" then
@@ -9311,17 +9445,48 @@ function surface.releaseSearchFocus()
     end
 end
 
--- At the close a post press still waiting on the game ends unknown (Retail and WoW Forever):
--- no visit is left to observe it in, and no press of this visit stands into the next.
+-- At the close a post press still waiting on the game settles on what the lane concluded
+-- (Retail and WoW Forever): a post it closed refused or listed ends so (settlePost), and one
+-- still unanswered ends unknown, since no visit is left to observe it in and no press of this
+-- visit stands into the next. A press whose run the lane follows past the close is held so
+-- until the lane settles that run (surface.releaseCarried).
 function surface.settleInFlight()
     if ask("AHPostRetailOrForever") ~= true then return end
+    settlePost()
     for _, view in ipairs(views) do
         local bar = view.bar
         for _, press in ipairs(type(bar) == "table" and { bar.post, bar.accept } or {}) do
-            if inFlight(press) then call(press, "Settle", "unknown", "no_outcome_observed") end
+            if inFlight(press) then
+                local ctx = call(press, "Context")
+                if surface.followsRun(ctx) then
+                    surface.carried = surface.carried or {}
+                    surface.carried[ctx.taskUid] = true
+                end
+                call(press, "Settle", "unknown", "no_outcome_observed")
+            end
         end
     end
     postWatch, reconcile = nil, nil
+end
+
+-- A press held over a run the house closed on lets go once the next visit's whole read of the
+-- player's auctions has settled that run; a run a read could settle only in part keeps it held,
+-- as any post the game never confirmed.
+function surface.releaseCarried()
+    local carried = surface.carried
+    if carried == nil or type(UI.ClearUnknownLatch) ~= "function" then return false end
+    local released = false
+    for uid in pairs(carried) do
+        if not surface.followsRun({ taskUid = uid }) then
+            carried[uid] = nil
+            if ask("AHPostAwayEnded", uid) == "read" then
+                local ok, cleared = pcall(UI.ClearUnknownLatch, uid)
+                released = released or (ok and cleared == true)
+            end
+        end
+    end
+    if next(carried) == nil then surface.carried = nil end
+    return released
 end
 
 -- Whether the bar's press stands on a post the game never confirmed (Retail and WoW
@@ -9358,11 +9523,29 @@ function surface.followLate()
         return
     end
     surface.lateFailed = nil
-    local bar = barOf(late.press)
-    if bar ~= nil then
-        bar:SetState("done", { becauseResolver = postOutcomeSentence("confirmed", outcome) })
-    end
     surface.notePosted(late.taskUid, late.press)
+    -- A refusal's guided row may have replaced the press: every bar on the row says it.
+    local bars = { late.press ~= nil and barOf(late.press) or nil }
+    if bars[1] == nil then
+        for _, view in ipairs(views) do
+            if type(view.bar) == "table" then bars[#bars + 1] = view.bar end
+        end
+    end
+    for _, bar in ipairs(bars) do
+        bar:SetState("done", { becauseResolver = surface.settledText(outcome) })
+    end
+end
+
+-- What the bar says as a post settles listed: on Retail and WoW Forever the sentence it keeps
+-- saying beside the next press (surface.lastPostedText), said once from the settle on; on the
+-- Classic clients the lane's word, as before.
+function surface.settledText(outcome)
+    local rec = surface.lastPosted
+    if ask("AHPostRetailOrForever") == true and type(rec) == "table"
+        and rec.taskUid == outcome.taskUid then
+        return surface.lastPostedText
+    end
+    return postOutcomeSentence("confirmed", outcome)
 end
 
 -- The bar's presses for this state: the primary, the price-check press (the
@@ -9567,6 +9750,7 @@ local function paintBar(view, state)
     settlePost()
     reconcilePost()
     surface.followLate()
+    surface.followGuided()
     local uid = selected
     local row = nil
     if uid ~= nil and not ROWLESS_STATES[state] then
@@ -9699,8 +9883,10 @@ local function paintBar(view, state)
         local figures = surface.figuresKey(uid, row, quantity, unit, acceptDiff)
         if needsArm(primary, uid, readAt, unit, acceptDiff, row.termsKey, shownAt,
             row.shapeKey, figures) then
+            -- The count rides with the press too: a press of several that would list another
+            -- count than the bar drew posts nothing (AHPost.lua `steps.checkCount`).
             local opts = { unitCopper = unit, termsKey = row.termsKey, shapeKey = row.shapeKey,
-                figures = figures }
+                figures = figures, quantity = tonumber(quantity) }
             if acceptDiff then opts.acceptDiff = true end
             -- A press the game's gate holds is drawn not ready before it is armed, so the arm
             -- never offers it for an instant inside the repaint (surface.holdPress decides the
@@ -10229,8 +10415,9 @@ local function ensureListener()
             syncDataEvents()
             releaseEditorFocus()
             surface.releaseSearchFocus()
-            surface.settleInFlight()
+            -- The lane concludes first, so a press settles on what it concluded.
             ask("AHPostVisitClosed")
+            surface.settleInFlight()
             surface.releaseVisit(false)
             selected = nil
             spent, warnings, lastSettle, shownHeld, editNote = {}, {}, nil, nil, nil

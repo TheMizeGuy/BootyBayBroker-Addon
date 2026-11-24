@@ -30,6 +30,14 @@ BBB.COPPER_PER_SILVER = BBB.COPPER_PER_SILVER or 100
 -- formula comes to (BBB:AHHouseDeposit is the one place that applies it).
 BBB.FOREVER_MIN_DEPOSIT_COPPER = BBB.FOREVER_MIN_DEPOSIT_COPPER or 1
 
+-- How long a modern post call that answered nothing waits for the game to name it refused
+-- for this addon before it is taken as declined (Retail and WoW Forever, steps.awaitRefusal).
+BBB.AH_POST_REFUSAL_SECONDS = BBB.AH_POST_REFUSAL_SECONDS or 1
+
+-- Whether one Post press may list several identical single items on Retail and WoW Forever, read
+-- at each call (BBB:AHPostSeveralPerPress). Ships off until its in-client steps are read.
+if BBB.AH_POST_SEVERAL_ENABLED == nil then BBB.AH_POST_SEVERAL_ENABLED = false end
+
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 
 -- Every word this adapter can refuse with, each a member of the wire's `task_blocked`
@@ -301,6 +309,17 @@ local function latch(reason)
     latchFollowsRegistry = ActionKit.degrade(BBB, "post", reason)
 end
 
+-- A refusal of the modern post call itself: on Retail and WoW Forever the family moves to
+-- its guided row through the registry and nothing is latched off, as buying falls back
+-- (the press's own settle keeps the refusal for the visit); elsewhere the latch stands.
+function steps.refused(verdict)
+    if BBB:AHPostRetailOrForever() then
+        ActionKit.degrade(BBB, "post", verdict)
+        return
+    end
+    latch(verdict)
+end
+
 -- ── AUC-D8: the money grain, and the unit at every boundary ─────────────────
 
 -- The copper grain this client's post call accepts, and which fact decided it: a
@@ -567,6 +586,26 @@ end
 function BBB:AHPostRetailOrForever()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     return ok and (version == "retail" or version == "forever")
+end
+
+--- Whether one Post press lists every identical single item a row wants, as the game's own
+--- Sell tab does from one click (the client's multisell): the modern house of Retail and WoW
+--- Forever, unless BBB.AH_POST_SEVERAL_ENABLED is off, a press of several the game refused
+--- before any auction this visit (steps.oneAPress), or a run went quiet this session
+--- (steps.quietRun). BBB.AH_POST_MULTISELL_ENABLED is the legacy house's switch, not this.
+function BBB:AHPostSeveralPerPress()
+    if BBB.AH_POST_SEVERAL_ENABLED ~= true or steps.oneAPress or steps.quietSession
+        or self:AHPostGeneration() ~= "modern" then
+        return false
+    end
+    return self:AHPostRetailOrForever() == true
+end
+
+-- Whether a row's press lists several of its single items at once: an item that is not a
+-- commodity, posted one to an auction, under BBB:AHPostSeveralPerPress.
+function steps.several(row)
+    return row.commodity == false and positiveInt(row.stackSize) == 1
+        and BBB:AHPostSeveralPerPress()
 end
 
 -- Whether a locked bag slot is passed over when the lane picks the stack it posts from:
@@ -1268,7 +1307,7 @@ function steps.stageModern(prepared)
     local called, answered = pcall(surface.post, unpack(tuple, 1, tuple.n))
     local verdict = ActionKit.refusalVerdict(BBB, token)
     if verdict then
-        latch(verdict)
+        steps.refused(verdict)
         return commitResult(prepared, select(2, refuse(verdict, { call = call })),
             { call = call })
     end
@@ -1288,9 +1327,11 @@ function steps.stageModern(prepared)
     end
     if not called or answered == nil then
         -- Nothing came back at all: on this generation the call answers a boolean
-        -- when it runs, so an absent answer is the client declining to run it.
+        -- when it runs, so an absent answer is the client declining to run it. On Retail
+        -- and WoW Forever the game may name it refused for this addon a frame later, which
+        -- the lane waits for before it says which (steps.awaitRefusal).
         return commitResult(prepared, select(2, refuse("client_refused", { call = call })),
-            { call = call })
+            { call = call, unanswered = (called and BBB:AHPostRetailOrForever()) or nil })
     end
     return commitResult(prepared, nil, {
         call = call,
@@ -1843,8 +1884,15 @@ function BBB:AHPostOutcomeText(outcome)
     if outcome == "confirmed" then
         return label("AH_POST_OUTCOME_CONFIRMED", "Listed")
     elseif outcome == "failed" then
-        return label("AH_POST_OUTCOME_FAILED",
+        local failed = label("AH_POST_OUTCOME_FAILED",
             "the game refused the post; nothing was listed")
+        -- Said only while the plain press is what posts: a guided row lists nothing itself.
+        if steps.oneAPressNews and not (callable(self.ActionMechanism)
+            and self:ActionMechanism("post") == "player-executes") then
+            return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", failed,
+                label("AH_POST_ONE_A_PRESS", "posting one at a time for the rest of this visit"))
+        end
+        return failed
     elseif outcome == "unknown" then
         -- "Price all items" is the re-read an unknown waits for (BBB:AuctioningBuild).
         return label("AH_POST_OUTCOME_UNKNOWN",
@@ -2425,25 +2473,163 @@ function steps.lockStop(row, quantity)
     return (steps.lockedRefusal(anchor))
 end
 
+-- Whether a press of this row is still being listed or answered (Retail and WoW Forever): a
+-- press of several's open attempt, or the run the lane follows past the attempt's window; or a
+-- second press the game may still refuse a frame later (steps.awaitConfirmRefusal).
+function steps.runHolds(row)
+    local run = multisellTail
+    if attempt ~= nil and not attempt.done then
+        if attempt.confirmWait and attempt.taskUid == row.taskUid then return true end
+        run = attempt
+    end
+    return run ~= nil and run.several == true and run.taskUid == row.taskUid
+end
+
+-- The units of a run of this task the lane follows from an earlier visit (steps.carry) that the
+-- task's saved total does not hold yet: on their way until a read settles the run.
+function steps.awayUnits(taskUid, revision)
+    local units = 0
+    local function add(run)
+        if run == nil or run.taskUid ~= taskUid or run.taskRevision ~= revision then return end
+        local believed = tonumber(run.believed) or tonumber(run.listings) or 1
+        units = units + math.max(0, believed * (tonumber(run.listingQty) or 1)
+            - (tonumber(run.tallied) or 0))
+    end
+    add(steps.awayRun)
+    for _, run in ipairs(steps.unsettledRuns or {}) do add(run) end
+    return units
+end
+
+-- A run a read could not settle: its units not shown stay counted toward its task for the session,
+-- so the task's row never offers them again.
+function steps.keepCounted(row)
+    steps.unsettledRuns = steps.unsettledRuns or {}
+    steps.unsettledRuns[#steps.unsettledRuns + 1] = row
+end
+
+-- Whether a task row has nothing left past a run of it the lane follows from an earlier visit:
+-- it waits for the read that settles that run.
+function steps.awayHolds(row)
+    local run = steps.awayRun
+    return run ~= nil and run.taskUid == row.taskUid
+        and not isLocalUid(row.taskUid) and leftQuantity(row) <= 0
+end
+
+--- The clause said once a session after a run went quiet made it one a press (steps.quietRun):
+--- on the first row of single items that would have listed several, until that row's press.
+function BBB:AHPostOneAPressNote(taskUid)
+    if not steps.quietNews or BBB.AH_POST_SEVERAL_ENABLED ~= true then return nil end
+    local row = rowsByUid[taskUid]
+    if row == nil or row.commodity ~= false or positiveInt(row.stackSize) ~= 1
+        or leftQuantity(row) <= 1 then
+        return nil
+    end
+    steps.quietNewsUid = steps.quietNewsUid or taskUid
+    if steps.quietNewsUid ~= taskUid then return nil end
+    return label("AH_POST_ONE_A_PRESS", "posting one at a time for the rest of this visit")
+end
+
 -- Whether a task-list row has listed everything its task asked for this visit. Such a
 -- row is DONE (setState): no reading, focus, gate or press makes it postable again,
--- because anything it listed now would be units the task never asked for.
+-- because anything it listed now would be units the task never asked for. A press of
+-- several counts what it asked for as on its way, but the row is listed in full only once
+-- the client's run has ended, so a run that stops short leaves the rest at its price.
 local function listedInFull(row)
     return not isLocalUid(row.taskUid) and (tonumber(row.posted) or 0) > 0
-        and leftQuantity(row) <= 0
+        and leftQuantity(row) <= 0 and not steps.runHolds(row)
+end
+
+-- What the client itself bounds a press of several to (Retail and WoW Forever), or nil: its
+-- own count of the item where GetAvailablePostCount answers a plain positive number, and
+-- what the purse covers at the deposit of one auction. Read once a frame per row and purse
+-- unless `live` (the press's own read); the bags or the terms moving drop the memo.
+function steps.clientBound(self, row, live)
+    local now = frameClock()
+    local memo = steps.boundMemo
+    local purse = select(2, guarded(_G.GetMoney))
+    if not live and memo ~= nil and now ~= nil and memo.at == now and memo.purse == purse
+        and memo[row] ~= nil then
+        return memo[row] or nil
+    end
+    local bound = nil
+    local ok, anchor = pcall(anchorSlot, row.itemId, row.variant, nil, isLocalUid(row.taskUid))
+    local location = ok and type(anchor) == "table" and itemLocationFor(anchor.bag, anchor.slot)
+        or nil
+    -- No more than the carried copies whose link is the anchor slot's and that the anchor could
+    -- itself be: the game's multisell lists copies of the item it was handed.
+    local api = location ~= nil and BBB.Containers.readApi() or nil
+    local first = api and BBB.Containers.readSlot(api, anchor.bag, anchor.slot) or nil
+    if first ~= nil and type(first.link) == "string" then
+        local same = 0
+        for _, bag in ipairs(BBB.Containers.carriedBags()) do
+            for slot = 1, tonumber(api.slots(bag)) or 0 do
+                local held = BBB.Containers.readSlot(api, bag, slot)
+                if held ~= nil and held.itemId == first.itemId and held.link == first.link
+                    and held.bound ~= true
+                    and not (steps.skipsLocked() and steps.slotLocked(bag, slot, held)) then
+                    same = same + (tonumber(held.count) or 0)
+                end
+            end
+        end
+        if same > 0 then bound = same end
+    end
+    local ns = modernNamespace()
+    if location ~= nil and ns ~= nil then
+        local read, count = guarded(ns.GetAvailablePostCount, location)
+        count = read and positiveInt(tonumber(BBB.PlainValue(count))) or nil
+        if count ~= nil and (bound == nil or count < bound) then bound = count end
+        local code = type(row.action) == "table" and row.action.durationCode or row.durationCode
+        local index = self:AHPostDuration(code)
+        local one = index and self:AHPostDeposit({ durationIndex = index, item = location,
+            itemId = row.itemId, quantity = 1, commodity = false }) or nil
+        local paid, money = guarded(_G.GetMoney)
+        if one ~= nil and one > 0 and paid and type(money) == "number" then
+            local covered = math.floor(money / one)
+            if bound == nil or covered < bound then bound = covered end
+        end
+    end
+    if now ~= nil then
+        if memo == nil or memo.at ~= now or memo.purse ~= purse then
+            memo = { at = now, purse = purse }
+            steps.boundMemo = memo
+        end
+        memo[row] = bound or false
+    end
+    return bound
+end
+
+-- How many a press of several lists: what the row has left (`left`) and holds, no more than
+-- its cap leaves, nor than the client's own bound (steps.clientBound), and never under one
+-- while anything is left, where a press of one meets the refusal it always did.
+function steps.severalCount(self, row, left, live, have)
+    if left < 1 then return left end
+    local n = left
+    have = tonumber(have or row.have)
+    if have ~= nil and have < n then n = have end
+    if type(row.action) == "table" and row.action.postCapQty ~= nil
+        and type(row.capRemaining) == "number" and row.capRemaining < n then
+        n = row.capRemaining
+    end
+    if n > 1 then
+        local bound = steps.clientBound(self, row, live)
+        if bound ~= nil and bound < n then n = bound end
+    end
+    return math.max(1, n)
 end
 
 -- How many units one press on this row lists: one stack on the item paths (AUC-D5),
--- the collapsed whole on a commodity (AUC-D9) — the client's own reading, where the
--- row has taken one — and NEVER more than the row has left: the last stack of a task
--- that listed part of itself on a reduced post is the part still owed, and a commodity
--- lists its remainder in one. `steps.checkBags` caps the press `AHPostConfirm` prepares
--- to this same figure, so the bar, the deposit read and the post say one number. On the
--- legacy house a task-list row's stack is also held to what one bag slot can stage
+-- every single item a row of them wants on Retail and WoW Forever's modern house
+-- (steps.severalCount), the collapsed whole on a commodity (AUC-D9) — the client's own
+-- reading, where the row has taken one — and NEVER more than the row has left: the last
+-- stack of a task that listed part of itself on a reduced post is the part still owed, and
+-- a commodity lists its remainder in one. `steps.checkBags` caps the press `AHPostConfirm`
+-- prepares to this same figure, so the bar, the deposit read and the post say one number.
+-- On the legacy house a task-list row's stack is also held to what one bag slot can stage
 -- (`row.stackLimit`, legacyStackLimit), which `steps.checkBags` applies the same way.
 local function pressQuantity(row)
     local left = leftQuantity(row)
     if row.commodity == true then return left end
+    if steps.several(row) then return steps.severalCount(BBB, row, left) end
     local size = positiveInt(row.stackSize) or 0
     local limit = positiveInt(row.stackLimit)
     if limit and size > limit then size = limit end
@@ -2629,7 +2815,7 @@ end
 function steps.quoted(self, row, estimate)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or (steps.versioned(row) and steps.rowQuote(self, row) == nil)
-        or steps.goblinHouse(self) then
+        or steps.goblinHouse(self) or steps.awayHolds(row) then
         return nil
     end
     if estimate == nil then estimate = estimateFor(self, row) end
@@ -3188,6 +3374,46 @@ function BBB:AHPostGateOpen()
     return ready ~= false
 end
 
+--- Whether the lane still follows the run of auctions the post of `taskUid` set the client
+--- listing (Retail and WoW Forever): its window open on the run, or its tail counting the run
+--- past the window. Each event of the run keeps the window open, so the lane alone ends a run
+--- that went quiet; the post's press waits on it meanwhile.
+function BBB:AHPostFollowsRun(taskUid)
+    if taskUid == nil or self:AHPostRetailOrForever() ~= true then return false end
+    -- A run the house closed on is followed until the next visit's read settles it.
+    if steps.awayRun ~= nil and steps.awayRun.taskUid == taskUid then return true end
+    if not multisellListing() then return false end
+    local row = multisellTail or attempt
+    return row ~= nil and row.taskUid == taskUid
+end
+
+--- Whether the lane waits on a read of the player's auctions to settle a run gone quiet (Retail
+--- and WoW Forever): the owned-list asker holds none of its asks back for the run meanwhile.
+function BBB:AHPostAwaitsRead()
+    return (multisellTail ~= nil and multisellTail.quietAt ~= nil) or steps.awayRun ~= nil
+end
+
+--- Whether the run of auctions the post of `taskUid` set listing has gone quiet past the lane's
+--- wait (Retail and WoW Forever): it is followed still, and the house's close is the way out.
+function BBB:AHPostQuiet(taskUid)
+    local run = multisellTail
+    return run ~= nil and taskUid ~= nil and run.taskUid == taskUid and run.quietAt ~= nil
+        and self:AHPostRetailOrForever() == true
+end
+
+--- Whether the second press of `taskUid`'s post waits out the second the game may still refuse it
+--- in (steps.awaitConfirmRefusal).
+function BBB:AHPostConfirmWaits(taskUid)
+    return attempt ~= nil and not attempt.done and attempt.confirmWait == true
+        and taskUid ~= nil and attempt.taskUid == taskUid
+end
+
+--- How the run the house closed on over `taskUid` was settled at the next visit: "read" where
+--- a read of the player's auctions showed it, "unsettled" where it could not; nil otherwise.
+function BBB:AHPostAwayEnded(taskUid)
+    return steps.awayEnded ~= nil and taskUid ~= nil and steps.awayEnded[taskUid] or nil
+end
+
 --- The item of the post the client is still listing as a multisell, or nil: what a
 --- press refused meanwhile (`throttled`) is waiting on.
 function BBB:AHPostListingItem()
@@ -3543,6 +3769,7 @@ function BBB:SetAuctioningDefault(field, value)
         return nil, "unreadable", DEFAULT_REFUSAL_TEXT.unreadable()
     end
     syncDirty = true
+    steps.boundMemo = nil
     return true
 end
 
@@ -4650,6 +4877,11 @@ local function syncLocalRows(self)
             left[key] = left[key] - share
             row.bagShare = share
         end
+        -- A press of several draws on what the bags hold now (steps.severalCount).
+        if row.have ~= nil and steps.several(row) then
+            local found, anchor = pcall(anchorSlot, row.itemId, row.variant, nil, false)
+            if found and type(anchor) == "table" then row.have = postableUnits(row, anchor.total) end
+        end
     end
     local modern = self:AHPostGeneration() == "modern"
     local locals = {}
@@ -4791,6 +5023,7 @@ end
 --- defaults moved. Cheap, and it does nothing else — the next read pays for it.
 function BBB:AHPostMarkDirty()
     syncDirty = true
+    steps.boundMemo = nil
     return true
 end
 
@@ -5093,6 +5326,7 @@ function BBB:AHPostSetTerms(taskUid, terms)
     end
     nextTerms.at = termsNow(self)
     localTerms[row.identity] = nextTerms
+    steps.boundMemo = nil
     row.fixedCopper = nextTerms.unitCopper
     resolveLocalShape(self, row)
     row.diff = nil
@@ -5884,7 +6118,12 @@ local function mintPlanRows(self, keep, lazy)
                         -- What the task has listed at this revision already, in an
                         -- earlier visit or before a reload: the row offers the rest.
                         local listed = listedSoFar(self, task.taskUid, task.revision)
+                            + steps.awayUnits(task.taskUid, task.revision)
                         if listed > 0 then row.posted = listed end
+                        -- A run of several followed from the visit before was of single items.
+                        if steps.awayRun ~= nil and steps.awayRun.taskUid == task.taskUid then
+                            row.commodity = false
+                        end
                         local _, hours = self:AHPostDuration(action.durationCode)
                         row.durationHours = type(hours) == "number" and hours or nil
                         if lazy then setState(self, row, "deferred", "not_priced") end
@@ -6094,6 +6333,10 @@ rowGates = function(self, row)
     -- A task listed in full this visit costs no search and holds no stock.
     if listedInFull(row) then
         setState(self, row, "done", "task_listed")
+        return false
+    end
+    if steps.awayHolds(row) then
+        setState(self, row, "deferred", "throttled")
         return false
     end
 
@@ -6516,6 +6759,38 @@ local function createdIsAnother(auctionID, row)
     return false
 end
 
+-- Whether the client's own owned list names a created auction as the attempt's: its item,
+-- one listing's quantity and that listing's buyout (a commodity's list answers the unit's).
+function steps.namedAsAttempts(auctionID, row)
+    local ns = modernNamespace()
+    if type(auctionID) ~= "number" or not ns or not callable(ns.GetNumOwnedAuctions)
+        or not callable(ns.GetOwnedAuctionInfo) then
+        return false
+    end
+    local ok, count = pcall(ns.GetNumOwnedAuctions)
+    if not ok or type(count) ~= "number" then return false end
+    for index = 1, math.min(count, CREATED_LOOKUP_MAX) do
+        local read, info = pcall(ns.GetOwnedAuctionInfo, index)
+        if read and type(info) == "table" and info.auctionID == auctionID then
+            local key = info.itemKey
+            local buyout = tonumber(info.buyoutAmount)
+            return type(key) == "table" and key.itemID == row.itemId
+                and tonumber(info.quantity) == (row.listingQty or row.quantity)
+                and buyout ~= nil and (buyout == row.listingCopper or buyout == row.unitCopper)
+        end
+    end
+    return false
+end
+
+-- Whether a refusal event's function name plainly names a call other than the lane's post
+-- calls: an absent, empty or UNKNOWN() name names none.
+function steps.namesAnother(fn)
+    if type(fn) ~= "string" then return false end
+    local text = fn:match("^%s*(.-)%s*$")
+    if text == "" or text:upper() == "UNKNOWN()" then return false end
+    return not text:find("Post", 1, true)
+end
+
 -- The item of the auction the client's own owned list names by `auctionID`, or nil.
 function steps.ownedItemOf(auctionID)
     local ns = modernNamespace()
@@ -6682,6 +6957,29 @@ local function multisellUnfinished(row, seen)
     return seen < multisellTarget(row)
 end
 
+-- A press of several the house closed on before the game said its run ended (Retail and WoW
+-- Forever, BBB:AHPostVisitClosed): the game may list it yet, so it is followed past the close as
+-- an unfinished run is, unless the game already refused or failed it.
+function steps.closedOnRun(row, seen)
+    return row.closing == true and row.several == true and not row.refusal
+        and not row.postError and not row.showError and not row.multisellFailed
+        and seen < multisellTarget(row)
+end
+
+-- The record of a run's units neither shown listed nor proven unlisted
+-- (BBB:AHPostRememberPending), kept until the game's own word or a read settles them
+-- (steps.bookTail).
+function steps.keepRecord(self, row)
+    if row.pendingOrdinal ~= nil then return end
+    local per = tonumber(row.listingQty) or 1
+    local seen = math.max(tonumber(row.multisellCount) or 0, tonumber(row.createdEvents) or 0,
+        tonumber(row.createdCount) or 0, tonumber(row.listedCount) or 0)
+    local units = math.max(0, (tonumber(row.believed) or multisellTarget(row)) - seen) * per
+    if units < 1 then return end
+    row.pendingOrdinal = self:AHPostRememberPending({ taskUid = row.taskUid, itemId = row.itemId,
+        quantity = units, totalCopper = (tonumber(row.unitCopper) or 0) * units, at = row.at })
+end
+
 -- How many of the post's auctions the client has said it created: the created events
 -- counted one by one, or the multisell's own running count, whichever is more (the two
 -- describe the same auctions, so they are never added). Settles the post once that
@@ -6708,17 +7006,20 @@ local function wakeThrottled(self)
     end
 end
 
--- The end of a multisell the window closed on (multisellTail), as the client named it:
--- `finished` (its count reached its total), `failed` (FAILURE), or `quiet` (another
--- multisell began, or a whole window passed with no word). A failure gives the auctions
--- it never created back to the task, as the settle gives back an unfinished post's; a
--- quiet end keeps them counted, as an unknown keeps its count. The task's running total
--- takes the auctions the client counted since the settle, and the cap hold stands for
--- what the post now believes listed, until a read shows those auctions (heldByOwnPosts).
-local function endTail(self, how)
-    local row = multisellTail
+-- The end of a multisell the window closed on (multisellTail, or `which`), as the client named
+-- it: `finished` (its count reached its total), `failed` (FAILURE), or `quiet` (another
+-- multisell began, or a whole window passed with no word). A press of several on Retail and WoW
+-- Forever ends while the house is open on the client's own word alone; one the house closed on
+-- ends at the next visit's read of the player's auctions (`read`, steps.settleAway), or
+-- `unsettled` where that read cannot show it. A failure or a read gives the auctions the run
+-- never created back to the task, as the settle gives back an unfinished post's; any other end
+-- keeps them counted, as an unknown keeps its count. The task's running total takes the auctions
+-- the client counted since the settle, and the cap hold stands for what the post now believes
+-- listed, until a read shows those auctions (heldByOwnPosts).
+local function endTail(self, how, which)
+    local row = which or multisellTail
     if row == nil then return end
-    multisellTail = nil
+    if multisellTail == row then multisellTail = nil end
     row.tailArmed = nil
     local per = tonumber(row.listingQty) or 1
     local target = multisellTarget(row)
@@ -6727,7 +7028,7 @@ local function endTail(self, how)
         tonumber(row.listedCount) or 0)
     if counted > target then counted = target end
     local before = tonumber(row.believed) or target
-    local believed = (how == "failed") and counted or target
+    local believed = (how == "failed" or how == "read") and counted or target
     if believed > before then believed = before end
     row.believed = believed
     local owner = rowsByUid[row.taskUid]
@@ -6754,30 +7055,153 @@ local function endTail(self, how)
             row.capHold = nil
         end
     end
+    -- The outcome the window closed on is what the press settles from once the tail ends, so it
+    -- says what the client counted in the end.
+    local closed = row.closedOn
+    row.closedOn = nil
+    if closed ~= nil and closed == lastOutcome and closed.outcome == "confirmed" and counted > 0 then
+        local listings = tonumber(row.listings) or 1
+        local whole = tonumber(row.depositWhole)
+        closed.quantity = counted * per
+        closed.totalCopper = (tonumber(row.unitCopper) or 0) * closed.quantity
+        closed.depositCopper = (whole ~= nil and whole % listings == 0)
+            and (whole / listings) * counted or nil
+    end
+    if self:AHPostRetailOrForever() then steps.bookTail(self, row, how, counted, closed) end
     local action = owner ~= nil and owner.action or nil
     if type(action) == "table" and action.postCapQty ~= nil then
         local measured = capLeft(self, owner, action.postCapQty)
         if measured ~= nil then owner.capRemaining = measured end
     end
+    if row.several and owner ~= nil and owner.state ~= "done" and listedInFull(owner) then
+        setState(self, owner, "done", "task_listed")
+    end
     wakeThrottled(self)
+    if row.several then steps.repaintSoon(self) end
 end
 
 -- The tail's own window: like the attempt's (armWindowDeadline), each event of the
 -- multisell moves it, and it decides only what to record. A client with no clock ends
 -- the tail at once, because no clock is not a licence to hold the lane's presses.
+-- A press of several on Retail and WoW Forever is not ended by silence (steps.quietRun),
+-- and is not called silent before twice the longest pause its run has already made.
 local function armTailDeadline(self, row)
     row.tailArmed = (tonumber(row.tailArmed) or 0) + 1
     local armSeq = row.tailArmed
+    local wait = math.max(0, tonumber(BBB.AH_POST_OBSERVE_TIMEOUT) or 10)
+    if row.several then wait = math.max(wait, 2 * (tonumber(row.longestGap) or 0)) end
     local timer = _G.C_Timer
     if type(timer) == "table" and callable(timer.After) then
-        local ok = pcall(timer.After, math.max(0, tonumber(BBB.AH_POST_OBSERVE_TIMEOUT) or 10),
-            function()
-                if multisellTail ~= row or row.tailArmed ~= armSeq then return end
-                endTail(BBB, "quiet")
-            end)
+        local ok = pcall(timer.After, wait, function()
+            if multisellTail ~= row or row.tailArmed ~= armSeq then return end
+            if row.several and BBB:AHPostRetailOrForever() then return steps.quietRun(BBB, row) end
+            endTail(BBB, "quiet")
+        end)
         if ok then return end
     end
     endTail(self, "quiet")
+end
+
+-- An event of a run of auctions: the pause before it, kept as the run's longest, and the end
+-- of any silence the lane was reading the player's auctions over (steps.quietRun).
+function steps.heard(row)
+    local now = frameClock()
+    if now ~= nil and row.heardAt ~= nil and now - row.heardAt > (tonumber(row.longestGap) or 0) then
+        row.longestGap = now - row.heardAt
+    end
+    row.heardAt = now
+    -- A quiet run heard again: its row stops naming the house's close as the way out.
+    if row.quietAt ~= nil then
+        row.quietAt = nil
+        steps.repaintSoon(BBB)
+    end
+end
+
+-- A press of several the client has gone silent on (Retail and WoW Forever): silence proves
+-- nothing and ends nothing. The run is followed still, its units counted and every post of the
+-- lane held; the player's auctions are read once, and what a read shows listed is booked
+-- (steps.bookSoFar). From here the row says the house's close is the way out (BBB:AHPostQuiet).
+function steps.quietRun(self, row)
+    if row.quietAt ~= nil then return end
+    row.quietAt = frameClock() or 0
+    -- What a client does with one call of several is unread: past one run gone quiet, the rest of
+    -- the session posts one a press (BBB:AHPostSeveralPerPress), said once (AHPostOneAPressNote).
+    if not steps.quietSession then steps.quietSession, steps.quietNews = true, true end
+    if callable(self.AHOwnedRead) then pcall(self.AHOwnedRead, self, { force = true }) end
+    steps.repaintSoon(self)
+end
+
+-- What a run still followed has been counted listed, by the client's events or a read of the
+-- player's auctions, booked once (the task's total, its receipt, the ledger); nothing goes back.
+function steps.bookSoFar(self, row)
+    local per = tonumber(row.listingQty) or 1
+    local counted = math.min(multisellTarget(row), math.max(tonumber(row.multisellCount) or 0,
+        tonumber(row.createdEvents) or 0, tonumber(row.createdCount) or 0,
+        tonumber(row.listedCount) or 0))
+    local added = counted * per - (tonumber(row.tallied) or 0)
+    if added > 0 and type(row.taskUid) == "string" and not isLocalUid(row.taskUid) then
+        local tally = tallyFor(self, row.taskUid, row.taskRevision)
+        tally.qty = (tonumber(tally.qty) or 0) + added
+        row.tallied = counted * per
+    end
+    steps.bookTail(self, row, "seen", counted, row.closedOn)
+end
+
+-- A press of several the house closed on while its run was unfinished (Retail and WoW Forever):
+-- the client lists nothing with the house shut, so the run ends here, what it was counted listed
+-- booked and the rest neither given back nor counted again, its record kept; nothing the client
+-- says of it from now on is heard (row.deaf). A task row minted meanwhile counts it as on its way
+-- (steps.awayUnits), and the next visit's first read of the player's auctions settles it
+-- (steps.settleAway).
+function steps.carry(self, row)
+    local older = steps.awayRun
+    if older ~= nil then
+        -- One run is carried at a time: an older one no read settled keeps its record and count.
+        steps.awayEnded = steps.awayEnded or {}
+        steps.awayEnded[older.taskUid] = "unsettled"
+        steps.keepCounted(older)
+        endTail(self, "unsettled", older)
+    end
+    steps.bookSoFar(self, row)
+    steps.keepRecord(self, row)
+    row.deaf, row.tailArmed, row.quietAt = true, nil, nil
+    if multisellTail == row then multisellTail = nil end
+    steps.awayRun = row
+end
+
+-- A run the house closed on is settled by the first read of the player's auctions a later visit
+-- answers: a whole one books what it lists of the run and gives the rest back (endTail "read");
+-- one cut short, unfinished or lacking what the client announced books what it shows and gives
+-- nothing back (endTail "unsettled"), the run's units staying counted for the session
+-- (steps.awayUnits). A read with a fresher one asked for waits for that one.
+function steps.settleAway(self)
+    local row = steps.awayRun
+    if row == nil or not steps.visitOpen or row.visitSerial == nil then return end
+    local snapshot = steps.ownedRead(self)
+    local serial = type(snapshot) == "table" and tonumber(snapshot.serial) or 0
+    if type(snapshot) ~= "table" or snapshot.current == false or serial <= row.visitSerial then
+        return
+    end
+    if snapshot.pending and snapshot.coming ~= false then
+        -- The asker may hear its own answer after this lane does: looked at once more next frame.
+        if row.waitedSerial ~= serial and callable(BBB.ClientAfter) then
+            row.waitedSerial = serial
+            BBB.ClientAfter(0, function() steps.settleAway(BBB) end)
+        end
+        return
+    end
+    local matches = matchingOwned(self, row)
+    if matches ~= nil then
+        row.listedCount = math.max(tonumber(row.listedCount) or 0,
+            matches - (tonumber(row.ownedBefore) or 0))
+    end
+    local how = (snapshot.truncated or snapshot.incomplete or snapshot.pending) and "unsettled"
+        or "read"
+    steps.awayRun = nil
+    steps.awayEnded = steps.awayEnded or {}
+    steps.awayEnded[row.taskUid] = how
+    if how == "unsettled" then steps.keepCounted(row) end
+    endTail(self, how, row)
 end
 
 -- The events of a multisell the window closed on while the client was still counting
@@ -6785,10 +7209,20 @@ end
 -- is this post's, as it was inside the window.
 local function observeTail(self, event, first, second)
     local row = multisellTail
+    -- Past another multisell's start nothing the client says of a multisell is this run's own;
+    -- a read of the player's auctions still books what it shows (steps.bookSoFar).
+    if row.deaf then return end
     if event == "AUCTION_MULTISELL_FAILURE" then return endTail(self, "failed") end
-    -- The client's own frame starts no multisell while one runs, so a new one means
-    -- this one has stopped, having said no more than it did.
-    if event == "AUCTION_MULTISELL_START" then return endTail(self, "quiet") end
+    if event == "AUCTION_MULTISELL_START" then
+        -- The client's own frame starts no multisell while one runs, so a new one means
+        -- this one has stopped, having said no more than it did. On Retail and WoW Forever that
+        -- ends nothing: the run is followed, deaf, until the house closes.
+        if row.several and self:AHPostRetailOrForever() then
+            row.deaf = true
+            return steps.quietRun(self, row)
+        end
+        return endTail(self, "quiet")
+    end
     if event == "AUCTION_MULTISELL_UPDATE" then
         local count = tonumber(first)
         if count ~= nil and count >= 1 then
@@ -6803,6 +7237,7 @@ local function observeTail(self, event, first, second)
     else
         return
     end
+    steps.heard(row)
     local counted = math.max(tonumber(row.multisellCount) or 0, tonumber(row.createdEvents) or 0)
     if counted >= multisellTarget(row) then return endTail(self, "finished") end
     armTailDeadline(self, row)
@@ -6825,11 +7260,18 @@ end
 -- and listing size created while observeTail follows a multisell its window closed on.
 local function observeMultisell(self, row, event, first, second)
     if (tonumber(row.listings) or 1) <= 1 then return end
+    -- While a run the house closed on is unsettled (Retail and WoW Forever), a multisell event
+    -- before this press's own start is that run's, not this press's.
+    if not row.multisellStarted and event ~= "AUCTION_MULTISELL_START" and steps.awayRun ~= nil
+        and self:AHPostRetailOrForever() then
+        return
+    end
     if event == "AUCTION_MULTISELL_FAILURE" then
         -- The client stopped the multisell: what it created is the post, now.
         row.multisellFailed = true
         return settleAttempt(self)
     end
+    steps.heard(row)
     if event == "AUCTION_MULTISELL_START" then
         row.multisellStarted = true
         row.multisellTotal = row.multisellTotal or positiveInt(first)
@@ -6852,9 +7294,24 @@ local function observeHandler(self, event, first, second)
         -- somebody else is COUNTED and nothing more: without this rule a bystander
         -- addon refused inside our window would emit a false refusal, print "this
         -- client refused" and latch our adapter off for the session.
-        local name = type(first) == "string" and first:lower() or nil
+        local name = type(first) == "string" and first:match("^%s*(.-)%s*$"):lower() or nil
         if name ~= nil and name ~= tostring(ADDON_NAME):lower() then
             foreignRefusals = foreignRefusals + 1
+        elseif name ~= nil and attempt ~= nil and not attempt.done
+            and (attempt.unanswered or attempt.confirmWait) and not steps.namesAnother(second) then
+            -- Ours, while the lane's one post call that could have been refused waits for it. A
+            -- belief, not the game's word: the call's own answer may still name the post listed.
+            local word = event == "ADDON_ACTION_FORBIDDEN" and "action_forbidden" or "action_blocked"
+            local pending = attempt
+            steps.refused(word)
+            steps.fallBack(self, rowsByUid[pending.taskUid], pending, word)
+            if pending.done and pending.outcome == "failed" and not pending.created and not pending.listed then
+                -- Watched by the rule its own window kept: a second press's auction is its own
+                -- unless the list names it another's; a call that answered nothing owns only
+                -- one the list names as its own.
+                pending.refusedWatch = pending.unanswered and "unanswered" or "confirm"
+                steps.watchLate(pending, BBB.AH_POST_OBSERVE_TIMEOUT)
+            end
         end
         return
     end
@@ -6881,7 +7338,7 @@ local function observeHandler(self, event, first, second)
         local late = errorTail
         if late == nil then return steps.noteForeignCreated(self, first) end
         local another, named = createdIsAnother(first, late)
-        if another or not named or not steps.reopenLate(self, late) then
+        if another or (not named and late.refusedWatch ~= "confirm") or not steps.reopenLate(self, late) then
             return steps.noteForeignCreated(self, first)
         end
     end
@@ -6895,6 +7352,14 @@ local function observeHandler(self, event, first, second)
         if attempt.awaiting or createdIsAnother(first, attempt) then
             return steps.noteForeignCreated(self, first)
         end
+        -- A call that answered nothing owns only an auction the client's list names as its own.
+        if attempt.unanswered then
+            if not steps.namedAsAttempts(first, attempt) then
+                return steps.noteForeignCreated(self, first)
+            end
+            steps.adoptUnanswered(self, attempt)
+        end
+        steps.heard(attempt)
         attempt.created = true
         -- A post the client lists as several auctions (a modern item post of twenty
         -- is twenty auctions of one) is settled by its LAST (advanceCreated).
@@ -6905,8 +7370,9 @@ local function observeHandler(self, event, first, second)
     if event == "AUCTION_MULTISELL_START" or event == "AUCTION_MULTISELL_UPDATE"
         or event == "AUCTION_MULTISELL_FAILURE" then
         -- While the client holds this post for the second press nothing of ours is
-        -- being listed, so a multisell in that wait is the player's own, by hand.
-        if attempt.awaiting then return end
+        -- being listed, so a multisell in that wait is the player's own, by hand; one beside
+        -- a call that answered nothing names no auction it could be matched to.
+        if attempt.awaiting or attempt.unanswered then return end
         return observeMultisell(self, attempt, event, first, second)
     end
     if event == "AUCTION_HOUSE_SHOW_ERROR" then
@@ -6917,15 +7383,18 @@ local function observeHandler(self, event, first, second)
         -- nothing of the post was created or seen by then (settleAttempt). While the
         -- client holds the post for the second press, nothing of it was sent. A legacy
         -- post has no created event to outweigh it, and its client's errors stay unread.
-        if attempt.awaiting or self:AHPostGeneration() ~= "modern" then return end
+        if attempt.awaiting or attempt.unanswered or self:AHPostGeneration() ~= "modern" then
+            return
+        end
         attempt.showError = true
         attempt.errorCode = tonumber(first)
         return
     end
     if event == "AUCTION_HOUSE_POST_ERROR" then
         -- While the client holds the post for the second press nothing of it was sent, so
-        -- the error is another post's (the player's own in the game's sell frame).
-        if attempt.awaiting then return end
+        -- the error is another post's (the player's own in the game's sell frame), and so is
+        -- one beside a call that answered nothing.
+        if attempt.awaiting or attempt.unanswered then return end
         attempt.postError = true
         -- Inside a multisell the client has not finished, an error is not the client
         -- saying the rest failed (FAILURE says that): the window waits on the
@@ -6997,6 +7466,8 @@ local function observeOwnedRead(self)
     local matches = matchingOwned(self, attempt)
     local seen = (matches or 0) - (attempt.ownedBefore or 0)
     if matches ~= nil and seen > 0 then
+        -- The list shows the post's own figures: a call that answered nothing went out.
+        steps.adoptUnanswered(self, attempt)
         attempt.listed = true
         attempt.listedCount = math.max(tonumber(attempt.listedCount) or 0, seen)
         -- A post the client lists as several auctions settles on the read that
@@ -7035,6 +7506,10 @@ function BBB:OnAHPostOwnedRefreshed()
         tail.listedCount = math.max(tonumber(tail.listedCount) or 0, seen)
         if seen >= multisellTarget(tail) then endTail(self, "finished") end
     end
+    if tail ~= nil and multisellTail == tail and tail.several and self:AHPostRetailOrForever() then
+        steps.bookSoFar(self, tail)
+    end
+    steps.settleAway(self)
     resumeAwaitingRead(self)
 end
 
@@ -7086,13 +7561,14 @@ function steps.stackStayed(row)
     return ok and type(held) == "table" and (tonumber(held.total) or 0) >= before
 end
 
--- The late-answer watch on a post closed failed on the red error alone (errorTail),
--- bounded by AH_POST_LATE_ANSWER_SECONDS; a client with no clock keeps none.
-function steps.watchLate(row)
+-- The late-answer watch on a post closed failed on the red error alone, or on a refusal its
+-- call's answer had yet to overrule (errorTail), bounded by AH_POST_LATE_ANSWER_SECONDS or the
+-- given seconds; a client with no clock keeps none.
+function steps.watchLate(row, seconds)
     local timer = _G.C_Timer
     if type(timer) ~= "table" or not callable(timer.After) then return end
     local ok = pcall(timer.After,
-        math.max(0, tonumber(BBB.AH_POST_LATE_ANSWER_SECONDS) or 60), function()
+        math.max(0, tonumber(seconds) or tonumber(BBB.AH_POST_LATE_ANSWER_SECONDS) or 60), function()
             if errorTail == row then errorTail = nil end
         end)
     if ok then errorTail = row end
@@ -7128,7 +7604,8 @@ settleAttempt = function(self)
     -- except what a multisell the client has not finished has yet to count, which is
     -- held (multisellUnfinished).
     local seenCount = math.max(tonumber(row.createdCount) or 0, tonumber(row.listedCount) or 0)
-    local unfinished = listings > 1 and multisellUnfinished(row, seenCount)
+    local unfinished = listings > 1
+        and (multisellUnfinished(row, seenCount) or steps.closedOnRun(row, seenCount))
     -- How many of the post's auctions the lane now counts as listed or still to list: all
     -- of them unless some were seen and the rest not, and none of a post that failed or
     -- that the client was still holding for the second press (below).
@@ -7140,6 +7617,7 @@ settleAttempt = function(self)
         row.unlisted = owed > 0 and owed * per or nil
         row.quantity = seenCount * per
         row.totalCopper = row.unitCopper * row.quantity
+        row.depositWhole = row.depositCopper
         row.depositCopper = createdShare(row.depositCopper, seenCount, listings)
         believed = seenCount + held
     end
@@ -7176,6 +7654,13 @@ settleAttempt = function(self)
 
     row.outcome = outcome
     if outcome == "failed" then steps.forgetRefused(self, row) end
+    -- A press of several the game refused as a post, by its own error, before any of its
+    -- auctions: the rest of the visit posts one a press (BBB:AHPostSeveralPerPress), and the
+    -- failure's sentence says so once. Never a press of one, nor a refusal of the addon's call.
+    if outcome == "failed" and row.several and listings > 1 and not row.created and not row.listed
+        and not row.refusal and (row.postError or row.errorFailed or row.multisellFailed) then
+        steps.oneAPress, steps.oneAPressNews = true, true
+    end
     -- A post the client refused after its call listed nothing, so the task-list row it
     -- was counted against owes those units again: they are not "already listed" to a
     -- later press or a rebuild (AHPostQueueBuild carries the count). Nor does it hold
@@ -7280,6 +7765,8 @@ settleAttempt = function(self)
     -- The ledger evidence, on the `ledger` lane and through its own admission
     -- gate. A missing row is not a sale, for the same reason a missing row is not
     -- a failure: nothing observed, nothing booked.
+    -- What of the post the receipt and the ledger now hold, for a run still counting (bookTail).
+    if basis ~= nil then row.booked = tonumber(row.quantity) or 0 end
     if basis ~= nil and callable(self.RecordLedgerObservation) then
         pcall(self.RecordLedgerObservation, self, "post_observed", {
             basis = basis,
@@ -7300,6 +7787,7 @@ settleAttempt = function(self)
         end
     elseif row.pendingOrdinal ~= nil then
         retirePending(self, row.pendingOrdinal)
+        row.pendingOrdinal = nil
     end
 
     -- The task's own completion, once the plan's requested quantity is met by
@@ -7320,18 +7808,95 @@ settleAttempt = function(self)
         -- the legacy house only once the stack was staged): the one moment a legacy
         -- post's deposit is known, so the outcome carries it for the surface to say.
         depositCopper = row.depositCopper,
+        -- What a press of several set out to list, beside what it listed (`quantity`).
+        asked = row.several and listings or nil,
     }
     attempt = nil
+    -- A press of several ends on the client's multisell events, which no surface repaints
+    -- on: the press settles on the next frame.
+    if row.several then steps.repaintSoon(self) end
     -- A multisell the client is still counting is followed past the window to the end it
     -- names (observeTail), and the lane posts nothing until then.
     if unfinished and outcome ~= "failed" then
         multisellTail = row
+        row.closedOn = lastOutcome
         armTailDeadline(self, row)
     else
+        -- A press of several leaves its row listed in full only once its run has ended.
+        local owner = rowsByUid[row.taskUid]
+        if row.several and owner ~= nil and owner.state ~= "done" and listedInFull(owner) then
+            setState(self, owner, "done", "task_listed")
+        end
         wakeThrottled(self)
     end
     if row.errorFailed then steps.watchLate(row) end
     return outcome
+end
+
+-- What the client counted of a run after the lane's window closed on it (Retail and WoW
+-- Forever, endTail `how`, `counted` auctions): each auction it created is booked once, in
+-- the task's receipt and completion, the ledger and the outcome the press settles from
+-- (`closed`), and a run the game ended leaves no unconfirmed post behind.
+function steps.bookTail(self, row, how, counted, closed)
+    local per = tonumber(row.listingQty) or 1
+    local listings = tonumber(row.listings) or 1
+    local units = counted * per
+    local added = units - (tonumber(row.booked) or 0)
+    local basis = math.max(tonumber(row.multisellCount) or 0, tonumber(row.createdEvents) or 0)
+        >= counted and "client_event" or "confirm_time_unverified"
+    local whole = tonumber(row.depositWhole) or tonumber(row.depositCopper)
+    if added > 0 then
+        row.booked = units
+        if type(row.taskUid) == "string" and not isLocalUid(row.taskUid) then
+            local tally = tallyFor(self, row.taskUid, row.taskRevision)
+            local want = tonumber(row.requestedQty)
+            local reported = math.max(tonumber(tally.qty) or 0,
+                planProgress(self, row.taskUid, row.taskRevision))
+            if want ~= nil and reported > want then reported = want end
+            receipt(self, "action_result_observed", row.taskUid,
+                { payload = { result = "confirmed", progress = { qty = reported } } }, row.stamps)
+            if want ~= nil and (tonumber(tally.qty) or 0) >= want and not tally.completed then
+                tally.completed = true
+                receipt(self, "task_completed", row.taskUid, {}, row.stamps)
+            end
+        end
+        if callable(self.RecordLedgerObservation) then
+            pcall(self.RecordLedgerObservation, self, "post_observed", {
+                basis = basis,
+                itemId = row.itemId,
+                itemName = row.itemName,
+                qty = added,
+                unitCopper = row.unitCopper,
+                totalCopper = (tonumber(row.unitCopper) or 0) * added,
+                depositCopper = createdShare(whole, added / per, listings),
+            })
+        end
+    end
+    if closed ~= nil and closed == lastOutcome then
+        if how == "unsettled" then
+            -- Part of the run is neither shown listed nor unlisted: the press ends unconfirmed.
+            closed.outcome, closed.basis, closed.reasonCode = "unknown", nil, nil
+        elseif counted > 0 and closed.outcome == "unknown" then
+            closed.outcome, closed.basis = "confirmed", basis
+            closed.quantity = units
+            closed.totalCopper = (tonumber(row.unitCopper) or 0) * units
+            closed.depositCopper = createdShare(whole, counted, listings)
+        elseif counted < 1 and (how == "failed" or how == "read") then
+            closed.outcome, closed.reasonCode, closed.basis = "failed", "client_error", nil
+        end
+    end
+    if how == "failed" and counted < 1 and row.several and listings > 1 then
+        steps.oneAPress, steps.oneAPressNews = true, true
+    end
+    -- A press of several's record goes only on the game's own word or a read; a run no read
+    -- could settle keeps one for its units not yet shown.
+    if how == "unsettled" then steps.keepRecord(self, row) end
+    local settled = how == "finished" or how == "failed" or how == "read"
+        or (not row.several and (counted > 0 or how ~= "quiet"))
+    if row.pendingOrdinal ~= nil and settled then
+        retirePending(self, row.pendingOrdinal)
+        row.pendingOrdinal = nil
+    end
 end
 
 -- The window's deadline. NOT a retry and not an action: the only thing it does is
@@ -7353,6 +7918,45 @@ armWindowDeadline = function(self, pending)
     end
     settleAttempt(self)
     return false
+end
+
+-- The game refused the lane's own post call for this addon (Retail and WoW Forever): nothing
+-- was posted, so the attempt closes failed with nothing booked, and the row stays as it
+-- stood, its price and its stock with it, for the guided row's own press. The press settles
+-- refused (`refused_by_client`), which moves the family to that row for the visit.
+function steps.fallBack(self, row, pending, word)
+    if pending ~= nil and attempt == pending and not pending.done then
+        pending.refusal = true
+        pending.blockReason = word
+        settleAttempt(self)
+    end
+    if lastOutcome ~= nil and pending ~= nil and lastOutcome.taskUid == pending.taskUid then
+        lastOutcome.reasonCode = "refused_by_client"
+    end
+    if row ~= nil then row.armSpent = nil end
+    steps.repaintSoon(self)
+end
+
+-- A modern post call that answered nothing (Retail and WoW Forever): the press waits on the
+-- game for AH_POST_REFUSAL_SECONDS, where a refusal naming this addon is the fallback
+-- (observeHandler) and silence is the decline it always was. It decides only what to record.
+function steps.awaitRefusal(self, pending)
+    pending.unanswered = true
+    local function decline()
+        if attempt ~= pending or pending.done or not pending.unanswered then return end
+        pending.refusal = true
+        pending.blockReason = "client_refused"
+        settleAttempt(BBB)
+        local owner = rowsByUid[pending.taskUid]
+        if owner ~= nil then setState(BBB, owner, "blocked", "client_refused") end
+        steps.repaintSoon(BBB)
+    end
+    local timer = _G.C_Timer
+    if type(timer) == "table" and callable(timer.After)
+        and pcall(timer.After, math.max(0, tonumber(BBB.AH_POST_REFUSAL_SECONDS) or 1), decline) then
+        return
+    end
+    decline()
 end
 
 -- The deadline on the player's second press (`AH_POST_AWAIT_TIMEOUT`). Like the
@@ -7437,15 +8041,31 @@ local function notePosted(self, row, quantity, pending)
     if listedInFull(row) then setState(self, row, "done", "task_listed") end
 end
 
--- A post settleAttempt closed failed on the red error alone, shown listed after all
--- (observeHandler, OnAHPostOwnedRefreshed): what the failure gave back is noted again and
--- the post is the open attempt once more, so it settles the way any post does, once.
+-- A call that answered nothing whose auction the client's own list names after all: it was
+-- sent, so it is noted as any post whose call went out.
+function steps.adoptUnanswered(self, pending)
+    if not pending.unanswered then return end
+    pending.unanswered = nil
+    local row = rowsByUid[pending.taskUid]
+    if row ~= nil then
+        releaseRow(row)
+        notePosted(self, row, pending.quantity, pending)
+    end
+    steps.rememberPost(self, pending)
+    if attempt == pending and not pending.done then armWindowDeadline(self, pending) end
+end
+
+-- A post settleAttempt closed failed on the red error alone or on a refusal naming this addon,
+-- shown listed after all (observeHandler, OnAHPostOwnedRefreshed): what the failure gave back
+-- is noted again and the post is the open attempt once more, so it settles the way any post
+-- does, once; its result then follows the failed one, as the game's word over the lane's belief.
 -- Never over another open attempt: the lane watches one at a time.
 function steps.reopenLate(self, row)
     errorTail = nil
     if attempt ~= nil and not attempt.done then return false end
     row.done, row.outcome, row.errorFailed = false, nil, nil
     row.showError, row.errorCode = nil, nil
+    row.refusal, row.blockReason, row.refusedWatch = nil, nil, nil
     attempt = row
     steps.trackPost(row)
     steps.rememberPost(self, row)
@@ -7826,6 +8446,21 @@ function steps.checkBags(self, row, opts, press)
     else
         available = postableUnits(row, available)
     end
+    -- A press of several single items lists the count the bar drew it at, read live here
+    -- (steps.severalCount): bags that hold fewer are a smaller press, never a difference.
+    if steps.several(row) then
+        if available < 1 then
+            setState(self, row, "blocked", "qty_short")
+            return false, "qty_short"
+        end
+        -- What the bags hold now is what the next paint draws, whatever this press finds.
+        row.have = available
+        local n = steps.severalCount(self, row, leftQuantity(row), true, available)
+        press.stackSize, press.numStacks, press.commodity = n, 1, false
+        press.several = true
+        press.bagsBefore = anchor.total
+        return true
+    end
     -- A task-list row's ITEM press lists one of the task's stacks (AUC-D5), not its
     -- remainder: bags short of the remainder but holding that stack are no change to
     -- this press, so it posts, and the detail line says what waits for more. The
@@ -7913,6 +8548,11 @@ function steps.checkCap(self, row, opts, press)
         end
         if previous == nil then previous = remaining end
         row.capRemaining = remaining
+        -- A press of several lists no more than the cap leaves.
+        if press.several and remaining >= 1 and remaining < stackSize then
+            stackSize = remaining
+            press.stackSize = remaining
+        end
         -- Against what this press lists, computed as `AHPostPrepare` computes it: one
         -- stack on the item paths, the collapsed `stackSize x numStacks` on a commodity.
         if commodity == nil then
@@ -7934,6 +8574,16 @@ function steps.checkCap(self, row, opts, press)
         end
     end
     return true
+end
+
+-- A press of several lists the count the bar drew (`opts.quantity`): one that moved since
+-- the paint (the bags, the cap, the purse or the client's own count) posts nothing, and the
+-- next paint draws the new count to stand before a click.
+function steps.checkCount(self, row, opts, press)
+    local shown = tonumber(opts.quantity)
+    if not press.several or shown == nil or shown == press.stackSize then return true end
+    receipt(self, "task_blocked", press.taskUid, { reasonCode = "revalidation_diff" })
+    return false, "revalidation_diff"
 end
 
 -- Post the focused row. **Call this from inside the OnClick handler of a button the
@@ -7963,6 +8613,8 @@ function BBB:AHPostConfirm(taskUid, opts)
         setState(self, row, "deferred", "throttled")
         return false, "throttled"
     end
+    -- Nothing is left past a press of this row the game may still refuse: it waits for that.
+    if steps.runHolds(row) and leftQuantity(row) <= 0 then return false, "throttled" end
     -- A post sent into the shut message gate is queued or dropped by the client. Nothing
     -- is called and nothing about the row moves: the press comes back when the gate
     -- reopens, and the player's next press posts.
@@ -7983,6 +8635,7 @@ function BBB:AHPostConfirm(taskUid, opts)
     if passed then passed, word, diff = steps.checkValue(self, row, opts, press) end
     if passed then passed, word, diff = steps.checkBags(self, row, opts, press) end
     if passed then passed, word, diff = steps.checkCap(self, row, opts, press) end
+    if passed then passed, word, diff = steps.checkCount(self, row, opts, press) end
     if not passed then
         -- Only a difference stops with a third value (stopWithDiff).
         if diff ~= nil then return passed, word, diff end
@@ -8079,6 +8732,8 @@ function BBB:AHPostConfirm(taskUid, opts)
     local serverNow = callable(self.ServerNow) and self:ServerNow() or nil
     -- The lane watches one attempt at a time: a failed post's late-answer watch ends.
     errorTail = nil
+    steps.oneAPressNews = nil
+    if steps.quietNewsUid == taskUid then steps.quietNews, steps.quietNewsUid = nil, nil end
     attempt = {
         taskUid = taskUid,
         itemId = row.itemId,
@@ -8091,6 +8746,9 @@ function BBB:AHPostConfirm(taskUid, opts)
         listingQty = listingQty,
         listingCopper = prepared.unitCopper * listingQty,
         listings = multisold and postedQty or 1,
+        -- A press of several single items (steps.several): its refusal before any auction
+        -- turns the rest of the visit to one a press.
+        several = press.several or nil,
         -- The deposit the client answered for this post, where it is known before the
         -- call (the modern house reads it at prepare; the legacy one only once the
         -- stack is staged, and it is written below after the call): the modern client
@@ -8122,7 +8780,9 @@ function BBB:AHPostConfirm(taskUid, opts)
     local function stillOpen()
         return attempt ~= nil and attempt == pending and not attempt.done
     end
+    if BBB.ProbeRunMark then BBB.ProbeRunMark("call", row.itemId, postedQty) end
     local ok, result = self:CommitAction("post", token)
+    if BBB.ProbeRunMark then BBB.ProbeRunMark("answered", ok, result) end
     if not ok then
         local reason = type(result) == "string" and result or "client_refused"
         if stillOpen() then
@@ -8170,6 +8830,17 @@ function BBB:AHPostConfirm(taskUid, opts)
             row.live = live
             receipt(self, "task_blocked", taskUid, { reasonCode = reason })
             return false, reason
+        end
+        -- The game refused this addon's call (Retail and WoW Forever): the row stays, and
+        -- the press settles refused, which is the guided row's (steps.fallBack).
+        if (reason == "action_blocked" or reason == "action_forbidden")
+            and self:AHPostRetailOrForever() then
+            steps.fallBack(self, row, pending, reason)
+            return false, "refused_by_client"
+        end
+        if result.unanswered and stillOpen() then
+            steps.awaitRefusal(self, pending)
+            return true, result
         end
         if stillOpen() then
             attempt.refusal = true
@@ -8295,7 +8966,22 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
         return false, stop
     end
 
+    -- On Retail and WoW Forever the confirm is read for the game's refusal as the post call
+    -- is (steps.stageModern): refused in the call or a frame after it, the post falls back to
+    -- its guided row with nothing booked.
+    local modernRules = self:AHPostRetailOrForever()
+    local token = modernRules and ActionKit.armCall(self, taskUid, row.commodity
+        and "C_AuctionHouse.ConfirmPostCommodity" or "C_AuctionHouse.ConfirmPostItem") or nil
+    if BBB.ProbeRunMark then BBB.ProbeRunMark("call", row.itemId, held.quantity) end
     local ok = pcall(fn, unpack(tuple, 1, tuple.n))
+    if BBB.ProbeRunMark then BBB.ProbeRunMark("answered", ok) end
+    local verdict = token ~= nil and ActionKit.refusalVerdict(self, token) or nil
+    if verdict ~= nil then
+        steps.refused(verdict)
+        setState(self, row, "ready", nil)
+        steps.fallBack(self, row, pending, verdict)
+        return false, "refused_by_client"
+    end
     if not ok then
         if pending ~= nil and attempt == pending and not attempt.done then
             attempt.refusal = true
@@ -8313,6 +8999,10 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- on a fresh focus. Its units were released when it went blocked.
     row.armSpent = true
     setState(self, row, "ready", nil)
+    -- The wait opens before the units are noted, so a task this press lists in full is not
+    -- done while the game may still refuse it (steps.runHolds).
+    local open = pending ~= nil and attempt == pending and not attempt.done
+    if open and modernRules then steps.awaitConfirmRefusal(pending) end
     if not (pending ~= nil and pending.done and pending.outcome == "failed") then
         -- What the attempt recorded where one is open: a multisell that settled short
         -- inside the call listed only what it saw.
@@ -8322,10 +9012,29 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- A client that announced nothing still gets a deadline rather than an open
     -- window: silence closes at `unknown`, which is what a later reconciliation
     -- matches against.
-    if pending ~= nil and attempt == pending and not attempt.done then
-        armWindowDeadline(self, pending)
-    end
+    if open and attempt == pending and not attempt.done then armWindowDeadline(self, pending) end
     return true, nil
+end
+
+-- The wait a confirm call keeps for the game to name it refused for this addon a frame later
+-- (Retail and WoW Forever, observeHandler); the call answers nothing either way, so the wait
+-- ends with nothing decided, and a task its press listed in full is done then.
+function steps.awaitConfirmRefusal(pending)
+    pending.confirmWait = true
+    local function done()
+        if not pending.confirmWait then return end
+        pending.confirmWait = nil
+        local owner = rowsByUid[pending.taskUid]
+        if owner ~= nil and owner.state ~= "done" and listedInFull(owner) then
+            setState(BBB, owner, "done", "task_listed")
+            steps.repaintSoon(BBB)
+        end
+    end
+    local timer = _G.C_Timer
+    if not (type(timer) == "table" and callable(timer.After)
+        and pcall(timer.After, math.max(0, tonumber(BBB.AH_POST_REFUSAL_SECONDS) or 1), done)) then
+        done()
+    end
 end
 
 -- ── Wiring ──────────────────────────────────────────────────────────────────
@@ -8339,6 +9048,7 @@ function BBB:OnAHPostShow()
     -- is still counting.
     queue, rowsByUid, reservations = {}, {}, {}
     unshownPosts = multisellTail ~= nil and { multisellTail } or {}
+    if steps.awayRun ~= nil then unshownPosts[#unshownPosts + 1] = steps.awayRun end
     buildRun, focusedUid = nil, nil
     commodityVerdicts = {}
     steps.houseKeys = {}
@@ -8346,11 +9056,17 @@ function BBB:OnAHPostShow()
     -- for this visit's (listedQuantity).
     visitStartedAt = frameClock()
     steps.visitOpen = true
+    steps.oneAPress, steps.oneAPressNews, steps.boundMemo = nil, nil, nil
     steps.unreadCreated, steps.claimedId = nil, nil
     -- The next read mints the plan's rows and walks the bags afresh. The player's own
     -- terms are not the queue's, and survive the visit.
     mintedSequence, syncDirty = false, true
     armObserver(self)
+    -- A run the house closed on is settled by a read this visit takes (steps.settleAway).
+    if steps.awayRun ~= nil then
+        local snapshot = steps.ownedRead(self)
+        steps.awayRun.visitSerial = type(snapshot) == "table" and tonumber(snapshot.serial) or 0
+    end
     return true
 end
 
@@ -8362,12 +9078,22 @@ end
 function BBB:AHPostVisitClosed()
     buildRun, focusedUid = nil, nil
     reservations = {}
-    -- On Retail and WoW Forever no post of this lane outlives the house: the client posts
-    -- nothing more of a multisell once it has closed, so a window still open is closed now
-    -- as its deadline would close it, and the next visit's owned read counts what listed.
+    -- On Retail and WoW Forever a window still open is closed now as its deadline would close
+    -- it. A call that answered nothing was never sent: it closes as the decline it was. A press
+    -- of several the game may list yet is followed past the close (steps.carry).
     if self:AHPostRetailOrForever() then
-        if attempt ~= nil and not attempt.done and not attempt.awaiting then settleAttempt(self) end
-        if multisellTail ~= nil then endTail(self, "quiet") end
+        if attempt ~= nil and not attempt.done and not attempt.awaiting then
+            if attempt.unanswered then
+                attempt.refusal, attempt.blockReason = true, "client_refused"
+            else
+                attempt.closing = true
+            end
+            settleAttempt(self)
+        end
+        local tail = multisellTail
+        if tail ~= nil then
+            if tail.several then steps.carry(self, tail) else endTail(self, "quiet") end
+        end
     end
     -- Away from the house nothing is ready to post, the price quote's figure included.
     steps.visitOpen = nil

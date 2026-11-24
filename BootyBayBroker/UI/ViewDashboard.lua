@@ -929,7 +929,7 @@ end
 function tips.pricesShut(status)
     local identity = type(status) == "table" and status.identity or nil
     if type(identity) ~= "table" then return nil end
-    if identity.fault == "unresolved" then return "realm" end
+    if identity.fault == "unresolved" or identity.prices == "realm" then return "realm" end
     if identity.prices == "character" then return "character" end
     return nil
 end
@@ -947,7 +947,9 @@ function tips.identity(tip)
         -- A realm the session knows is not unread, though it keys no upload.
         local unread = {}
         for _, part in ipairs(type(identity.missing) == "table" and identity.missing or {}) do
-            if part ~= "realm" or identity.fault == "unresolved" then unread[#unread + 1] = part end
+            if part ~= "realm" or identity.fault == "unresolved" or identity.prices == "realm" then
+                unread[#unread + 1] = part
+            end
         end
         local ok, parts = pcall(BBB.IdentityPartsText, BBB, unread)
         if ok and type(parts) == "string" and parts ~= "" then
@@ -963,7 +965,9 @@ end
 -- The identity row's name and its warning: a realm no reading names, or one the session
 -- knows but cannot confirm, else a character it reads only in part.
 function tips.identityRow(identity)
-    if identity.fault == "unresolved" then return TEXT.identityRealm, TEXT.identityUnreadable() end
+    if identity.fault == "unresolved" or identity.prices == "realm" then
+        return TEXT.identityRealm, TEXT.identityUnreadable()
+    end
     if identity.fault == "unconfirmed" then
         return TEXT.identityRealm, TEXT.identityUnconfirmed()
     end
@@ -2165,23 +2169,24 @@ end
 
 -- Where a clause too long for one line may break, in the order they are tried: after
 -- its colon ("oldest price:" over "updated 3 d ago"), at the caller's halves, and
--- at its LAST " · ", where a price's own sentence joins its source to its age
--- (BBB:PriceAgeText: "from your scan" over "updated 1 h ago"; every locale keeps
--- the " · "). Each is a pair of strings, the line before the break and the one after.
+-- at its LAST join in the client's language (BBB.JoinSeparator), where a price's own
+-- sentence joins its source to its age (BBB:PriceAgeText: "from your scan" over
+-- "updated 1 h ago"). Each is a pair of strings, the line before the break and the one after.
 function subline.breaks(tile, i, clause)
     local out = {}
     local at = clause:find(": ", 1, true)
     if at ~= nil then out[#out + 1] = { clause:sub(1, at), clause:sub(at + 2) } end
     local halves = type(tile.halves) == "table" and tile.halves[i] or nil
     if type(halves) == "table" then out[#out + 1] = halves end
+    local sep = BBB.JoinSeparator()
     local dot, from = nil, 1
     while true do
-        local found = clause:find(" · ", from, true)
+        local found = clause:find(sep, from, true)
         if found == nil then break end
         dot, from = found, found + 1
     end
     if dot ~= nil and dot > 1 then
-        out[#out + 1] = { clause:sub(1, dot - 1), clause:sub(dot + #" · ") }
+        out[#out + 1] = { clause:sub(1, dot - 1), clause:sub(dot + #sep) }
     end
     return out
 end

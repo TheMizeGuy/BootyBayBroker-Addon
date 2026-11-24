@@ -987,29 +987,33 @@ end
 
 function own.localRows()
     local out = {}
+    -- A line naming a version is that version where the version table loaded (WoW Forever);
+    -- elsewhere it is hidden, as an older build hides it.
+    local versions = own.versionLines()
     -- `scope` is the mount a row is listed on: the Shopping lists', or Watch's own list
     -- (WoW Forever), whose rows no Shopping filter names.
     local function add(list, scope, listKey)
         for _, line in ipairs(list.lines or {}) do
-            out[#out + 1] = {
-                source = "local",
-                kind = "buy",
-                scope = scope,
-                taskUid = line.key,
-                revision = line.rev,
-                listId = list.id,
-                listName = list.name,
-                listKey = listKey or ("local:" .. tostring(list.id)),
-                itemId = line.itemId,
-                -- Watch's list alone holds a line naming a variant.
-                suffix = scope == "watch" and line.suffix or nil,
-                requestedQty = line.qty,
-                progress = { qty = line.bought, requestedQty = line.qty },
-                remaining = line.remaining,
-                capCopper = line.capCopper,
-                capBasis = line.capBasis,
-                capSetAt = line.capSetAt,
-            }
+            if line.suffix == nil or versions or scope == "watch" then
+                out[#out + 1] = {
+                    source = "local",
+                    kind = "buy",
+                    scope = scope,
+                    taskUid = line.key,
+                    revision = line.rev,
+                    listId = list.id,
+                    listName = list.name,
+                    listKey = listKey or ("local:" .. tostring(list.id)),
+                    itemId = line.itemId,
+                    suffix = line.suffix,
+                    requestedQty = line.qty,
+                    progress = { qty = line.bought, requestedQty = line.qty },
+                    remaining = line.remaining,
+                    capCopper = line.capCopper,
+                    capBasis = line.capBasis,
+                    capSetAt = line.capSetAt,
+                }
+            end
         end
     end
     for _, list in ipairs(own.lists()) do add(list, "shopping") end
@@ -1634,13 +1638,13 @@ function own.heldOf(quote)
     return nil
 end
 
--- The figure a press on the line `uid` is held against: a Watch variant's own delivered
--- figure, never the item's any-variant one, else the item's.
+-- The figure a press on the line `uid` is held against: a version's own delivered figure,
+-- never the item's any-variant one, else the item's.
 function own.heldFigureFor(uid, itemId)
     local task = taskByUid(uid)
     -- A deal is bounded by what a vendor pays, never by a held market figure.
     if type(task) == "table" and task.deal then return nil end
-    if type(task) == "table" and task.scope == "watch" and (tonumber(task.suffix) or 0) > 0 then
+    if isLocal(task) and (tonumber(task.suffix) or 0) > 0 then
         return own.heldOf((own.lineQuote(task)))
     end
     return own.heldFigure(itemId)
@@ -1859,9 +1863,16 @@ function BBB:ShoppingListChoices()
     if synced > 0 then
         out[#out + 1] = { id = "synced", label = TEXT.syncedLists(), count = synced }
     end
+    -- A list's count is of the lines the player sees: on Retail a line naming a version is hidden
+    -- (own.localRows). The Classic manifests count as before.
+    local hidden = own.updatedClient() and not own.versionLines()
     for _, list in ipairs(own.lists()) do
+        local count = 0
+        for _, line in ipairs(list.lines or {}) do
+            if not (hidden and line.suffix ~= nil) then count = count + 1 end
+        end
         out[#out + 1] = { id = "local:" .. tostring(list.id), listId = list.id,
-            name = list.name, label = list.name, count = #(list.lines or {}) }
+            name = list.name, label = list.name, count = count }
     end
     return out
 end
@@ -1965,8 +1976,19 @@ function BBB:ShoppingMoveList(listId, delta)
 end
 
 --- Add an item to the list showing (else the selected line's list, the first, or a
---- new one), and select its line so the editor opens on it. Answers the line key.
-function BBB:ShoppingAddItem(itemId, qty, capCopper, basis)
+--- new one), and select its line so the editor opens on it. `suffix` names one version
+--- of a piece of gear (WoW Forever; 0 for gear with one). Answers the line key.
+function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix)
+    -- On WoW Forever every door puts a piece of gear on as one version, by the finder's rule
+    -- (own.versionOfPick): a piece of one version as that one, and a green that comes in
+    -- versions not at all, the refusal for its caller to say.
+    if suffix == nil and own.versionLines() then
+        local named, word = own.versionOfPick(itemId, nil, nil)
+        if word ~= nil then
+            return nil, word, TEXT.slashNeedsVariant(own.itemName(itemId))
+        end
+        suffix = named
+    end
     local picked = taskByUid(selected)
     local made = own.filterListId(own.filter) == nil
         and not (isLocal(picked) and own.scopeOf(picked) == "shopping")
@@ -1979,11 +2001,11 @@ function BBB:ShoppingAddItem(itemId, qty, capCopper, basis)
     -- Whether the list already holds the item: the add then raises that line.
     local held = false
     for _, line in ipairs((own.listById(listId) or {}).lines or {}) do
-        if line.itemId == itemId then held = true end
+        if line.itemId == itemId and own.sameVersion(line.suffix, suffix) then held = true end
     end
     local key
     key, code, sentence = own.answer(BBB:ShoppingLocalAddItem(listId, itemId, qty or 1,
-        capCopper, basis))
+        capCopper, basis, suffix))
     if key == nil then
         -- A refused add leaves no list behind that only it asked for.
         if made then BBB:ShoppingLocalDeleteList(listId) end
@@ -1995,10 +2017,11 @@ function BBB:ShoppingAddItem(itemId, qty, capCopper, basis)
     end
     local list = own.listById(listId)
     local line = held and ask("ShoppingLocalLine", key) or nil
+    local name = own.versionName(itemId, suffix)
     if type(line) == "table" and tonumber(line.qty) ~= nil then
-        own.say(TEXT.raised(own.itemName(itemId), list and list.name or "", line.qty))
+        own.say(TEXT.raised(name, list and list.name or "", line.qty))
     else
-        own.say(TEXT.added(own.itemName(itemId), list and list.name or ""))
+        own.say(TEXT.added(name, list and list.name or ""))
     end
     BBB:ShoppingSelect(key)
     return key
@@ -2007,24 +2030,44 @@ end
 -- THE HEADER'S FINDER (Retail and WoW Forever): a pick puts the item on the list in view as
 -- a line, or finds the line already there, picks it as a click on it does, and hands the
 -- keyboard to its Quantity box on the next paint with the figure selected, after the finder
--- has let go of its own. A piece of gear the list cannot tell apart by version is refused in
--- the slash command's words. Answers whether the pick took, and the finder's refusal word.
-function own.findPick(itemId, link)
+-- has let go of its own. On WoW Forever a piece of gear goes on as the version the pick
+-- names (own.versionOfPick); a link naming a random suffix, and elsewhere a piece the list
+-- cannot tell apart by version, is refused in the slash command's words. Answers whether the
+-- pick took, and the finder's refusal word.
+function own.findPick(itemId, link, suffix)
     itemId = tonumber(itemId)
     if itemId == nil then return false end
-    if ask("ItemVersionKind", itemId) == "versions"
-        or (type(link) == "string" and own.linkNamesSuffix(link)) then
+    local versions = own.versionLines()
+    if (type(link) == "string" and own.linkNamesSuffix(link))
+        or (not versions and ask("ItemVersionKind", itemId) == "versions") then
         own.say(TEXT.slashVariant(own.itemName(itemId)), "error")
         own.scheduleRefresh()
         return false, "ambiguous"
     end
+    if versions then
+        local named, word = own.versionOfPick(itemId, link, suffix)
+        if word ~= nil then
+            local pair = word ~= "needs_version" and own.WATCH_REASONS[word] or nil
+            if pair ~= nil then
+                own.say(label(pair[1], pair[2]), "error")
+                own.scheduleRefresh()
+            end
+            return false, word
+        end
+        suffix = named
+    else
+        suffix = nil
+    end
     local key = nil
     for _, row in ipairs(viewRows()) do
-        if key == nil and isLocal(row) and row.itemId == itemId then key = row.taskUid end
+        if key == nil and isLocal(row) and row.itemId == itemId
+            and own.sameVersion(row.suffix, suffix) then
+            key = row.taskUid
+        end
     end
     if key == nil then
         local code
-        key, code = BBB:ShoppingAddItem(itemId, 1)
+        key, code = BBB:ShoppingAddItem(itemId, 1, nil, nil, suffix)
         if key == nil then return false, code end
     end
     own.playerPicked = key
@@ -2032,6 +2075,47 @@ function own.findPick(itemId, link)
     own.focusQtyFor = key
     own.scheduleRefresh()
     return true
+end
+
+-- Whether a line of the player's own may name one version of a piece of gear: WoW Forever,
+-- where the shipped version table loaded (ItemSuffixes.lua).
+function own.versionLines()
+    return ask("GetGameVersion") == "forever" and type(BBB.ItemVersionOfLink) == "function"
+        and type(BBB.ItemSuffixBonus) == "function"
+end
+
+-- Whether two lines' suffixes name one version: a piece of one version's line names it as 0, or
+-- (an older build's, or another door's) not at all (ShoppingLists.lua's addOne reads them alike).
+function own.sameVersion(a, b)
+    return (a or 0) == (b or 0)
+end
+
+-- The version a pick names, by Watch's rule (BBB:ShoppingWatchAdd): a link names its own and
+-- wins; a green named by no version answers "needs_version" unsaid, the finder listing its
+-- versions; a piece with one version is 0; anything else, a pet included, is the item alone.
+-- Answers the suffix (nil for the item alone), or nil and the refusal word.
+function own.versionOfPick(itemId, link, suffix)
+    if type(link) == "string" then
+        local lid, named, why = ask("ItemVersionOfLink", link)
+        if lid == itemId then
+            if why == "many" then return nil, "versions_many" end
+            if why == "unknown" then return nil, "version_unknown" end
+            if why == "needs_version" then return nil, "needs_version" end
+            if why == nil then return named, nil end
+            return nil, nil
+        end
+    end
+    local kind = ask("ItemVersionKind", itemId)
+    if kind == "versions" then
+        if suffix == nil then return nil, "needs_version" end
+        if type(suffix) ~= "number" or suffix <= 0
+            or ask("ItemSuffixBonus", itemId, suffix) == nil then
+            return nil, "version_unknown"
+        end
+        return suffix, nil
+    end
+    if kind == "plain" then return 0, nil end
+    return nil, nil
 end
 
 -- The chat sentences `/bbb shop add` answers with, lower-case like every other chat
@@ -2068,6 +2152,11 @@ function TEXT.slashVariant(itemName)
     return BBB.FormatLabel("SHOP_SLASH_ADD_VARIANT",
         "%s comes in versions a shopping list cannot tell apart, so it was not added.",
         itemName)
+end
+
+function TEXT.slashNeedsVariant(itemName)
+    return BBB.FormatLabel("SHOP_SLASH_ADD_NEEDS_VARIANT",
+        "%s comes in variants: add one by its link.", itemName)
 end
 
 -- An item link, or a bare item id, at the head of `text`; answers the id and what
@@ -2152,6 +2241,21 @@ function BBB:ShoppingSlashAdd(text)
         say(TEXT.slashVariant(own.itemName(itemId)))
         return nil, "item_key_ambiguous"
     end
+    -- On WoW Forever a piece of gear goes on as one version, by the finder's rule.
+    local suffix = nil
+    if own.versionLines() then
+        local link = text:find("|Hitem:", 1, true) and text or nil
+        local word
+        suffix, word = own.versionOfPick(itemId, link, nil)
+        if word == "needs_version" then
+            say(TEXT.slashNeedsVariant(own.itemName(itemId)))
+            return nil, word
+        elseif word ~= nil then
+            local pair = own.WATCH_REASONS[word]
+            say(pair and label(pair[1], pair[2]) or TEXT.slashUsage())
+            return nil, word
+        end
+    end
     rest = rest:match("^%s*(.-)%s*$") or ""
     local qty = 1
     -- A quantity is a number standing ALONE: "12g" is a price with no quantity before
@@ -2171,18 +2275,18 @@ function BBB:ShoppingSlashAdd(text)
         end
     end
     local key, code, sentence = BBB:ShoppingAddItem(itemId, qty, capCopper,
-        capCopper and "manual" or nil)
+        capCopper and "manual" or nil, suffix)
     if key == nil then
         say(sentence or TEXT.slashUsage())
         return nil, code
     end
     local line = ask("ShoppingLocalLine", key)
     local listName = type(line) == "table" and line.listName or ""
+    local name = own.versionName(itemId, suffix)
     if capCopper ~= nil then
-        say(TEXT.slashAddedCap(qty, own.itemName(itemId), listName,
-            moneyText(capCopper) or tostring(capCopper)))
+        say(TEXT.slashAddedCap(qty, name, listName, moneyText(capCopper) or tostring(capCopper)))
     else
-        say(TEXT.slashAdded(qty, own.itemName(itemId), listName))
+        say(TEXT.slashAdded(qty, name, listName))
     end
     return key
 end
@@ -2240,7 +2344,8 @@ function BBB:ShoppingFillCap(key, figure)
     local row = taskByUid(key)
     -- Watch takes only a max price the player typed, so its items take no market figure.
     if not isLocal(row) or own.scopeOf(row) == "watch" then return nil, "line_missing" end
-    local quote = own.quote(row.itemId)
+    -- A version line takes only its version's own figure.
+    local quote = own.lineQuote(row)
     local copper = quote and (figure == "buyout" and quote.buyout or quote.market) or nil
     if copper == nil then return nil, "no_price" end
     return BBB:ShoppingSetLineCap(key, copper, figure == "buyout" and "buyout" or "market")
@@ -2294,7 +2399,7 @@ function BBB:ShoppingFillListCaps(listId)
     local ok, err = pcall(function()
         for _, key in ipairs(own.caplessLines(listId)) do
             local task = taskByUid(key)
-            local quote = task and own.quote(task.itemId) or nil
+            local quote = task and (own.lineQuote(task)) or nil
             if quote == nil or quote.buyout == nil or quote.buyoutUnsupported == true then
                 missing = missing + 1
             elseif BBB:ShoppingFillCap(key, "buyout") then
@@ -2904,9 +3009,9 @@ function own.searchFields(task)
         local remaining = tonumber(task.remaining) or 0
         return {
             itemId = task.itemId,
-            -- A Watch line's variant: without it the search goes out by id alone and
-            -- the house cannot answer for gear.
-            houseSuffix = own.scopeOf(task) == "watch" and task.suffix or nil,
+            -- A line's version: without it the search goes out by id alone and the house
+            -- cannot answer for gear.
+            houseSuffix = task.suffix,
             capCopper = task.capCopper,
             qty = remaining > 0 and remaining or (tonumber(task.requestedQty) or 1),
         }
@@ -2929,6 +3034,16 @@ function own.searchFields(task)
         commodity = action.commodity,
         searchTerm = action.searchTerm,
     }
+end
+
+-- The search request for row `uid`: every field own.searchFields read for it, then the
+-- caller's own keys (`extra`: its band, run token and completion). Every search of a row is
+-- built here, so no caller can drop one of the row's fields, a gear line's version among them.
+function own.searchRequest(uid, fields, extra)
+    local request = { taskUid = uid }
+    for name, value in pairs(fields) do request[name] = value end
+    for name, value in pairs(extra) do request[name] = value end
+    return request
 end
 
 -- The quantity a plan row's reading is ranked for: what the lane will buy, the task's
@@ -2980,17 +3095,7 @@ function BBB:ShoppingSearch(runToken)
     dropSnapshot()
     abandonReviews(uid)
     if notice ~= nil and notice.taskUid == uid then notice = nil end
-    local request = {
-        taskUid = uid,
-        itemId = fields.itemId,
-        suffixId = fields.suffixId,
-        variant = fields.variant,
-        houseSuffix = fields.houseSuffix,
-        capCopper = fields.capCopper,
-        maxTotalCopper = fields.maxTotalCopper,
-        qty = fields.qty,
-        commodity = fields.commodity,
-        searchTerm = fields.searchTerm,
+    local request = own.searchRequest(uid, fields, {
         -- Buy next arms over this answer, so a legacy walk ends on the winner's page.
         endOnWinnersPage = true,
         band = type(runToken) == "string" and "P0b" or nil,
@@ -3025,7 +3130,7 @@ function BBB:ShoppingSearch(runToken)
             end
             BBB:ShoppingRefresh()
         end,
-    }
+    })
     searchingUid = uid
     local started, why = ask("AHSearch", request)
     if started ~= true then
@@ -3304,16 +3409,7 @@ local function stepOnce()
     end
     local startedAt = frameNow()
     local token = run.token
-    local request = {
-        taskUid = uid,
-        itemId = fields.itemId,
-        suffixId = fields.suffixId,
-        variant = fields.variant,
-        capCopper = fields.capCopper,
-        maxTotalCopper = fields.maxTotalCopper,
-        qty = fields.qty,
-        commodity = fields.commodity,
-        searchTerm = fields.searchTerm,
+    local request = own.searchRequest(uid, fields, {
         -- The band the run's searches ride (section 9.2D): player-started,
         -- token-paced, never subject to `AHC_REFRESH_MIN`.
         band = "P0b",
@@ -3381,7 +3477,7 @@ local function stepOnce()
             if run.running ~= true then return end
             runStep()
         end,
-    }
+    })
     -- Taken before the call: the search may complete inside it, and one a Stop cancels
     -- never reaches the completion above.
     run.lastIssued = uid
@@ -3974,8 +4070,8 @@ end
 -- the item's own art replaces it.
 UI.SHOPPING_TITLE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
--- `suffix`: a Watch line's variant, named in full with its tail kept whole and linked as
--- that variant; until the item's own name is cached the cell binds the item as today.
+-- `suffix`: a line's version, named in full with its tail kept whole and linked as that
+-- version; until the item's own name is cached the cell binds the item as today.
 -- `link`: the exact listing's own link, where the surface holds one (a hit's row).
 -- `subline`: a list row's second line, where the list draws one: a variant's suffix stands
 -- there whole and the cell names the item.
@@ -6290,7 +6386,8 @@ function own.alsoOn(task, itemId)
         -- Watch's own list is never named as another list.
         if other ~= task and other.listKey ~= task.listKey and other.scope ~= "watch" then
             local otherItem = isLocal(other) and other.itemId or itemIdFor(other.taskUid)
-            if otherItem == itemId then
+            -- Two versions of one item are two items.
+            if otherItem == itemId and other.suffix == task.suffix then
                 local name = isLocal(other) and other.listName or TEXT.syncedLists()
                 if not seen[name] then
                     seen[name] = true
@@ -6773,8 +6870,8 @@ end
 local function paintContext(bar, itemId, count, unit, total, task, row, note)
     if type(bar) ~= "table" or type(bar.SetContext) ~= "function" then return end
     local ctx = { item = itemId, noteResolver = note }
-    -- A Watch line's variant: its full name with the tail kept, and the listing's own
-    -- link where a reading stands, else the variant's built one.
+    -- A line's version: its full name with the tail kept, and the listing's own link where
+    -- a reading stands, else the version's built one.
     local suffix = type(task) == "table" and tonumber(task.suffix) or nil
     if itemId ~= nil and suffix ~= nil and suffix > 0 then
         local name, _, tail = ask("ItemVersionName", itemId, suffix)
@@ -6848,7 +6945,7 @@ local function paintNoticeOn(view, task)
     if kind == "confirmed" then
         state, text = "done", ask("AHBuyOutcomeText", "confirmed")
         -- What the purchase bought and paid, off the lane's own outcome record.
-        -- A Watch line names the variant it bought.
+        -- A line naming a version names the one it bought.
         local bought = own.versionName(itemIdFor(task.taskUid), task.suffix)
         if notice.count ~= nil and notice.total ~= nil and notice.quoted ~= nil then
             -- The house charged other than it quoted: what left the purse, then the quote.

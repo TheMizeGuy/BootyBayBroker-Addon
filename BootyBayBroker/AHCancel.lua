@@ -563,30 +563,33 @@ end
 -- ask that follows a post or a cancel, a confirming ask). The asker also bounds what the
 -- client's own events named on every install, so a created auction this read lacks or a
 -- cancelled one it still holds counts too.
+-- Answers second whether that fresher read is asked for: false where the stored read only
+-- lacks what the client's events named and nothing more is on its way.
 local function ownedPending(self, rows)
-    if waitStanding(frameClock()) then return true end
+    if waitStanding(frameClock()) then return true, true end
     local asker = modernAsker(self)
-    if asker == nil then return false end
+    if asker == nil then return false, false end
     if asker.parked or asker.outstanding or asker.deferred or asker.settling
         or asker.confirming then
-        return true
+        return true, true
     end
     local held = {}
     for _, row in ipairs(rows) do
         if row.auctionId ~= nil then held[row.auctionId] = true end
     end
     for id in pairs(type(asker.created) == "table" and asker.created or {}) do
-        if not held[id] then return true end
+        if not held[id] then return true, false end
     end
     for id in pairs(type(asker.cancelled) == "table" and asker.cancelled or {}) do
-        if held[id] then return true end
+        if held[id] then return true, false end
     end
-    return false
+    return false, false
 end
 
 --- What the lane last read, as a fresh per-call copy so no caller can reach the
 --- lane's own table, or nil where nothing has been read this session. `current` says it
---- was read on this visit; `pending` that a fresher read is coming (ownedPending).
+--- was read on this visit; `pending` that a fresher read is coming (ownedPending), and
+--- `coming` whether one is asked for.
 function BBB:AHOwnedSnapshot()
     if type(ownedSnapshot) ~= "table" then return nil end
     local rows = {}
@@ -595,6 +598,7 @@ function BBB:AHOwnedSnapshot()
         for key, value in pairs(row) do copy[key] = value end
         rows[index] = copy
     end
+    local pending, coming = ownedPending(self, ownedSnapshot.rows)
     return {
         at = ownedSnapshot.at,
         serial = ownedSnapshot.serial,
@@ -604,7 +608,8 @@ function BBB:AHOwnedSnapshot()
         truncated = ownedSnapshot.truncated,
         incomplete = ownedSnapshot.incomplete,
         current = ownedSnapshot.visit == lane.visit,
-        pending = ownedPending(self, ownedSnapshot.rows),
+        pending = pending,
+        coming = coming,
     }
 end
 

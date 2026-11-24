@@ -2207,10 +2207,12 @@ end
 --- The list to sell, off the visit's own bag reading: one row per item and rule, `{ id,
 --- rule ("priced", "junk" or "bound"), itemId, link (nil for a plain item; a bound row's
 --- always its piece's), variant (the WoW Forever version the link names, or nil), name, qty,
---- vendorTotal, auctionTotal and auctionUnit ("priced" only), basis, quote, slots }`, `id` a
---- stable string and `slots` the qualifying stacks in bag order (`{ bag, slot, count, link,
---- vendorUnit }`). Priced rows first, then junk, then bound gear, each by vendor total,
---- largest first; no cap. Empty on the Classic manifests. `bags` as VendorWorthMoreCarried's.
+--- vendorTotal, auctionTotal, auctionNet and auctionUnit ("priced" only), basis, quote, slots }`,
+--- `auctionNet` the stack's auction figure after the house's cut, taken once on the whole as
+--- BBB:AuctionOverVendor takes it, `id` a stable string and `slots` the qualifying stacks in
+--- bag order (`{ bag, slot, count, link, vendorUnit }`). Priced rows first, then junk, then
+--- bound gear, each by vendor total, largest first; no cap. Empty on the Classic manifests.
+--- `bags` as VendorWorthMoreCarried's.
 function BBB:VendorSellListCarried(bags)
     local rows = {}
     if not sell.offered() then return rows end
@@ -2250,8 +2252,12 @@ function BBB:VendorSellListCarried(bags)
         row.slots[#row.slots + 1] = { bag = slot.bag, slot = slot.slot, count = slot.count,
             link = slot.link, vendorUnit = hit.vendorUnit }
     end
+    local bps = memo.bps or cutBps(self)
     for _, row in ipairs(rows) do
-        if row.rule == "priced" then row.auctionTotal = row.auctionUnit * row.qty end
+        if row.rule == "priced" then
+            row.auctionTotal = row.auctionUnit * row.qty
+            row.auctionNet = row.auctionTotal - math.floor(row.auctionTotal * bps / 10000)
+        end
     end
     table.sort(rows, sell.rowOrder)
     return rows
@@ -2538,6 +2544,9 @@ local TEXT = {
             count)
     end,
     seenCell = function() return label("VENDOR_DOCK_SEEN_CELL", "Last seen") end,
+    auctionCut = function()
+        return label("DESTROY_COL_AUCTION_TIP", "After the auction house's cut.")
+    end,
     noPricesShort = function()
         return BBB:VendorNoFiguresText()
             or label("VENDOR_DOCK_NO_PRICES_SHORT", "No auction prices yet: scan the auction house.")
@@ -3688,10 +3697,11 @@ local function makeWorthProvider(host)
             cell = "money", dropOrder = 1 },
         auctionColumn }
     -- The list to sell keeps the Vendor figure, what the sale brings: the Auction one gives
-    -- way first, and is not drawn where no row listed carries one.
+    -- way first, and is not drawn where no row listed carries one. Where it stands it is the
+    -- stack after the house's cut, the figure the list's rule weighs against the vendor's.
     provider.sellColumns = { itemColumn, vendorColumn,
         { key = "auction", titleKey = "VENDOR_COL_AUCTION_DOCK", titleFallback = "Auction",
-            cell = "money", dropOrder = 1 } }
+            cell = "money", dropOrder = 1, hint = function() return TEXT.auctionCut() end } }
     provider.junkColumns = { itemColumn, vendorColumn }
     provider.columns = provider.worthColumns
     provider.cache = UI.RowCache(provider.columns)
@@ -3914,7 +3924,10 @@ local function makeWorthProvider(host)
         elseif cells.auction and record.auctionTotal == nil and record.rule == "junk" then
             cells.auction:Clear()
         elseif cells.auction then
-            cells.auction:SetCopper(record.auctionTotal)
+            -- A row to sell draws its stack after the house's cut, the figure its rule set
+            -- under the vendor's; a row worth more, the quote's own.
+            cells.auction:SetCopper(record.rule == "priced" and record.auctionNet
+                or record.auctionTotal)
         end
     end
     function provider:sort() return false end
