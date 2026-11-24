@@ -303,6 +303,10 @@ local function announce()
     for _, fn in ipairs(listeners) do pcall(fn) end
 end
 
+-- The item lock's reads (ItemLock.lua, Retail and WoW Forever) for a sale heard after its
+-- slot emptied: members attached below, beside the buyback reads they use.
+local itemLock = {}
+
 -- ── The recorded merchant prices (crafting's vendor source) ─────────────────
 
 local function pricesStore(create)
@@ -685,6 +689,11 @@ end
 -- The stackKeys a sold-stack line has named this session: a second sale of one says no more.
 local soldSaid = {}
 
+-- The key a sale's line is said under: once an item, a locked stack's line apart.
+local function saidKeyOf(warning)
+    return (warning.held and "held:" or "") .. stackKey(warning.itemId, warning.variant)
+end
+
 -- One proved sale. The visit's bookkeeping, the warning and the ledger row never hang on
 -- the store, so a full history still warns, still books the money and the dock still says
 -- what this visit sold. Answers the row's index, or nil where the store refused it.
@@ -707,8 +716,12 @@ local function recordSale(self, sale)
         visit.sales[#visit.sales + 1] = made
         visit.proceeds = visit.proceeds + sale.total
         if index == nil and why == "full" then visit.unrecorded = visit.unrecorded + 1 end
-        local warning = not sale.bound and self:VendorSaleWarning(sale.itemId, sale.qty,
-            sale.total, sale.link, sale.quality) or nil
+        -- A stack the player locked is named for that, whatever it is worth.
+        local gone = itemLock.take(sale)
+        local warning = gone and { itemId = sale.itemId, variant = sale.variant or 0,
+                qty = sale.qty, link = sale.link, held = true }
+            or not sale.bound and self:VendorSaleWarning(sale.itemId, sale.qty,
+                sale.total, sale.link, sale.quality) or nil
         if warning ~= nil then
             warning.name = linkName(warning.link) or sale.name
             -- The sale it is about, so a buyback of that sale takes the warning with it.
@@ -717,11 +730,16 @@ local function recordSale(self, sale)
             -- In chat only where the merchant dock, whose callout says it with the same
             -- Buyback pointer, is not on screen, and the player's chat switch lets it:
             -- in one line for every sale a settle proves (`sayUnsaid`), once an item.
-            local said = stackKey(warning.itemId, warning.variant)
-            if callable(self.Print) and not calloutOnScreen()
-                and not vendorChatSwitchedOff(self) and not soldSaid[said] then
-                soldSaid[said] = true
-                visit.unsaid[#visit.unsaid + 1] = warning
+            local said = saidKeyOf(warning)
+            if callable(self.Print) and not calloutOnScreen() and not vendorChatSwitchedOff(self) then
+                if not soldSaid[said] then
+                    soldSaid[said] = true
+                    visit.unsaid[#visit.unsaid + 1] = warning
+                else
+                    -- Lineless only because its item's line is owed or said: the one sale
+                    -- that may take a waiting line's place when that line's sale is bought back.
+                    warning.lineless = true
+                end
             end
         end
     end
@@ -732,8 +750,16 @@ end
 local function sayUnsaid(self)
     local unsaid = visit ~= nil and visit.unsaid or nil
     if unsaid == nil or #unsaid == 0 then return end
-    visit.unsaid = {}
     visit.saidSale = true
+    -- A locked stack's sale is this turn's one line; the rest wait for the next.
+    for i, warning in ipairs(unsaid) do
+        if warning.held then
+            table.remove(unsaid, i)
+            pcall(self.Print, self, itemLock.soldLine(warning))
+            return
+        end
+    end
+    visit.unsaid = {}
     local name = warningName(unsaid[1])
     if #unsaid == 1 then
         pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_SOLD",
@@ -787,6 +813,44 @@ local function takeFrom(list, entry)
     return false
 end
 
+-- The oldest sale of the item `said` names that is still sold and had no line only because
+-- that item's line was owed, whichever visit this session still holds recorded it; nil for none.
+local function linelessHeir(said)
+    local visits = {}
+    for i, held in ipairs(pastVisits) do visits[i] = held end
+    visits[#visits + 1] = visit
+    for _, held in ipairs(visits) do
+        for _, other in ipairs(held.warnings or {}) do
+            if other.lineless and type(other.sale) == "table" and not other.sale.boughtBack
+                and saidKeyOf(other) == said then
+                return other
+            end
+        end
+    end
+    return nil
+end
+
+-- A waiting line whose sale was bought back goes at once: a lineless sale of its item still
+-- sold takes its place, else a later sale may have one.
+local function unqueueBoughtBack()
+    local unsaid = visit ~= nil and visit.unsaid or nil
+    if unsaid == nil then return end
+    for i = #unsaid, 1, -1 do
+        local warning = unsaid[i]
+        if type(warning.sale) == "table" and warning.sale.boughtBack then
+            local said = saidKeyOf(warning)
+            local heir = linelessHeir(said)
+            if heir ~= nil then
+                heir.lineless = nil
+                unsaid[i] = heir
+            else
+                table.remove(unsaid, i)
+                soldSaid[said] = nil
+            end
+        end
+    end
+end
+
 -- `made` is the visit that sold the row, where it is not this one.
 local function flagBoughtBack(store, index, made)
     local row = unpackRow(store.rows[index])
@@ -802,6 +866,7 @@ local function flagBoughtBack(store, index, made)
         for _, sale in ipairs(made.sales) do
             if sale.index == index then sale.boughtBack = true end
         end
+        unqueueBoughtBack()
     end
     return true
 end
@@ -835,6 +900,7 @@ local function markBoughtBack(self, entry)
             if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
                 sale.boughtBack = true
                 visit.boughtBack = visit.boughtBack + 1
+                unqueueBoughtBack()
                 return true
             end
         end
@@ -848,6 +914,7 @@ local function markBoughtBack(self, entry)
             if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
                 sale.boughtBack = true
                 if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
+                unqueueBoughtBack()
                 bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
                     entry.qty, entry.price)
                 return true
@@ -866,6 +933,99 @@ end
 local function lastBuyback()
     if visit ~= nil and not visit.open then return visit.buyback end
     return readBuyback() or (visit and visit.buyback) or nil
+end
+
+-- The lock's own table where ItemLock.lua loaded, else nil.
+function itemLock.api()
+    local lock = rawget(BBB, "ItemLock")
+    return type(lock) == "table" and lock or nil
+end
+
+-- The GUIDs of the locks carried now, as a set.
+function itemLock.carried()
+    local out, lock = {}, itemLock.api()
+    local ok, list = false, nil
+    if lock ~= nil and callable(lock.entries) then ok, list = pcall(lock.entries) end
+    for _, entry in ipairs(ok and type(list) == "table" and list or {}) do
+        if type(entry) == "table" and entry.away ~= true and type(entry.guid) == "string" then
+            out[entry.guid] = true
+        end
+    end
+    return out
+end
+
+-- A lock pressed or released mid-visit: the dock lists afresh, and a lock pressed since the
+-- last reading still names its stack's sale.
+function itemLock.changed()
+    if visit == nil or not visit.open then return end
+    for guid in pairs(itemLock.carried()) do visit.locks[guid] = true end
+    announce()
+end
+
+function itemLock.listen()
+    local lock = itemLock.api()
+    if itemLock.heard or lock == nil or not callable(lock.onChange) then return end
+    itemLock.heard = pcall(lock.onChange, itemLock.changed)
+end
+
+-- The stacks of `key` that left between the visit's last reading (`prev`) and this one
+-- (`now`) and were locked: a slot that still holds the key kept its stack, since a merchant
+-- takes a locked stack only whole and a stack that shrank was used or split. An emptied
+-- slot is asked through the lock last seen in it, which counts only where it was carried
+-- at the last reading or pressed since.
+function itemLock.left(key, prev, now)
+    if next(visit.locks) == nil then return end
+    local lock = itemLock.api()
+    if lock == nil or not callable(lock.lastHeldAt) then return end
+    local stays = {}
+    for _, record in ipairs(now and now.slots or {}) do
+        stays[record.bag .. ":" .. record.slot] = true
+    end
+    for _, record in ipairs(prev.slots) do
+        if not stays[record.bag .. ":" .. record.slot] then
+            local ok, entry = pcall(lock.lastHeldAt, record.bag, record.slot)
+            local id = ok and type(entry) == "table" and type(entry.key) == "string"
+                and tonumber(entry.key:match("^i:(%d+)")) or nil
+            if id == prev.id and visit.locks[entry.guid] then
+                local list = visit.heldLeft[key] or {}
+                visit.heldLeft[key] = list
+                list[#list + 1] = { count = record.count }
+            end
+        end
+    end
+end
+
+-- The locked stack a recorded sale sold, taken off the visit's list, or nil: one of
+-- exactly its count, or for a sale the money proved (which sums every unit of the key that
+-- left) one no larger.
+function itemLock.take(sale)
+    local list = visit ~= nil and sale.key and visit.heldLeft[sale.key] or nil
+    if list == nil then return nil end
+    for i, gone in ipairs(list) do
+        if gone.count == sale.qty then return table.remove(list, i) end
+    end
+    for i, gone in ipairs(sale.byItemValue and list or {}) do
+        if gone.count <= sale.qty then return table.remove(list, i) end
+    end
+    return nil
+end
+
+-- Whether the merchant's buyback list still holds `sale`.
+function itemLock.inBuyback(sale)
+    if type(sale) ~= "table" or sale.boughtBack then return false end
+    for _, entry in ipairs(lastBuyback() or {}) do
+        if entryNamesSale(entry, sale) then return true end
+    end
+    return false
+end
+
+-- A locked stack's sale as one line: buy it back while the list holds it.
+function itemLock.soldLine(warning)
+    if itemLock.inBuyback(warning.sale) then
+        return BBB.FormatLabel("ITEM_LOCK_SOLD_BUYBACK", "Buy back %s: it was locked.",
+            warningName(warning))
+    end
+    return BBB.FormatLabel("ITEM_LOCK_SOLD", "Sold %s: it was locked.", warningName(warning))
 end
 
 --- The stored rows whose sale is still in the merchant's buyback list, as a set of
@@ -962,7 +1122,7 @@ local function takeEntry(self, entry)
         return true
     end
     recordSale(self, {
-        itemId = id, variant = held and held.variant or 0, qty = entry.qty,
+        key = key, itemId = id, variant = held and held.variant or 0, qty = entry.qty,
         total = entry.price, quality = held and held.quality or nil,
         bound = held and held.bound or false, name = (held and held.name) or entry.name,
         entryName = entry.name,
@@ -1002,7 +1162,7 @@ local function reconcile(self, final)
             if qty > 0 then
                 local held = visit.seen[key]
                 local unit = sellValue(held.id)
-                recordSale(self, { itemId = held.id, variant = held.variant, qty = qty,
+                recordSale(self, { key = key, itemId = held.id, variant = held.variant, qty = qty,
                     total = unit * qty, quality = held.quality, bound = held.bound,
                     name = held.name, byItemValue = true, link = leftLink(key) })
                 visit.recorded = visit.recorded + unit * qty
@@ -1044,6 +1204,7 @@ local function settle(self, final, bagsMoved)
         local now = bags.byKey[key]
         local drop = prev.count - (now and now.count or 0)
         if drop > 0 then
+            itemLock.left(key, prev, now)
             local expected = visit.expected[key] or 0
             local take = math.min(expected, drop)
             visit.expected[key] = expected - take
@@ -1061,6 +1222,7 @@ local function settle(self, final, bagsMoved)
         end
     end
     visit.bags = bags
+    visit.locks = itemLock.carried()
     -- The list is read only while the merchant is open. At the close it is NOT read
     -- again: no buyback can follow the close, and a client that answers an empty list
     -- once its merchant is gone would otherwise read as every sale bought back at once.
@@ -1123,6 +1285,7 @@ local function openVisit(self)
         visit = nil
         return
     end
+    local unsaid = visit ~= nil and visit.unsaid or {}
     local bags = snapshotBags()
     local seen = {}
     for key, held in pairs(bags.byKey) do seen[key] = held end
@@ -1134,9 +1297,11 @@ local function openVisit(self)
         merchant = merchantText(), openMoney = money(), bags = bags, seen = seen, byName = byName,
         buyback = readBuyback(), pending = {}, expected = {}, proved = {}, candidates = {},
         left = {},
-        sales = {}, warnings = {}, unsaid = {}, proceeds = 0, recorded = 0, buybackCost = 0,
+        sales = {}, warnings = {}, unsaid = unsaid, proceeds = 0, recorded = 0, buybackCost = 0,
         boughtBack = 0, unconfirmed = 0, unrecorded = 0,
+        locks = itemLock.carried(), heldLeft = {},
     }
+    itemLock.listen()
     -- The first reading this session: whatever it holds was sold before a /reload.
     if inherited == nil then
         inherited = {}
@@ -1271,6 +1436,9 @@ local function onCaptureEvent(event)
             visit.saidSale = nil
             settle(BBB, false, event == "BAG_UPDATE_DELAYED")
             saidSale = visit ~= nil and visit.saidSale == true
+        elseif visit ~= nil and event ~= "MERCHANT_UPDATE" then
+            -- The lines the visit's last turns could not hold, one a turn after its close.
+            pcall(sayUnsaid, BBB)
         end
         -- One line a turn: where this update's sale was just said, a stack that arrived
         -- with it waits for the next bag update or the next merchant.
@@ -1877,8 +2045,9 @@ end
 -- own, with the link and the name its stacks show. `poor` is true where any carried stack of
 -- the key, bound or not, is poor quality: the game's own junk, which the list to sell's junk
 -- rule takes and a last sighting therefore never judges. `bags`, where given, is a reading
--- the caller already took (one per paint).
-local function carriedSellable(seen, bags)
+-- the caller already took (one per paint). A stack the player locked is left out, or with
+-- `lockedOnly` is the only kind taken; each entry counts its stacks.
+local function carriedSellable(seen, bags, lockedOnly)
     local byKey, poor = {}, {}
     for _, held in pairs(readingOr(bags).byKey) do
         -- Stack by stack: one bound stack of an item says nothing about the others.
@@ -1886,10 +2055,11 @@ local function carriedSellable(seen, bags)
             local variant = slotVariant(slot, held.id)
             local key = stackKey(held.id, variant)
             if slot.quality == 0 then poor[key] = true end
-            if not slot.bound and not slot.noValue and not (seen and seen[key]) then
+            if not slot.bound and not slot.noValue and not (seen and seen[key])
+                and BBB.Containers.playerHeld(slot.bag, slot.slot) == (lockedOnly == true) then
                 local entry = byKey[key]
                 if entry == nil then
-                    entry = { itemId = held.id, qty = 0, name = held.name }
+                    entry = { itemId = held.id, qty = 0, stacks = 0, name = held.name }
                     if variant ~= nil then
                         entry.link, entry.variant = slot.link, variant
                         entry.name = slot.linkName or held.name
@@ -1897,6 +2067,7 @@ local function carriedSellable(seen, bags)
                     byKey[key] = entry
                 end
                 entry.qty = entry.qty + slot.count
+                entry.stacks = entry.stacks + 1
             end
         end
     end
@@ -2174,6 +2345,11 @@ function sell.judge(self, slot, memo, want)
     if rule == nil or sell.refundable(slot.bag, slot.slot) or sell.damaged(slot.bag, slot.slot) then
         return nil
     end
+    -- A stack the player locked is never listed; `memo.held` counts those the rule took.
+    if BBB.Containers.playerHeld(slot.bag, slot.slot) then
+        memo.held = (memo.held or 0) + 1
+        return nil
+    end
     if rule ~= "priced" then return rule, vendorUnit end
     return rule, vendorUnit, unit, basis, quote
 end
@@ -2212,10 +2388,11 @@ end
 --- BBB:AuctionOverVendor takes it, `id` a stable string and `slots` the qualifying stacks in
 --- bag order (`{ bag, slot, count, link, vendorUnit }`). Priced rows first, then junk, then
 --- bound gear, each by vendor total, largest first; no cap. Empty on the Classic manifests.
---- `bags` as VendorWorthMoreCarried's.
+--- `bags` as VendorWorthMoreCarried's. Second answer: how many stacks the player locked the
+--- list would otherwise hold.
 function BBB:VendorSellListCarried(bags)
     local rows = {}
-    if not sell.offered() then return rows end
+    if not sell.offered() then return rows, 0 end
     local memo, found = sell.memo(), {}
     for _, held in pairs(readingOr(bags).byKey) do
         for _, slot in ipairs(held.slots) do
@@ -2260,7 +2437,20 @@ function BBB:VendorSellListCarried(bags)
         end
     end
     table.sort(rows, sell.rowOrder)
-    return rows
+    return rows, memo.held or 0
+end
+
+-- How many stacks the player locked the worth-more list would otherwise name: those of the
+-- items the warning would fire for.
+function sell.heldWorth(self, bags)
+    local bps, minGain, n = cutBps(self), (self:VendorWarnMinGain()), 0
+    for _, entry in pairs(carriedSellable(nil, bags, true)) do
+        if judgeSale(self, entry.itemId, entry.qty, nil, bps, minGain, entry.link,
+            entry.variant, entry.poor) ~= nil then
+            n = n + entry.stacks
+        end
+    end
+    return n
 end
 
 --- The sale's price half, asked at the click over the slot as read live (`live`: `bag`,
@@ -4091,7 +4281,12 @@ function saleBar.revalidate(owner, container, ctx)
             kind = "money" }
         reason = "price_changed"
     else
-        local ok, holds, diff = pcall(owner.VendorSellVerdict, owner, row, live)
+        -- A stack locked since the paint is the sale's own commit's to refuse, in the lock's
+        -- word: the verdict would read it as an item or a price that changed.
+        local ok, holds, diff = true, true, nil
+        if not BBB.Containers.playerHeld(live.bag, live.slot) then
+            ok, holds, diff = pcall(owner.VendorSellVerdict, owner, row, live)
+        end
         if not ok then return false, { reason = "revalidation_raised", fields = {} } end
         if holds ~= true then
             diff = type(diff) == "table" and diff or {}
@@ -4632,15 +4827,19 @@ function saleBar.batchOn(owner, container)
     return mechanism == "insecure-call"
 end
 
--- The stacks Sell all sells now, each read live: every row's stacks in bag order, rows in
--- the list's order, up to the room. A stack that no longer reads as its row's item ends the
+-- The stacks Sell all sells now, each read live: every row's stacks not held, in bag order,
+-- rows in the list's order, up to the room. A stack that no longer reads as its row's item ends the
 -- reading there, as does a row whose last sale is still unconfirmed, so the press never
 -- sells past a stack it left out.
 function saleBar.batch(owner, container, rows)
     local room = sell.batchRoom(owner)
     local entries, parts, listed, total, ended, full = {}, {}, 0, 0, false, false
     for _, row in ipairs(rows or container.provider.rows or {}) do
-        local slots = type(row.slots) == "table" and row.slots or {}
+        -- A stack held since the rows were read is no stack of this press.
+        local slots = {}
+        for _, slot in ipairs(type(row.slots) == "table" and row.slots or {}) do
+            if not BBB.Containers.playerHeld(slot.bag, slot.slot) then slots[#slots + 1] = slot end
+        end
         listed = listed + #slots
         if not ended and callable(UI.IsUnknownLatched) and UI.IsUnknownLatched(saleBar.UID .. row.id) then
             ended = true
@@ -4741,6 +4940,13 @@ function saleBar.batchRevalidate(owner, container, ctx)
         kept[entry.bag .. ":" .. entry.slot] = true
         units[2] = units[2] + entry.count
     end
+    -- A stack locked since the line stood is the press's own commit's to refuse whole, in the
+    -- lock's word, as the one-stack sale's is: the line goes to it as it was shown.
+    for _, was in ipairs(shown.entries) do
+        if not kept[was.bag .. ":" .. was.slot] and BBB.Containers.playerHeld(was.bag, was.slot) then
+            return saleBar.bindBatch(owner, container, shown)
+        end
+    end
     for _, was in ipairs(shown.entries) do
         units[1] = units[1] + was.count
         -- A stack the list let go: why, by its own row as it was shown.
@@ -4817,6 +5023,11 @@ function saleBar.batchRevalidate(owner, container, ctx)
         end
         return false, { reason = reason, fields = fields, context = context }
     end
+    return saleBar.bindBatch(owner, container, shown)
+end
+
+-- Hands the shown line to the press of several, whose commit reads every stack again.
+function saleBar.bindBatch(owner, container, shown)
     container.answer = nil
     if not owner:VendorSellBindBatch(container.seam, { batch = shown.entries,
         onResult = function(answer) container.answer = answer end }) then
@@ -5133,8 +5344,31 @@ function sell.buildTabs(container, stack, height)
     call(container.tabSell, "SetWords", function() return TEXT.tabSell(container.sellCount) end)
     call(container.tabWorth, "SetWords",
         function() return TEXT.tabWorth(container.worthCount) end)
+    for _, pair in ipairs({ { container.tabSell, "lockSell" }, { container.tabWorth, "lockWorth" } }) do
+        local field = pair[2]
+        hook(pair[1], "OnEnter", function(self) sell.lockEnter(self, container[field]) end)
+        hook(pair[1], "OnLeave", sell.lockLeave)
+    end
     bar:Layout()
     call(row, "SetScript", "OnSizeChanged", function() bar:Layout() end)
+end
+
+-- A tab's hover while its list leaves out `n` locked stacks, in the words the Destroy page's
+-- and Bag space's hovers use; nothing while it leaves none out.
+function sell.lockEnter(tab, n)
+    n = tonumber(n) or 0
+    local tip = rawget(_G, "GameTooltip")
+    if n <= 0 or type(tip) ~= "table" or not callable(UI.TooltipLine) then return end
+    if not pcall(tip.SetOwner, tip, tab, "ANCHOR_TOPLEFT") then return end
+    local words = label("ITEM_LOCK_REASON", "Locked")
+    if callable(BBB.ItemLockMark) then words = BBB.ItemLockMark(words) end
+    UI.TooltipLine(tip, "pair", BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", words, n))
+    call(tip, "Show")
+end
+
+function sell.lockLeave(tab)
+    local tip = rawget(_G, "GameTooltip")
+    if type(tip) == "table" and call(tip, "GetOwner") == tab then call(tip, "Hide") end
 end
 
 -- The tabs' room on their row: what the settings press and a gap before it leave.
@@ -5449,12 +5683,16 @@ local function buildDock(owner, container)
     -- figures they show. A last sighting's line says its own age and is no figure the
     -- source line dates.
     local function warningLines(current)
-        local lines, figures = {}, {}
+        local lines, figures, back = {}, {}, false
         for _, stored in ipairs(current and current.open and current.warnings or {}) do
             local sale = type(stored.sale) == "table" and stored.sale or nil
-            local warning = owner:VendorSaleWarning(stored.itemId, stored.qty, stored.vendorTotal,
-                stored.link, sale and sale.quality)
-            if warning ~= nil then
+            local warning = not stored.held and owner:VendorSaleWarning(stored.itemId, stored.qty,
+                stored.vendorTotal, stored.link, sale and sale.quality) or nil
+            if stored.held then
+                lines[#lines + 1] = itemLock.soldLine(stored)
+                back = back or itemLock.inBuyback(sale)
+            elseif warning ~= nil then
+                back = true
                 warning.name = stored.name
                 local name = warning.name or itemFacts(warning.itemId)
                     or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
@@ -5476,17 +5714,17 @@ local function buildDock(owner, container)
                 end
             end
         end
-        return lines, figures
+        return lines, figures, back
     end
 
     -- The callout, from the warnings valued now; hidden, every line cleared, with
     -- none. Answers the figures it shows.
     local function paintWarnings()
-        local lines, figures = warningLines(owner:VendorVisit())
+        local lines, figures, back = warningLines(owner:VendorVisit())
         local shown = #lines > 0
         callout.parts = shown and lines or nil
         sell.sayTitle(callout)
-        say(callout.next, shown and (sell.offered()
+        say(callout.next, shown and back and (sell.offered()
             and label("VENDOR_WARN_NEXT_BUYBACK", "Buy it back on the Buyback tab.")
             or label("VENDOR_WARN_NEXT", "Buy it back on the merchant's Buyback tab.")) or nil)
         local age = shown and ageSummary(owner, figures) or nil
@@ -5649,7 +5887,8 @@ local function buildDock(owner, container)
             -- The list to sell stands on any realm: its junk rows need no price.
             container.poolless = false
             container.unpricedNames, container.unpricedAlone, container.listHidden = nil, nil, false
-            list, priced = owner:VendorSellListCarried(bags), {}
+            list, container.lockSell = owner:VendorSellListCarried(bags)
+            priced = {}
             for _, row in ipairs(list) do
                 if row.rule == "priced" then priced[#priced + 1] = row end
             end
@@ -5678,10 +5917,16 @@ local function buildDock(owner, container)
             container.provider.columns = #priced > 0 and container.provider.sellColumns
                 or container.provider.junkColumns
         end
-        -- Each tab carries its list's count: the worth-more one is the warning's carrier.
+        -- Each tab carries its list's count: the worth-more one is the warning's carrier. Its
+        -- hover counts the stacks the player locked that the list leaves out.
         if container.tabs ~= nil then
-            sell.countTabs(container, worth and #owner:VendorSellListCarried(bags) or #list,
-                poolless and 0 or owner:VendorWorthMoreCount(bags))
+            local sellCount = #list
+            if worth then
+                local rows, held = owner:VendorSellListCarried(bags)
+                sellCount, container.lockSell = #rows, held
+            end
+            container.lockWorth = poolless and 0 or sell.heldWorth(owner, bags)
+            sell.countTabs(container, sellCount, poolless and 0 or owner:VendorWorthMoreCount(bags))
         end
         -- The heading names the list; an empty list's own state carries the same
         -- words, so the heading steps aside rather than say them twice.

@@ -209,13 +209,17 @@ end
 
 -- One reading's figure: past a bait, the first price another seller holds above it; else
 -- the cheapest other seller's unit. Nil where the reading has no depth to judge
--- (BaitListing.lua) or only the player's own listings.
+-- (BaitListing.lua), only the player's own listings, or nobody but the player past a bait.
 local function figureOf(result)
     if not callable(BBB.BaitLevelsOfSearchResult) then return nil end
     local ok, levels = pcall(BBB.BaitLevelsOfSearchResult, BBB, result)
     if not ok or type(levels) ~= "table" or type(levels[1]) ~= "table" then return nil end
     local okBait, bait = pcall(BBB.BaitOfLevels, BBB, levels)
     if okBait and type(bait) == "table" then return whole(bait.wallCopper) end
+    if callable(BBB.BaitSoleOfLevels) then
+        local okSole, sole = pcall(BBB.BaitSoleOfLevels, BBB, levels)
+        if okSole and type(sole) == "table" then return whole(sole.nextCopper) end
+    end
     return whole(levels[1].unit)
 end
 

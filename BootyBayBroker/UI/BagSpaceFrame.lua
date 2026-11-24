@@ -29,8 +29,8 @@ F.DIFF_WORDS = { slot_changed = true, count_changed = true, combine_changed = tr
     left_out = true, identity_unreadable = true }
 
 -- The left-out reasons in the order a tie is listed.
-F.OUT_ORDER = { "quest", "bound", "kept", "tool", "unpriced", "no_value", "opens", "quality",
-    "refundable", "equipment_set", "locked", "loading", "unreadable" }
+F.OUT_ORDER = { "player_locked", "quest", "bound", "kept", "tool", "unpriced", "no_value",
+    "opens", "quality", "refundable", "equipment_set", "locked", "loading", "unreadable" }
 
 function F.callable(value) return type(value) == "function" end
 
@@ -145,6 +145,10 @@ F.TEXT = {
     cleared = function()
         return label("BAG_SPACE_CLEARED", "That stack changed, so nothing is picked.")
     end,
+    held = function()
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        return type(BBB.ItemLockMark) == "function" and BBB.ItemLockMark(words) or words
+    end,
     clearedPrice = function()
         return label("BAG_SPACE_CLEARED_PRICE", "Its price changed. Pick it again.")
     end,
@@ -161,11 +165,22 @@ F.FAIL = {
     paused = F.TEXT.paused, latched = F.TEXT.latched, refused_by_client = F.TEXT.latched,
     action_forbidden = F.TEXT.latched, action_blocked = F.TEXT.latched,
     in_combat = F.TEXT.combat, outcome_unknown = F.TEXT.unknown,
-    merchant_open = F.TEXT.merchant, not_done = F.TEXT.failed,
+    merchant_open = F.TEXT.merchant, not_done = F.TEXT.failed, player_locked = F.TEXT.held,
 }
 
 F.CLEARED = { item_changed = F.TEXT.cleared, qty_changed = F.TEXT.cleared,
-    identity_unprovable = F.TEXT.cleared, price_changed = F.TEXT.clearedPrice }
+    identity_unprovable = F.TEXT.cleared, price_changed = F.TEXT.clearedPrice,
+    player_locked = F.TEXT.held }
+
+-- Whether a pick names a stack the player locked since it was made: a repaint lets it go (the
+-- press's own commit refuses it either way).
+function F.heldPick(frozen)
+    local function held(at)
+        return type(at) == "table" and BBB.Containers.playerHeld(at.bag, at.slot)
+    end
+    if frozen.kind == "combine" then return held(frozen.from) or held(frozen.to) end
+    return held(frozen)
+end
 
 function F.failText(word)
     local fn = F.FAIL[word]
@@ -200,6 +215,9 @@ F.OUT_WORDS = {
     end,
     equipment_set = function(n)
         return BBB.FormatLabel("BAG_SPACE_OUT_SET", "%d in an equipment set", n)
+    end,
+    player_locked = function(n)
+        return BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", F.TEXT.held(), n)
     end,
     locked = function(n) return BBB.FormatLabel("BAG_SPACE_OUT_LOCKED", "%d in use", n) end,
     loading = function(n)
@@ -821,7 +839,9 @@ function F.paint()
     F.lootShown, F.merchantShown = loot, merchant
     if moved then F.place() end
     if F.selected ~= nil and not F.pending() and F.flight == nil then
-        local ok, diff = shared.revalidate(F.selected)
+        -- A pick locked since it was made goes in the lock's word, whatever else moved.
+        local ok, diff = false, { reason = "player_locked" }
+        if not F.heldPick(F.selected) then ok, diff = shared.revalidate(F.selected) end
         if not ok then
             local fn = F.CLEARED[type(diff) == "table" and diff.reason or ""] or F.TEXT.cleared
             F.clearSelection(fn())

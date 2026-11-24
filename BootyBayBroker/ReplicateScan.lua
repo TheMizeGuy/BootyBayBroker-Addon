@@ -421,16 +421,17 @@ end
 
 -- A foreign visit's record becomes the last visit once its answer stored, or once a
 -- player's press adopted the visit (StartReplicateScan), dated closed where the house
--- closed under it.
+-- closed under it. Every foreign ending is announced here, after the visit has gone and
+-- its record is placed: one that stored nothing nobody asked about reports nowhere else,
+-- and the surfaces drew it running.
 local function settleRecord(current, stored)
+    if not current.foreign then return end
     local record = current.record
-    if not (current.foreign and record and (stored or current.manual)) then return end
-    local scanner = scannerSection()
-    if not scanner then return end
-    if not houseOpen and record.ahClosedAt == nil then record.ahClosedAt = BBB:ServerNow() end
-    scanner.lastVisit = record
-    -- The store reported before this record took the last visit's place: the surfaces that
-    -- draw the last verdict hear it again.
+    local scanner = (stored or current.manual) and record and scannerSection()
+    if scanner then
+        if not houseOpen and record.ahClosedAt == nil then record.ahClosedAt = BBB:ServerNow() end
+        scanner.lastVisit = record
+    end
     if type(BBB.OnScanStateChanged) == "function" then pcall(BBB.OnScanStateChanged, BBB) end
 end
 
@@ -2886,6 +2887,12 @@ function BBB:ReplicateScanState()
         passes = visit.passes,
         listingsSeen = visit.listingsSeen,
     }
+end
+
+-- Whether `record` is the record of the visit in flight. Another addon's answer and a
+-- visit begun away from an auctioneer run over an older last visit.
+function BBB:ReplicateVisitRuns(record)
+    return visit ~= nil and record ~= nil and visit.record == record
 end
 
 -- A copy of a record's id list, bounded like the list itself; nil for anything else.

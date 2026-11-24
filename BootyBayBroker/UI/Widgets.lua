@@ -712,6 +712,17 @@ function UI.TextWidth(region, minimum)
     return measured
 end
 
+-- THE ROOM A WIDER FACE TAKES: a client that cannot load the shipped face draws its own,
+-- wider one, so words laid out at their measured width keep FACE_ROOM of it, and a unit,
+-- past it. Answers that room for a measured width, none for no words.
+UI.FACE_ROOM = 0.06
+
+function UI.FaceRoom(width)
+    width = tonumber(width)
+    if width == nil or width ~= width or width <= 0 then return 0 end
+    return math.ceil(width * UI.FACE_ROOM) + 1
+end
+
 -- A Blizzard panel template's own title, written through this file's ONE text sink
 -- (never the mixin's SetTitle): TitledPanelMixin's `TitleContainer.TitleText`, or the
 -- older family's bare `TitleText`. nil means the caller draws its own title.
@@ -3654,7 +3665,7 @@ local CHECK_ART = "Interface\\Buttons\\UI-CheckBox-Check"
 --
 -- opts: key + fallback | text (a resolver) | untrusted, checked, onToggle(checked),
 -- point, width (or `fit`), height (Theme.control "md"), boxSize, font ("body"), color
--- ("text.hi"). The row is a UI.Button (SetReason greys it and says why); `row.box` is
+-- ("text.hi"), faceRoom (the caption keeps UI.FaceRoom past its words). The row is a UI.Button (SetReason greys it and says why); `row.box` is
 -- the box, `row.text` the caption, and it answers SetChecked, GetChecked, SetKey,
 -- SetWords, Refresh and Measure.
 UI.CHECK_BOX_SIZE = 20
@@ -3709,11 +3720,12 @@ function ctl.checkRow(parent, opts)
         return self._checked
     end
 
-    -- The width the row needs: the box, the gap, the caption as it measures now,
-    -- and the caption's own right inset.
+    -- The width the row needs: the box, the gap, the caption as it measures now (and,
+    -- with `faceRoom`, the room a wider face takes past it), and the caption's own right inset.
     function row:Measure()
         local caption = self.caption and UI.TextWidth(self.caption, 0) or 0
-        return math.ceil(boxSize + gap + caption + ctl.fieldInset())
+        local room = opts.faceRoom and UI.FaceRoom(caption) or 0
+        return math.ceil(boxSize + gap + caption + room + ctl.fieldInset())
     end
 
     -- Greyed, the box steps down with the words, so a box that cannot be changed does
@@ -12004,7 +12016,9 @@ end
 -- Spec 2026-09-22 section 1.3's section chrome:
 --   row 1 (UI.SECTION_TITLE_ROW, 24)  the title in font.title text.hi on the left; the
 --                                     meta line in font.small text.mid right-aligned;
---                                     the search box, where there is one, far right.
+--                                     the search box, where there is one, far right;
+--                                     a status (slots.status), where one is mounted,
+--                                     from past the title's own width to the meta.
 --   row 2 (UI.SECTION_SUB_ROW, 22)    tabs or range chips on the left (slots.tabs),
 --                                     the section's own presses on the right
 --                                     (slots.actions).
@@ -12024,6 +12038,9 @@ end
 -- hintResolver | hintKey + hintFallback, compact, keepRow, rule (the kit's divider
 -- under the band), search = { width, onChange, onEnter, placeholderKey,
 -- placeholderFallback } (builds a UI.SearchBox into slots.search).
+-- A STATUS ON ROW 1 TAKES NO ROOM OF ITS OWN: a widget mounted in "status" stands on the
+-- title's row, no taller than it, so mounting, emptying or repainting it moves nothing
+-- under the band; it is handed the row's width left past the title (SetTextWidth).
 UI.SECTION_TITLE_ROW = 24
 UI.SECTION_SUB_ROW = 22
 UI.SECTION_SEARCH_WIDTH = 220
@@ -12067,6 +12084,7 @@ function UI.SectionHeader(parent, opts)
         tabs = UI.Frame(frame, { height = UI.SECTION_SUB_ROW, width = 1 }),
         actions = UI.Frame(frame, { height = UI.SECTION_SUB_ROW, width = 1 }),
         search = UI.Frame(frame, { height = UI.SECTION_SUB_ROW, width = 1 }),
+        status = UI.Frame(frame, { height = UI.SECTION_TITLE_ROW, width = 1 }),
     }
     frame._mounted = {}
     if opts.rule then
@@ -12141,11 +12159,12 @@ function UI.SectionHeader(parent, opts)
         local search = slotShown(self, "search")
         local tabs = slotShown(self, "tabs")
         local actions = slotShown(self, "actions")
+        local status = slotShown(self, "status")
         local slots = self.slots
         local y = 0
         if self.title then call(self.title, self._compact and "Hide" or "Show") end
         if meta then boundMeta(self, titled, search) end
-        local row1 = titled or meta or search or self._keepRow
+        local row1 = titled or meta or search or status or self._keepRow
         -- Row 1 is UI.SECTION_TITLE_ROW, or the title's own line where that is taller:
         -- the title step at a 1.4 text scale draws a line of about 27 units, and a
         -- 24-unit row would hang it over the row under it.
@@ -12170,6 +12189,31 @@ function UI.SectionHeader(parent, opts)
                     rightEdge == self and 0 or -md, rightY)
                 if meta then rightEdge, rightPoint, rightY = self.meta, "LEFT", 0 end
             end
+            if status then
+                -- The title keeps its own width and its slack; the status has the rest.
+                local band = bandWidth(self) or 0
+                local own = titled and math.ceil(UI.TextWidth(self.title, 0)) or 0
+                local from = titled and (own + UI.SectionTextSlack(own) + md) or 0
+                local edge = band
+                if rightEdge ~= self then
+                    local okRight, ownRight = call(rightEdge, "GetWidth")
+                    ownRight = okRight and BBB.PlainValue(ownRight) or nil
+                    edge = band - (type(ownRight) == "number" and ownRight or 0) - md
+                    if search and rightEdge == self.meta then edge = edge - UI.SECTION_SEARCH_WIDTH - md end
+                end
+                local width = math.max(1, edge - from)
+                call(slots.status, "ClearAllPoints")
+                call(slots.status, "SetPoint", "RIGHT", rightEdge, rightPoint,
+                    rightEdge == self and 0 or -md, rightY)
+                call(slots.status, "SetSize", width, rowH)
+                call(slots.status, "Show")
+                local widget = self._mounted.status
+                if widget ~= nil then
+                    call(widget, "SetWidth", width)
+                    if type(widget.SetTextWidth) == "function" then pcall(widget.SetTextWidth, widget, width) end
+                end
+                rightEdge, rightPoint, rightY = slots.status, "LEFT", 0
+            end
             if self.title then
                 call(self.title, "ClearAllPoints")
                 call(self.title, "SetPoint", "LEFT", self, "TOPLEFT", 0, -(y + half))
@@ -12192,6 +12236,11 @@ function UI.SectionHeader(parent, opts)
             call(slots.search, "ClearAllPoints")
             call(slots.search, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", 0, 0)
             call(slots.search, "Hide")
+        end
+        if not (status and row1) then
+            call(slots.status, "ClearAllPoints")
+            call(slots.status, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", 0, 0)
+            call(slots.status, "Hide")
         end
         if tabs or actions then
             if y > 0 then y = y + sm end
@@ -12298,7 +12347,7 @@ function UI.SectionHeader(parent, opts)
         return self:Layout()
     end
 
-    -- Put a widget the section built into a slot ("tabs", "actions" or "search"): it
+    -- Put a widget the section built into a slot ("tabs", "actions", "search" or "status"): it
     -- is anchored inside the slot, the slot takes the widget's width (or `width`),
     -- and the band re-lays itself out. nil empties the slot.
     function frame:Mount(name, widget, width)
@@ -12327,6 +12376,9 @@ function UI.SectionHeader(parent, opts)
         call(widget, "ClearAllPoints")
         if name == "actions" then
             call(widget, "SetPoint", "RIGHT", slot, "RIGHT", 0, 0)
+        elseif name == "status" then
+            call(widget, "SetPoint", "TOPLEFT", slot, "TOPLEFT", 0, 0)
+            call(widget, "SetPoint", "BOTTOMRIGHT", slot, "BOTTOMRIGHT", 0, 0)
         elseif name == "search" then
             call(widget, "SetPoint", "LEFT", slot, "LEFT", 0, 0)
             call(widget, "SetPoint", "RIGHT", slot, "RIGHT", 0, 0)

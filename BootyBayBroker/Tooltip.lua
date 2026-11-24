@@ -37,6 +37,8 @@ function layout.labelColor() return ink("text.mid", 0.73, 0.71, 0.66) end
 function layout.ageColor() return ink("text.low", 0.58, 0.56, 0.52) end
 -- The sell word ranks with the figures it sums up: their white, whichever word it is.
 function layout.wordColor() return 1, 1, 1 end
+-- The item lock's line, in the hue a refusal's reason takes.
+function layout.heldColor() return ink("tip.reason", 0.88, 0.64, 0.24) end
 
 -- Whether the draw in progress put the auction count on an age row.
 local countDrawn = false
@@ -1487,6 +1489,39 @@ local function sellAdvice(tooltip, itemId, slotOf)
     return nil
 end
 
+-- The game's padlock, written inline before the player's lock where the client draws it.
+BBB.ITEM_LOCK_ATLAS = "communities-icon-lock"
+
+--- `words` as a line about a stack the player locked: led by the game's padlock where the
+--- client draws that atlas, so it never reads as the game's own "Locked" of a lockbox; else
+--- the words alone.
+function BBB.ItemLockMark(words)
+    if type(words) ~= "string" then return words end
+    local textures = rawget(_G, "C_Texture")
+    local read = type(textures) == "table" and textures.GetAtlasInfo or nil
+    if type(read) ~= "function" then return words end
+    local ok, info = pcall(read, BBB.ITEM_LOCK_ATLAS)
+    if not ok or type(info) ~= "table" then return words end
+    return ("|A:%s:12:10|a %s"):format(BBB.ITEM_LOCK_ATLAS, words)
+end
+
+-- The item lock's line where the bag slot the tooltip was filled from holds a stack the
+-- player locked (BBB.Containers.playerHeld), else nil.
+local function heldLine(tooltip, slotOf)
+    if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") then return nil end
+    local containers = BBB.Containers
+    if type(containers) ~= "table" or type(containers.playerHeld) ~= "function" then
+        return nil
+    end
+    local okSlot, rawBag, rawSlot = pcall(slotOf, tooltip)
+    if not okSlot then return nil end
+    local bag = readableInteger(rawBag, tonumber(containers.MIN_CONTAINER_INDEX) or -1,
+        tonumber(containers.MAX_CONTAINER_INDEX) or 32)
+    local slot = readableInteger(rawSlot, 1, MAX_SLOT_INDEX)
+    if not (bag and slot) or containers.playerHeld(bag, slot) ~= true then return nil end
+    return BBB.ItemLockMark(label("TOOLTIP_ITEM_LOCK", "Locked"))
+end
+
 local function addSellLine(tooltip, word)
     local text = word == "auction" and label("TOOLTIP_SELL_AUCTION", "Auction it")
         or label("TOOLTIP_SELL_VENDOR", "Vendor it")
@@ -1529,6 +1564,13 @@ local function addPriceLine(tooltip, itemId, slotOf)
     wordsChangeAt = nil
     countDrawn = false
     countShown[tooltip] = nil
+    -- The item lock's line is no price: it stands above the price rows and before every
+    -- gate on them.
+    local held = heldLine(tooltip, slotOf)
+    if held then
+        local r, g, b = layout.heldColor()
+        tooltip:AddLine(held, r, g, b)
+    end
     -- KILL SWITCH, read at call time. It grants nothing: the resolution below answers nil
     -- unless a source is open.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end

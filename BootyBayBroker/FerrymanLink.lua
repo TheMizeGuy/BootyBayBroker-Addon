@@ -174,6 +174,37 @@ function BBB:PlaceWhereText(place, form)
     return text
 end
 
+-- The travel planner's own switch, as Ferryman answers it: a plain true or false, else nil.
+local function planner()
+    local read = ferryman("Planner")
+    if read == nil or ferryman("SetPlanner") == nil then return nil end
+    local ok, on = pcall(read)
+    if not ok then return nil end
+    on = BBB.PlainValue(on)
+    if type(on) ~= "boolean" then return nil end
+    return on
+end
+
+--- Whether the Settings page mirrors the travel planner's own switch here: WoW Forever, and
+--- a Ferryman whose Planner and SetPlanner both answer, Planner with true or false.
+function BBB:TravelPlannerOffered()
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and version == "forever" and planner() ~= nil
+end
+
+--- The travel planner's switch as Ferryman holds it, or nil where it answers none. Nothing
+--- of it is kept here.
+function BBB:TravelPlanner() return planner() end
+
+--- Hand the travel planner's switch to Ferryman, which keeps it. Answers whether Ferryman
+--- took it and now answers `on`.
+function BBB:SetTravelPlanner(on)
+    local set = ferryman("SetPlanner")
+    if set == nil or planner() == nil or type(on) ~= "boolean" then return false end
+    if not pcall(set, on) then return false end
+    return planner() == on
+end
+
 --- The one clause a press says where Ferryman refused its trip.
 function BBB:TravelRefusedText()
     return label("TRAVEL_REFUSED", "Ferryman refused the trip")

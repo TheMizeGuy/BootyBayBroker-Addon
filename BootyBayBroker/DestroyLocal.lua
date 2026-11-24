@@ -22,7 +22,7 @@ BBB.DestroyLocal = D
 -- Why a piece is held back for the player's own add, in the order the page names them.
 BBB.DESTROY_LOCAL_HELD = { "rare", "epic", "trinket", "use", "equip", "enchant", "item_set", "worn" }
 -- Why a stack is left out.
-BBB.DESTROY_LOCAL_OUT = { "unread", "locked", "quest", "equipment_set", "kept", "skipped", "tool",
+BBB.DESTROY_LOCAL_OUT = { "player_locked", "unread", "locked", "quest", "equipment_set", "kept", "skipped", "tool",
     "cosmetic", "refundable", "refused", "short", "class", "quality", "count" }
 
 -- Each method, the spell that does it and the least stack it takes.
@@ -117,6 +117,7 @@ end
 --- (`piece.added`) is listed, with its reasons. `piece` is BBB.DestroyLocal.piece's.
 function D.judge(piece, wornLevel)
     if type(piece) ~= "table" or piece.raised then return "out", "unread" end
+    if piece.playerHeld then return "out", "player_locked" end
     local method = methodOf(piece)
     if method == nil then return "out", "class" end
     if identityUnread(piece) then return "out", "unread" end
@@ -352,6 +353,7 @@ function D.piece(api, bag, slot, memo)
     piece.itemId = number(record.itemId)
     piece.count = number(record.count)
     piece.locked = flag(record.locked)
+    piece.playerHeld = BBB.Containers.playerHeld(bag, slot)
     piece.name = nameOf(piece.link)
     local location = locationAt(bag, slot)
     piece.guid = guidAt(location)
@@ -547,6 +549,7 @@ function BBB:DestroyLocalCheck(target)
     if piece.guid ~= target.guid then
         return nil, "slot_changed", { field = "guid", was = target.guid, now = piece.guid }
     end
+    if piece.playerHeld then return nil, "player_locked" end
     local verdict, why = D.judge(piece, wornLevel)
     if verdict ~= "listed" or methodOf(piece) ~= target.method then
         local reason = type(why) == "table" and why[1] or why

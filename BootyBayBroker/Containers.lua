@@ -39,8 +39,10 @@ BBB.Containers = Containers
 -- well clear of any shipping client's real limit, so a patch widens into headroom.
 local MAX_BAG_SLOTS = 20
 -- The widest id any supported client publishes is Retail's account-bank tab 16; the
--- floor is the Classic main bank (-1). The keyring (-2) and reagent bank (-3) are
--- excluded by the callers' own lists.
+-- floor is -1: the Classic main bank, and on Retail and WoW Forever the keyring
+-- (Enum.BagIndex.Keyring), which the callers' own lists keep out of every walk. Below it
+-- stand the Classic keyring (-2) and reagent bank (-3), and the modern clients' bank-tab
+-- indexes (-2, -3).
 local MIN_CONTAINER_INDEX = -1
 local MAX_CONTAINER_INDEX = 32
 
@@ -61,11 +63,25 @@ local function bagSlotCount(v)
     return math.floor(n)
 end
 
+-- Retail and WoW Forever also publish the bag counts as Constants.InventoryConstants,
+-- which Blizzard's own ContainerFrame.lua reads. Asked only where the global is absent, and
+-- never on a Classic client, whose shared binary may publish members it lacks.
+local function inventoryCount(name)
+    local constants = _G.Constants
+    local inventory = type(constants) == "table" and constants.InventoryConstants or nil
+    local n = type(inventory) == "table" and tonumber(inventory[name]) or nil
+    if n == nil or BBB.IS_RETAIL == true then return n end
+    if type(BBB.GetGameVersion) ~= "function" then return nil end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return (ok and version == "forever") and n or nil
+end
+
 -- Does this client have a reagent bag? Read as a yes/no, never iterated. Kept beside
 -- the bank walk because the legacy bank-bag start depends on it: a second copy could
 -- make the carried-bag and bank ranges overlap.
 local function hasReagentBag()
     local n = tonumber(_G.NUM_REAGENTBAG_SLOTS)
+    if _G.NUM_REAGENTBAG_SLOTS == nil then n = inventoryCount("NumReagentBagSlots") end
     return (n and n == n and n > 0) and true or false
 end
 
@@ -86,7 +102,8 @@ end
 -- the first bank bag on the legacy layout.
 local function carriedBags()
     local bags = { 0 }
-    local count = bagSlotCount(_G.NUM_BAG_SLOTS) or 4
+    local count = bagSlotCount(_G.NUM_BAG_SLOTS)
+        or (_G.NUM_BAG_SLOTS == nil and bagSlotCount(inventoryCount("NumBagSlots"))) or 4
     for i = 1, count do bags[#bags + 1] = i end
     local reagent = reagentBagIndex()
     if reagent ~= nil then bags[#bags + 1] = reagent end
@@ -400,12 +417,14 @@ function Containers.readApi()
 end
 
 -- How many slots `bag` has: 0 for a read that raised and for any answer that is not a
--- count in [0, ceiling] (NaN and the infinities included, which a `for` limit would
--- turn into a skipped bag or a frozen client). `ceiling` is the caller's own scan
--- bound; nil bounds the count by finiteness alone.
-function Containers.slotCountOf(api, bag, ceiling)
+-- count in [0, ceiling] (NaN and the infinities included, which a `for` limit would turn
+-- into a skipped bag or a frozen client). `ceiling` is the caller's own scan bound; nil
+-- bounds the count by finiteness alone. A count the client hands back as a secret raises,
+-- or with `quiet` (the item lock's walks) answers 0.
+function Containers.slotCountOf(api, bag, ceiling, quiet)
     local ok, n = pcall(api.slots, bag)
     if not ok then return 0 end
+    if quiet then n = BBB.PlainValue(n) end
     n = tonumber(n)
     if not n or n ~= n or n < 0 or n >= math.huge then return 0 end
     if ceiling ~= nil and n > ceiling then return 0 end
@@ -413,7 +432,13 @@ function Containers.slotCountOf(api, bag, ceiling)
 end
 
 -- One slot, both generations normalized into one record; nil for an empty slot (the
--- only way a free one is recognised) and for a read that raised.
+-- only way a free one is recognised), and nil and true for a read that raised or an answer
+-- that is no struct (a caller that reads one value takes both for an empty slot, as it
+-- always has). An answer, a count, an in-use state, an id or a quality the client hands back
+-- as a secret raises, and a secret bound or no-value flag is handed on as given. With `quiet`
+-- (the item lock's reads) nothing raises: a secret answer or count also answers nil and true,
+-- every field passes the secret predicate before any operator, and an in-use state the client
+-- will not show reads in use.
 --   count     the stack, a whole number >= 0
 --   locked    whether the client holds the slot mid-move
 --   link      the client's link, or nil
@@ -428,21 +453,45 @@ end
 --             the caller's to say (the post lane excludes only a positive `true`)
 -- With `into`, that table is filled and answered instead of a new one, so a walk that
 -- keeps no record passes one table for every slot: each read overwrites the last.
-function Containers.readSlot(api, bag, slot, into)
+local function infoFields(info)
+    return info.stackCount, info.isLocked, info.hyperlink, info.itemID, info.quality,
+        info.isBound, info.hasNoValue
+end
+
+function Containers.readSlot(api, bag, slot, into, quiet)
+    local plain = BBB.PlainValue
     local count, locked, link, clientId, quality, bound, noValue
     if api.modern then
         local ok, info = pcall(api.info, bag, slot)
-        if not ok or type(info) ~= "table" then return nil end
-        count, locked, link, clientId = info.stackCount, info.isLocked, info.hyperlink, info.itemID
-        quality, bound, noValue = info.quality, info.isBound, info.hasNoValue
+        if not ok then return nil, true end
+        if type(info) == "nil" then return nil end
+        if type(info) ~= "table" then return nil, true end
+        if not quiet then
+            count, locked, link, clientId, quality, bound, noValue = infoFields(info)
+        elseif plain(info) == nil then
+            return nil, true
+        else
+            ok, count, locked, link, clientId, quality, bound, noValue = pcall(infoFields, info)
+            if not ok then return nil, true end
+        end
     else
         -- texture, itemCount, locked, quality, readable, lootable, itemLink, isFiltered,
         -- noValue, itemID, isBound: read positionally or not at all.
         local ok, texture, itemCount, isLocked, q, _, _, hyperlink, _, nv, id, isBound =
             pcall(api.info, bag, slot)
-        if not ok or texture == nil then return nil end
+        if not ok then return nil, true end
+        if type(texture) == "nil" then return nil end
         count, locked, link, clientId = itemCount, isLocked, hyperlink, id
         quality, bound, noValue = q, isBound, nv
+    end
+    if quiet then
+        local shown = plain(count)
+        if shown == nil and type(count) ~= "nil" then return nil, true end
+        count = shown
+        shown = plain(locked)
+        if shown == nil and type(locked) ~= "nil" then shown = true end
+        locked = shown
+        clientId, quality, bound, noValue = plain(clientId), plain(quality), plain(bound), plain(noValue)
     end
     link = plainLink(link)
     local linkId, variant, representable = ParseItemLink(link)
@@ -465,6 +514,123 @@ function Containers.readSlot(api, bag, slot, into)
     record.bound = bound
     record.noValue = noValue
     return record
+end
+
+-- ── The cursor (BagSpaceAdapter.lua, ItemLockSort.lua) ──────────────────────
+-- What the two writers that pick a stack up read before and after their pickup. Each read
+-- is made inside a pcall, and a value the client marks secret raises there, read as no
+-- answer at all.
+do
+    local function callable(value) return type(value) == "function" end
+    local function plain(value)
+        if type(value) == "nil" then return nil end
+        local read = BBB.PlainValue(value)
+        if read == nil then error("secret", 0) end
+        return read
+    end
+    local function set(fn) if plain(fn()) then return true end return false end
+    local function present(fn) return plain(fn()) ~= nil end
+
+    -- The player's cursor: nil when empty and readable, else `cursor_busy` or
+    -- `cursor_unreadable`. Nothing is cleared here: it is the player's.
+    function Containers.cursorVerdict()
+        local reads = {
+            { _G.GetCursorInfo, present }, { _G.CursorHasItem, set },
+            { _G.SpellIsTargeting, set },
+        }
+        for _, read in ipairs(reads) do
+            if not callable(read[1]) then return "cursor_unreadable" end
+        end
+        for _, name in ipairs({ "SpellCanTargetItem", "SpellCanTargetItemID", "InRepairMode" }) do
+            local fn = rawget(_G, name)
+            if fn ~= nil then
+                if not callable(fn) then return "cursor_unreadable" end
+                reads[#reads + 1] = { fn, set }
+            end
+        end
+        for _, read in ipairs(reads) do
+            local ok, held = pcall(read[2], read[1])
+            if not ok then return "cursor_unreadable" end
+            if held then return "cursor_busy" end
+        end
+        return nil
+    end
+
+    -- The reads that prove what a pickup put on the cursor.
+    function Containers.cursorReadable()
+        local cursor, item = _G.C_Cursor, _G.C_Item
+        return type(cursor) == "table" and callable(cursor.GetCursorItem)
+            and type(item) == "table" and callable(item.GetItemGUID)
+            and callable(item.GetStackCount)
+    end
+
+    -- Whether the cursor holds exactly `source` ({ bag, slot, guid, count, itemId }), the
+    -- stack a pickup named. Raises on an unreadable cursor; callers pcall it.
+    function Containers.holdsExactly(source)
+        local location = _G.C_Cursor.GetCursorItem()
+        if type(location) ~= "table" then return false end
+        local bag, slot = location:GetBagAndSlot()
+        if plain(bag) ~= source.bag or plain(slot) ~= source.slot then return false end
+        if plain(_G.C_Item.GetItemGUID(location)) ~= source.guid then return false end
+        if plain(_G.C_Item.GetStackCount(location)) ~= source.count then return false end
+        local kind, itemId = _G.GetCursorInfo()
+        return plain(kind) == "item" and plain(itemId) == source.itemId
+    end
+
+    -- Whether the cursor holds anything, an unreadable cursor counting as held.
+    function Containers.cursorHeld()
+        local okInfo, info = pcall(present, _G.GetCursorInfo)
+        local okHas, has = pcall(set, _G.CursorHasItem)
+        if not okInfo or not okHas then return true end
+        return info or has
+    end
+end
+
+-- ── The item lock's predicate (ItemLock.lua, Retail and WoW Forever) ─────────
+-- Every lane that offers or commits a carried stack asks one of these. False where the
+-- lock did not load; a lock that raised answers held.
+function Containers.playerHeld(bag, slot)
+    local lock = rawget(BBB, "ItemLock")
+    if type(lock) ~= "table" or type(lock.held) ~= "function" then return false end
+    local ok, held = pcall(lock.held, bag, slot)
+    return not ok or held == true
+end
+
+-- Call `fn()` after any change to the locks or the lock's switch, for a surface that draws
+-- what they decide; false where the lock has not loaded.
+function Containers.onLockChange(fn)
+    local lock = rawget(BBB, "ItemLock")
+    if type(lock) ~= "table" or type(lock.onChange) ~= "function" or type(fn) ~= "function" then
+        return false
+    end
+    return pcall(lock.onChange, fn) == true
+end
+
+-- Whether any carried stack of `itemKey` is held.
+function Containers.playerHeldKey(itemKey)
+    local lock = rawget(BBB, "ItemLock")
+    if type(lock) ~= "table" or type(lock.heldKey) ~= "function" then return false end
+    local ok, held = pcall(lock.heldKey, itemKey)
+    return not ok or held == true
+end
+
+-- The base item ids with a lock away from the carried bags (in a bank, the mail or
+-- anywhere else), as a set; the second answer is true where the lock's read raised, which
+-- names every item. An empty set where the lock did not load or is switched off.
+function Containers.playerHeldAwayIds()
+    local lock = rawget(BBB, "ItemLock")
+    if type(lock) ~= "table" or type(lock.entries) ~= "function" then return {}, false end
+    local ok, ids = pcall(function()
+        local out = {}
+        if type(lock.enabled) == "function" and not lock.enabled() then return out end
+        for _, entry in ipairs(lock.entries()) do
+            local id = entry.away and tonumber(tostring(entry.key):match("^i:(%d+)")) or nil
+            if id ~= nil then out[id] = true end
+        end
+        return out
+    end)
+    if not ok or type(ids) ~= "table" then return {}, true end
+    return ids, false
 end
 
 Containers.containerIndex = containerIndex

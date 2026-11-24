@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.80.2
+## Version: 0.81.3
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -77,6 +77,18 @@ BagHighlight.lua
 BagSpace.lua
 # Retail and WoW Forever only: no other manifest lists it.
 BagSpaceAdapter.lua
+# Retail and WoW Forever only: the item lock, then its put-back, which takes the lock's
+# private table at load.
+ItemLock.lua
+ItemLockSort.lua
+# Retail and WoW Forever only: the lock's button and mode, padlock, merchant cover and
+# spring-back in the bag windows, after the lock it listens to at load.
+ItemLockBags.lua
+# Retail and WoW Forever only: the lock under another addon's bags, after the bag window's file,
+# whose private table it takes at load.
+ItemLockReach.lua
+# Retail and WoW Forever only: the lock's trace, after the lock it listens to at load.
+ItemLockTrace.lua
 # Retail and WoW Forever only: no other manifest lists it.
 BoundGear.lua
 # Retail and WoW Forever only: no other manifest lists it.
@@ -193,11 +205,20 @@ FerrymanLink.lua [AllowLoadGameType camelot]
 WaylaidData_Camelot.lua [AllowLoadGameType camelot]
 WaylaidTooltip.lua [AllowLoadGameType camelot]
 CraftLearn.lua
+# WoW Forever only: the farm list. The yields document, its decoder, the reader of the farm
+# documents the desktop app delivers (which takes Bridge.lua's hand-off at load) and the model,
+# which take them while its page shows (camelot alone loads these).
+FarmYieldsData_Camelot.lua [AllowLoadGameType camelot]
+FarmYields.lua [AllowLoadGameType camelot]
+FarmDocuments.lua [AllowLoadGameType camelot]
+Farms.lua [AllowLoadGameType camelot]
 # WoW Forever only: the farm routes, offered where Ferryman is installed (camelot alone loads
-# these). The generated data, the reader and follower, which take it at login, then the section.
+# these). The generated data, the reader and follower, which take it at login, the route
+# cards, then the Farm routes page that holds the farm list and the cards.
 FarmRouteData_Camelot.lua [AllowLoadGameType camelot]
 FarmRoute.lua [AllowLoadGameType camelot]
 FarmRouteView.lua [AllowLoadGameType camelot]
+FarmsView.lua [AllowLoadGameType camelot]
 # WoW Forever only: where chests have been found, drawn by the addon that draws the farm
 # routes' loop (camelot alone loads these). The generated data, then the file that takes it
 # at login and hands it over; FarmRoute.lua lends it that addon's two mark calls. Then the
@@ -220,6 +241,8 @@ LiveSlots.lua
 PasteImport.lua
 # WoW Forever only: loot sightings, after the files it reads (Ledger.lua, Containers.lua, Bags.lua).
 Sightings.lua [AllowLoadGameType camelot]
+# WoW Forever only: where services stand and what vendors offer, after Ledger.lua (CharacterDb).
+WorldFacts.lua [AllowLoadGameType camelot]
 # Retail and WoW Forever only: the price call other addons may use (API.md).
 API.lua
 # Retail and WoW Forever only: the local stores' keys from the known realm, and their repair.

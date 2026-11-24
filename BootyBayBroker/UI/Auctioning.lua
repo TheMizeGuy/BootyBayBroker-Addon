@@ -853,6 +853,9 @@ local function figureSource(model, wide)
         elseif live.basis == "floor" then
             return metaText(TEXT.floorHeld(), age), tick, nil, age
         end
+        if live.own then
+            return BBB.FormatLabel("AUC_SOURCE_LIVE_OWN", "your listing · %s", age), tick, nil, age
+        end
         return BBB.FormatLabel("AUC_SOURCE_LIVE", "lowest listing · %s", age), tick, nil, age
     end
     local estimate = type(model.estimate) == "table" and model.estimate or nil
@@ -2161,8 +2164,8 @@ function myProvider:hoverLines(_, index, write)
         if type(now) ~= "number" then return end
         local ago = (ageWords(math.max(0, math.floor(now - held.at))))
         if held.lowestCopper == nil then
-            write:Text(BBB.FormatLabel("AUC_SOURCE_LIVE_EMPTY", "nobody else is selling it · %s",
-                ago))
+            write:Text(surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_EMPTY",
+                "nobody else is selling it · %s", ago), held.bait))
             return
         end
         local lowest = surface.coins(held.lowestCopper)
@@ -3443,6 +3446,12 @@ end
 -- A row's estimate on its hover where its list laid no column for it and the item's own
 -- tooltip, whose price block draws the estimate under the Prices switch, does not say it.
 function queueProvider:hoverLines(_, index, write)
+    -- A row the lock refuses for another locked stack keeps its sentence; the way past it is here.
+    local model = self.rows[index]
+    if type(model) == "table" and model.state == "blocked" and model.reason == "player_locked"
+        and model.sentence == label("ITEM_LOCK_OTHER_STACK", "A stack of this is locked.") then
+        write:Text(label("ITEM_LOCK_OTHER_STACK_TIP", "Bank the locked stack to post the rest."))
+    end
     if surface.soldListed(self) then return end
     if ask("Preference", "tooltip") == true then return end
     local text = surface.soldCell(self.rows[index], true)
@@ -3741,6 +3750,11 @@ local function refillQueue()
     -- The player's filter, here so every per-row cache below follows the rows shown; the
     -- head still counts every row (queueProvider.allRows).
     queueProvider.allRows = rows
+    for _, model in ipairs(rows) do
+        if model.taskUid == selected and selected ~= nil then
+            surface.pickedRow = { uid = selected, itemId = model.itemId or model.displayItemId }
+        end
+    end
     rows = surface.filterRows(rows)
     queueProvider.rows = rows
     local deposit, why = nil, nil
@@ -4177,14 +4191,14 @@ local function buildQueuePane(view, host)
     local rowHeight = buildHead(pane, TEXT.postQueue)
     pane._kind = view.kind
     if surface.filterOffered() then surface.buildFilter(view, pane) end
-    -- The counters' hover, over the line while it says how many searches are left: a
-    -- frame of its own, since a text region takes no pointer.
+    -- The counters' hover, over the line while it says how many searches are left or the
+    -- item lock leaves something out (surface.placeCountsHover): a frame of its own, since a
+    -- text region takes no pointer.
     pane.countsHover = UI.Frame(pane, {})
     if pane.countsHover ~= nil then
         call(pane.countsHover, "EnableMouse", true)
-        if type(UI.AttachTooltip) == "function" then
-            UI.AttachTooltip(pane.countsHover, { bodyFn = TEXT.budgetTip })
-        end
+        call(pane.countsHover, "SetScript", "OnEnter", function(owner) surface.countsEnter(owner) end)
+        call(pane.countsHover, "SetScript", "OnLeave", function(owner) surface.countsLeave(owner) end)
         call(pane.countsHover, "Hide")
     end
     pane.list = UI.List(pane, {
@@ -7970,6 +7984,83 @@ function surface.rulesHead(pane)
     return true
 end
 
+-- ── What the item lock leaves out, on the counters' hover ───────────────────
+
+-- The lock's lines (Retail and WoW Forever): how many locked stacks the list leaves out,
+-- then each good whose free stacks it leaves out beside a locked one, and the way past that
+-- once. Empty where the lock leaves nothing out.
+surface.LOCK_NAMES_MAX = 6
+
+function surface.lockLines()
+    local out = {}
+    local held = ask("AHPostLockHidden")
+    if type(held) ~= "table" then return out end
+    local stacks = tonumber(held.stacks) or 0
+    if stacks > 0 then
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        if type(BBB.ItemLockMark) == "function" then words = BBB.ItemLockMark(words) end
+        out[#out + 1] = BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", words, stacks)
+    end
+    local items = type(held.items) == "table" and held.items or {}
+    for index, item in ipairs(items) do
+        if index > surface.LOCK_NAMES_MAX then
+            out[#out + 1] = BBB.FormatLabel("UI_DASH_TODO_MORE", "… and %d more",
+                #items - surface.LOCK_NAMES_MAX)
+            break
+        end
+        local name = surface.rowName({ itemId = item.itemId, link = item.link })
+            or TEXT.itemFallback(item.itemId)
+        out[#out + 1] = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", name,
+            label("ITEM_LOCK_OTHER_STACK", "A stack of this is locked."))
+    end
+    if #items > 0 then
+        out[#out + 1] = label("ITEM_LOCK_OTHER_STACK_TIP", "Bank the locked stack to post the rest.")
+    end
+    return out
+end
+
+-- The counters' hover over `region` while the budget's count stands (`budget`) or the lock
+-- leaves something out; down otherwise, so the region's own hover (the whole words of cut
+-- text) stands.
+function surface.placeCountsHover(pane, region, budget)
+    local hover = pane.countsHover
+    if hover == nil then return end
+    local lines = surface.lockLines()
+    hover._budget, hover._lockLines, hover._region = budget == true, lines, region
+    call(hover, "ClearAllPoints")
+    if region ~= nil and (budget == true or #lines > 0) then
+        call(hover, "SetPoint", "TOPLEFT", region, "TOPLEFT", 0, 0)
+        call(hover, "SetPoint", "BOTTOMRIGHT", region, "BOTTOMRIGHT", 0, 0)
+        call(hover, "Show")
+    else
+        call(hover, "Hide")
+    end
+end
+
+-- What the region under the hover already says on its own hover leads: its whole words
+-- where the client cut them.
+function surface.countsEnter(owner)
+    local tip = rawget(_G, "GameTooltip")
+    local lines = type(owner) == "table" and owner._lockLines or nil
+    if type(tip) ~= "table" or type(UI.TooltipLine) ~= "function" then return end
+    if not owner._budget and (lines == nil or #lines == 0) then return end
+    if not call(tip, "SetOwner", owner, "ANCHOR_RIGHT") then return end
+    local region = owner._region
+    if BBB.PlainValue(call(region, "IsTruncated")) == true then
+        local whole = call(region, "GetText")
+        if type(whole) == "string" and whole ~= "" then UI.TooltipLine(tip, "title", whole) end
+    end
+    if owner._budget then UI.TooltipLine(tip, "line", TEXT.budgetTip()) end
+    for _, text in ipairs(lines or {}) do UI.TooltipLine(tip, "pair", text) end
+    call(tip, "Show")
+end
+
+function surface.countsLeave(owner)
+    local tip = rawget(_G, "GameTooltip")
+    if type(tip) ~= "table" then return end
+    if rawequal(BBB.PlainValue(call(tip, "GetOwner")), owner) then call(tip, "Hide") end
+end
+
 local function paintQueueHead(pane, state, status, compact)
     if surface.rulesHead(pane) then return true end
     if not ROWLESS_STATES[state] then
@@ -8020,23 +8111,13 @@ local function paintQueueHead(pane, state, status, compact)
         else
             setResolver(pane.counts, counts)
         end
-        local hover = pane.countsHover
-        if hover ~= nil then
-            call(hover, "ClearAllPoints")
-            if budget then
-                call(hover, "SetPoint", "TOPLEFT", pane.counts, "TOPLEFT", 0, 0)
-                call(hover, "SetPoint", "BOTTOMRIGHT", pane.counts, "BOTTOMRIGHT", 0, 0)
-                call(hover, "Show")
-            else
-                call(hover, "Hide")
-            end
-        end
+        surface.placeCountsHover(pane, pane.counts, budget == true)
         return true
     end
     -- The two rowless states render their own sentence over pane 2 (the list's empty
-    -- view) and no counter at all.
+    -- view) and no counter at all; what the lock left out is said on the head's title.
     clearLabel(pane.counts)
-    call(pane.countsHover, "Hide")
+    surface.placeCountsHover(pane, pane.title, false)
     return true
 end
 
@@ -8530,6 +8611,11 @@ function surface.undercutLine(live)
         local said = bait ~= nil and tonumber(bait.units) ~= nil and tonumber(bait.percent) ~= nil
         local listing = said and surface.coins(lowest) or nil
         if listing == nil then return nil end
+        if live.own then
+            -- Matched to the player's own listing, which no undercut is taken off.
+            return surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_OWN_AT",
+                "your listing %s · %s", listing, (ageWords(live.ageSeconds))), bait)
+        end
         return surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s",
             listing, (ageWords(live.ageSeconds))), bait)
     end
@@ -10108,6 +10194,15 @@ function BBB:AuctioningRefresh()
         advanceFrom = nil
         advanceAfterPost(from)
     end
+    -- A lock that took the picked row off the list lets the pick go, saying nothing: the
+    -- player's own press moved it, or a hold the lock took at the bags' settle with no notice
+    -- of its own (ItemLock.lua, Retail and WoW Forever).
+    local lockMoved = surface.lockMoved or surface.pickedLocked()
+    surface.lockMoved = nil
+    if lockMoved and selected ~= nil and not pressInFlight()
+        and type(ask("AHPostRow", selected)) ~= "table" then
+        moveFocus(nil, true)
+    end
     -- The rows' own sentences are spelled as they are read, so the mount on screen says
     -- its money form before the refill (surface.fitMoney).
     for _, view in ipairs(views) do
@@ -10469,3 +10564,33 @@ local function ensureListener()
 end
 
 ensureListener()
+
+-- Whether the item of the picked row, as the list last drew it, has a carried stack the lock
+-- holds now.
+function surface.pickedLocked()
+    local picked, containers = surface.pickedRow, BBB.Containers
+    if type(picked) ~= "table" or picked.uid ~= selected or picked.itemId == nil
+        or type(containers) ~= "table" or type(containers.playerHeldKey) ~= "function" then
+        return false
+    end
+    return containers.playerHeldKey(picked.itemId) == true
+end
+
+-- A lock pressed or released moves nothing in the bags, so no bag event re-reads the bags
+-- list; the lock's own notice does (ItemLock.lua, Retail and WoW Forever only).
+function surface.lockChanged()
+    ask("AHPostMarkDirty")
+    surface.lockMoved = true
+    local shown = false
+    for _, view in ipairs(views) do
+        if viewIsVisible(view) then shown = true else view.dirty = true end
+    end
+    if shown then scheduleRefresh() end
+end
+
+do
+    local itemLock = rawget(BBB, "ItemLock")
+    if type(itemLock) == "table" and type(itemLock.onChange) == "function" then
+        pcall(itemLock.onChange, function() surface.lockChanged() end)
+    end
+end

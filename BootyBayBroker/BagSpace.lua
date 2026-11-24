@@ -72,6 +72,7 @@ end
 
 -- Why a stack is left out, the first rung that holds, or nil.
 function P.leftOutReason(s, kept, toolIds, objectives)
+    if s.held then return "player_locked" end
     if s.locked then return "locked" end
     if s.link == nil or s.itemId == nil or (tonumber(s.count) or 0) < 1 or s.unsure then
         return "unreadable"
@@ -125,7 +126,7 @@ function P.stackBefore(a, b)
 end
 
 function P.combinable(s)
-    return not s.locked and s.link ~= nil and s.itemId ~= nil
+    return not s.held and not s.locked and s.link ~= nil and s.itemId ~= nil
         and (tonumber(s.count) or 0) >= 1 and not s.refundable
         and type(s.maxStack) == "number" and s.maxStack > 1 and s.count < s.maxStack
 end
@@ -548,6 +549,7 @@ function P.readStack(api, bag, slot, memo, light)
     local location, locationRaised = P.location(bag, slot)
     local guid, guidRaised = P.guidAt(location)
     r.guid, r.unsure = guid, locationRaised or guidRaised
+    r.held = BBB.Containers.playerHeld(bag, slot)
     if r.link ~= nil then r.maxStack = P.maxStackOf(r.link, memo) end
     local id = P.whole(r.itemId, 1, P.MAX_ITEM_ID)
     r.itemId = id
@@ -1002,6 +1004,12 @@ end
 
 function P.sync()
     local state = P.state
+    -- A lock pressed or released moves what the list offers with no bag event: heard once,
+    -- here, because the lock loads after this file.
+    local C = BBB.Containers
+    if not P.lockHeard and type(C) == "table" and callable(C.onLockChange) then
+        P.lockHeard = C.onLockChange(P.changed)
+    end
     local loot = P.lootWanted()
     if not loot then state.lootOpen = false end
     P.want("LOOT_OPENED", loot)

@@ -20,7 +20,7 @@
 --   BBB:OnPreferenceChanged(fn)        fn(id) after any change, by any route
 --   BBB:PreferenceChanged(id)          for a module that wrote its own cell
 --
--- A declaration: `id`, `page` ("general", "game", "auction"), `group`, `kind` ("toggle",
+-- A declaration: `id`, `page` ("general", "game", "auction", "locks"), `group`, `kind` ("toggle",
 -- "choice", "number", "money"), `default` (a value, or a function for one the install
 -- decides), `read(self)` and `write(self, value)`, and optionally `offered(self)`,
 -- `needs` (the id of the toggle it depends on), `beside` (the id of a toggle whose line
@@ -38,7 +38,7 @@ local label = BBB.LocaleLabel
 
 local registry = { order = {}, byId = {}, listeners = {} }
 
-local PAGES = { general = 1, game = 2, auction = 3 }
+local PAGES = { general = 1, game = 2, auction = 3, locks = 4 }
 local KINDS = { toggle = true, choice = true, number = true, money = true }
 
 local function callable(value) return type(value) == "function" end
@@ -320,12 +320,42 @@ declare({
     end,
 }, cell("chat", "watch"))
 
+-- Farming, WoW Forever only, on the General tab: In game has no row to spare. First the travel
+-- planner's own switch (FerrymanLink.lua), kept by the addon that plans the trips: drawn only
+-- where that addon answers both its calls, and Restore defaults leaves it as that addon has
+-- it.
+declare({
+    id = "travel", page = "general", group = "farming", kind = "toggle", default = true,
+    offered = function(self) return answers(self, "TravelPlannerOffered") end,
+    read = function(self) return self:TravelPlanner() end,
+    write = function(self, on) return self:SetTravelPlanner(on) == true end,
+    atDefault = function() return true end,
+    label = function() return label("PREF_TRAVEL_LABEL", "Travel planner") end,
+    text = function() return label("PREF_TRAVEL", "Plan trips anywhere") end,
+})
+
+-- Farms: the Farm routes page and the chest marks (FarmsView.lua, ChestMarks.lua), on until
+-- switched off. Off, at once the chest button leaves the map, the marks are taken back and a
+-- ride or a farm's trip the addon started stops (each file hears the change); the page's
+-- sidebar row is decided when the sidebar is built. Farms.lua's BBB:FarmsOn reads it.
+declare({
+    id = "farms", page = "general", group = "farming", kind = "toggle", default = true,
+    command = "/bbb farms",
+    offered = function(self)
+        return self:ProfileTable("farms") ~= nil
+            and (answers(self, "FarmsPageOffered") or answers(self, "ChestMarksOffered"))
+    end,
+    label = function() return label("PREF_FARMS_LABEL", "Farms") end,
+    text = function() return label("PREF_FARMS", "Routes and chests") end,
+}, cell("farms", "enabled"))
+
 -- Where chests have been found, as marks on the map (ChestMarks.lua: WoW Forever, where the
--- addon that draws them is installed), and under it, offered only while that is on, the
--- kinds that take lockpicking. A change is handed over at once. On the General tab: In
--- game has no row to spare. The world map's chest menu writes the same two cells.
+-- addon that draws them is installed), drawn only while Farms is on, and under it, offered
+-- only while that is on, the kinds that take lockpicking. A change is handed over at once.
+-- The world map's chest menu writes the same two cells.
 local function chestsOffered(self)
     return answers(self, "ChestMarksOffered") and self:ProfileTable("chests") ~= nil
+        and answers(self, "FarmsOn")
 end
 
 local function chestsApply(self)
@@ -337,8 +367,8 @@ end
 local function chestsHidden(self) return answers(self, "ChestKindsHidden") end
 
 declare({
-    id = "chests", page = "general", group = "map", kind = "toggle", default = true,
-    offered = chestsOffered, apply = chestsApply,
+    id = "chests", page = "general", group = "farming", kind = "toggle", default = true,
+    needs = "farms", offered = chestsOffered, apply = chestsApply,
     atDefault = function(self) return self:Preference("chests") ~= false and not chestsHidden(self) end,
     reset = function(self)
         local t = self:ProfileTable("chests")
@@ -347,7 +377,7 @@ declare({
         return true
     end,
     label = function() return label("PREF_CHESTS_LABEL", "Chests") end,
-    text = function() return label("PREF_CHESTS", "Chests on the map") end,
+    text = function() return label("PREF_CHESTS", "On the map") end,
     hint = function()
         return label("PREF_CHESTS_HINT",
             "Places where players have found chests; one is not always there.")
@@ -355,11 +385,11 @@ declare({
 }, cell("chests", "marks"))
 
 declare({
-    id = "chests.locked", page = "general", group = "map", kind = "toggle", default = false,
+    id = "chests.locked", page = "general", group = "farming", kind = "toggle", default = false,
     needs = "chests", apply = chestsApply,
     offered = function(self) return chestsOffered(self) and self:Preference("chests") == true end,
-    label = function() return label("PREF_CHESTS_LOCKED_LABEL", "Lockpicking") end,
-    text = function() return label("PREF_CHESTS_LOCKED", "Locked boxes too") end,
+    label = function() return label("PREF_CHESTS_LOCKED_LABEL", "Locked chests") end,
+    text = function() return label("PREF_CHESTS_LOCKED", "Show them too") end,
 }, cell("chests", "locked", true))
 
 -- In the game: what the addon draws on the game's own windows.
@@ -1062,3 +1092,55 @@ declare({
     end,
     label = function() return label("PREF_SELL_BAIT_PERCENT_LABEL", "How far under") end,
 })
+
+-- Whether the item lock has any effect (ItemLock.lua, which reads the cell the same way: the
+-- player's own choice, BBB.ITEM_LOCK_DEFAULT where they never made one). Off, every lock is
+-- kept and still followed. The switch is the Locked items tab's first row, and every other row
+-- of the tab hangs under it.
+declare({
+    id = "bags.lockEnabled", page = "locks", group = "locks", kind = "toggle",
+    default = function(self) return self.ITEM_LOCK_DEFAULT == true end,
+    offered = function(self)
+        return type(self.ItemLock) == "table" and self:ProfileTable("bags") ~= nil
+    end,
+    label = function() return label("UI_SETTINGS_ITEM_LOCK", "Locked items") end,
+    text = function() return label("PREF_BAGS_LOCK_ENABLED", "Lock items in your bags") end,
+    -- On hover: what a lock does, then whose switch it is and what off does.
+    hint = function()
+        return label("ITEM_LOCK_MODE_HINT", "They keep their slot after Clean Up. Merchants won't take them, and the addon never sells, posts or mails them.") .. "\n"
+            .. label("PREF_BAGS_LOCK_ENABLED_HINT", "Applies to all your characters. While off, "
+                .. "locked items are treated like any other. Your locks are kept.")
+    end,
+    -- Restore defaults clears the choice, so the switch follows the shipped default again.
+    reset = function(self)
+        local t = self:ProfileTable("bags")
+        if not t then return false end
+        t.lockEnabled = nil
+        return true
+    end,
+}, function(self)
+    local t = self:ProfileTable("bags")
+    if not t then return nil end
+    if type(t.lockEnabled) == "boolean" then return t.lockEnabled end
+    return self.ITEM_LOCK_DEFAULT == true
+end, function(self, on)
+    local t = self:ProfileTable("bags")
+    if not t then return false end
+    t.lockEnabled = on and true or false
+    return true
+end)
+
+-- Whether a locked stack goes back to its slot after the game's sort (ItemLockSort.lua,
+-- which reads the cell with unset as on). The switch stands under the list of locks on the
+-- Locked items tab, whose word names it.
+declare({
+    id = "bags.lockReturn", page = "locks", group = "locks", kind = "toggle", default = true,
+    needs = "bags.lockEnabled",
+    offered = function(self)
+        return type(self.ItemLock) == "table" and self:ProfileTable("bags") ~= nil
+    end,
+    label = function() return label("UI_SETTINGS_ITEM_LOCK", "Locked items") end,
+    text = function()
+        return label("PREF_BAGS_LOCK_RETURN", "Return locked items to their slots after Clean Up")
+    end,
+}, cell("bags", "lockReturn"))

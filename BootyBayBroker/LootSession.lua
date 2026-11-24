@@ -10,7 +10,8 @@
 -- than the slots the player took held; a gain at a counter, just after one, or from a
 -- container opened from the bags is never loot. A value the client marks secret costs
 -- that datum, never an error. The figure-carrying reads are on BBB._lootSessionShared,
--- which the frame takes at load; BBB:LootSessionReset carries no figure.
+-- which the frame takes at load; BBB:LootSessionReset and BBB:LootSessionListen carry no
+-- figure.
 
 local _, BBB = ...
 
@@ -75,6 +76,7 @@ local L = {
     inWorld = false,
     away = false,
     frac = 0,
+    listeners = {},
 }
 
 -- ── Client reads ────────────────────────────────────────────────────────────
@@ -292,6 +294,11 @@ function L.countKeys(items)
     return n
 end
 
+-- Each listener told of a credit as it lands (BBB:LootSessionListen).
+function L.tell(...)
+    for _, fn in ipairs(L.listeners) do pcall(fn, ...) end
+end
+
 -- `credit` more of `key`; a kind past the cap is refused and counted.
 function L.add(key, link, credit)
     local store = L.store(true)
@@ -301,6 +308,7 @@ function L.add(key, link, credit)
         local keys = L.int(store.keys, 0, LOOT_SESSION_MAX_KEYS) or L.countKeys(store.items)
         if keys >= LOOT_SESSION_MAX_KEYS then
             store.refused = math.min(L.MAX_WHOLE, (L.int(store.refused, 0, L.MAX_WHOLE) or 0) + credit)
+            L.tell("item", key, credit)
             return true
         end
         entry = { n = 0 }
@@ -309,10 +317,12 @@ function L.add(key, link, credit)
         store.keys = keys + 1
     end
     entry.n = math.min(L.MAX_COUNT, (L.int(entry.n, 0, L.MAX_COUNT) or 0) + credit)
+    L.tell("item", key, credit)
     return true
 end
 
 function L.addCoin(copper)
+    L.tell("coin", copper)
     local store = L.store(true)
     if store == nil then return end
     store.coin = math.min(L.MAX_COPPER, (L.int(store.coin, 0, L.MAX_COPPER) or 0) + copper)
@@ -395,6 +405,7 @@ function L.onCounter(event)
         L.counterClosedAt = L.now()
     end
     L.syncClock()
+    L.tell("counter", next(L.counters) ~= nil)
 end
 
 function L.onQuestTurnedIn()
@@ -827,6 +838,20 @@ end
 function L.notify()
     local repaint = L.shared.onChange
     if L.callable(repaint) then pcall(repaint) end
+end
+
+--- `fn(kind, ...)` as each credit lands: "item" with the key the session counts it under
+--- (an item id, or "<id>:<variant>") and how many, "coin" with the copper, and "counter" with
+--- whether a merchant, mail, bank, guild bank, auction or trade window is open now, told as
+--- one opens or closes. It carries no price, no link and no source. Answers whether `fn` is
+--- held.
+function BBB:LootSessionListen(fn)
+    if type(fn) ~= "function" then return false end
+    for _, held in ipairs(L.listeners) do
+        if rawequal(held, fn) then return true end
+    end
+    L.listeners[#L.listeners + 1] = fn
+    return true
 end
 
 --- A new session now, the frame's place and open state kept: the tally, the coin and the

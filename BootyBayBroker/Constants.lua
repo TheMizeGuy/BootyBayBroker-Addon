@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.80.2"
+BBB.PACKAGE_VERSION = "0.81.3"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -459,6 +459,12 @@ BBB.IN_GAME_PRICE_DELIVERY_ENABLED = true
 -- player's `/bbb screen` says. Read at call time; the helper has its own switch.
 BBB.SCREEN_EXPORT_ENABLED = true
 
+-- ── Kill switch: the farm documents ────────────────────────────────────────
+-- False and Bridge.lua takes none of the four farm documents' lines, so every farm surface
+-- reads the data files beside the addon as it did before the lane.
+-- Read as each line arrives.
+BBB.FARM_DOCUMENTS_DELIVERY_ENABLED = true
+
 -- ── The widest HORIZON either price lane will honour ────────────────────────
 -- Bounds the DISTANCE from now to a chunk's `expiresAt`, so a hand-edited stamp
 -- cannot make a window permanent. Seven days plus the producer's one-hour clock-skew
@@ -504,6 +510,9 @@ BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS = BBB.PRICE_LOW_OUTLIER_MIN_LISTINGS or 10
 BBB.BAIT_WALL_RATIO = 10
 BBB.BAIT_WALL_BAND_PERCENT = 5
 BBB.BAIT_MIN_STEP_GRAINS = 3
+-- The most units a run may hold where only the player's own stock stands past it
+-- (BBB.BaitSoleVerdict): more than a few cheap units there is a market, not a bait.
+BBB.BAIT_SOLE_MAX_RUN_UNITS = 20
 
 -- The in-game SHELL kill switch, here so it is readable on a build where the shell
 -- failed to load. False severs the window, the auction-house dock and the minimap
@@ -2115,6 +2124,33 @@ BBB.BAG_SPACE_MAX_KEPT = 200
 -- Player-authored, per profile: the items the player hid from the Auctioning tab's bags
 -- list (`db.profile.auctionHidden`, AHPost.lua; Retail and WoW Forever).
 BBB.AUCTION_HIDDEN_MAX = 200
+
+-- Player-authored, per character: the item lock (`BootyBayBrokerCharDB.itemLocks`,
+-- ItemLock.lua; Retail and WoW Forever). The lock press is refused from ITEM_LOCK_MAX on,
+-- while a lock reconciliation makes for a stack that took locked units is always
+-- admitted; a link longer than its cap is stored as none.
+BBB.ITEM_LOCK_MAX = 200
+BBB.ITEM_LOCK_LINK_MAX_BYTES = 255
+-- Whether the lock is on for a player who never set its switch (`bags.lockEnabled`, on
+-- Settings' Locked items tab).
+BBB.ITEM_LOCK_DEFAULT = false
+-- The put-back after the game's sort (ItemLockSort.lua): how long a call of the sort keeps
+-- its window open, the window's move budget (per lock, plus a fixed share), and the
+-- breaker across windows: this many windows in a row that each moved something, each
+-- armed within this many seconds of the put-back's own last move, and how long its
+-- stand-down rests before the next sort may put stacks back again.
+BBB.ITEM_LOCK_RETURN_SECONDS = 15
+BBB.ITEM_LOCK_RETURN_MOVES_PER_LOCK = 2
+BBB.ITEM_LOCK_RETURN_MOVES_EXTRA = 4
+BBB.ITEM_LOCK_BREAKER_WINDOWS = 3
+BBB.ITEM_LOCK_BREAKER_SECONDS = 2
+BBB.ITEM_LOCK_BREAKER_REST_SECONDS = 60
+-- After a loading screen's last signal, how long a look still counts as one the client
+-- may be delivering the bags in (ItemLock.lua): a lock missing then is away, never ended.
+BBB.ITEM_LOCK_WORLD_GRACE_SECONDS = 15
+-- The lock's trace (ItemLockTrace.lua): what the client did, kept in the character's own
+-- file; false records nothing.
+BBB.ITEM_LOCK_TRACE_ENABLED = true
 
 -- Re-creatable, account-wide: the last price, stack size, stack count and duration the
 -- player posted an item at, per market (`db.global.auctioningTerms`, AHPost.lua).

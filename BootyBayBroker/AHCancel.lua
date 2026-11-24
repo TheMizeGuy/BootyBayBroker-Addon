@@ -1304,6 +1304,23 @@ local function lowestOf(result)
             end
             return wall, nil
         end
+        -- Past a run of cheap units nobody but the player sells near their price
+        -- (BBB.BaitSoleVerdict): a listing is held against the first price another seller
+        -- holds past the run, and against nothing where nobody does.
+        local okSole, sole = false, nil
+        if wall == nil and callable(BBB.BaitSoleOfSearchResult) then
+            okSole, sole = pcall(BBB.BaitSoleOfSearchResult, BBB, result)
+        end
+        if okSole and type(sole) == "table" then
+            local past = tonumber(sole.nextCopper)
+            if past == nil then return nil, nil end
+            for _, row in ipairs(result.rows) do
+                local unit = type(row) == "table" and row.hasAllInfo ~= false and unitOf(row)
+                    or nil
+                if unit ~= nil and unit >= past then return past, unit end
+            end
+            return past, nil
+        end
     end
     for _, row in ipairs(result.rows) do
         if type(row) == "table" and row.hasAllInfo ~= false then
@@ -1318,7 +1335,9 @@ end
 -- answered, and not with nothing, so it is no "nobody else is selling" (AHPost.lua
 -- AHPostSnapshotVerdict reads its own the same way).
 local function setAsideOnly(result)
-    if type(result) ~= "table" or lowestOf(result) ~= nil then return false end
+    if type(result) ~= "table" then return false end
+    -- The rows as read: a lowest the bait rule answers as nobody else's is still an answer.
+    if type(result.rows) == "table" and unitOf(result.rows[1]) ~= nil then return false end
     return (tonumber(result.versionDropped) or 0) + (tonumber(result.versionUnread) or 0) > 0
 end
 

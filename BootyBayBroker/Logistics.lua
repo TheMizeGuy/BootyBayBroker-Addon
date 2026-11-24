@@ -132,6 +132,7 @@ local BLOCKED_TEXT = {
         return label("LOGISTICS_BLOCKED_ACTION_BLOCKED",
             "the game blocked this; do it yourself and this list updates.")
     end,
+    player_locked = function() return label("ITEM_LOCK_REASON", "Locked") end,
 }
 
 --- The rendered sentence for a `task_blocked` code, or nil for one this build has
@@ -888,6 +889,10 @@ local function rowRecord(self, task)
     return row
 end
 
+-- The view's helpers and word tables, held in one file-level table: the main chunk is
+-- near Lua 5.1's 200-local ceiling.
+local S = {}
+
 -- ── The warehouse's own source: the player's rules (Warehouse.lua) ──────────
 -- The Warehouse section also lists the moves the player's own rules want
 -- (`BBB:WarehouseLocalMoves()`, `origin = "local"`, a `localKey` for a uid). They are not
@@ -902,7 +907,9 @@ local function warehouseAsk(self, name, ...)
 end
 
 local function localWarehouseRows(self)
-    local rows = warehouseAsk(self, "WarehouseLocalMoves")
+    local rows, info = warehouseAsk(self, "WarehouseLocalMoves")
+    -- The rules' moves only locked stacks could make, which no row offers.
+    S.lockRules = type(info) == "table" and tonumber(info.lockHidden) or 0
     if type(rows) ~= "table" then return {} end
     return rows
 end
@@ -926,6 +933,83 @@ end
 -- of each, so the note line can name it. Rewritten on every read.
 local coveredPlanMoves = { count = 0, itemIds = {} }
 
+-- ── The rows the lock leaves out ────────────────────────────────────────────
+-- A plan row only locked stock could fill is no row: each family's adapter says which of a
+-- section's rows the lock alone stands in the way of, and those are kept aside for the
+-- section's hover and a family-wide refusal's receipt. The presses still refuse a locked
+-- stack themselves.
+S.HELD_ONLY = { warehouse = "MoveHeldOnly", vendor = "VendorSellHeldOnly",
+    mail = "MailHeldOnly", destroy = "DestroyHeldOnly" }
+S.lockHidden = {}
+
+-- A row of this character's plan whose item a lock holds a stack of. A Warehouse move
+-- something refused other than the shut bank is not asked: its read answers on the bags alone
+-- only for that.
+function S.lockCandidate(sectionId, row)
+    if type(row) ~= "table" or row.origin == "local" or type(row.taskUid) ~= "string" then
+        return false
+    end
+    if row.blocked and ((sectionId == "warehouse" and row.reason ~= "house_closed")
+        or row.reason == "wrong_realm" or row.reason == "wrong_character") then
+        return false
+    end
+    if row.family == "vendor_buy" or row.direction == "buy" then return false end
+    local keys = type(row.itemKeys) == "table" and #row.itemKeys > 0 and row.itemKeys
+        or { row.itemKey }
+    for _, key in ipairs(keys) do
+        if type(key) == "string" and BBB.Containers.playerHeldKey(key) then return true end
+    end
+    return false
+end
+
+-- `rows` without the plan rows the lock alone stands in the way of.
+function S.leaveLockedOut(self, sectionId, rows)
+    local hidden = {}
+    S.lockHidden[sectionId] = hidden
+    local method = S.HELD_ONLY[sectionId]
+    if type(rows) ~= "table" or method == nil or type(self[method]) ~= "function" then
+        return rows
+    end
+    local uids = {}
+    for _, row in ipairs(rows) do
+        if S.lockCandidate(sectionId, row) then uids[#uids + 1] = row.taskUid end
+    end
+    if #uids == 0 then return rows end
+    local ok, refused = pcall(self[method], self, uids)
+    if not ok or type(refused) ~= "table" then return rows end
+    local kept = {}
+    for _, row in ipairs(rows) do
+        if type(row.taskUid) == "string" and refused[row.taskUid] == true
+            and S.lockCandidate(sectionId, row) then
+            hidden[#hidden + 1] = row
+        else
+            kept[#kept + 1] = row
+        end
+    end
+    return kept
+end
+
+--- The task uids a fresh read of a section's rows leaves out for the lock, as a set (the
+--- Tasks section leaves the same tasks out).
+function BBB:LogisticsLockHiddenUids(sectionId)
+    local out = {}
+    if KIND_OF_SECTION[sectionId] == nil then return out end
+    self:LogisticsRows(sectionId)
+    for _, row in ipairs(S.lockHidden[sectionId] or {}) do
+        if type(row.taskUid) == "string" then out[row.taskUid] = true end
+    end
+    return out
+end
+
+--- How many of a section's rows the last read left out for the lock: plan rows, and on the
+--- Warehouse the rules' moves.
+function BBB:LogisticsLockHidden(sectionId)
+    local hidden = S.lockHidden[sectionId]
+    local n = type(hidden) == "table" and #hidden or 0
+    if sectionId == "warehouse" then n = n + (S.lockRules or 0) end
+    return n
+end
+
 -- A plan move whose bank leg cannot be read waits on the bank, as a rule's move does. The
 -- leg is read as the adapter reads it (`BBB:MoveEndpoint`): shut only on its own
 -- `house_closed`, never on a frame a bag addon may hide. The row's key stays its moveUid.
@@ -945,7 +1029,8 @@ end
 
 --- The section's rows, in display order, plus the count this build could not read. A
 --- task routed to another section is skipped per row; one the choke refuses is still a
---- row, carrying its refusal word.
+--- row, carrying its refusal word; one only locked stock could fill is no row
+--- (`BBB:LogisticsLockHidden` counts those).
 function BBB:LogisticsRows(sectionId)
     local wanted = KIND_OF_SECTION[sectionId]
     if wanted == nil then return nil, 0 end
@@ -954,6 +1039,7 @@ function BBB:LogisticsRows(sectionId)
         local planRows, skipped = self:LogisticsPlanRows(sectionId)
         if planRows == nil then
             coveredPlanMoves = { count = 0, itemIds = {} }
+            S.lockHidden[sectionId] = {}
             -- No plan: the rules alone are the list, and a player with rules and
             -- nothing to move has an EMPTY list, not a missing one.
             if #local_ == 0 and not hasLocalRules(self) then return nil, 0 end
@@ -981,9 +1067,10 @@ function BBB:LogisticsRows(sectionId)
             end
         end
         coveredPlanMoves = { count = covered, itemIds = coveredIds }
-        return merged, skipped
+        return S.leaveLockedOut(self, sectionId, merged), skipped
     end
-    return self:LogisticsPlanRows(sectionId)
+    local rows, skipped = self:LogisticsPlanRows(sectionId)
+    return S.leaveLockedOut(self, sectionId, rows), skipped
 end
 
 --- The plan's own rows for a section, exactly as the plan choke answers them, with
@@ -1086,10 +1173,6 @@ function BBB:LogisticsState(sectionId, rows)
 end
 
 -- ── The rendered copy for each state ────────────────────────────────────────
-
--- The view's helpers and word tables, held in one file-level table: the main chunk is
--- near Lua 5.1's 200-local ceiling.
-local S = {}
 
 -- Set (or clear, with nil) the row a section has selected, swept with the ticks.
 function S.setSelected(sectionId, key, sequence)
@@ -1415,6 +1498,7 @@ S.rowReason = {
     task_list = function() return label("LOGISTICS_REASON_TASK_LIST", "task list") end,
     -- A destroy row whose stacks the player combines in the bags first.
     combine = function() return label("LOGISTICS_REASON_COMBINE", "combine stacks") end,
+    player_locked = function() return label("LOGISTICS_REASON_LOCKED", "locked") end,
 }
 
 -- The shut window each section's waiting rows name.
@@ -2119,6 +2203,55 @@ function S.planStateModel(self, sectionId, state, detail, total)
     }
 end
 
+-- The words for `n` rows the lock leaves out, as the Destroy page's and Bag space's hovers say
+-- them.
+function S.lockWords(n)
+    local words = label("ITEM_LOCK_REASON", "Locked")
+    if type(BBB.ItemLockMark) == "function" then words = BBB.ItemLockMark(words) end
+    return BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", words, n)
+end
+
+function S.lockEnter(owner, sectionId)
+    local n = BBB:LogisticsLockHidden(sectionId)
+    local tip = rawget(_G, "GameTooltip")
+    if n == 0 or type(tip) ~= "table" or type(UI.TooltipLine) ~= "function" then return end
+    if not pcall(tip.SetOwner, tip, owner, "ANCHOR_TOPLEFT") then return end
+    UI.TooltipLine(tip, "pair", S.lockWords(n))
+    call(tip, "Show")
+end
+
+function S.lockLeave(owner)
+    local tip = rawget(_G, "GameTooltip")
+    if type(tip) == "table" and call(tip, "GetOwner") == owner then call(tip, "Hide") end
+end
+
+-- A hover over `region` (a label of the section's), shown only while the lock leaves a row out.
+function S.lockTip(parent, region, sectionId)
+    if parent == nil or region == nil or type(rawget(_G, "CreateFrame")) ~= "function" then
+        return nil
+    end
+    local ok, tip = pcall(_G.CreateFrame, "Frame", nil, parent)
+    if not ok or type(tip) ~= "table" then return nil end
+    call(tip, "SetAllPoints", region)
+    call(tip, type(tip.SetMouseMotionEnabled) == "function" and "SetMouseMotionEnabled"
+        or "EnableMouse", true)
+    call(tip, "SetScript", "OnEnter", function(self) S.lockEnter(self, sectionId) end)
+    call(tip, "SetScript", "OnLeave", S.lockLeave)
+    call(tip, "Hide")
+    return tip
+end
+
+-- The two hovers stand where their label says something and the lock left a row out: the
+-- count while the plan list is on screen, the empty state while it stands in the list's place.
+function S.showLockTips(view, tabbed)
+    local any = BBB:LogisticsLockHidden(view.sectionId) > 0
+    local planShown = not (tabbed and view.tab == tabbed.localTab)
+    local counted = type(view.metaBase) == "string" and view.metaBase ~= ""
+    call(view.metaTip, (any and planShown and counted) and "Show" or "Hide")
+    local stated = view.planState ~= nil and call(view.planState, "IsShown") == true
+    call(view.stateTip, (any and planShown and stated) and "Show" or "Hide")
+end
+
 -- Show the plan pane's state view for `state`, or hide it (`state` nil).
 function S.paintPlanState(self, view, state, detail, total)
     local pane = view.planState
@@ -2192,7 +2325,7 @@ local COLUMNS = {
 S.stateReasons = {
     waiting = { "bank", "mailbox", "merchant" },
     blocked = { "wrong_realm", "wrong_character", "plan_stale", "adapter_disabled",
-        "in_combat" },
+        "in_combat", "player_locked" },
     ready = { "task_list" },
 }
 S.STATE_ORDER = { "waiting", "blocked", "ready" }
@@ -4926,11 +5059,21 @@ function BBB:RefreshLogisticsSection(sectionId)
     end
 
     if snapshot ~= nil then
+        -- `task_shown` is a display fact: a row the lock leaves out is never drawn and sends
+        -- none. A family-wide refusal is about the family, so a row the lock hides still
+        -- carries it where no drawn row does.
         recordShown(self, snapshot, rows)
+        local blockable = rows
+        local hidden = S.lockHidden[sectionId] or {}
+        if #hidden > 0 then
+            blockable = {}
+            for _, row in ipairs(rows) do blockable[#blockable + 1] = row end
+            for _, row in ipairs(hidden) do blockable[#blockable + 1] = row end
+        end
         if state == "adapter-off" then
-            recordFamilyBlock(self, snapshot, sectionId, "adapter_disabled", rows)
+            recordFamilyBlock(self, snapshot, sectionId, "adapter_disabled", blockable)
         elseif state == "not-verified" then
-            recordFamilyBlock(self, snapshot, sectionId, "adapter_unsupported", rows)
+            recordFamilyBlock(self, snapshot, sectionId, "adapter_unsupported", blockable)
         end
     end
 
@@ -5042,6 +5185,7 @@ function BBB:RefreshLogisticsSection(sectionId)
     if tabbed then applyTab(view) end
 
     if sectionId == "mail" then paintSendRetry(self) end
+    S.showLockTips(view, tabbed)
     reflow(view)
     if sectionId == "mail" then S.gateMail(view) end
     return true
@@ -5763,6 +5907,13 @@ local function buildSection(self, sectionId, container, win)
     -- The counts are the band's meta: they run to the search box where it shares the
     -- title row, and to the row's own end where a tab row carries it.
     container.meta, view.meta = titleRow.meta, titleRow.meta
+    -- The count's hover, and the plan pane's empty state's, name the rows the lock leaves out.
+    container.metaTip = S.lockTip(titleRow, view.meta, sectionId)
+    view.metaTip = container.metaTip
+    if container.planState ~= nil then
+        container.stateTip = S.lockTip(container.planState, container.planState.because, sectionId)
+        view.stateTip = container.stateTip
+    end
     local search = (not tabbed) and container.list and container.list.search or nil
     if search ~= nil then call(titleRow, "Mount", "search", search, SEARCH_WIDTH) end
 
@@ -6025,4 +6176,25 @@ for i = 1, #SECTIONS do
     if type(UI.RegisterSection) == "function" then
         pcall(UI.RegisterSection, sectionId, entry)
     end
+end
+
+-- A lock pressed or released moves which task rows the bags can work, with no bag event: every
+-- section on screen repaints on the next frame, and one that is not repaints the moment it
+-- shows. Not in the notice's own call: a press over a row painted before the lock is still
+-- answered in the lock's word.
+if type(BBB.Containers) == "table" and type(BBB.Containers.onLockChange) == "function" then
+    BBB.Containers.onLockChange(function()
+        if S.lockDue then return end
+        S.lockDue = true
+        local function paint()
+            S.lockDue = nil
+            -- The destroy row's held reading answers for stacks the lock just changed.
+            if views.destroy ~= nil then views.destroy.destroyStale = true end
+            for sectionId in pairs(KIND_OF_SECTION) do
+                pcall(BBB.LogisticsSectionChanged, BBB, sectionId)
+                announceBadge(sectionId)
+            end
+        end
+        if not (type(BBB.ClientAfter) == "function" and BBB.ClientAfter(0, paint)) then paint() end
+    end)
 end

@@ -62,6 +62,10 @@ F.TEXT = {
     leftOut = function() return label("DESTROY_STOP_LEFT_OUT", "No longer listed.") end,
     cursorBusy = function() return label("DESTROY_STOP_CURSOR", "Your cursor is holding something.") end,
     identity = function() return label("DESTROY_STOP_IDENTITY", "The game would not name that stack.") end,
+    playerHeld = function()
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        return type(BBB.ItemLockMark) == "function" and BBB.ItemLockMark(words) or words
+    end,
     auctionTip = function() return label("DESTROY_COL_AUCTION_TIP", "After the auction house's cut.") end,
 }
 
@@ -89,9 +93,12 @@ F.WHY = {
 }
 
 -- Each left-out reason's words for `n` stacks, in the order a tie is listed.
-F.OUT_ORDER = { "equipment_set", "quest", "kept", "skipped", "locked", "refundable", "tool",
-    "cosmetic", "refused", "unread", "short" }
+F.OUT_ORDER = { "player_locked", "equipment_set", "quest", "kept", "skipped", "locked", "refundable",
+    "tool", "cosmetic", "refused", "unread", "short" }
 F.OUT_WORDS = {
+    player_locked = function(n)
+        return BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", F.TEXT.playerHeld(), n)
+    end,
     equipment_set = function(n) return BBB.FormatLabel("DESTROY_OUT_SET", "%d in an equipment set", n) end,
     quest = function(n)
         if n == 1 then return BBB.FormatLabel("DESTROY_OUT_QUEST_ONE", "%d quest item", n) end
@@ -121,7 +128,8 @@ F.STOP = {
     outcome_unknown = false, dwell = false, no_target = false,
     cursor_busy = "cursorBusy", cursor_unreadable = "identity", spell_unknown = "noSpell",
     item_absent = "changed", slot_changed = "changed", count_changed = "changed",
-    locked = "changed", identity_unreadable = "identity", left_out = "leftOut",
+    locked = "changed", player_locked = "playerHeld", identity_unreadable = "identity",
+    left_out = "leftOut",
     price_changed = "price", proof_stale = "unknown", template_absent = "byHand",
     action_forbidden = "latched", action_blocked = "latched",
 }
@@ -955,6 +963,26 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
             pcall(events.RegisterEvent, events, event)
         end
         F.call(events, "SetScript", "OnEvent", function() pane:RequestPaint() end)
+    end
+    -- A lock pressed or released moves nothing in the bags, so no bag event repaints the page;
+    -- the lock's notice does, through the host so its header counts again.
+    function pane:LockChanged()
+        local ok, visible = F.call(pane, "IsVisible")
+        if not (ok and visible) then
+            pane.dirty = true
+            return
+        end
+        if pane.lockDue then return end
+        pane.lockDue = true
+        local function paint()
+            pane.lockDue = nil
+            if F.callable(opts.onChange) then tellHost() else pane:Refresh() end
+        end
+        if not (F.callable(BBB.ClientAfter) and BBB.ClientAfter(0, paint)) then paint() end
+    end
+    local itemLock = rawget(BBB, "ItemLock")
+    if type(itemLock) == "table" and F.callable(itemLock.onChange) then
+        pcall(itemLock.onChange, function() pane:LockChanged() end)
     end
     -- Shown again, the pick stands the dwell anew.
     local function onShow()

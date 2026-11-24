@@ -1070,9 +1070,57 @@ local function makeProvider()
     return provider
 end
 
+-- ── Tasks the item lock hides ───────────────────────────────────────────────
+-- A task its own section leaves out because only locked stock could fill it (Logistics.lua's
+-- four sections, Auctioning's rows) is left out here too, so the counts and Go to follow the
+-- section. Another character's task and a note are not about these bags, and Crafting keeps
+-- its rows (they say Locked there).
+local LOCK_SECTION = { move = "warehouse", mail = "mail", vendor = "vendor", destroy = "destroy" }
+
+-- Whether a stack of an item the task names is locked.
+local function namesLockedItem(task)
+    local containers = BBB.Containers
+    if type(containers) ~= "table" or type(containers.playerHeldKey) ~= "function" then
+        return false
+    end
+    local identity = ask("WorkflowTaskIdentity", task.taskUid)
+    if type(identity) ~= "table" then return false end
+    local keys = { identity.itemKey }
+    for _, entry in ipairs(type(identity.items) == "table" and identity.items or {}) do
+        if type(entry) == "table" then keys[#keys + 1] = entry.k end
+    end
+    for _, key in pairs(keys) do
+        if type(key) == "string" and containers.playerHeldKey(key) then return true end
+    end
+    return false
+end
+
+-- Whether the row's own section hides its task for the lock. `sets` memoizes each logistics
+-- section's left-out uids for one read.
+local function lockHides(row, sets)
+    if type(row) ~= "table" or row.state == "elsewhere" or isNote(row.kind)
+        or type(row.task) ~= "table" or not namesLockedItem(row.task) then
+        return false
+    end
+    local section = LOCK_SECTION[row.kind]
+    if section ~= nil then
+        sets = sets or {}
+        if sets[section] == nil then
+            local uids = ask("LogisticsLockHiddenUids", section)
+            sets[section] = type(uids) == "table" and uids or {}
+        end
+        return sets[section][row.taskUid] == true
+    end
+    if row.kind == "post" and type(BBB.AHPostRow) == "function" then
+        return ask("AHPostRow", row.taskUid) == nil
+    end
+    return false
+end
+
 -- The plan as this section's rows, one per displayable task in display order, each with
--- the choke's verdict. EVERY LAZY ADAPTER IS KNOCKED ON FIRST (`BBB:EnsureActionAdapters`,
--- each adapter's idempotent door): a family not yet registered this login would read
+-- the choke's verdict, less the tasks the lock hides in their own sections (`lockHides`).
+-- EVERY LAZY ADAPTER IS KNOCKED ON FIRST (`BBB:EnsureActionAdapters`, each adapter's
+-- idempotent door): a family not yet registered this login would read
 -- `adapter_unsupported`, "blocked" on every row of a fresh session.
 local function readRows()
     ask("EnsureActionAdapters")
@@ -1097,7 +1145,11 @@ local function readRows()
             }
         end
     end
-    return rows
+    local kept, sets = {}, {}
+    for _, row in ipairs(rows) do
+        if not lockHides(row, sets) then kept[#kept + 1] = row end
+    end
+    return kept
 end
 
 -- ── Go to ───────────────────────────────────────────────────────────────────
@@ -1167,6 +1219,11 @@ end
 
 local function goTo(row)
     if type(row) ~= "table" or row.section == nil then return false end
+    -- A task locked since its row was drawn is no row of its section: the list lets it go.
+    if lockHides(row) then
+        BBB:TasksViewRefresh()
+        return false
+    end
     if not openSection(row.section) then return false end
     local select = SELECT[row.kind]
     if select then pcall(select, row) end
@@ -1776,6 +1833,7 @@ local function paint()
         rows = readRows()
         hidden = hiddenText(state)
     end
+    local picked = selectedRow()
     view.rows = rows
     if #rows == 0 then
         paintMeta(nil)
@@ -1792,6 +1850,18 @@ local function paint()
     paintBanner(hidden)
     view.provider:Fill(rows)
     view.list:SetProvider(view.provider)
+    -- A row's id is its place in the list: the picked task keeps its pick at its new place,
+    -- and one no longer listed lets it go.
+    if picked ~= nil and type(view.list.SetSelection) == "function" then
+        local at = nil
+        for i, row in ipairs(rows) do
+            if row.taskUid == picked.taskUid then
+                at = i
+                break
+            end
+        end
+        if view.list:Selection()[1] ~= at then view.list:SetSelection(at and { at } or {}) end
+    end
     if view.stack then view.stack:Reflow() end
     paintBar()
     return true
@@ -1922,6 +1992,22 @@ local HOST_EVENTS = {
 local function ensureListening()
     if view.listening then return end
     view.listening = true
+    -- A lock pressed or released moves which tasks the sections hide, with no window edge:
+    -- read again on the next frame, as the sections are.
+    local containers = BBB.Containers
+    if type(containers) == "table" and type(containers.onLockChange) == "function" then
+        containers.onLockChange(function()
+            if view.lockDue then return end
+            view.lockDue = true
+            local function reread()
+                view.lockDue = nil
+                BBB:OnTasksViewHostChanged("ITEM_LOCK_CHANGED")
+            end
+            if not (type(BBB.ClientAfter) == "function" and BBB.ClientAfter(0, reread)) then
+                reread()
+            end
+        end)
+    end
     if type(BBB.AddEventListener) ~= "function" then return end
     for i = 1, #HOST_EVENTS do
         pcall(BBB.AddEventListener, BBB, HOST_EVENTS[i], "OnTasksViewHostChanged")

@@ -5,7 +5,8 @@
 -- warns where that price sits at or under the bait. docs/addon-design.md decision 65.
 -- Read-only toward Blizzard: only `hooksecurefunc` and `HookScript`, no field written on
 -- any Blizzard table, no auction-house search of its own. The one write is
--- `PriceInput:SetAmount`, and only over a figure Blizzard's own pass or this file put there.
+-- `PriceInput:SetAmount`, and only over a figure Blizzard's own pass or this file put there,
+-- never over a stack the player locked.
 
 local _, BBB = ...
 
@@ -95,6 +96,8 @@ local state = {
     -- Inside Blizzard's pricing pass (from its ClearSearchResultPrice to the pass's end):
     -- a change to the box or a row selected outside one is not Blizzard's.
     inPass = false,
+    -- The item lock's clause for the slot's stack, leading the line; nil for none.
+    held = nil,
     -- The slot this file looks after, one item put in it: `location` (its ItemLocation),
     -- `box` (what the box holds as far as this file knows), `ours` (that figure is this
     -- file's, the price past a bait) and `player` (the player set the box: never written
@@ -222,14 +225,19 @@ local function hideLine()
     local parts = state.line
     if parts then
         hideTip()
-        parts.verdict = nil
+        parts.verdict, parts.shown = nil, false
         call(parts.frame, "Hide")
         call(parts.text, "SetText", "")
     end
 end
 
--- Draw `words` under the frame's Create Auction button, on the house's own strata.
+-- Draw `words` under the frame's Create Auction button, on the house's own strata, after the
+-- item lock's clause where it stands.
 local function showLine(frame, words, verdict)
+    if state.held ~= nil then
+        words = words and BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", state.held, words)
+            or state.held
+    end
     local parts = lineParts()
     local button = field(frame, "PostButton")
     if not parts or type(button) ~= "table" or type(words) ~= "string" then
@@ -243,10 +251,47 @@ local function showLine(frame, words, verdict)
     if type(strata) == "string" then call(holder, "SetFrameStrata", strata) end
     local level = tonumber(BBB.PlainValue(answer(button, "GetFrameLevel")))
     if level then call(holder, "SetFrameLevel", level + LINE.LEVEL) end
-    parts.verdict = verdict
+    parts.verdict, parts.shown = verdict, true
     call(parts.text, "SetText", words)
     call(holder, "Show")
 end
+
+-- Whether the slot holds a stack the player locked: no price of ours goes over it.
+local function ownHeld(frame)
+    local C = BBB.Containers
+    local location = itemLocation(frame)
+    if type(C) ~= "table" or location == nil
+        or BBB.PlainValue(answer(location, "IsValid")) ~= true then
+        return false
+    end
+    local ok, bag, slot = call(location, "GetBagAndSlot")
+    bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
+    return ok and type(bag) == "number" and type(slot) == "number" and C.playerHeld(bag, slot)
+end
+
+-- The lock's clause for the slot: its stack locked, or another carried stack of its item.
+-- On WoW Forever AHSellSlot.lua says it under the price box instead.
+local function heldWords(frame)
+    local C = BBB.Containers
+    if callable(BBB.InitAHSellSlot) or type(C) ~= "table"
+        or BBB.PlainValue(answer(frame, "IsVisible")) ~= true then
+        return nil
+    end
+    local location = itemLocation(frame)
+    if location == nil or BBB.PlainValue(answer(location, "IsValid")) ~= true then return nil end
+    local ok, bag, slot = call(location, "GetBagAndSlot")
+    bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
+    if not ok or type(bag) ~= "number" or type(slot) ~= "number" then return nil end
+    if C.playerHeld(bag, slot) then
+        return BBB.LocaleLabel("ITEM_LOCK_THIS_STACK", "This item is locked.")
+    end
+    local id = itemIdOf(location)
+    if id and C.playerHeldKey("i:" .. id) then
+        return BBB.LocaleLabel("ITEM_LOCK_OTHER_STACK", "A stack of this is locked.")
+    end
+    return nil
+end
+
 
 local function skippedWords(verdict)
     return BBB.FormatLabel("SELL_BAIT_SKIPPED", "BootyBayBroker · skipped %s listed %s%% lower",
@@ -277,7 +322,8 @@ end
 -- One look at the slot (`pass`: inside Blizzard's UpdatePriceSelection, so
 -- GetSearchResultPrice is that pass's own pick). The box holds Blizzard's figure, the
 -- cheapest level's price, or this file's, the first price past a bait; the rule decides
--- which, and the box is set to it where they differ. A box the player set is only read.
+-- which, and the box is set to it where they differ. A box the player set is only read,
+-- and a locked stack's is left as the game set it, with no line of the bait's.
 local function evaluate(frame, pass)
     local input = field(frame, "PriceInput")
     local location = BBB.PlainValue(answer(frame, "IsVisible")) == true and itemLocation(frame)
@@ -297,6 +343,7 @@ local function evaluate(frame, pass)
         hideLine()
         return
     end
+    local locked = ownHeld(frame)
     -- Who set the box since the last look.
     if not slot.player and amount ~= slot.box then
         local pick = pass and copper(answer(frame, "GetSearchResultPrice")) or nil
@@ -308,7 +355,7 @@ local function evaluate(frame, pass)
         end
         if amount ~= default and amount ~= pick then
             slot.player = true
-        elseif slot.ours and slot.box == default and ask("BaitPercent") ~= nil then
+        elseif slot.ours and slot.box == default and ask("BaitPercent") ~= nil and not locked then
             -- This file's figure was the box's own default, which Blizzard's pass takes
             -- for no price chosen and fills again: while the rule is on the figure goes
             -- back at once, and still stands for the slot.
@@ -318,21 +365,35 @@ local function evaluate(frame, pass)
             slot.box, slot.ours = amount, false
         end
     end
+    if locked then
+        hideLine()
+        return
+    end
     local itemId = itemIdOf(location)
     local levels, first, cut = nil, nil, true
     if itemId then levels, first, cut = levelsOf(itemId) end
     local verdict = levels and ask("BaitOfLevels", levels) or nil
     if type(verdict) ~= "table" then verdict = nil end
+    if verdict == nil and levels then
+        -- Past the run nobody but the player sells near their price (BBB.BaitSoleVerdict):
+        -- their own price is the one past the bait.
+        local sole = ask("BaitSoleOfLevels", levels)
+        if type(sole) == "table" and copper(sole.ownCopper) then
+            verdict = { levels = sole.levels, units = sole.units, lowCopper = sole.lowCopper,
+                topCopper = sole.topCopper, wallCopper = sole.ownCopper,
+                wallUnits = sole.ownUnits, percent = sole.percent, farUnits = sole.farUnits }
+        end
+    end
     if verdict then
         -- The hover's two counts: the units at the cheapest price and at the next one.
         local low, at = levels[1], levels[verdict.levels + 1]
         verdict.lowUnits = low and low.unit == verdict.lowCopper and low.units or nil
-        local nextUnits = at and at.unit == verdict.wallCopper and at.units or nil
+        local nextUnits = at and at.unit == verdict.wallCopper and at.units or 0
         -- As the game's list shows that price: the player's own units there too.
-        for _, mine in ipairs(nextUnits and levels.own or {}) do
+        for _, mine in ipairs(levels.own or {}) do
             if mine.unit == verdict.wallCopper then nextUnits = nextUnits + mine.units end
         end
-        verdict.nextUnits = nextUnits
+        verdict.nextUnits = nextUnits > 0 and nextUnits or nil
     end
     if slot.player then
         if verdict and amount >= 1 and amount <= verdict.topCopper then
@@ -422,12 +483,20 @@ local function evaluate(frame, pass)
     end
 end
 
+-- One look, then the lock's clause alone where the look drew nothing.
+local function look(frame, pass)
+    state.held = heldWords(frame)
+    evaluate(frame, pass)
+    local parts = state.line
+    if state.held ~= nil and not (parts and parts.shown) then showLine(frame, nil, nil) end
+end
+
 -- ── The hooks ───────────────────────────────────────────────────────────────
 
 local function lookNow()
     local frame = state.frame
     if frame == nil or state.broken then return end
-    if not pcall(evaluate, frame, false) then pcall(hideLine) end
+    if not pcall(look, frame, false) then pcall(hideLine) end
 end
 
 local function lookLater()
@@ -456,7 +525,7 @@ end
 local function onPassStart() state.inPass = true end
 
 local function onPriceSelection(frame)
-    local ok = state.broken ~= true and pcall(evaluate, frame, true)
+    local ok = state.broken ~= true and pcall(look, frame, true)
     state.inPass = false
     if not ok then pcall(hideLine) end
 end
@@ -571,6 +640,9 @@ function BBB:InitAHSellBait()
             state.watcher = frame
         end
         ask("OnPreferenceChanged", onSwitched)
+        -- A lock pressed or released with the sell frame open: the slot is looked at again.
+        local C = BBB.Containers
+        if type(C) == "table" and callable(C.onLockChange) then C.onLockChange(lookNow) end
     end
     if addonLoaded(BLIZZARD_ADDON) then install() end
     return state.installed

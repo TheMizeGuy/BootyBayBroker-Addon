@@ -247,6 +247,15 @@ local function ownOf(item, memo, sell, buy, cutBps)
     return own
 end
 
+-- The units of the item in carried stacks the player locked. They are the player's own: the
+-- route counts them as held, and only a material row's hover names them.
+function M.lockedOf(carried, item)
+    local n = type(carried) == "table" and type(carried.heldById) == "table"
+        and carried.heldById[item]
+    n = tonumber(n) or 0
+    return n > 0 and n or 0
+end
+
 -- What the craft press itself would count for the item.
 local function haveOf(item, carried)
     local bags = type(carried) == "table" and type(carried.byId) == "table"
@@ -1100,7 +1109,10 @@ function M.rows(c, haveFor, carried)
             local margin = var > 0 and ceilOf(Z90 * sqrt(var)) or 0
             local spare = used[item] + buy[item] + margin - start[item]
             spare = (spare > 0 and spare or 0) - buy[item]
-            rows[#rows + 1] = M.row(c, item, used[item], buy[item], spare > 0 and spare or 0)
+            local row = M.row(c, item, used[item], buy[item], spare > 0 and spare or 0)
+            local locked = M.lockedOf(carried, item)
+            if locked > 0 then row.locked = locked end
+            rows[#rows + 1] = row
         end
     end
     -- A one-off the route pays for is a row unless the player holds one where the craft press
@@ -2248,5 +2260,11 @@ do
         pcall(BBB.RegisterLevelingListener, BBB, function(reason, lineId)
             markDirty(type(reason) == "string" and reason or "observed", lineId)
         end)
+    end
+    -- A lock pressed or released moves nothing in the bags, yet changes what a material row's
+    -- hover names.
+    local C = BBB.Containers
+    if type(C) == "table" and callable(C.onLockChange) then
+        C.onLockChange(function() markDirty("bags", nil) end)
     end
 end

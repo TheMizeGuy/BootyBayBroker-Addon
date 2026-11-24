@@ -4,9 +4,9 @@
 -- Actions.lua's registry and renders nothing.
 --
 -- A move is a server round trip: a second move issued in the first one's frame would
--- revalidate against pre-move state and swap. So nothing here schedules a call, and the
--- one continuation, the move list's run, starts from a click and advances only on each
--- stack's own settle events.
+-- revalidate against pre-move state and swap. So nothing here schedules a call, and this
+-- file's one continuation, the move list's run, starts from a click and advances only on
+-- each stack's own settle events.
 
 local _, BBB = ...
 
@@ -40,6 +40,7 @@ local REFUSALS = {
     "wrong_realm", "wrong_character",
     -- The family side.
     "adapter_disabled", "adapter_unsupported", "in_combat", "locally_ignored",
+    "player_locked",
     -- The six revalidation inputs.
     "variant_mismatch", "item_absent", "qty_short", "slot_locked",
     "destination_full", "destination_rejects_item",
@@ -64,7 +65,7 @@ BBB.MOVE_LOCAL_REFUSALS = { "rule_satisfied", "run_active" }
 -- set; `cursor_busy` has no wire word of its own, and an occupied cursor is exactly
 -- what the wire's `cursor_stuck` records, so the site hears that while the player
 -- reads a sentence that is true about their own cursor.
-BBB.MOVE_WIRE_REASONS = { cursor_busy = "cursor_stuck" }
+BBB.MOVE_WIRE_REASONS = { cursor_busy = "cursor_stuck", player_locked = "locally_ignored" }
 
 local REFUSAL_SET = {}
 for _, reason in ipairs(REFUSALS) do REFUSAL_SET[reason] = true end
@@ -291,14 +292,17 @@ end
 
 -- The best source slot for `key`: the largest matching stack that satisfies the move on
 -- its own (one confirmation is one call on one slot, never split across two). A plan
--- task's route asks for its next stack through `routeStack` instead.
+-- task's route asks for its next stack through `routeStack` instead. A stack the player
+-- holds is never a source; the third answer is the largest of them.
 local function anchorSlot(api, containers, key, qty, reserved)
-    local best, seen = nil, nil
+    local best, seen, kept = nil, nil, nil
     for _, bag in ipairs(containers) do
         local slots = BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED)
         for slot = 1, slots do
             local record = readSlot(api, bag, slot)
-            if record and record.key == key then
+            if record and record.key == key and BBB.Containers.playerHeld(bag, slot) then
+                if kept == nil or record.count > kept.count then kept = record end
+            elseif record and record.key == key then
                 if seen == nil or record.count > seen.count then seen = record end
                 if record.count - reserved >= qty
                     and (best == nil or record.count > best.count) then
@@ -307,7 +311,7 @@ local function anchorSlot(api, containers, key, qty, reserved)
             end
         end
     end
-    return best, seen
+    return best, seen, kept
 end
 
 -- The stack ceiling for a merge, or nil where the item data will not say; nil makes only
@@ -418,7 +422,7 @@ local function destinationSlot(api, containers, key, qty, exclude, requireFree)
                     if takes == nil then takes = bagTakes(bag, key) end
                     if takes then return { bag = bag, slot = slot, free = true } end
                 elseif not requireFree and merge == nil and record.key == key
-                    and not record.locked then
+                    and not record.locked and not BBB.Containers.playerHeld(bag, slot) then
                     local ceiling = stackCeiling(record.link)
                     if ceiling and record.count + qty <= ceiling then
                         merge = { bag = bag, slot = slot, free = false,
@@ -445,6 +449,32 @@ local function endpointCount(api, containers, key)
     return total
 end
 
+-- How much of `key` an endpoint can give: the units in stacks the player does not hold,
+-- then the units in stacks they do.
+local function movableCount(api, containers, key)
+    local free, kept, scratch = 0, 0, {}
+    for _, bag in ipairs(containers) do
+        local slots = BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED)
+        for slot = 1, slots do
+            local record = readSlot(api, bag, slot, scratch)
+            if record and record.key == key then
+                if BBB.Containers.playerHeld(bag, slot) then
+                    kept = kept + record.count
+                else
+                    free = free + record.count
+                end
+            end
+        end
+    end
+    return free, kept
+end
+
+-- What a route may take of the source and still keep its floor: units the player holds
+-- stay, so they count toward the floor and never toward the move.
+local function routeRoom(free, kept, reserved)
+    return math.min(free, free + kept - reserved)
+end
+
 --- What an endpoint holds, as a read: per variant-strict key its total, largest stack and
 --- stack count; per base item id the keys that carry it and their sum; and how many
 --- slots stand empty. Nil plus the endpoint's refusal where the place cannot be read.
@@ -460,6 +490,15 @@ local function endpointStock(self, name)
             local record = readSlot(api, bag, slot, scratch)
             if record == nil then
                 free = free + 1
+            elseif record.key ~= nil and BBB.Containers.playerHeld(bag, slot) then
+                -- Counted as there, never as stock a rule may move.
+                local id = tonumber(record.key:match("^i:(%d+)"))
+                if id ~= nil then
+                    local base = byId[id] or { total = 0, keys = {} }
+                    byId[id] = base
+                    base.total = base.total + record.count
+                    base.heldStacks = (base.heldStacks or 0) + 1
+                end
             elseif record.key ~= nil then
                 local held = byKey[record.key]
                 if held == nil then
@@ -635,13 +674,16 @@ end
 -- The next stack of a plan route: the largest stack of `key` at the source, and how many
 -- of it this confirmation moves (what the route still wants, or the whole stack). The
 -- source keeps `reserved` under everything it holds of the key. Answers the stack and
--- its take (nil where short or absent), then the largest stack and the source's total.
+-- its take (nil where short or absent), then the largest stack and the source's units in
+-- stacks the player does not hold and in those they do.
 local function routeStack(api, containers, key, remaining, reserved)
     local largest = anchorSlot(api, containers, key, 1, 0)
-    if largest == nil then return nil, nil, nil, 0 end
-    local held = endpointCount(api, containers, key)
-    if held - reserved < remaining then return nil, nil, largest, held end
-    return largest, math.min(remaining, largest.count), largest, held
+    local free, kept = movableCount(api, containers, key)
+    if largest == nil then return nil, nil, nil, 0, kept end
+    if routeRoom(free, kept, reserved) < remaining then
+        return nil, nil, largest, free, kept
+    end
+    return largest, math.min(remaining, largest.count), largest, free, kept
 end
 
 -- ── The local side: the player's own warehouse rules ────────────────────────
@@ -1093,12 +1135,17 @@ local function revalidate(self, request, previous)
             -- under everything the route wants.
             local take = math.floor(tonumber(previous.qty) or 0)
             if take < 1 then take = math.min(route.remaining, live.count) end
-            local held = endpointCount(api, from, action.itemKey)
-            if take > route.remaining or live.count < take
-                or held - reserved < route.remaining then
+            local free, kept = movableCount(api, from, action.itemKey)
+            local room = routeRoom(free, kept, reserved)
+            if take <= route.remaining and live.count >= take and room < route.remaining
+                and free + kept - reserved >= route.remaining then
+                return refuse("player_locked", diffFor("player_locked", {
+                    field("item", action.itemKey, action.itemKey, "item"),
+                }))
+            end
+            if take > route.remaining or live.count < take or room < route.remaining then
                 return refuse("qty_short", diffFor("qty_short", {
-                    field("qty", take, math.max(0, math.min(live.count, held - reserved)),
-                        "qty"),
+                    field("qty", take, math.max(0, math.min(live.count, room)), "qty"),
                     field("reserved", reserved, reserved, "qty"),
                 }))
             end
@@ -1114,15 +1161,20 @@ local function revalidate(self, request, previous)
         -- No armed slot yet: the route's next stack. `largest` is there whatever
         -- the route still wants, so a short route refuses with the numbers rather
         -- than with "not there", and names the reservation.
-        local found, take, largest, held = routeStack(api, from, action.itemKey,
+        local found, take, largest, free, kept = routeStack(api, from, action.itemKey,
             route.remaining, reserved)
-        if largest == nil then
+        if found == nil and kept > 0 and free + kept - reserved >= route.remaining then
+            return refuse("player_locked", diffFor("player_locked", {
+                field("item", action.itemKey, action.itemKey, "item"),
+            }))
+        end
+        if largest == nil and kept == 0 then
             return refuse("item_absent",
                 diffFor("item_absent", { field("item", action.itemKey, nil, "item") }))
         end
         if found == nil then
             return refuse("qty_short", diffFor("qty_short", {
-                field("qty", route.remaining, math.max(0, held - reserved), "qty"),
+                field("qty", route.remaining, math.max(0, routeRoom(free, kept, reserved)), "qty"),
                 field("reserved", reserved, reserved, "qty"),
             }))
         end
@@ -1137,9 +1189,14 @@ local function revalidate(self, request, previous)
         -- the move on its own. `seen` is the largest matching stack whatever its
         -- count, so a short stack refuses with the numbers rather than with "not
         -- there".
-        local found, seen = anchorSlot(api, from, action.itemKey, qty, reserved)
+        local found, seen, kept = anchorSlot(api, from, action.itemKey, qty, reserved)
+        if found == nil and kept ~= nil and kept.count - reserved >= qty then
+            return refuse("player_locked", diffFor("player_locked", {
+                field("item", action.itemKey, action.itemKey, "item"),
+            }))
+        end
         if found == nil then
-            if seen == nil then
+            if seen == nil and kept == nil then
                 return refuse("item_absent",
                     diffFor("item_absent", { field("item", action.itemKey, nil, "item") }))
             end
@@ -1147,7 +1204,7 @@ local function revalidate(self, request, previous)
             -- reservation, so a player is not told they are short of stock they
             -- can see.
             return refuse("qty_short", diffFor("qty_short", {
-                field("qty", qty, math.max(0, seen.count - reserved), "qty"),
+                field("qty", qty, math.max(0, (seen and seen.count or 0) - reserved), "qty"),
                 field("reserved", reserved, reserved, "qty"),
             }))
         end
@@ -1168,6 +1225,16 @@ local function revalidate(self, request, previous)
             return refuse("destination_rejects_item",
                 diffFor("destination_rejects_item", { field("item", why, why, "text") }))
         end
+    end
+
+    -- A merge onto a stack held since the arm is the lock's refusal, never a full bag:
+    -- the re-chosen destination below would skip it and answer destination_full.
+    local shown = previous and previous.destination or nil
+    if type(shown) == "table" and not shown.free
+        and BBB.Containers.playerHeld(shown.bag, shown.slot) then
+        return refuse("player_locked", diffFor("player_locked", {
+            field("item", action.itemKey, action.itemKey, "item"),
+        }))
     end
 
     -- Input 4: a free slot, or a stack of the same key with room for all of it.
@@ -1328,6 +1395,49 @@ function BBB:MovePrepare(request)
     return inReadScope(prepareMove, self, request)
 end
 
+-- With the bank shut a move out of the bags is judged on the bags alone, where every lock
+-- stands: the stacks not held fall short of what the route still wants and the held ones
+-- would make it up.
+local function heldOnlyInBags(self, taskUid)
+    if not callable(self.WorkflowTaskIdentity) then return false end
+    local ok, identity = pcall(self.WorkflowTaskIdentity, self, taskUid)
+    if not ok or type(identity) ~= "table" or identity.from ~= "bags"
+        or type(identity.itemKey) ~= "string" then
+        return false
+    end
+    local api = BBB.Containers.readApi()
+    local bags = self:MoveEndpoint("bags")
+    if api == nil or bags == nil then return false end
+    local route = planRoute(self, taskUid, math.max(1, math.floor(tonumber(identity.qty) or 1)))
+    if route == nil then return false end
+    local free, kept = movableCount(api, bags, identity.itemKey)
+    return kept > 0 and free < route.remaining and free + kept >= route.remaining
+end
+
+local function heldOnly(self, taskUids)
+    local out = {}
+    for _, taskUid in ipairs(taskUids) do
+        if type(taskUid) == "string" then
+            local _, reason = prepareMove(self, { taskUid = taskUid })
+            if reason == "player_locked"
+                or (reason == "house_closed" and heldOnlyInBags(self, taskUid)) then
+                out[taskUid] = true
+            end
+        end
+    end
+    return out
+end
+
+--- Whether the lock alone refuses a plan move: the stacks not held cannot cover its
+--- route, read on the bags alone while the bank is shut. The Warehouse list reads it and
+--- leaves the row out. Given a list of task uids, the set of those it refuses, every route
+--- read over one walk.
+function BBB:MoveHeldOnly(taskUid)
+    if type(taskUid) == "table" then return inReadScope(heldOnly, self, taskUid) end
+    if type(taskUid) ~= "string" then return false end
+    return inReadScope(heldOnly, self, { taskUid })[taskUid] == true
+end
+
 -- ── commit: the one place a container write is reachable ────────────────────
 
 local function commitRefusal(self, prepared, reason, diff)
@@ -1405,6 +1515,14 @@ local function commit(self, prepared)
                     field("qty", prepared.destination.count, live.count, "qty"),
                 }))
         end
+    end
+
+    -- Neither the stack picked up nor a stack it would merge into may be one the player
+    -- holds.
+    if BBB.Containers.playerHeld(resolved.source.bag, resolved.source.slot)
+        or (not prepared.destination.free and BBB.Containers.playerHeld(
+            prepared.destination.bag, prepared.destination.slot)) then
+        return commitRefusal(self, prepared, "player_locked")
     end
 
     -- The cursor has to be empty before a pickup: a cursor already holding
@@ -1583,8 +1701,8 @@ end
 
 -- ── The move list: ONE press, each next stack on the last one's settle ───────
 --
--- At the bank one press runs the whole move list: the one continuation this product
--- allows, because a container move needs no hardware event of its own. It keeps the
+-- At the bank one press runs the whole move list, a continuation beside the item lock's
+-- put-back, because a container move needs no hardware event of its own. It keeps the
 -- per-stack press's rules: one move at a time (the next is prepared and committed only
 -- after the last batch reported), no timer (it advances only on ITEM_LOCK_CHANGED /
 -- BAG_UPDATE_DELAYED on a private frame, and a client gone quiet leaves it waiting), and
@@ -2028,6 +2146,9 @@ local REFUSAL_TEXT = {
     end,
     locally_ignored = function()
         return label("MOVE_REFUSAL_LOCALLY_IGNORED", "you asked this addon to skip this item.")
+    end,
+    player_locked = function()
+        return label("ITEM_LOCK_REASON", "Locked")
     end,
     variant_mismatch = function()
         return label("MOVE_REFUSAL_VARIANT_MISMATCH",

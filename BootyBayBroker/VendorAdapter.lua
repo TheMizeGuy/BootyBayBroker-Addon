@@ -143,6 +143,13 @@ end
 local field = ActionKit.field
 local diffFor = ActionKit.diffFor(DIFF_OF_REFUSAL)
 
+-- A stack the player locked: `locally_ignored` on the wire, said in the lock's own word.
+local function heldDiff()
+    local diff = diffFor("locally_ignored")
+    diff.held = true
+    return diff
+end
+
 local function positive(value)
     local n = tonumber(value)
     if not n or n ~= n or n < 0 then return nil end
@@ -269,7 +276,9 @@ end
 
 -- One walk of the bags per question, and every reader answers out of it. Two maps,
 -- because the refusals ask two questions:
---   byKey  the variant-strict key the plan named -> its largest stack and its total
+--   byKey  the variant-strict key the plan named -> its largest stack and its total, and
+--          the same over the stacks the player has not locked (`freeLargest`, `free`)
+--          with the units of those they have (`heldUnits`)
 --   byId   the base item id the slot's own link names -> the first readable stack of
 --          ANOTHER variant, and the first stack whose link this build's parser could
 --          not name
@@ -281,12 +290,23 @@ local function bagIndex(api, containers)
             local record = BBB.Containers.readSlot(api, bag, slot)
             if record then
                 if record.key ~= nil then
-                    local held = byKey[record.key]
-                    if held == nil then
-                        byKey[record.key] = { largest = record, total = record.count }
+                    local entry = byKey[record.key]
+                    if entry == nil then
+                        entry = { total = 0, free = 0, heldUnits = 0 }
+                        byKey[record.key] = entry
+                    end
+                    entry.total = entry.total + record.count
+                    if entry.largest == nil or record.count > entry.largest.count then
+                        entry.largest = record
+                    end
+                    -- A stack the player locked is counted, never pointed at.
+                    if BBB.Containers.playerHeld(bag, slot) then
+                        entry.heldUnits = entry.heldUnits + record.count
                     else
-                        held.total = held.total + record.count
-                        if record.count > held.largest.count then held.largest = record end
+                        entry.free = entry.free + record.count
+                        if entry.freeLargest == nil or record.count > entry.freeLargest.count then
+                            entry.freeLargest = record
+                        end
                     end
                 end
                 if record.linkId ~= nil then
@@ -307,14 +327,14 @@ local function bagIndex(api, containers)
     return { byKey = byKey, byId = byId }
 end
 
--- The best bag slot for `key`: the largest matching stack, which the row points the
--- player at. The player sells stack by stack, so the row is short only when everything
--- the bags carry of the key falls under `qty`. An unnameable link is a different refusal
--- from an absent item.
+-- The best bag slot for `key`: the largest matching stack the player has not locked, which
+-- the row points the player at. The player sells stack by stack, so the row is short only
+-- when what the bags carry of the key outside a locked stack falls under `qty`. An
+-- unnameable link is a different refusal from an absent item.
 local function anchorFrom(index, key, qty)
     local held = index.byKey[key]
     local seen = held and held.largest or nil
-    local best = (seen ~= nil and held.total >= qty) and seen or nil
+    local best = (held ~= nil and held.free >= qty) and held.freeLargest or nil
     local id = itemIdOf(key)
     local other = (id ~= nil) and index.byId[id] or nil
     -- The variant miss is only ever consulted when NO stack of the wanted key was
@@ -938,6 +958,11 @@ local function sellResolve(self, uid)
             return refuse("item_absent",
                 diffFor("item_absent", { field("item", action.itemKey, nil, "item") }))
         end
+        -- What the unlocked stacks cannot cover stands only in a stack the player locked.
+        local carried = index.byKey[action.itemKey]
+        if carried.heldUnits > 0 and carried.total >= want then
+            return refuse("locally_ignored", heldDiff())
+        end
         return refuse("qty_short", diffFor("qty_short", {
             field("qty", want, carriedFrom(index, action.itemKey), "qty"),
         }))
@@ -1229,6 +1254,39 @@ function BBB:VendorSellHeldStale(prepared)
     if type(prior) ~= "table" then return false end
     local live = heldPrior(self, prepared)
     return live == nil or live.qty < prior.qty
+end
+
+--- Of the sell tasks `taskUids` names, the set the lock alone stands in the way of, at a
+--- merchant or away from one: the stacks the player has not locked fall short of what the task
+--- still wants, and the locked ones would make it up. The Vendor section leaves these out.
+function BBB:VendorSellHeldOnly(taskUids)
+    local out = {}
+    local api = BBB.Containers.readApi()
+    if type(taskUids) ~= "table" or api == nil or not callable(self.WorkflowTaskIdentity) then
+        return out
+    end
+    local index = nil
+    for _, uid in ipairs(taskUids) do
+        local ok, identity = pcall(self.WorkflowTaskIdentity, self, uid)
+        identity = ok and type(identity) == "table" and identity or nil
+        if identity ~= nil and identity.direction == "sell" and type(identity.itemKey) == "string" then
+            local record = taskRecord(self, uid)
+            local revision = record and record.revision or nil
+            local qty = math.max(1, math.floor(tonumber(identity.qty) or 1))
+            local want = qty - doneSoFar(SOLD, uid, revision, record)
+            local since = sellSince[uid]
+            since = since ~= nil and since.revision == revision and since.serial or nil
+            local prior = priorSales(self, identity.itemKey, since)
+            if prior ~= nil then want = want - math.min(prior.qty, want) end
+            index = index or bagIndex(api, BBB.Containers.carriedBags())
+            local carried = index.byKey[identity.itemKey]
+            if want > 0 and carried ~= nil and carried.heldUnits > 0 and carried.free < want
+                and carried.total >= want then
+                out[uid] = true
+            end
+        end
+    end
+    return out
 end
 
 -- Record the sale the player performed: the observation, its result receipt (and the
@@ -2060,7 +2118,8 @@ end
 -- said in sale words (VendorRefusalText).
 local function saleRefusal(prepared, reason, diff)
     local shaped = diff or diffFor(reason)
-    shaped = { reason = shaped.reason, fields = shaped.fields or {}, sale = true }
+    shaped = { reason = shaped.reason, fields = shaped.fields or {}, sale = true,
+        held = shaped.held }
     return ActionKit.commitRefusal(prepared, reason, shaped, "sold", saleLatched)
 end
 
@@ -2197,6 +2256,9 @@ local function commit(self, prepared, batch)
     if reason ~= nil then
         return saleRefusal(prepared, reason, fields and diffFor(reason, fields) or nil)
     end
+    if BBB.Containers.playerHeld(live.bag, live.slot) then
+        return saleRefusal(prepared, "locally_ignored", heldDiff())
+    end
     -- The slot the call names, taken before the verdict sees the record.
     local bag, slot, count = live.bag, live.slot, live.count
 
@@ -2286,22 +2348,26 @@ local function sellBatch(self, list)
         return saleRefusal(list[1], "throttled")
     end
     -- The switches and the merchant first, then every stack read against what the press
-    -- showed before the first sale: one that moved or cannot sell stops the whole press in
-    -- the one-stack sale's own words.
+    -- showed before the first sale: one that moved, cannot sell or is held stops the whole
+    -- press in the one-stack sale's own words.
     local gate = saleGate(self, list[1]) or saleSession()
     if gate ~= nil then return saleRefusal(list[1], gate) end
     for index, entry in ipairs(list) do
         local okRead, live, why = pcall(self.VendorSaleRead, self, entry.bag, entry.slot)
-        local reason, fields
+        local reason, fields, diff
         if not okRead then
             reason = "revalidation_diff"
         elseif live == nil and why ~= "item_absent" then
             reason = why
         else
             reason, fields = saleSlotDiff(entry, live)
+            if reason == nil and BBB.Containers.playerHeld(live.bag, live.slot) then
+                reason, diff = "locally_ignored", heldDiff()
+            end
         end
         if reason ~= nil then
-            local out = saleRefusal(entry, reason, fields and diffFor(reason, fields) or nil)
+            local out = saleRefusal(entry, reason,
+                diff or (fields and diffFor(reason, fields)) or nil)
             out.of, out.stopped = #list, { index = index, refusal = out.refusal }
             return out
         end
@@ -2627,6 +2693,9 @@ function BBB:VendorRefusalText(reason, diff, family)
     if type(reason) ~= "string" then return nil end
     local entry = REFUSAL_TEXT[reason]
     if not entry then return nil end
+    if reason == "locally_ignored" and type(diff) == "table" and diff.held == true then
+        return label("ITEM_LOCK_REASON", "Locked")
+    end
     if type(diff) == "table" and diff.sale == true and SALE_TEXT[reason] then
         entry = SALE_TEXT[reason]
     end

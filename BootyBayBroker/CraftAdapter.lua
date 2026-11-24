@@ -90,6 +90,11 @@ local REFUSAL_TEXT = {
         return label("CRAFT_BLOCKED_INSUFFICIENT_BAG_SPACE",
             "make a bag slot free first.")
     end,
+    -- A material of which a carried stack is locked (condition 9a), where no name is to hand.
+    player_locked = function()
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        return type(BBB.ItemLockMark) == "function" and BBB.ItemLockMark(words) or words
+    end,
     revalidation_diff = function()
         return label("CRAFT_BLOCKED_REVALIDATION_DIFF",
             "something about this craft moved; check the numbers and try again.")
@@ -207,7 +212,26 @@ local STOP_TEXT = {
             "you carry %d %s; this craft needs %d.", tonumber(diff.now), name,
             tonumber(diff.was))
     end,
+    -- The lock's mark and the material a carried stack of which is locked.
+    ["9a"] = function(diff)
+        local itemId = tonumber(tostring(diff.field or ""):match("^i:(%d+)"))
+        local name = nil
+        if itemId ~= nil and type(BBB.CraftReagentName) == "function" then
+            local ok, text = pcall(BBB.CraftReagentName, BBB, { itemId = itemId })
+            if ok and type(text) == "string" and text ~= "" then name = text end
+        end
+        if name == label("CRAFT_ITEM_PENDING", "loading…") then name = nil end
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        if name ~= nil then
+            words = BBB.FormatLabel("CRAFT_LOCKED_ITEM", "Locked: %s", name)
+        end
+        return type(BBB.ItemLockMark) == "function" and BBB.ItemLockMark(words) or words
+    end,
 }
+
+-- The wire word a refusal is sent as where it is not its own: a lock is the player's
+-- suppression, as every other lane sends it.
+BBB.CRAFT_WIRE_REASONS = { player_locked = "locally_ignored" }
 
 --- The sentence one stop shows: the condition's own where it has one (`STOP_TEXT`
 --- above), the wire word's otherwise. `diff` is a revalidation's
@@ -642,6 +666,38 @@ function BBB:CraftMaterialCount(itemKey, carried)
     return have, true
 end
 
+-- The base ids with a lock away from the bags, read once a frame for the rows that paint
+-- (`fresh` reads them anew, as a press does); a read that raised names every id.
+local awayMemo = { at = nil, ids = nil, failed = false }
+
+local function awayLocked(id, fresh)
+    local read = BBB.Containers.playerHeldAwayIds
+    if not callable(read) then return false end
+    local now = frameClock()
+    if fresh or awayMemo.ids == nil or now == nil or awayMemo.at ~= now then
+        awayMemo.ids, awayMemo.failed = read()
+        awayMemo.at = now
+    end
+    return awayMemo.failed == true or (type(awayMemo.ids) == "table" and awayMemo.ids[id] == true)
+end
+
+-- Condition 9a's answer for one material: a carried stack of any version of it is locked,
+-- or, where this client's craft call also draws on the banks (`craftsFromBanks`), a lock of
+-- it is away from the bags, since a bank may hold it. The game, not the call, picks the
+-- stacks a craft drains.
+local function lockStopId(id, writeFamily, fresh)
+    if BBB.Containers.playerHeldKey("i:" .. id) then return true end
+    return craftsFromBanks(writeFamily) and awayLocked(id, fresh) or false
+end
+
+--- Whether a craft drawing on `itemKey` stops on the item lock (condition 9a), for a row
+--- that would offer one.
+function BBB:CraftLockStops(itemKey)
+    local id = type(itemKey) == "string" and tonumber(itemKey:match("^i:(%d+)")) or nil
+    if id == nil then return false end
+    return lockStopId(id, self:CraftWriteFamily(), false) == true
+end
+
 -- How long a batch's casts past its first may take, in seconds: each cast's readable cast
 -- time (`C_Spell.GetSpellInfo().castTime` or `GetSpellInfo`'s fourth return, in ms), else
 -- `CRAFT_OBSERVE_PER_CAST`. A one-cast press adds nothing.
@@ -935,7 +991,7 @@ local function blockedReceipt(self, prepared, reason)
         deviceRef = deviceRef,
         taskUid = prepared.taskUid,
         taskRevision = revision,
-        reasonCode = reason,
+        reasonCode = BBB.CRAFT_WIRE_REASONS[reason] or reason,
     })
 end
 
@@ -1269,12 +1325,24 @@ local function revalidate(self, request)
             { condition = 14, field = "casts", now = casts })
     end
 
+    -- 9a. No material the item lock holds (`lockStopId`). An optional material, which the
+    --     call is never handed, is not asked.
+    local reagents = inputs.reagents
+    for i = 1, #reagents do
+        local entry = reagents[i]
+        if type(entry) == "table" and type(entry.k) == "string" and entry.o ~= true then
+            local id = tonumber(entry.k:match("^i:(%d+)"))
+            if id ~= nil and lockStopId(id, writeFamily, true) then
+                return stop("player_locked", { condition = "9a", field = entry.k })
+            end
+        end
+    end
+
     -- 9. Reagents >= q x casts, from the ONE snapshot this click shares, matched on the
     --    FULL item key including the variant suffix; where the craft call draws on the
     --    banks too, a plain key the bags fall short on takes the client's own count
     --    (`BBB:CraftMaterialCount`, which the crafting rows count with).
     local shot = self:CraftContainerSnapshot()
-    local reagents = inputs.reagents
     for i = 1, #reagents do
         local entry = reagents[i]
         if type(entry) == "table" and type(entry.k) == "string" then
@@ -1333,6 +1401,7 @@ local function revalidate(self, request)
         remaining = remaining,
         casts = casts,
         castLimit = inputs.castLimit,
+        reagents = reagents,
         snapshot = shot,
         asOf = frameClock(),
     }, nil, nil
@@ -1754,6 +1823,7 @@ function BBB:CraftDryRun(task)
     if reason == "adapter_unsupported" then return "blocked_protection" end
     if reason == "plan_stale" then return "revalidation_diff" end
     if reason == "insufficient_materials" or reason == "insufficient_bag_space"
+        or reason == "player_locked"
         or reason == "revalidation_diff" or reason == "wrong_character"
         or reason == "wrong_realm" or reason == "recipe_unavailable"
         or reason == "index_mismatch" or reason == "on_cooldown" then
@@ -1825,6 +1895,16 @@ local refusalVerdict = ActionKit.refusalVerdict
 -- THE ONE FUNCTION IN THIS FILE THAT NAMES A CRAFT CALL. Everything above prepares
 -- it and everything below observes it.
 local function performCraft(family, resolved)
+    -- The lock asked again beside the call, so no reordering above can reach a craft over a
+    -- material it holds. The third answer says it stopped.
+    for _, entry in ipairs(type(resolved.reagents) == "table" and resolved.reagents or {}) do
+        local id = type(entry) == "table" and entry.o ~= true and type(entry.k) == "string"
+            and tonumber(entry.k:match("^i:(%d+)")) or nil
+        if id ~= nil and (BBB.Containers.playerHeldKey("i:" .. id)
+            or (craftsFromBanks(family) and awayLocked(id, true))) then
+            return false, false, true
+        end
+    end
     if family == "modern" then
         local ns = rawget(_G, "C_TradeSkillUI")
         if type(ns) ~= "table" or not callable(ns.CraftRecipe) then return false, true end
@@ -1946,11 +2026,15 @@ local function commit(self, prepared)
             + batchAllowance(resolved.spellId, resolved.casts),
     }
 
-    local made, raised = performCraft(resolved.writeFamily, resolved)
+    local made, raised, locked = performCraft(resolved.writeFamily, resolved)
 
     local refused = refusalVerdict(self, token)
     if callable(self.DisarmWorkflowAction) then
         pcall(self.DisarmWorkflowAction, self, token)
+    end
+    if locked then
+        pending = nil
+        return commitRefusal(self, resolved, "player_locked", { condition = "9a" })
     end
 
     if refused ~= nil or raised then
@@ -2620,4 +2704,9 @@ function BBB:CraftSlashCommand(arg)
                 .. " window, or type /bbb craft reset to let the addon try again."))
     end
     return true
+end
+
+-- The away locks' memo is dropped on any change to the locks.
+if type(BBB.Containers) == "table" and callable(BBB.Containers.onLockChange) then
+    BBB.Containers.onLockChange(function() awayMemo.ids = nil end)
 end

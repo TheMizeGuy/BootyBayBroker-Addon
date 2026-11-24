@@ -569,11 +569,12 @@ end
 --- `itemId`, `qty` (all stacks), `stacks`, `from`, `to`, `title`, and `blocked` with
 --- `reason = "adapter_disabled"` (`family = "move"`) while the website has paused moves
 --- for this addon release, else `"house_closed"` while the bank is shut. Second answer:
---- `{ bankOpen, rules, pullsWaiting, paused }`.
+--- `{ bankOpen, rules, pullsWaiting, paused, lockHidden }`, `lockHidden` the rules whose move
+--- to the bank only stacks the player locked could make, which no row offers.
 function BBB:WarehouseLocalMoves()
     local rows = {}
     local rules = governing(self)
-    local info = { bankOpen = false, rules = 0, pullsWaiting = 0 }
+    local info = { bankOpen = false, rules = 0, pullsWaiting = 0, lockHidden = 0 }
     if next(rules) == nil then return rows, info end
     local bags = stockOf(self, BAGS)
     local bank = stockOf(self, BANK)
@@ -595,7 +596,15 @@ function BBB:WarehouseLocalMoves()
     for _, rule in ipairs(ordered) do
         info.rules = info.rules + 1
         if bank == nil and POLICY_PULLS[rule.pol] then info.pullsWaiting = info.pullsWaiting + 1 end
-        local routes = routesFor(rule, bags, bank)
+        local routes, bagsTotal, bankTotal = routesFor(rule, bags, bank)
+        local base = bags and bags.byId[rule.item] or nil
+        if base ~= nil and (base.heldStacks or 0) > 0 then
+            local toBank, moved = wants(rule, bagsTotal, bankTotal), 0
+            for _, route in ipairs(routes) do
+                if route.from == BAGS then moved = moved + route.qty end
+            end
+            if toBank > moved then info.lockHidden = info.lockHidden + 1 end
+        end
         for _, route in ipairs(routes) do
             local stacks = 1
             if (route.largest or 0) > 0 then
@@ -2565,6 +2574,32 @@ end
 local DOCK_EVENTS = { "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "BANKFRAME_CLOSED",
     "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
 
+-- A hover over `region` naming how many moves the item lock left out (`count()`), in the words
+-- the Destroy page's and Bag space's hovers use; it draws nothing while none is left out.
+local function lockHover(parent, region, count)
+    if parent == nil or region == nil or not callable(_G.CreateFrame) then return nil end
+    local ok, tip = pcall(_G.CreateFrame, "Frame", nil, parent)
+    if not ok or type(tip) ~= "table" then return nil end
+    call(tip, "SetAllPoints", region)
+    call(tip, callable(tip.SetMouseMotionEnabled) and "SetMouseMotionEnabled" or "EnableMouse", true)
+    call(tip, "SetScript", "OnEnter", function(self)
+        local n = tonumber(count()) or 0
+        local gt = rawget(_G, "GameTooltip")
+        if n <= 0 or type(gt) ~= "table" or not callable(UI.TooltipLine) then return end
+        if not pcall(gt.SetOwner, gt, self, "ANCHOR_TOPLEFT") then return end
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        if callable(BBB.ItemLockMark) then words = BBB.ItemLockMark(words) end
+        UI.TooltipLine(gt, "pair", BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", words, n))
+        call(gt, "Show")
+    end)
+    call(tip, "SetScript", "OnLeave", function(self)
+        local gt = rawget(_G, "GameTooltip")
+        if type(gt) == "table" and call(gt, "GetOwner") == self then call(gt, "Hide") end
+    end)
+    call(tip, "Hide")
+    return tip
+end
+
 local function openRulesTab()
     if callable(BBB.ShowUIWindow) and BBB:ShowUIWindow() and callable(UI.WindowFrame) then
         local win = UI.WindowFrame()
@@ -2703,6 +2738,22 @@ local function buildDock(owner, container)
         end
         container.provider:Fill(listed)
         if container.list then container.list:SetProvider(container.provider) end
+        -- The rules' moves only locked stacks could make are no row: the count's hover, or the
+        -- empty list's, says so.
+        container.lockHidden = tonumber(info.lockHidden) or 0
+        local lockedOut = container.lockHidden > 0
+        if container.headTip == nil then
+            container.headTip = lockHover(container.head, container.head,
+                function() return container.lockHidden end)
+        end
+        call(container.headTip, (lockedOut and #listed > 0) and "Show" or "Hide")
+        local view = container.list and container.list.stateView
+        if container.emptyTip == nil and lockedOut and #listed == 0 and type(view) == "table"
+            and view.because ~= nil then
+            container.emptyTip = lockHover(view, view.because,
+                function() return container.lockHidden end)
+        end
+        call(container.emptyTip, (lockedOut and #listed == 0) and "Show" or "Hide")
         if container.press == nil and container.bar ~= nil then
             container.press = owner:WarehouseRunPress(container.bar, {
                 steps = dockSteps,
@@ -2779,6 +2830,10 @@ local function buildDock(owner, container)
         end
     end
 
+    -- A lock pressed or released moves what the rules may move, with no bag event.
+    if type(BBB.Containers) == "table" and callable(BBB.Containers.onLockChange) then
+        BBB.Containers.onLockChange(function() onDockEvent(nil, "BAG_UPDATE_DELAYED") end)
+    end
     -- Its own listener, looking only while the dock shows: the moves follow the bags.
     if callable(_G.CreateFrame) then
         local ok, frame = pcall(_G.CreateFrame, "Frame")

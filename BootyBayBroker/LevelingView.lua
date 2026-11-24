@@ -1020,6 +1020,13 @@ function V.matHover(row)
         put("text", BBB.FormatLabel("CRAFT_LEVEL_SPARE_HOVER",
             "%s spare for bad luck: enough in nine runs in ten.", count(row.spare)))
     end
+    -- The units in carried stacks the player locked: held, so counted in Have, but no stock
+    -- the Craft press takes.
+    if whole(row.locked) > 0 then
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        if callable(BBB.ItemLockMark) then words = BBB.ItemLockMark(words) end
+        put("text", BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", words, whole(row.locked)))
+    end
     return out
 end
 

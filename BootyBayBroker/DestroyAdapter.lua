@@ -49,8 +49,8 @@ BBB.DESTROY_REFUSALS = {
     "mechanic_unavailable", "no_pending_cast", "spell_unknown",
     -- The item, re-read at the slot the player was shown.
     "item_absent", "variant_mismatch", "min_stack_short",
-    -- The player's own suppression and the plan's own arithmetic.
-    "locally_ignored", "negative_margin",
+    -- The player's own suppressions and the plan's own arithmetic.
+    "locally_ignored", "player_locked", "negative_margin",
     -- The attempt.
     "destroy_in_flight", "revalidation_diff", "action_forbidden", "action_blocked",
     "call_refused_unattributed",
@@ -82,6 +82,7 @@ BBB.DESTROY_WIRE_REASONS = {
     variant_mismatch = "variant_mismatch",
     min_stack_short = "min_stack_short",
     locally_ignored = "locally_ignored",
+    player_locked = "locally_ignored",
     negative_margin = "plan_inconsistent",
     destroy_in_flight = "throttled",
     revalidation_diff = "revalidation_diff",
@@ -231,15 +232,19 @@ end
 -- numbers and the combine; `held` is every unlocked matching stack together, which says
 -- whether a combine would reach one cast (a locked stack, such as a pending mail
 -- attachment or a trade item, cannot be merged); `unreadable` is the largest same-base
--- stack whose link cannot be named, reported but never a candidate.
+-- stack whose link cannot be named, reported but never a candidate. A stack the player
+-- holds is none of these, so a combine never moves or fills one; `kept` counts its units.
 local function anchorSlot(api, containers, key, minStack, itemId)
     local best, seen, spare, unreadable = nil, nil, nil, nil
-    local held = 0
+    local held, kept = 0, 0
     for _, bag in ipairs(containers) do
         local slots = BBB.Containers.slotCountOf(api, bag, BBB.DESTROY_MAX_SLOTS_SCANNED)
         for slot = 1, slots do
             local record = BBB.Containers.readSlot(api, bag, slot)
-            if record and record.key == key and record.count > 0 then
+            if record and record.key == key and record.count > 0
+                and BBB.Containers.playerHeld(bag, slot) then
+                kept = kept + record.count
+            elseif record and record.key == key and record.count > 0 then
                 if not record.locked then held = held + record.count end
                 if seen == nil or record.count > seen.count then
                     if seen ~= nil and (spare == nil or seen.count > spare.count) then
@@ -261,7 +266,7 @@ local function anchorSlot(api, containers, key, minStack, itemId)
             end
         end
     end
-    return best, seen, spare, unreadable, held
+    return best, seen, spare, unreadable, held, kept
 end
 
 -- How many of the base item the carried bags hold. The bag-diff verification's two
@@ -845,8 +850,20 @@ local function revalidate(self, uid, previous)
         end
         source = live
     else
-        local found, seen, spare, unreadable, held = anchorSlot(api, containers,
+        local found, seen, spare, unreadable, held, kept = anchorSlot(api, containers,
             action.itemKey, minStack, keyItemId(action.itemKey))
+        if found == nil and kept > 0 and held < minStack then
+            if held + kept >= minStack then
+                return refuse("player_locked", diffFor("player_locked", {
+                    field("item", action.itemKey, nil, "item"),
+                }))
+            end
+            local diff = diffFor("min_stack_short", {
+                field("qty", minStack, held + kept, "qty"),
+            })
+            diff.short = { have = held + kept, need = minStack }
+            return refuse("min_stack_short", diff)
+        end
         if found == nil then
             if seen == nil then
                 -- A stack of the same base id whose link this build cannot name is
@@ -924,8 +941,8 @@ function BBB:DestroyDryRun(task)
         if reason == "plan_stale" then return "revalidation_diff" end
         if reason == "house_closed" then return "panel_not_opened" end
         if reason == "in_combat" then return "blocked_protection" end
-        if reason == "locally_ignored" or reason == "negative_margin"
-            or reason == "min_stack_short" or reason == "item_absent"
+        if reason == "locally_ignored" or reason == "player_locked"
+            or reason == "negative_margin" or reason == "min_stack_short" or reason == "item_absent"
             or reason == "variant_mismatch" then
             return "revalidation_diff"
         end
@@ -972,6 +989,29 @@ local function preparedFrom(self, uid, resolved)
         before = { carried = carriedCount(resolved.api, resolved.containers,
                                           resolved.source.itemId) },
     }
+end
+
+--- Of the destroy tasks `taskUids` names, the set the lock alone stands in the way of: no
+--- stack the player has not locked makes one cast and the locked ones would, as `revalidate`
+--- reads it before it refuses `player_locked`. Read from the bags whatever else would refuse
+--- the task, so a task cast by hand is left out too; the Destroy section leaves these out.
+function BBB:DestroyHeldOnly(taskUids)
+    local out = {}
+    local api = BBB.Containers.readApi()
+    if type(taskUids) ~= "table" or api == nil then return out end
+    local containers = BBB.Containers.carriedBags()
+    for _, uid in ipairs(taskUids) do
+        local action = type(uid) == "string" and actionFor(self, uid, "destroy") or nil
+        if type(action) == "table" and type(action.itemKey) == "string" then
+            local minStack = boundedInt(action.minStack, 1, 1000) or 1
+            local found, _, _, _, held, kept = anchorSlot(api, containers, action.itemKey,
+                minStack, keyItemId(action.itemKey))
+            if found == nil and kept > 0 and held < minStack and held + kept >= minStack then
+                out[uid] = true
+            end
+        end
+    end
+    return out
 end
 
 -- Everything a confirmation needs. Reads only (no store write, receipt or protected
@@ -1157,6 +1197,9 @@ local function commit(self, prepared)
     -- `function() ... end` wrapper would put the call inside an anonymous frame,
     -- which is exactly the shape a deferred call takes.
     local bag, slot = resolved.source.bag, resolved.source.slot
+    if BBB.Containers.playerHeld(bag, slot) then
+        return commitRefusal(self, prepared, "player_locked", diffFor("player_locked"))
+    end
     local craftCall, useCall, target, call
 
     if resolved.mechanic == "craft_target" then
@@ -1540,6 +1583,9 @@ local REFUSAL_TEXT = {
     locally_ignored = function()
         return label("DESTROY_REFUSAL_LOCALLY_IGNORED",
             "you asked this addon to skip this item.")
+    end,
+    player_locked = function()
+        return label("ITEM_LOCK_REASON", "Locked")
     end,
     negative_margin = function()
         return label("DESTROY_REFUSAL_NEGATIVE_MARGIN",

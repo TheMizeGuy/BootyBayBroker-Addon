@@ -24,7 +24,8 @@ local DESTROY_PRESS_CASTS = 1
 
 BBB.DESTROY_PRESS_REFUSALS = { "disabled", "paused", "latched", "in_combat", "in_flight",
     "outcome_unknown", "cursor_busy", "cursor_unreadable", "dwell", "no_target", "spell_unknown",
-    "item_absent", "slot_changed", "count_changed", "locked", "identity_unreadable", "left_out",
+    "item_absent", "slot_changed", "count_changed", "locked", "player_locked", "identity_unreadable",
+    "left_out",
     "price_changed", "proof_stale", "template_absent", "action_forbidden", "action_blocked" }
 
 BBB.DESTROY_PRESS_OUTCOMES = { "confirmed", "failed", "unknown" }
@@ -207,6 +208,7 @@ local function setShape(press, shape, target)
         return P.spoil(press)
     end
     if shape == "cast" then
+        if BBB.Containers.playerHeld(target.bag, target.slot) then return false, "player_locked" end
         local ok, value
         pcall(press.SetAttribute, press, "target-bag", target.bag)
         ok, value = P.attr(press, "target-bag")
@@ -299,6 +301,7 @@ function P.identity(target)
     if now.guid ~= target.guid then
         return "slot_changed", { field = "guid", was = target.guid, now = now.guid }
     end
+    if BBB.Containers.playerHeld(target.bag, target.slot) then return "player_locked" end
     if now.count ~= target.count then
         return "count_changed", { field = "count", was = target.count, now = now.count }
     end
@@ -370,10 +373,11 @@ local function preClick(press)
     if fresh == nil then return P.note(refusal, diff) end
     local token = ActionKit.armCall(BBB, nil, nil)
     P.armed = { shape = "cast", target = fresh, at = now, token = token }
-    if not setShape(press, "cast", fresh) then
+    local shaped, stop = setShape(press, "cast", fresh)
+    if not shaped then
         P.armed = nil
         P.disarm(token)
-        return P.note("template_absent")
+        return P.note(stop or "template_absent")
     end
 end
 

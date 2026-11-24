@@ -1551,14 +1551,16 @@ local function heldUnits(line, per, id, units)
     return math.floor(units / count) * per
 end
 
-local HELD_PLACES = { "bags", "bank", "alts" }
+-- `locked`: carried units in stacks the player locked, the player's own toward what is
+-- short, apart from the bags they cannot be crafted from now.
+local HELD_PLACES = { "bags", "locked", "bank", "alts" }
 
 -- One line against the stock the lines before it left: what each place holds for it (in
 -- its own units, `per` as `heldUnits`), then what it takes, so a stack two lines name is
 -- counted once. A line takes its own item first in every place, then its other tiers,
 -- which may be another line's own item; a line counted in crafts takes whole crafts.
 local function drawLine(line, per, heldOf)
-    local held = { bags = 0, bank = 0, alts = 0 }
+    local held = { bags = 0, locked = 0, bank = 0, alts = 0 }
     for _, id in ipairs(line.tiers) do
         local stock = heldOf(id)
         for _, place in ipairs(HELD_PLACES) do
@@ -1628,11 +1630,17 @@ function BBB:CraftNeeds(opts)
         end
     end
     local pool = {}
+    -- The units in carried stacks the player locked.
+    local function lockedOf(id)
+        local held = type(carried.heldById) == "table" and tonumber(carried.heldById[id]) or 0
+        return held > 0 and held or 0
+    end
     local function heldOf(id)
         local stock = pool[id]
         if stock == nil then
             local place = type(stored[id]) == "table" and stored[id] or {}
-            stock = { bags = tonumber(carried.byId and carried.byId[id]) or 0,
+            local bags = (tonumber(carried.byId and carried.byId[id]) or 0) - lockedOf(id)
+            stock = { bags = bags > 0 and bags or 0, locked = lockedOf(id),
                 bank = tonumber(place.bank) or 0, alts = tonumber(place.alts) or 0 }
             pool[id] = stock
         end
@@ -1647,14 +1655,14 @@ function BBB:CraftNeeds(opts)
         local per = line.tierQty and (pricedQty or line.qty) or nil
         if per ~= nil then line.need = per * line.crafts end
         local held = drawLine(line, per, heldOf)
-        local short = line.need - held.bags - held.bank - held.alts
+        local short = line.need - held.bags - held.locked - held.bank - held.alts
         if short < 0 then short = 0 end
         -- `pricedId` is the tier the figure priced (the cheapest of a quality slot's),
         -- so a shopping hand-off buys the item "To buy" costed rather than the slot's
         -- first tier at another price.
         entries[index] = { key = line.key, itemId = line.itemId, pricedId = pricedId,
             need = line.need, bags = held.bags, bank = held.bank, alts = held.alts,
-            short = short, figure = figure }
+            short = short, figure = figure, locked = held.locked }
     end
     for index, line in ipairs(order) do
         if line.tierQty == nil then count(index, line) end

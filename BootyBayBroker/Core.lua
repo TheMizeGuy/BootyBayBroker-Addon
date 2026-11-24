@@ -56,6 +56,9 @@ local DB_DEFAULTS = {
         -- default: unset reads on and off (Preferences.lua), and AceDB would strip a stored
         -- value equal to a default at logout.
         chests = {},
+        -- Farms, the Farm routes page and the chest marks together (Preferences.lua `farms`,
+        -- WoW Forever). `enabled` has NO default: unset reads on, as `chests`.
+        farms = {},
         -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
         -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
         -- value equal to a default at logout, losing the player's choice. `getAll` is an
@@ -156,6 +159,10 @@ function BBB:ApplyCollectionPolicy()
     if self.appInfo.sightingsSyncEnabled == false and type(BBB.CharacterDb) == "function" then
         local db = BBB.CharacterDb()
         if type(db) == "table" then db.sightings = nil end
+    end
+    if self.appInfo.worldFactsSyncEnabled == false and type(BBB.CharacterDb) == "function" then
+        local db = BBB.CharacterDb()
+        if type(db) == "table" then db.worldFacts = nil end
     end
 end
 
@@ -572,6 +579,7 @@ local RULESET_RETRACTIONS = {
     "ReleaseRulesetLedgerBinding",        -- Ledger.lua
     "ReleaseRulesetProfessionsIdentity",  -- Professions.lua
     "RetractRulesetSightings",            -- Sightings.lua
+    "RetractRulesetWorldFacts",           -- WorldFacts.lua
 }
 
 function BBB:ResetRulesetIdentity()
@@ -1442,7 +1450,17 @@ local function replicateVisitText(self, visit)
     -- and loses the word.
     local word
     if reason == nil then
-        word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_RUNNING", "in progress")
+        -- A record with no ending is running only as the record of this session's visit;
+        -- any other was cut off by a logout or a reload before it settled.
+        local runs, ok, live = self.ReplicateVisitRuns, false, nil
+        if type(runs) == "function" then ok, live = pcall(runs, self, visit) end
+        if ok and live == true then
+            word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_RUNNING", "in progress")
+        elseif (shareCount(visit.listingsSeen) or 0) > 0 then
+            word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_INCOMPLETE", "incomplete")
+        else
+            word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NO_ANSWER", "not answered")
+        end
     elseif reason == "replicate-complete" then
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_COMPLETE", "complete")
     elseif reason == "replicate-row-cap" or reason == "replicate-unresolved" then
@@ -1454,7 +1472,8 @@ local function replicateVisitText(self, visit)
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_EMPTY", "empty answer")
     elseif reason == "replicate-refused" or reason == "no-replicate-api"
         or reason == "no-consent" or reason == "neutral-house" or reason == "ah-closed"
-        or reason == "allowance-spent" or reason == "unidentified-house" then
+        or reason == "allowance-spent" or reason == "unidentified-house"
+        or reason == "identity" then
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NOT_SENT", "not sent")
     elseif reason == "ruleset" or reason == "replicate-list-gone"
         or reason == "replicate-cut-short" or reason == "unidentified-answer" then
@@ -3623,6 +3642,20 @@ function slash.statusReport(self)
         local okHost, hostLine = pcall(self.HostSkinStatusText, self)
         if okHost and type(hostLine) == "string" then report({ hostLine }) end
     end
+    -- The Farm routes page's own reads (Farms.lua), only where one failed or changed and the page
+    -- is offered (FarmsView.lua's BBB:FarmsPageOffered).
+    if self.FarmsCheckText and type(self.FarmsPageOffered) == "function" and self:FarmsPageOffered() then
+        local okFarms, farmsLine = pcall(self.FarmsCheckText, self)
+        if okFarms and type(farmsLine) == "string" then report({ farmsLine }) end
+    end
+    -- The farm documents (FarmDocuments.lua), one row a document, only where one was delivered
+    -- or a data file holds one.
+    if self.FarmDocumentsStatusRows then
+        local okDocs, docRows = pcall(self.FarmDocumentsStatusRows, self)
+        if okDocs and type(docRows) == "table" then
+            for _, row in ipairs(docRows) do report({ row }) end
+        end
+    end
     report(scan)
     if BBB.FIRST_OPEN == true then slash.leadWithVerdict(self, said, priceRow, priceArm) end
     self:PrintReport(said)
@@ -3892,10 +3925,10 @@ function slash.helpBlock(self, ctx, all)
             "what Watch is doing and how fast the auction house answers it; /bbb watch stop"
             .. " ends it") }
     end
-    -- The route arm's own condition: the farm routes offered (FarmRoute.lua).
-    if type(self.FarmRouteOffered) == "function" and self:FarmRouteOffered() then
+    -- The route arm's own condition: the Farm routes page a section (FarmsView.lua).
+    if type(self.FarmsPageOffered) == "function" and self:FarmsPageOffered() then
         commands[#commands + 1] = { "route", BBB.LocaleLabel("CMD_HELP_MEANING_ROUTE",
-            "your farm routes; /bbb route stop ends the one you ride") }
+            "the farms that pay you best an active hour; /bbb route stop ends a ride or a trip") }
     end
     -- No shell gate: both auctioning arms answer with a sentence where no window
     -- opened.
@@ -4061,6 +4094,11 @@ function slash.helpBlock(self, ctx, all)
             "show or hide the total value of your bags on the bag window; /bbb bags on or off"
                 .. " sets it") }
     end
+    -- The Farms switch's own condition: offered (Preferences.lua, WoW Forever).
+    if type(self.PreferenceOffered) == "function" and self:PreferenceOffered("farms") then
+        commands[#commands + 1] = { "farms", BBB.LocaleLabel("CMD_HELP_MEANING_FARMS",
+            "show or hide farm routes and chests; /bbb farms on or off sets it") }
+    end
     -- The bag space list's own condition: its frame loaded (Retail and WoW Forever).
     if type(BBB.BagSpaceToggle) == "function" then
         commands[#commands + 1] = { "space", BBB.LocaleLabel("CMD_HELP_MEANING_SPACE",
@@ -4071,6 +4109,11 @@ function slash.helpBlock(self, ctx, all)
     if type(BBB.LootSessionToggle) == "function" and BBB.LOOT_SESSION_ENABLED ~= false then
         commands[#commands + 1] = { "loot", BBB.LocaleLabel("CMD_HELP_MEANING_LOOT",
             "what you looted this session, its worth and gold per hour") }
+    end
+    -- The item lock's mode: its file loaded (Retail and WoW Forever), the arm's own gate.
+    if type(BBB.ItemLockReach) == "table" and type(BBB.ItemLockReach.command) == "function" then
+        commands[#commands + 1] = { "lock", BBB.LocaleLabel("CMD_HELP_MEANING_LOCK",
+            "click items to lock or unlock them; type it again when done") }
     end
     -- Unconditional and last: a player told their input is not a command needs
     -- somewhere to go.
@@ -4274,6 +4317,23 @@ function slash.arms.space(self, arg, ctx)
     if arg ~= "" or type(BBB.BagSpaceToggle) ~= "function" then return false end
     local ok, done = pcall(BBB.BagSpaceToggle)
     return ok and done ~= false
+end
+
+-- The item lock (Retail and WoW Forever only). Bare: its mode (ItemLockReach.lua), on, or off
+-- where it is on, answered in one line where it starts or cannot. `trace`, `trace on` or
+-- `trace off`: its trace (ItemLockTrace.lua), off the help list like `record`. Where neither
+-- file loaded, the word is not a command.
+function slash.arms.lock(self, arg, ctx)
+    if arg == "" then
+        local reach = BBB.ItemLockReach
+        if type(reach) ~= "table" or type(reach.command) ~= "function" then return false end
+        local ok, line = pcall(reach.command)
+        if ok and type(line) == "string" and line ~= "" then self:Print(line) end
+        return ok
+    end
+    local trace = BBB.ItemLockTrace
+    if type(trace) ~= "table" or type(trace.command) ~= "function" then return false end
+    return trace.command(arg) == true
 end
 
 -- The loot session frame (UI/LootSessionFrame.lua, Retail and WoW Forever only): shown
@@ -4652,18 +4712,48 @@ function slash.arms.leveling(self, arg)
     slash.showSection("leveling")
     return true
 end
--- WoW Forever's farm routes (FarmRoute.lua), only where they are offered: the bare form
--- opens the section, and `stop` ends the route ridden.
+-- WoW Forever's Farm routes page (FarmsView.lua): the bare form opens it wherever it is
+-- offered, and `stop` ends what it runs, a ride or a farm's trip, as its own Stop does.
 function slash.arms.route(self, arg)
-    if type(self.FarmRouteOffered) ~= "function" or not self:FarmRouteOffered() then return false end
+    local page = type(self.FarmsPageOffered) == "function" and self:FarmsPageOffered()
     if arg == "" then
+        -- The page taken down by the farm off list, or holding nothing: as where it is not offered.
+        if not page then return false end
+        local off = slash.farmsOff(self)
         if not openedShell(self) then return false end
-        slash.showSection("routes")
+        -- Farms switched off: the switch that turns them on again.
+        if off and type(BBB.UI.ShowSettings) == "function" then
+            BBB.UI.ShowSettings("general", "farming")
+        else
+            slash.showSection("routes")
+        end
         return true
     end
+    -- `stop` answers where the page is offered and also where the farm off list took it down.
+    local withheld = type(self.FarmsWithheld) == "function" and self:FarmsWithheld()
+    if not (page or withheld) or type(self.FarmRouteCommand) ~= "function" then return false end
     local line = self:FarmRouteCommand(arg)
     if line == nil then return false end
     self:Print(line)
+    return true
+end
+
+-- Whether the Farms switch (Preferences.lua) is offered here and off.
+function slash.farmsOff(self)
+    return type(self.FarmsOn) == "function" and self:PreferenceOffered("farms")
+        and self:FarmsOn() == false
+end
+
+-- WoW Forever's Farms switch: `on` and `off` set it, the bare form says it; one line each.
+function slash.arms.farms(self, arg)
+    if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
+    if type(self.PreferenceOffered) ~= "function" or not self:PreferenceOffered("farms") then
+        return false
+    end
+    if arg ~= "" then self:SetPreference("farms", arg == "on") end
+    self:Print(self:FarmsOn() ~= false
+        and BBB.LocaleLabel("CMD_FARMS_ON", "Farms on.")
+        or BBB.LocaleLabel("CMD_FARMS_OFF", "Farms off."))
     return true
 end
 

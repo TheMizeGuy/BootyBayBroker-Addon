@@ -8,8 +8,8 @@
 -- figure, in place of any other words. docs/addon-design.md decision 60.
 -- Read-only toward Blizzard: only `hooksecurefunc` and `HookScript`, no field written on
 -- any Blizzard table, no auction-house search of our own. The one write is
--- `PriceInput:SetAmount`, and only over a figure nobody typed or picked; the warning
--- writes nothing.
+-- `PriceInput:SetAmount`, and only over a figure nobody typed or picked and never over a
+-- stack the player locked; the warning writes nothing.
 
 local _, BBB = ...
 
@@ -569,25 +569,109 @@ local function warningFor(frame)
         netText, vendorText), clause
 end
 
+-- ── The item lock ───────────────────────────────────────────────────────────
+
+-- The most slots one carried bag may claim before the walk below reads it as empty.
+local HELD_SLOTS = 200
+
+-- Whether another carried stack of the version `record` (bag, slot) holds is locked, where
+-- its key cannot name the version: told apart by the one bonus list each link names, and
+-- a version either link leaves unread counted as the same.
+local function heldVersion(C, read, bag, slot, record)
+    local _, version = C.LinkVersionOf(record.link)
+    local scratch = {}
+    for _, each in ipairs(C.carriedBags()) do
+        for at = 1, C.slotCountOf(read, each, HELD_SLOTS) do
+            local live = (each ~= bag or at ~= slot) and C.readSlot(read, each, at, scratch) or nil
+            if live ~= nil and live.itemId == record.itemId then
+                local _, other = C.LinkVersionOf(live.link)
+                if (version == nil or other == nil or other == version) and C.playerHeld(each, at) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- Whether `frame`'s slot holds a stack the player locked.
+local function ownHeld(frame)
+    local C = BBB.Containers
+    if type(C) ~= "table" then return false end
+    local okItem, location = call(frame, "GetItem")
+    if not okItem or type(location) ~= "table"
+        or BBB.PlainValue(answer(location, "IsValid")) ~= true then
+        return false
+    end
+    local ok, bag, slot = call(location, "GetBagAndSlot")
+    bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
+    return ok and type(bag) == "number" and type(slot) == "number" and C.playerHeld(bag, slot)
+end
+
+-- The lock's clause for `frame`'s slot: its stack locked (and true), or another carried
+-- stack of its item; nil for neither. Not a price, so it stands with prices off.
+local function heldWords(frame)
+    local C = BBB.Containers
+    if BBB.PlainValue(answer(frame, "IsVisible")) ~= true or type(C) ~= "table" then return nil end
+    local okItem, location = call(frame, "GetItem")
+    if not okItem or type(location) ~= "table"
+        or BBB.PlainValue(answer(location, "IsValid")) ~= true then
+        return nil
+    end
+    local ok, bag, slot = call(location, "GetBagAndSlot")
+    bag, slot = BBB.PlainValue(bag), BBB.PlainValue(slot)
+    if not ok or type(bag) ~= "number" or type(slot) ~= "number" then return nil end
+    if C.playerHeld(bag, slot) then
+        return BBB.LocaleLabel("ITEM_LOCK_THIS_STACK", "This item is locked."), true
+    end
+    local readApi = C.readApi and C.readApi()
+    local okRead, record = false, nil
+    if readApi then okRead, record = pcall(C.readSlot, readApi, bag, slot) end
+    if not okRead or type(record) ~= "table" then return nil end
+    local other
+    if record.key == nil and record.linkId ~= nil then
+        local okWalk, held = pcall(heldVersion, C, readApi, bag, slot, record)
+        other = not okWalk or held
+    else
+        local key = record.key or (record.itemId and "i:" .. record.itemId)
+        other = key ~= nil and C.playerHeldKey(key)
+    end
+    if other then
+        return BBB.LocaleLabel("ITEM_LOCK_OTHER_STACK", "A stack of this is locked.")
+    end
+    return nil
+end
+
 -- ── The line drawn ──────────────────────────────────────────────────────────
 
 -- The one line under `frame`'s box: decision 60's words for the item sell frame, else
--- none. While the warning holds, a figure this file put in the box keeps its age and source
--- after the clause, its whole words on hover; any other price shows the warning's figures
--- in place of any words. A line under another frame's box is left alone.
+-- none. While the warning or the lock's clause holds, a figure this file put in the box keeps
+-- its age and source after the clause, the age first, its whole words on hover; any other
+-- price shows the warning's figures in place of any words. Over a locked stack the clause is
+-- the line, alone. A line under another frame's box is left alone.
 local function redraw(frame)
     if frame == nil then return end
-    local words, warning, whole = nil, nil, nil
+    local held, own = heldWords(frame)
+    if own then return showLine(frame, nil, held) end
+    local words, warning, whole, ours = nil, nil, nil, false
     if enabled() and BBB.PlainValue(answer(frame, "IsVisible")) == true then
         local item = rawequal(frame, state.frame)
         words = item and state.source or nil
+        ours = item and state.sourceOurs and words ~= nil
         local figures, clause = warningFor(frame)
-        if figures ~= nil and words ~= nil and item and state.sourceOurs then
+        if figures ~= nil and ours then
             warning, whole = clause, words
             words = state.sourceWarned or words
         elseif figures ~= nil then
             words, warning = nil, figures
         end
+    end
+    if held ~= nil then
+        if warning == nil then
+            whole = words
+            if ours then words = state.sourceWarned or words end
+        end
+        warning = warning and BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", held, warning) or held
     end
     if words ~= nil or warning ~= nil then
         showLine(frame, words, warning, whole)
@@ -681,6 +765,11 @@ local function evaluate(frame, pass)
         end
         slot.box, slot.prior, slot.priorPick = amount, amount, amount ~= default
         slot.kind, slot.quote, slot.priorOther = nil, nil, nil
+    end
+    -- A locked stack takes no price of ours: the box keeps the game's.
+    if ownHeld(frame) then
+        setSource(frame, nil)
+        return
     end
     if not enabled() or not autoPopulates()
         or shown(field(frame, "SecondaryPriceInput")) ~= false then
@@ -871,7 +960,11 @@ end
 -- slot stay as they are; on again, the slot is looked at.
 local function onSwitched(id)
     if id ~= nil and id ~= PREFERENCE then return end
-    if not enabled() then return hideLine() end
+    if not enabled() then
+        hideLine()
+        contained(redraw, state.frame)
+        return onCommodityChanged()
+    end
     lookNow()
     onCommodityChanged()
 end
@@ -891,6 +984,16 @@ function BBB:InitAHSellSlot()
         end
         ask("OnPreferenceChanged", onSwitched)
         ask("RegisterPriceSourcesListener", onSwitched)
+        -- A lock pressed or released with a sell frame open: the slot is looked at again and
+        -- its clause drawn again.
+        local C = BBB.Containers
+        if type(C) == "table" and callable(C.onLockChange) then
+            C.onLockChange(function()
+                lookNow()
+                contained(redraw, state.frame)
+                onCommodityChanged()
+            end)
+        end
     end
     if addonLoaded(BLIZZARD_ADDON) then install() end
     return state.installed

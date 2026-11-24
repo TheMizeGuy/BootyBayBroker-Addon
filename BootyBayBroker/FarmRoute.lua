@@ -1,16 +1,19 @@
 -- FarmRoute.lua — WoW Forever only: the farm routes the core offers and the follower that
--- rides one. The routes are BBB._farmRouteData (FarmRouteData_Camelot.lua), taken and
--- checked at PLAYER_LOGIN, when the offered rule is read: a route in the data and a
--- Ferryman global answering Side, SideStop, SideLoop, SideSource and SideArrow. Ride hands
+-- rides one. The routes are BBB._farmRouteData (FarmRouteData_Camelot.lua) or the copy the
+-- desktop app delivers where FarmDocuments.lua puts it in its place, held to the walking
+-- digest Ferryman states, taken and checked at PLAYER_LOGIN, when the offered rule is read:
+-- a route in the data and a Ferryman global answering Side, SideStop, SideLoop, SideSource
+-- and SideArrow. Ride hands
 -- Ferryman the whole loop to draw, and the follower, on one timer, points Ferryman's arrow
 -- along the loop ahead of the player and, off it, asks a side trail back to it under a
 -- source of its own, so Ferryman draws that walk on the minimap beside the loop; it starts a
--- trip only from the player's Directions press, stops only that one, with the ride, and
--- moves, clicks, loots and prints nothing. The only shipped
--- Lua file that names Ferryman or the data; every call to it is behind its feature test and
--- a pcall. BBB._satelliteCall lends the core's other caller (ChestMarks.lua) Ferryman's two
--- mark calls by name, and no other. Where Ferryman also offers a trip, the player's
--- Directions press hands it one to the loop ridden while the loop is far.
+-- trip only from the player's presses, to a loop (Ride from far, BBB:FarmRouteDirectionsTo)
+-- or to a farm's centre (BBB:FarmTripTo, under a source of the farms' own), stops a loop's
+-- with the ride and a farm's on the player's Stop, and moves, clicks, loots and prints
+-- nothing. The only shipped Lua file that names Ferryman or the data; every call to it is
+-- behind its feature test and a pcall. BBB._satelliteCall lends the core's other caller
+-- (ChestMarks.lua) Ferryman's two mark calls by name, and no other. A ride its own trip
+-- started ends with that trip where the trip ends short of the loop.
 local _, BBB = ...
 
 local sqrt, floor, huge = math.sqrt, math.floor, math.huge
@@ -19,6 +22,8 @@ local type, rawget, pcall, ipairs, pairs = type, rawget, pcall, ipairs, pairs
 -- The loop and the arrow go to Ferryman under SOURCE, the walked way back to the loop under
 -- C.WAY: a side trail of the loop's own source is not drawn on the minimap.
 local SOURCE = "bbb-route"
+-- A farm's trip goes under FARM, so the page can read back which trip is its own.
+local FARM = "bbb-farm"
 -- Yards and seconds. No stretch of the loop within JOIN is far. The place on the way is
 -- sought BEHIND yards back and AHEAD on, takes a pass as near within MARGIN only going on,
 -- goes past a turn of the way back on itself (a stretch whose cosine with the place's or
@@ -44,20 +49,20 @@ local C = {
     BEHIND = 20, AHEAD = 80, MARGIN = 5, LOST = 25, TURN = 40, LEAD = 50, NUDGE = 4,
     PASS = 1, BACK = 0.2, STEP = 5, AGREE = 0.5, SIDE = 12, WIDE = 5, VERTS = 64,
     TICK = 0.5, EVERY = 0.5, WAIT = 2, RETRY = 2, SETTLE = 5, BACKOFF = 10, FAILS = 3,
-    SCREEN = 30, STUCK = 4, MAPS = 10,
+    SCREEN = 30, STUCK = 4, MAPS = 10, TITLE = 120, MAP_MAX = 2 ^ 31 - 1,
     FORMAT = 1, POINTS_MAX = 2000, IDS = { tight = 1, medium = 2, wide = 3 },
     LENT = { Marks = true, MarksStop = true }, WAY = "bbb-route-way",
     LEADS = { walking = true, waiting = true, riding = true }, OVER = { failed = true, dead = true, idle = true },
     DIRECTED = { far = true, away = true },
 }
-BBB.FARM_ROUTE_SOURCE, BBB.FARM_ROUTE_WAY_SOURCE = SOURCE, C.WAY
+BBB.FARM_ROUTE_SOURCE, BBB.FARM_ROUTE_WAY_SOURCE, BBB.FARM_TRIP_SOURCE = SOURCE, C.WAY, FARM
 
 -- The file's private state: the checked data, the offer, Ferryman's five calls, the ride,
--- its timer, the turn a timer the client cannot cancel was armed in, and the aim's list of
--- the way's points it has passed.
+-- its timer, the turn a timer the client cannot cancel was armed in, the aim's list of
+-- the way's points it has passed, and the route whose own trip ended short of it.
 local S = { zones = nil, offered = false, loggedIn = false, listeners = {}, ride = nil,
     last = nil, loading = false, screen = false, entered = nil, rects = {}, timer = nil,
-    turn = 0, frame = nil, mid = {} }
+    turn = 0, frame = nil, mid = {}, ended = nil }
 local F = {}
 
 local function callable(v) return type(v) == "function" end
@@ -129,7 +134,7 @@ function F.yield(raw)
     local yield, items = {}, {}
     for id, units in pairs(raw) do
         if not whole(id, 1, 2 ^ 31 - 1) or type(units) ~= "number" or units ~= units
-            or units < 0 or units > 1e6 then
+            or units < 0 or units >= 1e9 then
             return nil
         end
         yield[id] = units
@@ -261,9 +266,26 @@ end
 function F.endTrip(R)
     if R ~= nil and R.tripOpen and S.fm.halt ~= nil then
         R.tripOpen = false
-        pcall(S.fm.halt, SOURCE)
+        local ok, taken = pcall(S.fm.halt, SOURCE)
+        if ok and plain(taken) == true then F.halting() end
     end
 end
+
+-- Ferryman applies the last trip call of a frame alone, so a trip asked for in the frame of a
+-- stop takes the stop's place: a stop it took stands as waiting until a timer of the frame
+-- after, which runs past Ferryman's own.
+function F.halting()
+    local after = member("C_Timer", "After")
+    if S.halting or after == nil then return end
+    S.halting = true
+    if not pcall(after, 0, F.halted) then S.halting = false end
+end
+
+function F.halted() S.halting = false end
+
+--- Whether a trip stop this file handed Ferryman waits for its next frame: a trip asked for
+--- now would take its place, so a press that stopped one asks for the next a frame later.
+function BBB:FarmTripStopWaits() return S.halting == true end
 
 -- Past PLAYER_LOGIN the frame hears the loading screen where the routes are offered and
 -- nothing where they are not. A screen's start is heard only where its end is.
@@ -283,6 +305,61 @@ function F.hear(offered)
     end
 end
 
+-- The walking digest the installed Ferryman states for `landmass` through WalkingDigest, or nil
+-- where it states none: no such call, a raise, or an answer that is no digest.
+function F.walkingDigest(landmass)
+    local fm = F.satellite()
+    local fn = fm and F.field(fm, "WalkingDigest")
+    if fn == nil then return nil end
+    local ok, digest = pcall(fn, landmass)
+    digest = ok and plain(digest) or nil
+    local docs = rawget(BBB, "FarmDocuments")
+    if type(docs) ~= "table" or not callable(docs.hex) or not docs.hex(digest, 64) then return nil end
+    return digest
+end
+
+-- The routes in use: the data file's, or the copy the desktop app delivered where it stands in
+-- the file's place, held to Ferryman's walking digest and less the off list's routes
+-- (FarmDocuments.lua; `draws`: Ferryman has the calls a route needs). Where that reader is
+-- absent the file's as before; where it fails, none.
+function F.inUse(data, draws)
+    local docs = rawget(BBB, "FarmDocuments")
+    if type(docs) ~= "table" or not callable(docs.routesInUse) then return data end
+    local ok, chosen = pcall(docs.routesInUse, data, F.walkingDigest, draws)
+    if not ok then return nil end
+    return chosen
+end
+
+-- Ferryman keeps a trip given less than half an hour before a reload and restores it once the
+-- loading screen ends. The first trip it reports after login is judged once: one of the routes'
+-- own source is stopped, since a ride never outlives a reload, and one of the farms' source
+-- where Farms is off, the farm off list takes the page down, or no farm in use stands at its
+-- place (BBB:FarmAt). A trip the core hands Ferryman itself ends the judging first.
+function F.resumed()
+    if S.resumeJudged then return end
+    local read, stop = F.tripCall("Trip"), F.tripCall("Stop")
+    if read == nil or stop == nil then return end
+    local okTrip, trip = pcall(read)
+    trip = okTrip and plain(trip) or nil
+    if type(trip) ~= "table" then return end
+    S.resumeJudged = true
+    local ok, source, uiMap, x, y = pcall(function() return trip.source, trip.uiMapID, trip.x, trip.y end)
+    source = ok and plain(source) or nil
+    if source == SOURCE then
+        pcall(stop, SOURCE)
+    elseif source == FARM then
+        local okAt, at = pcall(BBB.FarmAt, BBB, plain(uiMap), plain(x), plain(y))
+        if F.farmsOff() or not (okAt and at == true) then pcall(stop, FARM) end
+    end
+end
+
+-- Heard through Ferryman's OnChange where it has one, and looked at once at login.
+function F.watchResume()
+    local onChange = F.tripCall("OnChange")
+    if onChange ~= nil then pcall(onChange, F.resumed) end
+    F.resumed()
+end
+
 function F.login()
     if S.loggedIn then return end
     S.loggedIn = true
@@ -290,13 +367,29 @@ function F.login()
     BBB._farmRouteData = nil
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     if ok and version == "forever" then
-        S.zones = F.check(data)
-        S.fm = S.zones and F.ferryman() or nil
-        S.offered = S.fm ~= nil
+        -- The page's own test (Farms.lua's BBB:FarmsOffered): none on the Hardcore ruleset.
+        local okHere, here = pcall(BBB.FarmsOffered, BBB)
+        if okHere and here == true then
+            local calls = F.ferryman()
+            S.zones = F.check(F.inUse(data, calls ~= nil))
+            local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
+            S.fm = S.zones and not (okWithheld and withheld == true) and calls or nil
+            S.offered = S.fm ~= nil
+        end
+        F.watchResume()
     end
     F.hear(S.offered)
     if not S.offered then return end
     for _, fn in ipairs(S.listeners) do pcall(fn, "offered") end
+end
+
+-- Whether Farms is switched off (Farms.lua's BBB:FarmsOn), or the farm off list takes the page
+-- down (BBB:FarmsWithheld): nothing rides then.
+function F.farmsOff()
+    local ok, on = pcall(BBB.FarmsOn, BBB)
+    if ok and on == false then return true end
+    local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
+    return okWithheld and withheld == true
 end
 
 --- Whether the farm routes are offered here: WoW Forever, a route in the data and, at
@@ -345,16 +438,23 @@ function BBB:FarmRouteZones()
     return out
 end
 
---- The routes of `uiMap` in the data's order, each { id, lap, spots, ores, yield, items }:
---- its spot count, the item ids of its ores, its modelled units an hour by item and those
---- items in ascending order. Read only; nil for a zone with none.
+--- The routes of `uiMap` in the data's order, each { id, lap, spots, ores, yield, items,
+--- places }: its spot count, the item ids of its ores, its modelled units an hour by item,
+--- those items in ascending order and its spots as map fractions, x1, y1, x2, y2 and on.
+--- Read only; nil for a zone with none.
 function BBB:FarmRoutes(uiMap)
     local zone = S.offered and S.zones[uiMap] or nil
     if zone == nil then return nil end
     local out = {}
     for i, r in ipairs(zone.routes) do
+        if r.places == nil then
+            r.places = {}
+            for k, spot in ipairs(r.spots) do
+                r.places[2 * k - 1], r.places[2 * k] = spot.x / 10000, spot.y / 10000
+            end
+        end
         out[i] = { id = r.id, lap = r.lap, spots = #r.spots, ores = r.ores, yield = r.yield,
-            items = r.items }
+            items = r.items, places = r.places }
     end
     return out
 end
@@ -859,7 +959,7 @@ end
 function F.draw(R, t)
     local r = R.route
     R.loopAt = t
-    R.drawn = fm("loop", r.uiMap, F.fractions(r), SOURCE) == true
+    R.drawn = plain((fm("loop", r.uiMap, F.fractions(r), SOURCE))) == true
     if not R.drawn then R.loopFails, r.fractions = R.loopFails + 1, nil end
 end
 
@@ -1016,12 +1116,18 @@ function F.step(R)
     if px == nil and py ~= "far" then
         -- A flight or a loading screen on the way the route's own trip leads is that trip.
         if (py == "taxi" or py == "position") and F.tripOn(R, t) then return F.wait(R, "trip", true) end
+        -- A trip over while the place is not read (a death, an instance, a loading screen) is
+        -- over all the same: a ride it began ends with it.
+        if R.tripOpen and not F.tripOn(R, t) then
+            F.tripLeads(R, t)
+            if S.ride ~= R then return C.WAIT end
+        end
         return F.wait(R, py or "position", true)
     end
     -- Within reach of the loop the follower leads: the route's trip there ends, and nothing
     -- else is asked in the look that ends it.
     if d ~= nil and d <= C.JOIN and R.tripOpen then
-        R.haltAt = t
+        R.haltAt, R.led = t, nil
         F.endTrip(R)
         F.wait(R, "trip", false)
         return C.TICK
@@ -1092,6 +1198,13 @@ function F.tripLeads(R, t)
     if R.tripOpen and (state == nil or C.OVER[state]) then
         R.haltAt = t
         F.endTrip(R)
+        -- A ride that began as its trip ends with it, short of the loop.
+        if R.led then
+            F.halt(R)
+            S.ended = { uiMap = R.route.uiMap, id = R.route.id, failed = state == "failed" }
+            F.notify()
+            return false
+        end
     end
     return C.LEADS[state] == true
 end
@@ -1192,7 +1305,7 @@ end
 --- route already ridden is let go first. Answers whether it rides; where the game gives no timer
 --- or no clock, nothing starts or changes and false comes with "timer" or "clock".
 function BBB:FarmRouteRide(uiMap, id)
-    if not S.offered then return false end
+    if not S.offered or F.farmsOff() then return false end
     local zone, route = S.zones[uiMap], nil
     for _, r in ipairs(zone and zone.routes or {}) do
         if r.id == id then route = r end
@@ -1208,20 +1321,17 @@ function BBB:FarmRouteRide(uiMap, id)
         F.endTrip(S.ride)
     end
     local R = { route = route, way = route, dir = 1, fails = 0, loopFails = 0, still = 0, looks = 0 }
-    S.ride, S.last = R, uiMap
+    S.ride, S.last, S.ended = R, uiMap, nil
     F.draw(R, t)
     F.notify()
     return true
 end
 
---- Whether a Directions press is offered: with no route named, for the route ridden while
---- its loop is far (BBB:FarmRouteWaiting "far" or "away"); with `uiMap` and `id`, for that
---- route, ridden or not, unless it is ridden and its loop is not far. Both need Ferryman
---- taking trips.
+--- Whether a trip to route `id` of `uiMap` is offered: Ferryman taking trips, the route
+--- offered, and, where it is ridden, its loop far (BBB:FarmRouteWaiting "far" or "away").
 function BBB:FarmRouteDirectionsOffered(uiMap, id)
     if not (S.offered and S.fm.go ~= nil) then return false end
     local R = S.ride
-    if uiMap == nil then return R ~= nil and C.DIRECTED[R.said] == true end
     if R ~= nil and R.route.uiMap == uiMap and R.route.id == id then return C.DIRECTED[R.said] == true end
     return F.find(uiMap, id) ~= nil
 end
@@ -1245,6 +1355,7 @@ function F.direct(R, title)
     -- Ferryman applies the last call of a frame alone: no Go in the frame of the stop.
     if R.haltAt == t then return false end
     title = plain(title)
+    S.resumeJudged = true
     local called, taken = pcall(S.fm.go, R.route.uiMap, x, y, type(title) == "string" and title or nil,
         SOURCE)
     if not (called and plain(taken) == true) then return false end
@@ -1253,50 +1364,223 @@ function F.direct(R, title)
     return true
 end
 
---- Only from the player's press: hand Ferryman a trip titled `title` to the loop ridden, at
---- its nearest place to the player, or its first stop where the player has no place on its
---- landmass. The follower leads once the trip ends there. Answers true where Ferryman took
---- it, false where it refused it, nil where no press is offered.
-function BBB:FarmRouteDirections(title)
-    if not self:FarmRouteDirectionsOffered() then return nil end
-    return F.direct(S.ride, title)
-end
-
---- The same for route `id` of zone `uiMap`, from any page that shows it: the route is ridden
---- first where another or none is (as Ride does), so the follower leads once the trip ends at
---- its loop. Answers nil, and asks Ferryman nothing, where no press is offered or the player
---- already stands within reach of the loop (the ride then leads), true where Ferryman took
---- the trip, false where the ride or the trip was refused.
+--- Only from the player's press: hand Ferryman a trip titled `title` to route `id` of zone
+--- `uiMap`, at its loop's nearest place to the player, or its first stop where the player
+--- has no place on its landmass; the route is ridden first where another or none is (as
+--- Ride does), so the follower leads once the trip ends at its loop, and a ride this call
+--- began ends with its trip where the trip ends short of the loop (BBB:FarmRouteEnded).
+--- Answers nil, and asks Ferryman nothing, where no trip is offered or the player already
+--- stands within reach of the loop (the ride then leads), true where Ferryman took the trip,
+--- and false with why where it did not: "timer" or "clock" (the ride refused, as Ride's),
+--- or "trip" (Ferryman refused the trip; a ride this call began is let go).
 function BBB:FarmRouteDirectionsTo(uiMap, id, title)
     if not self:FarmRouteDirectionsOffered(uiMap, id) then return nil end
     local R = S.ride
-    if not (R ~= nil and R.route.uiMap == uiMap and R.route.id == id) then
-        if not self:FarmRouteRide(uiMap, id) then return false end
+    local began = not (R ~= nil and R.route.uiMap == uiMap and R.route.id == id)
+    if began then
+        local ok, why = self:FarmRouteRide(uiMap, id)
+        if not ok then return false, why end
         R = S.ride
     end
-    return F.direct(R, title)
+    local taken = F.direct(R, title)
+    if taken == false then
+        if began and S.ride == R then
+            F.halt(R)
+            F.notify()
+        end
+        return false, "trip"
+    end
+    if taken and began then R.led = true end
+    return taken
+end
+
+-- The ride's timer, side trail, arrow, loop and trip let go, with no word to the listeners.
+function F.halt(R)
+    S.ride = nil
+    F.disarm()
+    fm("stop", C.WAY)
+    fm("stop", SOURCE, true)
+    F.endTrip(R)
 end
 
 --- Stop the route ridden: its timer, its side trail, its arrow and its loop go. Answers
 --- whether one was ridden.
 function BBB:FarmRouteStop()
     local R = S.ride
+    S.ended = nil
     if R == nil then return false end
-    S.ride = nil
-    F.disarm()
-    fm("stop", C.WAY)
-    fm("stop", SOURCE, true)
-    F.endTrip(R)
+    F.halt(R)
     F.notify()
     return true
 end
 
---- The typed command past its bare form: "stop" ends the route ridden and answers the line
---- to say; anything else answers nil, which is no command.
+--- The route whose own trip, handed over by Ride from far, ended short of its loop and so
+--- ended the ride, as its uiMap and id, and true where Ferryman said the trip failed; nil once
+--- a ride starts or stops, or the page lets it go (BBB:FarmRouteForgetEnded).
+function BBB:FarmRouteEnded()
+    local ended = S.ended
+    if ended == nil then return nil end
+    return ended.uiMap, ended.id, ended.failed == true
+end
+
+function BBB:FarmRouteForgetEnded() S.ended = nil end
+
+-- ── A trip to a farm ────────────────────────────────────────────────────────
+
+-- Ferryman's trip call as it stands now, read at the call and never kept: its table is
+-- frozen, so a field it lacks may raise.
+function F.go()
+    local sat = F.satellite()
+    if sat == nil then return nil end
+    local ok, fn = pcall(function() return sat.Go end)
+    return ok and callable(fn) and fn or nil
+end
+
+local function fraction(v) return type(v) == "number" and v >= 0 and v <= 1 end
+
+--- Whether Ferryman takes a trip from the core now, read at the call and apart from the
+--- routes' offer: none while Farms is off or the farm off list takes the page down.
+function BBB:FarmTripOffered() return F.go() ~= nil and not F.farmsOff() end
+
+--- Zone `uiMap`'s map across and down in yards, or nil where the client does not place it.
+function BBB:FarmMapYards(uiMap)
+    if not whole(uiMap, 1, C.MAP_MAX) then return nil end
+    local rect = F.rect(uiMap)
+    if rect == nil then return nil end
+    return rect.w, rect.h
+end
+
+--- Yards from the player to the place at map fractions `x`, `y` of zone `uiMap`, or nil
+--- where no place of the player's is read on that map's landmass.
+function BBB:FarmPlaceYards(uiMap, x, y)
+    if not (whole(uiMap, 1, C.MAP_MAX) and fraction(x) and fraction(y)) then return nil end
+    local rect = F.rect(uiMap)
+    if rect == nil then return nil end
+    local px, py = F.unitPlace(rect)
+    if type(px) ~= "number" then px, py = F.mapPlace(uiMap, rect) end
+    if type(px) ~= "number" or type(py) ~= "number" then return nil end
+    local dx, dy = px - x * rect.w, py - y * rect.h
+    return sqrt(dx * dx + dy * dy)
+end
+
+--- Only from the player's press: hand Ferryman a trip to the place at map fractions `x`,
+--- `y` of zone `uiMap`, titled `title` (none where it is empty or longer than TITLE),
+--- under the farms' own source (BBB.FARM_TRIP_SOURCE). Answers true where Ferryman took it,
+--- false where it refused it or the place is none, nil where it offers no trip (Farms off or
+--- the page taken down among them).
+function BBB:FarmTripTo(uiMap, x, y, title)
+    local go = F.go()
+    if go == nil or F.farmsOff() then return nil end
+    uiMap, x, y, title = plain(uiMap), plain(x), plain(y), plain(title)
+    if not (whole(uiMap, 1, C.MAP_MAX) and fraction(x) and fraction(y)) then return false end
+    if type(title) ~= "string" or #title > C.TITLE then title = nil end
+    if title ~= nil and callable(BBB.SafeEcho) then title = BBB.SafeEcho(title, C.TITLE) end
+    if title == "" then title = nil end
+    S.resumeJudged = true
+    local ok, taken = pcall(go, uiMap, x, y, title, FARM)
+    return ok and plain(taken) == true
+end
+
+-- One of Ferryman's trip calls as it stands now, read at the call; nil where it is none.
+function F.tripCall(name)
+    local sat = F.satellite()
+    if sat == nil then return nil end
+    local ok, fn = pcall(function() return sat[name] end)
+    return ok and callable(fn) and fn or nil
+end
+
+--- The trip Ferryman holds while it is a farm's (BBB:FarmTripTo's source): its state word
+--- (as Ferryman's Trip answers it: "walking", "waiting", "riding", "planning", "failed",
+--- "dead" and the like), its zone and its place as map fractions; nil where it holds none,
+--- holds another source's, or offers no trip read. Every answer through BBB.PlainValue: a
+--- secret is no trip.
+function BBB:FarmTripState()
+    local read = F.tripCall("Trip")
+    if read == nil then return nil end
+    local called, trip = pcall(read)
+    trip = called and plain(trip) or nil
+    if type(trip) ~= "table" then return nil end
+    local ok, source, state, uiMap, x, y = pcall(function()
+        return trip.source, trip.state, trip.uiMapID, trip.x, trip.y
+    end)
+    if not ok or plain(source) ~= FARM then return nil end
+    state = plain(state)
+    if type(state) ~= "string" or state == "" then return nil end
+    uiMap = plain(uiMap)
+    x, y = plain(x), plain(y)
+    return state, whole(uiMap, 1, C.MAP_MAX) and uiMap or nil, fraction(x) and x or nil, fraction(y) and y or nil
+end
+
+-- The source of the trip Ferryman holds now, or nil.
+function F.tripSource()
+    local read = F.tripCall("Trip")
+    if read == nil then return nil end
+    local called, trip = pcall(read)
+    trip = called and plain(trip) or nil
+    if type(trip) ~= "table" then return nil end
+    local ok, source = pcall(function() return trip.source end)
+    return ok and plain(source) or nil
+end
+
+--- Whether a state word BBB:FarmTripState answers is a trip over: failed, dead or idle.
+function BBB:FarmTripOver(state)
+    state = plain(state)
+    return type(state) == "string" and C.OVER[state] == true
+end
+
+--- Only from the player's Stop: end the farms' trip. Answers whether Ferryman took the stop.
+function BBB:FarmTripStop()
+    local stop = F.tripCall("Stop")
+    if stop == nil then return false end
+    local ok, taken = pcall(stop, FARM)
+    local took = ok and plain(taken) == true
+    if took then F.halting() end
+    return took
+end
+
+--- The typed command past its bare form: "stop" ends what the Farm routes page runs, as its
+--- own Stop does (BBB:FarmsStop: the route ridden or a farm's trip), and answers the line to
+--- say by what it stopped; anything else answers nil, which is no command.
 function BBB:FarmRouteCommand(arg)
-    if not S.offered or arg ~= "stop" then return nil end
-    if self:FarmRouteStop() then return BBB.LocaleLabel("CMD_ROUTE_STOPPED", "Farm route stopped.") end
-    return BBB.LocaleLabel("CMD_ROUTE_IDLE", "No farm route is running.")
+    if arg ~= "stop" then return nil end
+    local what
+    if callable(self.FarmsStop) then
+        local ok, stopped = pcall(self.FarmsStop, self)
+        what = ok and stopped or nil
+    elseif self:FarmRouteStop() then
+        what = "ride"
+    end
+    -- A trip of the core's sources Ferryman holds with nothing here holding it (one it
+    -- restored after a reload) is stopped too: the source its trip read names, since Ferryman
+    -- applies the last call of a frame alone; with no read, the farms' now and the routes' a
+    -- frame later. Only a stop Ferryman took is said.
+    local stop = F.tripCall("Stop")
+    if what == nil and stop ~= nil then
+        local source = F.tripSource()
+        local first = (source == FARM or source == SOURCE) and source
+            or (source == nil and F.tripCall("Trip") == nil and FARM) or nil
+        if first ~= nil then
+            local ok, taken = pcall(stop, first)
+            if ok and plain(taken) == true then what = "trip" end
+        end
+        local after = member("C_Timer", "After")
+        if first == FARM and source == nil and after ~= nil then
+            pcall(after, 0, function() pcall(stop, SOURCE) end)
+        end
+    end
+    if what == "ride" then return BBB.LocaleLabel("CMD_ROUTE_STOPPED", "Farm route stopped.") end
+    if what == "trip" then return BBB.LocaleLabel("CMD_ROUTE_TRIP_STOPPED", "Trip stopped.") end
+    return BBB.LocaleLabel("CMD_ROUTE_IDLE", "No farm route or trip is running.")
+end
+
+-- Farms switched off stops what the core started with Ferryman: the route ridden, with its
+-- trip, and a farm's trip.
+if callable(BBB.OnPreferenceChanged) then
+    BBB:OnPreferenceChanged(function(id)
+        if id ~= "farms" or not F.farmsOff() then return end
+        BBB:FarmRouteStop()
+        if BBB:FarmTripState() ~= nil then BBB:FarmTripStop() end
+    end)
 end
 
 -- The loading screen is up from PLAYER_LEAVING_WORLD or its own start to its own end;

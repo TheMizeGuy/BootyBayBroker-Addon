@@ -51,7 +51,8 @@ UI.LIST_FIGURE_LEAD = 8
 -- Whether a column's content ends at its right edge.
 function UI.ListColumnRightAligned(column)
     if type(column) ~= "table" then return false end
-    return column.cell == "num" or column.cell == "money" or column.justify == "RIGHT"
+    return column.cell == "num" or column.cell == "money" or column.cell == "moneyMark"
+        or column.justify == "RIGHT"
 end
 
 -- The lead a column takes after `previous` (the shown column before it, or nil). A
@@ -577,10 +578,14 @@ end
 
 -- ── The cell factory ────────────────────────────────────────────────────────
 --
--- Five kinds, each a catalog widget (a list drawing its own text would be a second SetText
--- site). A money cell is TABLE money; a badge cell paints its WORD in text.hi and leaves
--- the hue to the glyph (rule L2); an item cell does NOT take the mouse (the row owns its
--- click, double-click and tooltip).
+-- Seven kinds, each built of catalog widgets (a list drawing its own text would be a second
+-- SetText site). A money cell is TABLE money; a badge cell paints its WORD in text.hi and
+-- leaves the hue to the glyph (rule L2); an item cell does NOT take the mouse (the row owns
+-- its click, double-click and tooltip). The two composites, a text cell with an atlas glyph
+-- and a figure with words before it and a mark after it, are `composite`'s (below).
+local composite = { GLYPH = 14, GAP = 4, MARK = 10, LEAD_GAP = 3, CUT_MAX = 256,
+    ELLIPSIS = "...", cuts = { n = 0 }, hues = {}, generation = 0, scale = 0 }
+
 local function buildCell(row, kind, column, iconSize)
     local width = column.width
     if kind == "num" then
@@ -596,6 +601,10 @@ local function buildCell(row, kind, column, iconSize)
     elseif kind == "badge" then
         return UI.Badge(row, { width = width, state = "muted", wordColor = "text",
             font = "body" })
+    elseif kind == "glyph" then
+        return composite.glyphCell(row, iconSize)
+    elseif kind == "moneyMark" then
+        return composite.moneyCell(row, iconSize)
     end
     return UI.Label(row, { width = width, justify = column.justify or "LEFT",
         color = column.color, cell = true })
@@ -607,6 +616,10 @@ end
 local DEFAULT_JUSTIFY = { text = "LEFT", num = "RIGHT", money = "RIGHT" }
 
 local function dressCell(cell, kind, column)
+    if cell ~= nil and type(cell.Dress) == "function" then
+        cell:Dress(column)
+        return
+    end
     local justify = DEFAULT_JUSTIFY[kind]
     if justify == nil or cell == nil then return end
     call(cell, "SetJustifyH", column.justify or justify)
@@ -637,6 +650,8 @@ local function clearCell(kind, cell)
         cell:SetItem(nil)
     elseif kind == "badge" then
         cell:SetState("muted")
+    elseif type(cell.ClearCell) == "function" then
+        cell:ClearCell()
     elseif type(cell.SetResolver) == "function" then
         cell:SetResolver(BLANK_TEXT)
     end
@@ -704,13 +719,15 @@ local function showCutText(list, row, tip, head, headKeys)
             region = cell.text
         elseif cell ~= nil and column.cell == "text" then
             region = cell
-        elseif cell ~= nil and column.cell == "badge" then
+        elseif cell ~= nil and (column.cell == "badge" or column.cell == "glyph") then
             -- A status word its badge cut at the cell's edge (UI.Badge bounds it).
             region = cell.text
         end
         local text
         if cell ~= nil and column.cell == "item" then
             text = cutItemText(cell)
+        elseif cell ~= nil and column.cell == "glyph" and type(cell.WasCut) == "function" and cell:WasCut() then
+            text = cell:WholeText()
         else
             text = cutText(region)
         end
@@ -747,12 +764,15 @@ local function addCutText(list, row, tip)
         local region = nil
         if cell ~= nil and column.cell == "text" then
             region = cell
-        elseif cell ~= nil and (column.cell == "badge" or column.cell == "item") then
+        elseif cell ~= nil and (column.cell == "badge" or column.cell == "item"
+            or column.cell == "glyph") then
             region = cell.text
         end
         local text
         if cell ~= nil and column.cell == "item" then
             text = cutItemText(cell)
+        elseif cell ~= nil and column.cell == "glyph" and type(cell.WasCut) == "function" and cell:WasCut() then
+            text = cell:WholeText()
         else
             text = cutText(region)
         end
@@ -1406,6 +1426,9 @@ local function positionCells(list, row)
                 end
                 if column.cell == "item" and type(cell.SetIconHeld) == "function" then
                     cell:SetIconHeld(column.bare == true)
+                end
+                if column.cell == "moneyMark" and type(cell.SetGoldAt) == "function" then
+                    cell:SetGoldAt(column.goldAt)
                 end
                 if cell._columnShown ~= true then
                     cell._columnShown = true
@@ -2251,8 +2274,7 @@ local function justifyCaption(header, column)
     end
     if caption == nil then return end
     dressCaption(header, caption)
-    header._captionRight = column.cell == "num" or column.cell == "money"
-        or column.justify == "RIGHT"
+    header._captionRight = UI.ListColumnRightAligned(column)
     -- Whatever this button's caption was bound for before, it is bound again here.
     header._captionRoom, header._captionSide = nil, nil
     boundCaption(header)
@@ -2578,7 +2600,8 @@ end
 
 -- ── Columns ─────────────────────────────────────────────────────────────────
 
-local CELL_KINDS = { text = true, num = true, money = true, item = true, badge = true }
+local CELL_KINDS = { text = true, num = true, money = true, item = true, badge = true,
+    glyph = true, moneyMark = true }
 local DEFAULT_COLUMN_WIDTH = 80
 
 -- Two column sets have the same STRUCTURE when every field a header or cell is BUILT from
@@ -2592,7 +2615,8 @@ local function columnsStructureEqual(a, b)
             or left.justify ~= right.justify
             or left.titleId ~= right.titleId or left.titleKey ~= right.titleKey
             or left.titleFallback ~= right.titleFallback
-            or left.sortable ~= right.sortable or left.color ~= right.color then
+            or left.sortable ~= right.sortable or left.color ~= right.color
+            or left.glyphAfter ~= right.glyphAfter or left.cut ~= right.cut then
             return false
         end
     end
@@ -2612,7 +2636,8 @@ local function columnsEqual(a, b)
             or left.headAtInset ~= right.headAtInset
             or left.wantW ~= right.wantW or left.yields ~= right.yields
             or left.shrinksFirst ~= right.shrinksFirst
-            or left.held ~= right.held or left.figure ~= right.figure then
+            or left.held ~= right.held or left.figure ~= right.figure
+            or left.goldAt ~= right.goldAt then
             return false
         end
     end
@@ -2645,7 +2670,7 @@ end
 -- set is handed over and on a scale broadcast, never in a bind. A badge's word is measured
 -- in the SMALL face after UI.BADGE_GLYPH_SLOT and an xs gap, as UI.Badge draws it.
 local MEASURE_FACE = { text = "body", item = "body", badge = "body", num = "num",
-    money = "num" }
+    money = "num", glyph = "body", moneyMark = "num" }
 local MEASURE_SLACK = 2
 local measureProbes = {}
 local measureHost = nil
@@ -2739,6 +2764,7 @@ local function measureSample(column, iconSize)
     local text = sampleText(column.sample, face)
     local need = textWidthIn(face, text)
     if column.cell == "item" and need > 0 then need = need + (iconSize or 16) + 4 end
+    if column.cell == "glyph" and need > 0 then need = need + composite.GLYPH + composite.GAP end
     if column.cell == "badge" and need > 0 then
         need = need + (tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
         -- A sample that carries a reason after its word (the badge's own middle-dot
@@ -2813,12 +2839,15 @@ end
 UI.LIST_FIGURES_COIN_ROOM = 1.35
 
 local function figuresWidth(column, tight)
+    if column.cell == "moneyMark" then
+        return heldMeasure(column, "marked", composite.markedWidth(column))
+    end
     local ok, copper = pcall(column.figures)
     local need = 0
     if ok and tonumber(copper) ~= nil and type(BBB.FormatMoneyIcons) == "function"
         and type(UI.CompactMoney) == "function" then
         local fine, text = pcall(BBB.FormatMoneyIcons, BBB, copper)
-        if fine and type(text) == "string" then
+        if fine and type(text) == "string" and BBB.PlainValue(text) ~= nil then
             local named = type(UI.CoinSize) == "function" and UI.CoinSize() or nil
             local size = named and math.ceil(named * UI.LIST_FIGURES_COIN_ROOM) or nil
             need = textWidthIn("num", UI.CompactMoney(text, size, nil, tight == true))
@@ -2831,6 +2860,477 @@ local function figuresWidth(column, tight)
     local width = need > 0 and math.ceil(need + MEASURE_SLACK) or DEFAULT_COLUMN_WIDTH
     return heldMeasure(column, tight == true and "compact" or "spaced", width)
 end
+
+-- ── The composite cells ─────────────────────────────────────────────────────
+--
+-- "glyph": a text cell with an atlas glyph at its leading edge, or at its trailing edge
+-- where its column says `glyphAfter`. A column with `cut = "middle"` keeps a name too wide
+-- for it whole at its end: it cuts the part before the name's last " · " (or its first half
+-- where it has none), so what tells two rows apart survives; the provider says the whole
+-- name on the row's hover.
+-- "moneyMark": a figure (the one money formatter's coins, their empty lower coins dropped)
+-- with words before it and a slot for one mark after it. Its gold coin stands at the
+-- column's own x on every row (`goldAt`, from the cell's right edge), so a column of
+-- figures of every shape lines up gold over gold, and its silver stands after it as a gold
+-- figure's would. The column declares `figures` (its largest amount), `lower` (an amount
+-- whose coins after its gold are the widest its gold figures draw; any silver and copper where
+-- it declares none) and `leadSample` (the widest words before a figure).
+
+-- A cell's glyph in a palette token's ink, or in a state's hue ("warn", "info", "ok"),
+-- painted again after a colour broadcast; after a scale broadcast every cut is made again and
+-- every figure drawn again, at the new size.
+composite.listener = {
+    OnThemeChanged = function(_, kind)
+        if kind == nil or kind == "colour" then
+            composite.hues = {}
+            composite.generation = composite.generation + 1
+        end
+        if kind == nil or kind == "scale" then
+            composite.cuts = { n = 0 }
+            composite.scale = composite.scale + 1
+        end
+    end,
+}
+
+function composite.hear()
+    if not composite.heard and type(UI.OnThemeChange) == "function" then
+        composite.heard = UI.OnThemeChange(composite.listener) == true
+    end
+end
+
+function composite.tint(texture, token)
+    if texture == nil or token == nil then return end
+    if texture._tintToken == token and texture._tintGen == composite.generation then return end
+    composite.hear()
+    local theme = themeTable()
+    local ok, r, g, b, a = false, nil, nil, nil, nil
+    if theme and type(theme.color) == "function" then ok, r, g, b, a = pcall(theme.color, token) end
+    if not ok or type(r) ~= "number" then
+        local hue = composite.hues[token]
+        if hue == nil then
+            local fine, state = false, nil
+            if theme and type(theme.state) == "function" then fine, state = pcall(theme.state, token) end
+            hue = (fine and type(state) == "table" and type(state.r) == "number")
+                and { state.r, state.g, state.b } or false
+            composite.hues[token] = hue
+        end
+        if not hue then return end
+        r, g, b, a = hue[1], hue[2], hue[3], 1
+    end
+    if call(texture, "SetVertexColor", r, g, b, a or 1) then
+        texture._tintToken, texture._tintGen = token, composite.generation
+    end
+end
+
+-- The glyph cell's parts laid at its width: the glyph's slot at one edge, the text in the rest.
+function composite.layGlyph(cell)
+    local room = (cell._w or 0) - composite.GLYPH - composite.GAP
+    if room < 1 then room = 1 end
+    cell._room = room
+    local glyph, text = cell.glyph, cell.text
+    call(text, "ClearAllPoints")
+    call(glyph, "ClearAllPoints")
+    if cell._after then
+        call(text, "SetPoint", "LEFT", cell, "LEFT", 0, 0)
+        call(glyph, "SetPoint", "LEFT", cell, "LEFT", room + composite.GAP, 0)
+    else
+        call(glyph, "SetPoint", "LEFT", cell, "LEFT", 0, 0)
+        call(text, "SetPoint", "LEFT", cell, "LEFT", composite.GLYPH + composite.GAP, 0)
+    end
+    call(text, "SetWidth", room)
+end
+
+function composite.glyphCell(row, iconSize)
+    local cell = createFrame("Frame", row)
+    if cell == nil then return nil end
+    call(cell, "SetHeight", iconSize or composite.GLYPH)
+    cell.text = UI.Label(cell, { justify = "LEFT", cell = true })
+    if cell.text == nil then return nil end
+    composite.hear()
+    cell.glyph = type(UI.Glyph) == "function" and UI.Glyph(cell, nil, { size = composite.GLYPH }) or nil
+    cell._w = 0
+    cell.SetGlyph, cell.SetIcon, cell.SetUntrusted, cell.SetResolver = composite.setGlyph,
+        composite.setIcon, composite.setUntrusted, composite.setResolver
+    cell.SetInk, cell.SetRaised, cell.SetTextColor = composite.setInk, composite.setRaised,
+        composite.setTextColor
+    cell.SetCellWidth, cell.Dress, cell.ClearCell = composite.setGlyphWidth, composite.dressGlyph,
+        composite.clearGlyph
+    cell.WholeText, cell.WasCut = composite.wholeText, composite.wasCut
+    composite.layGlyph(cell)
+    return cell
+end
+
+-- cell:SetGlyph(name, token): the atlas glyph `name` in `token`'s ink; nil takes it away.
+function composite.setGlyph(self, name, token)
+    local glyph = self.glyph
+    if glyph == nil then return false end
+    glyph._iconShown = nil
+    local shown = name ~= nil and type(UI.SetGlyph) == "function" and UI.SetGlyph(glyph, name) or false
+    call(glyph, shown and "Show" or "Hide")
+    call(glyph, "SetAlpha", 1)
+    if shown then composite.tint(glyph, token or self._glyphToken or "text.hi") end
+    return shown
+end
+
+-- cell:SetIcon(icon, alpha): an item's own art (a file id or path) in the glyph's slot at
+-- `alpha`, its bevel cropped; nil takes it away. A later SetGlyph points the slot at the atlas
+-- again.
+function composite.setIcon(self, icon, alpha)
+    local glyph = self.glyph
+    if glyph == nil then return false end
+    if icon == nil or icon == "" then
+        call(glyph, "Hide")
+        return false
+    end
+    if glyph._iconShown ~= icon then
+        if type(UI.ForgetGlyph) == "function" then UI.ForgetGlyph(glyph) end
+        glyph._iconShown = call(glyph, "SetTexture", icon) and icon or nil
+        call(glyph, "SetTexCoord", 0.07, 0.93, 0.07, 0.93)
+        call(glyph, "SetVertexColor", 1, 1, 1, 1)
+        glyph._tintToken = nil
+    end
+    call(glyph, "SetAlpha", alpha or 1)
+    call(glyph, "Show")
+    return true
+end
+
+function composite.setUntrusted(self, value, maxBytes)
+    local ok = self.text:SetUntrusted(value, maxBytes)
+    composite.cut(self)
+    return ok
+end
+
+function composite.setResolver(self, fn)
+    local ok = self.text:SetResolver(fn)
+    composite.cut(self)
+    return ok
+end
+
+function composite.setInk(self, token)
+    if type(self.text.SetInk) == "function" then self.text:SetInk(token) end
+end
+
+function composite.setRaised(self, raised)
+    if type(self.text.SetRaised) == "function" then return self.text:SetRaised(raised) end
+    return false
+end
+
+function composite.setTextColor(self, r, g, b, a)
+    call(self.text, "SetTextColor", r, g, b, a)
+end
+
+function composite.setGlyphWidth(self, width)
+    width = tonumber(width) or 0
+    if self._w == width then return end
+    self._w = width
+    call(self, "SetWidth", width)
+    composite.layGlyph(self)
+    -- A name is laid whole again and cut at this width where it no longer fits.
+    if self._whole ~= nil then
+        self.text:SetUntrusted(self._whole)
+        composite.cut(self)
+    end
+end
+
+function composite.dressGlyph(self, column)
+    self._after = column.glyphAfter == true
+    self._cutMiddle = column.cut == "middle"
+    self._glyphToken = column.color or "text.hi"
+    call(self.text, "SetJustifyH", column.justify or "LEFT")
+    composite.setInk(self, column.color or "text.hi")
+    composite.layGlyph(self)
+end
+
+function composite.clearGlyph(self)
+    self.text:SetResolver(BLANK_TEXT)
+    self._whole, self._wasCut = nil, nil
+    call(self.glyph, "Hide")
+end
+
+function composite.wholeText(self) return self._whole end
+function composite.wasCut(self) return self._wasCut == true end
+
+-- A string's characters, an escaped bar and a UTF-8 sequence each one.
+function composite.units(s)
+    local out, i, n = {}, 1, #s
+    while i <= n do
+        local c = s:byte(i)
+        local len = 1
+        if c == 124 and s:byte(i + 1) == 124 then
+            len = 2
+        elseif c >= 0xF0 then
+            len = 4
+        elseif c >= 0xE0 then
+            len = 3
+        elseif c >= 0xC0 then
+            len = 2
+        end
+        out[#out + 1] = s:sub(i, i + len - 1)
+        i = i + len
+    end
+    return out
+end
+
+-- The widest form of `whole` that `text` draws within `room`: its head cut short before
+-- the tail, else the tail's own end; nil where not even the ellipsis fits.
+function composite.middle(text, whole, room)
+    local at, from = nil, 1
+    while true do
+        local s, e = whole:find(" \194\183 ", from, true)
+        if s == nil then break end
+        at, from = s, e + 1
+    end
+    local head, tail
+    if at ~= nil and at > 1 then
+        head, tail = whole:sub(1, at - 1), whole:sub(at)
+    else
+        local all = composite.units(whole)
+        local half = floor(#all / 2)
+        head, tail = table.concat(all, "", 1, half), table.concat(all, "", half + 1)
+    end
+    local ellipsis, best = composite.ellipsis(), nil
+    local units = composite.units(head)
+    local lo, hi = 1, #units - 1
+    while lo <= hi do
+        local mid = floor((lo + hi) / 2)
+        local candidate = table.concat(units, "", 1, mid) .. ellipsis .. tail
+        text:SetUntrusted(candidate)
+        if UI.TextWidth(text, 0) <= room then best, lo = candidate, mid + 1 else hi = mid - 1 end
+    end
+    if best ~= nil then return best end
+    units = composite.units(tail)
+    lo, hi = 0, #units - 1
+    while lo <= hi do
+        local mid = floor((lo + hi) / 2)
+        local candidate = ellipsis .. table.concat(units, "", mid + 1)
+        text:SetUntrusted(candidate)
+        if UI.TextWidth(text, 0) <= room then best, hi = candidate, mid - 1 else lo = mid + 1 end
+    end
+    return best
+end
+
+function composite.ellipsis() return composite.ELLIPSIS end
+
+-- A middle-cut cell's text cut where it does not fit its room, each cut kept for its text
+-- and room until the text scale changes.
+function composite.cut(cell)
+    cell._whole, cell._wasCut = nil, nil
+    local text = cell.text
+    if not cell._cutMiddle or text == nil then return end
+    local ok, shown = pcall(text.GetText, text)
+    shown = ok and BBB.PlainValue(shown) or nil
+    if type(shown) ~= "string" or shown == "" then return end
+    cell._whole = shown
+    local room = cell._room
+    if type(room) ~= "number" or room <= 1 or UI.TextWidth(text, 0) <= room then return end
+    local key = room .. "\1" .. shown
+    local cuts = composite.cuts
+    local cut = cuts[key]
+    if cut == nil then
+        cut = composite.middle(text, shown, room) or false
+        if cuts.n >= composite.CUT_MAX then
+            cuts = { n = 0 }
+            composite.cuts = cuts
+        end
+        cuts[key], cuts.n = cut, cuts.n + 1
+    end
+    if cut then
+        text:SetUntrusted(cut)
+        cell._wasCut = true
+    else
+        text:SetUntrusted(shown)
+    end
+end
+
+--- The widest middle cut of `whole` that `region` (a UI.Label taking untrusted words) draws
+--- within `room`, the cell's rule outside a list: set on the label and answered; nil, the
+--- label left whole, where not even the ellipsis fits.
+function UI.MiddleCut(region, whole, room)
+    if region == nil or type(region.SetUntrusted) ~= "function" or type(whole) ~= "string" or whole == ""
+        or type(room) ~= "number" then
+        return nil
+    end
+    local ok, cut = pcall(composite.middle, region, whole, room)
+    cut = ok and type(cut) == "string" and cut or nil
+    region:SetUntrusted(cut or whole)
+    return cut
+end
+
+-- A figure's coins as the money cells draw them, its empty lower coins dropped, and the part
+-- of them up to and through the gold coin ("" where it has none); nil for no figure.
+function composite.figureText(copper)
+    local n = tonumber(copper)
+    if n == nil or n ~= n or n <= 0 or n > 1e12 or type(BBB.FormatMoneyIcons) ~= "function"
+        or type(UI.CompactMoney) ~= "function" then
+        return nil
+    end
+    local ok, line = pcall(BBB.FormatMoneyIcons, BBB, floor(n))
+    if not ok or type(line) ~= "string" or BBB.PlainValue(line) == nil then return nil end
+    line = line:gsub(" 0|TInterface\\MoneyFrame\\UI%-CopperIcon[^|]*|t$", "")
+    line = line:gsub(" 0|TInterface\\MoneyFrame\\UI%-SilverIcon[^|]*|t$", "")
+    local size = type(UI.CoinSize) == "function" and UI.CoinSize() or nil
+    local text = UI.CompactMoney(line, size) or line
+    local gold = text:find("GoldIcon", 1, true)
+    local close = gold and text:find("|t", gold, true) or nil
+    return text, close and text:sub(1, close + 1) or ""
+end
+
+function composite.anyFigure() return 9999999 end
+function composite.anySilver() return 9999 end
+
+-- The part of `copper`'s coins after its gold coin, or the whole of them after a space where
+-- it has no gold: what a figure draws after the column's gold x.
+function composite.lowerText(copper)
+    local text, prefix = composite.figureText(copper)
+    if text == nil then return "" end
+    if prefix == "" then return " " .. text end
+    return text:sub(#prefix + 1)
+end
+
+-- A moneyMark column's width, and the x of its gold coin from the cell's right edge (goldAt).
+function composite.markedWidth(column)
+    local function amount(fn)
+        if type(fn) ~= "function" then return nil end
+        local ok, value = pcall(fn)
+        return ok and tonumber(value) or nil
+    end
+    local lower = composite.lowerText(amount(column.lower) or 999999)
+    local lowerW = lower ~= "" and textWidthIn("num", lower) or 0
+    column.goldAt = composite.MARK + composite.GAP + math.ceil(lowerW)
+    local _, prefix = composite.figureText(amount(column.figures) or composite.anyFigure())
+    local need = ((prefix ~= nil and prefix ~= "") and textWidthIn("num", prefix) or 0) + column.goldAt
+    -- A figure with no gold ends where the lower coins do, so the widest of them stands too.
+    local under = composite.figureText(composite.anySilver())
+    local small = (under and textWidthIn("num", under) or 0) + composite.MARK + composite.GAP
+    if small > need then need = small end
+    local lead = sampleText(column.leadSample, "body")
+    local leadW = textWidthIn("body", lead)
+    if leadW > 0 then need = need + leadW + composite.LEAD_GAP end
+    need = need + 2 * themeSpace("sm", 4)
+    local caption = textWidthIn("small", captionText(column))
+    if caption > need then need = caption end
+    return math.ceil(need + MEASURE_SLACK)
+end
+
+function composite.moneyCell(row, iconSize)
+    local cell = createFrame("Frame", row)
+    if cell == nil then return nil end
+    call(cell, "SetHeight", iconSize or 16)
+    cell.figure = UI.Label(cell, { font = "num", justify = "LEFT", cell = true })
+    cell.lead = UI.Label(cell, { justify = "RIGHT", color = "text.mid", cell = true })
+    cell.mark = UI.Label(cell, { justify = "CENTER", color = "text.mid", cell = true })
+    if cell.figure == nil or cell.lead == nil or cell.mark == nil then return nil end
+    composite.hear()
+    cell.figure:SetResolver(function() return cell._figureText end)
+    cell.lead:SetResolver(function() return cell._leadText end)
+    cell.mark:SetResolver(function() return cell._markText end)
+    cell._w, cell._ink = 0, "text.hi"
+    cell.BindFigure, cell.SetGoldAt, cell.SetCellWidth = composite.bindFigure, composite.setGoldAt,
+        composite.setMoneyWidth
+    cell.SetInk, cell.SetRaised, cell.Dress, cell.ClearCell = composite.moneyInk, composite.moneyRaised,
+        composite.dressMoney, composite.clearMoney
+    cell.GoldX = composite.goldX
+    composite.layMoney(cell)
+    return cell
+end
+
+-- The figure placed so its gold coin ends at the column's x (a figure with no gold coin ends
+-- where the gold figures' lower coins do), the words before it ending just short of it and
+-- the mark in its slot at the right edge.
+function composite.layMoney(cell)
+    local w = cell._w or 0
+    local goldAt = cell._goldAt or (composite.MARK + composite.GAP)
+    local prefix = cell._prefix or ""
+    local x = w - goldAt
+    if prefix ~= "" then
+        x = x - textWidthIn("num", prefix)
+    elseif cell._figureText ~= nil then
+        x = w - composite.MARK - composite.GAP - textWidthIn("num", cell._figureText)
+    end
+    if x < 0 then x = 0 end
+    cell._x = x
+    local figure, lead, mark = cell.figure, cell.lead, cell.mark
+    call(figure, "ClearAllPoints")
+    call(figure, "SetPoint", "LEFT", cell, "LEFT", x, 0)
+    -- To the cell's edge, past the mark's slot: a coin a client draws wider than it measured
+    -- runs on rather than cutting the figure.
+    call(figure, "SetWidth", math.max(1, w - x))
+    call(lead, "ClearAllPoints")
+    call(lead, "SetPoint", "RIGHT", cell, "LEFT", x - composite.LEAD_GAP, 0)
+    call(lead, "SetWidth", math.max(1, x - composite.LEAD_GAP))
+    call(mark, "ClearAllPoints")
+    call(mark, "SetPoint", "RIGHT", cell, "RIGHT", 0, 0)
+    call(mark, "SetWidth", composite.MARK)
+end
+
+-- cell:BindFigure(copper, lead, mark): the figure (the em dash, muted, for none), the words
+-- before it and the one mark after it, each nil for none.
+function composite.bindFigure(self, copper, lead, mark)
+    if self._bound and self._copper == copper and self._leadText == lead and self._markText == mark
+        and self._scale == composite.scale then
+        return self._figureOk == true
+    end
+    self._bound, self._copper, self._leadText, self._markText = true, copper, lead, mark
+    self._scale = composite.scale
+    local text, prefix = composite.figureText(copper)
+    self._figureOk = text ~= nil
+    self._figureText = text or UI.MONEY_MISSING
+    self._prefix = text ~= nil and prefix or UI.MONEY_MISSING
+    self.figure:Refresh()
+    self.lead:Refresh()
+    self.mark:Refresh()
+    composite.moneyInk(self, self._ink)
+    composite.layMoney(self)
+    return self._figureOk
+end
+
+function composite.setGoldAt(self, goldAt)
+    goldAt = tonumber(goldAt)
+    if self._goldAt == goldAt then return end
+    self._goldAt = goldAt
+    composite.layMoney(self)
+end
+
+function composite.setMoneyWidth(self, width)
+    width = tonumber(width) or 0
+    if self._w == width then return end
+    self._w = width
+    call(self, "SetWidth", width)
+    composite.layMoney(self)
+end
+
+-- The figure in `token`'s ink (the muted ink with no figure), the words and the mark in the
+-- middle ink, all three low with it.
+function composite.moneyInk(self, token)
+    self._ink = token or "text.hi"
+    local low = self._ink == "text.low"
+    self.figure:SetInk((self._figureOk == false) and "text.low" or self._ink)
+    self.lead:SetInk(low and "text.low" or "text.mid")
+    self.mark:SetInk(low and "text.low" or "text.mid")
+end
+
+function composite.moneyRaised(self, raised)
+    self.figure:SetRaised(raised)
+    self.lead:SetRaised(raised)
+    self.mark:SetRaised(raised)
+    return true
+end
+
+function composite.dressMoney(self, column)
+    self._goldAt = nil
+    composite.moneyInk(self, column.color or "text.hi")
+end
+
+function composite.clearMoney(self)
+    self._bound, self._copper, self._figureOk = nil, nil, nil
+    self._figureText, self._leadText, self._markText, self._prefix = nil, nil, nil, nil
+    self.figure:Refresh()
+    self.lead:Refresh()
+    self.mark:Refresh()
+end
+
+-- The x of the figure's gold coin's right edge from the cell's left edge, as laid.
+function composite.goldX(self) return (self._w or 0) - (self._goldAt or (composite.MARK + composite.GAP)) end
 
 -- A column's floor from what its rows hold now (`floorSample`, read as `sample` is): its
 -- words and its caption, never under a `minWidth` it declares, so it shrinks to them
@@ -3026,8 +3526,9 @@ local function normalizeColumns(columns, iconSize, tight)
             if type(column.sample) == "string" or type(column.sample) == "function" then
                 sample = column.sample
             end
-            local figures = kind == "money" and type(column.figures) == "function"
-                and column.figures or nil
+            local figures = (kind == "money" or kind == "moneyMark")
+                and type(column.figures) == "function" and column.figures or nil
+            if kind == "moneyMark" and figures == nil then figures = composite.anyFigure end
             if width == nil and sample == nil and figures == nil then
                 measured = kind == "money"
                 width = measured and measuredMoneyWidth() or DEFAULT_COLUMN_WIDTH
@@ -3075,6 +3576,10 @@ local function normalizeColumns(columns, iconSize, tight)
                     or (type(UI.ColumnHint) == "function" and UI.ColumnHint(column.titleId))
                     or nil,
                 hold = type(column.hold) == "table" and column.hold or nil,
+                glyphAfter = column.glyphAfter == true or nil,
+                cut = column.cut == "middle" and "middle" or nil,
+                lower = type(column.lower) == "function" and column.lower or nil,
+                leadSample = column.leadSample,
             }
             -- The figure lead is every column's (UI.ListColumnLead); an explicit
             -- `lead` either way is carried, since a column with an inset takes the
@@ -3486,9 +3991,11 @@ local function cutWords(columns, deficit)
     for i = #columns, 1, -1 do
         if deficit <= 0 then break end
         local column = columns[i]
-        local figure = column.cell == "money" or column.cell == "num" or column.figure == true
+        local figure = column.cell == "money" or column.cell == "num"
+            or column.cell == "moneyMark" or column.figure == true
         if column.shown and not figure
-            and (column.flex or column.cell == "text" or column.cell == "item") then
+            and (column.flex or column.cell == "text" or column.cell == "item"
+                or column.cell == "glyph") then
             local least = tonumber(column.figure) or LAST_RESORT_WIDTH
             if least < LAST_RESORT_WIDTH then least = LAST_RESORT_WIDTH end
             local room = column.w - least
@@ -3511,7 +4018,7 @@ end
 -- column nor narrows one below what its declaration asks: a table packed to its floors, or
 -- near them, keeps the plain gap. Answers what is left for the columns.
 UI.LIST_TEXT_GUTTER = 12
-local WORD_CELLS = { text = true, item = true, badge = true }
+local WORD_CELLS = { text = true, item = true, badge = true, glyph = true }
 
 -- What every word gutter of the shown columns would take.
 local function tailsWanted(columns)

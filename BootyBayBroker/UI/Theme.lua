@@ -1727,6 +1727,7 @@ local GLYPH_ORDER = {
     "spinner", "ok", "navDashboard", "navMarket", "navTasks", "navShopping", "navAuctioning",
     "navCancel", "navCrafting", "navMail", "navVendor", "navWarehouse", "navDestroy",
     "navLedger", "navSettings", "navLeveling", "navRoutes",
+    "kindKill", "kindHerb", "kindRoute",
 }
 local GLYPH_COLUMNS, GLYPH_ROWS = 8, 8
 local GLYPH_INDEX = {}

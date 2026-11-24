@@ -153,6 +153,7 @@ local STATUS_TEXT = {
         end,
         in_combat = function() return label("CRAFT_STATUS_IN_COMBAT", "In combat") end,
         not_listed = function() return label("CRAFT_STATUS_NOT_LISTED", "Not listed") end,
+        player_locked = function() return label("ITEM_LOCK_REASON", "Locked") end,
     },
     -- The badge tone each row status wears, glyph and hue (never hue alone): startable
     -- `ok`, held by the bags or the wire `warn`, waiting on a window `info`, never pressed
@@ -331,7 +332,7 @@ end
 --- `byKey["i:<id>:<variant>"]` (one variant): a plain `i:2589` names the item however the
 --- stack is suffixed, a suffixed `i:2564:12` one variant of it.
 function BBB:CraftCarried()
-    local out = { byId = {}, byKey = {}, readable = false }
+    local out = { byId = {}, byKey = {}, heldById = {}, heldByKey = {}, readable = false }
     local api = BBB.Containers.readApi()
     if not api then return out end
     out.readable = true
@@ -339,12 +340,16 @@ function BBB:CraftCarried()
     local scratch = {}
     for _, bag in ipairs(bags) do
         for slot = 1, BBB.Containers.slotCountOf(api, bag) do
-            local held = BBB.Containers.readSlot(api, bag, slot, scratch)
-            local id = held and held.itemId
-            if id and held.count > 0 then
-                out.byId[id] = (out.byId[id] or 0) + held.count
-                if held.variant then
-                    out.byKey[held.key] = (out.byKey[held.key] or 0) + held.count
+            local stack = BBB.Containers.readSlot(api, bag, slot, scratch)
+            local id = stack and stack.itemId
+            if id and stack.count > 0 then
+                local count, key, variant = stack.count, stack.key, stack.variant
+                out.byId[id] = (out.byId[id] or 0) + count
+                if variant then out.byKey[key] = (out.byKey[key] or 0) + count end
+                -- A stack the player locked is counted apart: kept, never stock to plan with.
+                if BBB.Containers.playerHeld(bag, slot) then
+                    out.heldById[id] = (out.heldById[id] or 0) + count
+                    if variant then out.heldByKey[key] = (out.heldByKey[key] or 0) + count end
                 end
             end
         end
@@ -352,18 +357,37 @@ function BBB:CraftCarried()
     return out
 end
 
---- How many of `itemKey` this character carries, under the two-form rule above.
+--- How many units of `itemKey` in this character's bags stand in stacks the player locked,
+--- under the two-form rule above.
+function view.lockedFor(carried, itemKey)
+    if type(carried) ~= "table" or type(itemKey) ~= "string" then return 0 end
+    local byKey, byId = carried.heldByKey, carried.heldById
+    if itemKey:match("^i:%d+:%d+$") then return type(byKey) == "table" and byKey[itemKey] or 0 end
+    local id = tonumber(itemKey:match("^i:(%d+)$"))
+    if not id or type(byId) ~= "table" then return 0 end
+    return byId[id] or 0
+end
+
+--- How many of `itemKey` this character carries outside the stacks it locked, under the
+--- two-form rule above.
 local function carriedFor(carried, itemKey)
     if type(carried) ~= "table" or type(itemKey) ~= "string" then return 0 end
-    if itemKey:match("^i:%d+:%d+$") then return carried.byKey[itemKey] or 0 end
-    local id = tonumber(itemKey:match("^i:(%d+)$"))
-    if not id then return 0 end
-    return carried.byId[id] or 0
+    local all
+    if itemKey:match("^i:%d+:%d+$") then
+        all = carried.byKey[itemKey] or 0
+    else
+        local id = tonumber(itemKey:match("^i:(%d+)$"))
+        if not id then return 0 end
+        all = carried.byId[id] or 0
+    end
+    local free = all - view.lockedFor(carried, itemKey)
+    return free > 0 and free or 0
 end
 
 --- How many of `itemKey` a craft can draw on: the carried count, through the press's own
---- condition 9 count (`BBB:CraftMaterialCount`), asked once per item per walk. The second
---- answer is true where that count already holds the banks' stock.
+--- condition 9 count (`BBB:CraftMaterialCount`), asked once per item per walk, less the
+--- units in stacks the player locked, which that count holds. The second answer is true
+--- where that count already holds the banks' stock.
 function view.haveFor(carried, itemKey)
     local have = carriedFor(carried, itemKey)
     if type(carried) ~= "table" or type(itemKey) ~= "string"
@@ -373,13 +397,45 @@ function view.haveFor(carried, itemKey)
     carried.counted = carried.counted or {}
     local known = carried.counted[itemKey]
     if known == nil then
-        local ok, n, banks = pcall(BBB.CraftMaterialCount, BBB, itemKey, have)
+        local locked = view.lockedFor(carried, itemKey)
+        local all = have + locked
+        local ok, n, banks = pcall(BBB.CraftMaterialCount, BBB, itemKey, all)
         n = ok and tonumber(n) or nil
-        if n == nil or n ~= n or n < have then n = have end
-        known = { n = n, banks = ok and banks == true }
+        if n == nil or n ~= n or n < all then n = all end
+        known = { n = n - locked, banks = ok and banks == true }
         carried.counted[itemKey] = known
     end
     return known.n, known.banks
+end
+
+--- Whether a craft the game draws `itemKey` for may drain a stack the player locked: the
+--- press's own stop (`BBB:CraftLockStops`), else any carried stack of the item locked.
+function view.lockStops(itemKey)
+    local id = type(itemKey) == "string" and tonumber(itemKey:match("^i:(%d+)")) or nil
+    if id == nil then return false end
+    if callable(BBB.CraftLockStops) then
+        local ok, stops = pcall(BBB.CraftLockStops, BBB, "i:" .. id)
+        return not ok or stops == true
+    end
+    return BBB.Containers.playerHeldKey("i:" .. id) == true
+end
+
+--- Whether the lock holds a material slot: its item or any tier or alternative it takes.
+function view.slotLocked(reagent)
+    if type(reagent) ~= "table" or reagent.optional then return false end
+    if view.lockStops(reagent.itemKey) then return true end
+    for _, other in ipairs(type(reagent.alternatives) == "table" and reagent.alternatives or {}) do
+        if view.lockStops(("i:%d"):format(other)) then return true end
+    end
+    return false
+end
+
+--- Whether the press over `row` stops on the lock for one of its materials.
+function view.rowLocked(row)
+    for _, reagent in ipairs(type(row) == "table" and row.reagents or {}) do
+        if view.slotLocked(reagent) then return true end
+    end
+    return false
 end
 
 -- ── The name ladder ─────────────────────────────────────────────────────────
@@ -1470,10 +1526,13 @@ local function rowRecord(self, task, carried, open, openChild, foreign)
                     perCraft = perCraft,
                     have = have,
                     optional = entry.o == true,
+                    locked = view.lockedFor(carried, entry.k),
                 }
                 if entry.o ~= true then
                     row.need = row.need + 1
-                    if have >= want then
+                    -- Locked units are the player's own: held toward what is missing, never
+                    -- toward what can be made now.
+                    if have + row.reagents[#row.reagents].locked >= want then
                         row.met = row.met + 1
                     else
                         row.short = row.short + 1
@@ -1564,8 +1623,39 @@ local function rowRecord(self, task, carried, open, openChild, foreign)
         row.status, row.why = "blocked", "foreign_book"
         row.blocked, row.waiting = true, true
     end
+    view.lockHolds(row)
     row.key = row.taskUid
     return row
+end
+
+--- A row a press would start, or show short, while the lock holds one of its materials stops
+--- on the press's own lock stop: it stays listed, says Locked, and counts toward nothing
+--- ready. The locked units still count as held toward what the queue would buy.
+function view.lockHolds(row)
+    if row.status ~= "ready" and row.status ~= "short" then return end
+    if view.rowLocked(row) then row.status, row.why = "blocked", "player_locked" end
+end
+
+--- The lock's count in the Destroy page's form: its mark and word, and the units.
+function view.lockedCount(n)
+    local words = label("ITEM_LOCK_REASON", "Locked")
+    if callable(BBB.ItemLockMark) then words = BBB.ItemLockMark(words) end
+    return BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", words, n)
+end
+
+--- What a row's hover says of the lock: each material and the units of it the lock keeps,
+--- then, where the press stops on the lock, the way out.
+function view.lockHover(self, row, write)
+    if type(row) ~= "table" or type(row.reagents) ~= "table" then return end
+    local stops = row.why == "player_locked"
+    for _, reagent in ipairs(row.reagents) do
+        local n = tonumber(reagent.locked) or 0
+        if n > 0 then write:Pair(view.bomReagentName(self, reagent), view.lockedCount(n)) end
+        if not stops and view.slotLocked(reagent) then stops = true end
+    end
+    if stops then
+        write:Text(label("CRAFT_LOCKED_TIP", "Unlock it, or craft in the game's own window."))
+    end
 end
 
 -- The queue's rows, in display order, plus the count this build could not read: a task
@@ -1948,6 +2038,11 @@ local function makeProvider()
         self.ranked = { [COLUMNS] = { all = self.laid } }
         self.columns = self.laid
         return true
+    end
+
+    -- A row's hover names what the lock keeps of its materials, and the way out.
+    function provider:hoverLines(id, _, write)
+        view.lockHover(BBB, self.rows[id], write)
     end
 
     function provider:RowAtOrdinal(i) return self.rows[tonumber(i) or 0] end
@@ -2610,8 +2705,8 @@ local function paintPane(self, row)
         local line = panel.reagents[i]
         local entry = reagents[i]
         if line and entry then
-            local text, isShort = PANE.reagentText(self:CraftReagentName(entry), entry.have,
-                entry.need)
+            local text, isShort = PANE.reagentText(self:CraftReagentName(entry),
+                entry.have + (tonumber(entry.locked) or 0), entry.need)
             line:SetUntrusted(text)
             PANE.shortTone(line, isShort)
             panel._reagentItems[i] = entry.itemId
@@ -2813,7 +2908,8 @@ do
             row.itemKey = action.itemKey
             row.itemId = tonumber(tostring(action.itemKey or ""):match("^i:(%d+)"))
             row.need = tonumber(action.qty) or 0
-            row.have = carriedFor(carried, action.itemKey)
+            -- What the player holds, locked stacks included: a gather task is about holding it.
+            row.have = carriedFor(carried, action.itemKey) + view.lockedFor(carried, action.itemKey)
             if type(action.note) == "string" and action.note ~= "" then
                 row.note = action.note
             end
@@ -3660,33 +3756,41 @@ local function bomRecord(key, source, carried, line)
         else
             local itemKey = ("i:%d"):format(itemId)
             local have, banked = view.haveFor(carried, itemKey)
+            local locked = view.lockedFor(carried, itemKey)
             -- A quality slot takes any of its tiers (`alternatives`), so every tier the
             -- player carries counts toward it. Where the tiers take counts of their own
             -- (`tierQty`), one tier fills the slot alone: what is held is the crafts each
             -- tier's stock fills, said in the slot's own count.
+            -- The locked units are counted the same way, toward the crafts they fill (`owned`).
             local counts = type(entry.tierQty) == "table" and entry.tierQty or nil
-            local crafts = counts and math.floor(have / (tonumber(counts[itemId]) or qty)) or 0
+            local per = counts and (tonumber(counts[itemId]) or qty) or nil
+            local crafts = per and math.floor(have / per) or 0
+            local owned = per and math.floor((have + locked) / per) or 0
             local alternatives = type(entry.alternatives) == "table" and entry.alternatives or {}
             local tiers = nil
             for tier = 1, #alternatives do
                 local other = tonumber(alternatives[tier])
                 if other ~= nil then
                     local held = view.haveFor(carried, ("i:%d"):format(other))
-                    have = have + held
+                    local kept = view.lockedFor(carried, ("i:%d"):format(other))
+                    have, locked = have + held, locked + kept
                     if counts then
-                        crafts = crafts + math.floor(held / (tonumber(counts[other]) or qty))
+                        local each = tonumber(counts[other]) or qty
+                        crafts = crafts + math.floor(held / each)
+                        owned = owned + math.floor((held + kept) / each)
                     end
                     tiers = tiers or {}
                     tiers[#tiers + 1] = other
                 end
             end
-            if counts then have = crafts * qty end
-            local missing = qty - have
+            if counts then have, locked = crafts * qty, (owned - crafts) * qty end
+            -- Locked units are held toward what is missing, never toward what can be made now.
+            local missing = qty - have - locked
             if missing < 0 then missing = 0 end
             row.reagents[#row.reagents + 1] = {
                 itemKey = itemKey, itemId = itemId, need = qty, have = have,
                 missing = missing, name = professionName(entry.name),
-                alternatives = tiers, tierQty = counts, banked = banked,
+                alternatives = tiers, tierQty = counts, banked = banked, locked = locked,
             }
             row.need = row.need + 1
             if missing == 0 then
@@ -4112,6 +4216,8 @@ function BBB:CraftBomShortText(row, compact)
         return label("CRAFT_BOM_MATS_UNREADABLE",
             "the game did not list what this takes.")
     end
+    -- The press's own lock stop, as the queue's Status cell says it; the hover names the units.
+    if not row.learnRow and view.rowLocked(row) then return label("ITEM_LOCK_REASON", "Locked") end
     if row.short == 0 then
         local word = self:CraftRowStatusText(row.elsewhere and "elsewhere" or "ready")
         local makes = tonumber(row.makes) or 0
@@ -4344,9 +4450,12 @@ local function detailEntries(self, row, qty)
     -- ONE walk of the location store for the whole pane: every short material is
     -- asked for at once, rather than the store being re-walked per reagent.
     local wanted, short = {}, false
+    -- A material's line counts the units the player holds, locked ones included: what is
+    -- short is what to fetch or buy.
+    local function held(entry) return entry.have + (tonumber(entry.locked) or 0) end
     for index = 1, #row.reagents do
         local entry = row.reagents[index]
-        if entry.need * crafts > entry.have then
+        if entry.need * crafts > held(entry) then
             wanted[entry.itemId] = true
             short = true
         end
@@ -4360,7 +4469,7 @@ local function detailEntries(self, row, qty)
     for index = 1, #row.reagents do
         local entry = row.reagents[index]
         local need = entry.need * crafts
-        local said, isShort = PANE.reagentText(view.bomReagentName(self, entry), entry.have,
+        local said, isShort = PANE.reagentText(view.bomReagentName(self, entry), held(entry),
             need)
         lines[#lines + 1] = {
             text = said,
@@ -4369,7 +4478,7 @@ local function detailEntries(self, row, qty)
             reagent = true,
             itemId = entry.itemId,
         }
-        if need > entry.have then
+        if need > held(entry) then
             for _, prereq in ipairs(positions[entry.itemId] or {}) do
                 local counted = entry.banked and prereq.kind == "withdraw"
                     and LOCATIONS.COUNTED[prereq.location]
@@ -4835,6 +4944,7 @@ local function makeBomProvider()
         end
         if type(said) == "string" and said ~= "" then write:Text(UI.OpenOnCapital(said)) end
         view.soldHover(self, id, write)
+        view.lockHover(BBB, row, write)
     end
 
     -- Money sorts by its copper, a count by its number.
@@ -5714,6 +5824,7 @@ local function localQueueRecord(self, entry, carried, open, foreign)
             reagent.perCraft = reagent.need
             reagent.total = reagent.need * entry.qty
             local missing = reagent.total - (tonumber(reagent.have) or 0)
+                - (tonumber(reagent.locked) or 0)
             reagent.missing = missing > 0 and missing or 0
             if reagent.missing == 0 then
                 row.met = row.met + 1
@@ -5756,6 +5867,7 @@ local function localQueueRecord(self, entry, carried, open, foreign)
     if foreign and (row.status == "ready" or row.status == "short") then
         row.status, row.why = "blocked", "foreign_book"
     end
+    if row.readable then view.lockHolds(row) end
     return row
 end
 
@@ -5962,6 +6074,12 @@ local function nextLocalRow(rows)
             return row
         end
     end
+    -- With none ready, a row a lock holds is the target, so the press stands greyed over it
+    -- on the lock's stop rather than over nothing.
+    for index = 1, #rows do
+        local row = rows[index]
+        if row.origin == "local" and row.why == "player_locked" then return row end
+    end
     return nil
 end
 
@@ -6139,7 +6257,7 @@ function BBB:CraftNeedsRows(carried, memo, queueRows)
             pricedId = line.figure and line.pricedId or nil,
             need = line.need, bags = line.bags, bank = line.bank, alts = line.alts,
             short = line.short, figure = line.figure, shortCost = line.shortCost,
-            figures = usable,
+            locked = line.locked, figures = usable,
         }
     end
     needs.figures = usable
@@ -6327,6 +6445,14 @@ local function makeNeedsProvider()
         for i = #self.rows + 1, #self.index do self.index[i] = nil end
         self.columns = view.listColumns(owner, NEED_COLUMNS, figures, cache, #self.rows)
         return true
+    end
+
+    -- A material's hover names the units the lock keeps: its Bags cell leaves them out, its
+    -- Short cell counts them as held.
+    function provider:hoverLines(id, _, write)
+        local row = self.rows[id]
+        local n = type(row) == "table" and tonumber(row.locked) or 0
+        if n > 0 then write:Text(view.lockedCount(n)) end
     end
 
     function provider:RowAtOrdinal(i) return self.rows[tonumber(i) or 0] end
@@ -8911,4 +9037,19 @@ BBB._seams.CraftingRenderedTab = function() return view.rendered end
 -- on an unusable entry; neither raises.
 if callable(UI.RegisterSection) then
     pcall(UI.RegisterSection, SECTION_ID, entry)
+end
+
+-- A lock pressed or released moves nothing in the bags: the counts follow its notice on the
+-- next frame, as a bag change's do, and so does the nav badge.
+if type(BBB.Containers) == "table" and callable(BBB.Containers.onLockChange) then
+    BBB.Containers.onLockChange(function()
+        scheduleRefresh()
+        if view.lockBadgeDue then return end
+        view.lockBadgeDue = true
+        local function announce()
+            view.lockBadgeDue = nil
+            view.announceBadge(BBB)
+        end
+        if not BBB.ClientAfter(0, announce) then announce() end
+    end)
 end

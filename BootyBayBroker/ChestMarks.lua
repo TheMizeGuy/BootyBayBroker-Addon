@@ -1,14 +1,15 @@
 -- ChestMarks.lua — WoW Forever only: the places where chests have been found, handed to the
 -- map addon FarmRoute.lua reaches (BBB._satelliteCall) to draw as marks on the world map and
--- the minimap. The places are BBB._chestData (ChestData_Camelot.lua), taken and checked at
+-- the minimap. The places are BBB._chestData (ChestData_Camelot.lua), or the copy the desktop
+-- app delivers where FarmDocuments.lua puts it in its place, taken and checked at
 -- PLAYER_LOGIN, when the offer is read: a place in the data and that addon answering Marks
 -- and MarksStop. Offered and switched on (Preferences.lua's "chests"), every zone's kinds
 -- go over as one set a zone and kind under the kind's name, the kinds that take lockpicking
--- only with the second switch ("chests.locked"). A set not taken is handed again a few
--- times, seconds apart, on one timer; a switch that moves stops the source's sets and hands
--- over what the two now ask for. A place is where a chest has been found, never where one
--- stands. A kind the player hid by itself (the world map's chest menu, ChestMapButton.lua) is
--- left out wherever it stands. The file draws and prints nothing, and every call to that
+-- only with the second switch ("chests.locked"), and none while Farms is off (Farms.lua's
+-- BBB:FarmsOn). A set not taken is handed again a few times, seconds apart, on one timer; a
+-- switch that moves stops the source's sets and hands over what the two now ask for. A place
+-- is where a chest has been found, never where one stands. A kind the player hid by itself
+-- (the world map's chest menu, ChestMapButton.lua) is left out wherever it stands. The file draws and prints nothing, and every call to that
 -- addon is under a pcall.
 local _, BBB = ...
 
@@ -199,10 +200,15 @@ function F.switches()
     return t.marks ~= false, t.locked and true or false, hidden
 end
 
--- The sets the switches ask for now, each { uiMap, kind }; nil with the marks off.
+-- The sets the switches ask for now, each { uiMap, kind }; nil with the marks or Farms off, or
+-- where the farm off list takes the page down (BBB:FarmsWithheld).
 function F.wanted()
     local marks, locked, hidden = F.switches()
     if not marks then return nil end
+    local ok, farms = pcall(BBB.FarmsOn, BBB)
+    if ok and farms == false then return nil end
+    local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
+    if okWithheld and withheld == true then return nil end
     local list = {}
     for _, zone in ipairs(S.zones) do
         for _, kind in ipairs(zone.kinds) do
@@ -212,6 +218,21 @@ function F.wanted()
         end
     end
     return list
+end
+
+--- The places of zone `uiMap` of the kinds the map shows now, as map fractions x1, y1, x2,
+--- y2 and on; nil while the marks are off or not offered. A copy.
+function BBB:ChestPlacesShown(uiMap)
+    if not S.offered then return nil end
+    local wanted = F.wanted()
+    if wanted == nil then return nil end
+    local out = {}
+    for _, set in ipairs(wanted) do
+        if set.uiMap == uiMap then
+            for _, v in ipairs(set.kind.points) do out[#out + 1] = v end
+        end
+    end
+    return out
 end
 
 --- Whether kind `name` (`locked`: the one that takes lockpicking) is shown where its family
@@ -323,11 +344,22 @@ function F.login()
     S.loggedIn = true
     local data = rawget(BBB, "_chestData")
     BBB._chestData = nil
-    local ok, version = pcall(BBB.GetGameVersion, BBB)
-    if ok and version == "forever" then
+    -- The page's own test (Farms.lua's BBB:FarmsOffered): WoW Forever, not its Hardcore ruleset.
+    local ok, here = pcall(BBB.FarmsOffered, BBB)
+    if ok and here == true then
+        local calls = F.calls()
+        -- The copy the desktop app delivered where it stands in the file's place, read only where
+        -- that addon takes marks, less the off list's kinds (FarmDocuments.lua); the file's as
+        -- before where that reader is absent, none where it fails.
+        local docs = rawget(BBB, "FarmDocuments")
+        if type(docs) == "table" and callable(docs.chestsInUse) then
+            local okUse, chosen = pcall(docs.chestsInUse, data, calls ~= nil)
+            data = okUse and chosen or nil
+        end
         local read, zones = pcall(F.check, data)
+        local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
         S.zones = read and zones or nil
-        S.calls = S.zones and F.calls() or nil
+        S.calls = S.zones and not (okWithheld and withheld == true) and calls or nil
         S.offered = S.calls ~= nil
     end
     F.deaf()
@@ -338,6 +370,13 @@ end
 
 function F.event(_, event)
     if event == "PLAYER_LOGIN" then F.login() end
+end
+
+-- Farms switched either way hands the marks over again: none while it is off.
+if callable(BBB.OnPreferenceChanged) then
+    BBB:OnPreferenceChanged(function(id)
+        if id == "farms" then BBB:ChestMarksRefresh() end
+    end)
 end
 
 do

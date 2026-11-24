@@ -219,6 +219,13 @@ end
 -- The compile runs under pcall too: PUC 5.1 reports a compiler limit (too many
 -- constants, memory) through the error handler in force before loadstring returns nil,
 -- and a hover runs under the client's global one.
+-- A chunk's run as loadDataChunk answers it: the value, nil and how many values it returned,
+-- or nil and the fault.
+local function chunkAnswer(ok, ...)
+    if ok then return (...), nil, select("#", ...) end
+    return nil, (...)
+end
+
 local function loadDataChunk(chunk)
     local env = setmetatable({}, {})
     local compiled, fn, err
@@ -238,9 +245,8 @@ local function loadDataChunk(chunk)
     end
     if not compiled then return nil, fn or "chunk did not compile" end
     if not fn then return nil, err or "chunk did not compile" end
-    local ok, result = pcall(fn)
-    if ok then return result end
-    return nil, result
+    local value, fault, count = chunkAnswer(pcall(fn))
+    return value, fault, count
 end
 
 -- Index one realm's decoded payload. Only ever reached for the CURRENT realm (see
@@ -382,10 +388,11 @@ end
 -- per-lane guess. The upload watermarks are deliberately NOT in the tuple: they are
 -- evidence of what was sent, not policy, and the helper's own fingerprint cannot see
 -- them either, so an acknowledgement at an equal sequence must not read as new policy.
--- `sightingsSyncEnabled` is one more compared field that moves no version, so a build
--- that cannot see it still reads this build's recording as its own policy. `rule` names
--- the recording build: 5 reads the sightings key, 4 only the v4 key, and a tuple without
--- one was recorded before either (sameAsOlderRecording).
+-- `sightingsSyncEnabled` and `worldFactsSyncEnabled` are compared fields that move no
+-- version, so a build that cannot see one still reads this build's recording as its own
+-- policy. `rule` names the recording build: 6 reads the world-facts key, 5 the sightings
+-- key, 4 only the v4 key, and a tuple without one was recorded before either
+-- (sameAsOlderRecording).
 local function appInfoSemanticTuple(payload)
     local tuple = {
         marketCollectionEnabled = payload.marketCollectionEnabled,
@@ -394,8 +401,9 @@ local function appInfoSemanticTuple(payload)
         collectionGeneration = validSafeInteger(payload.collectionGeneration)
             and payload.collectionGeneration or nil,
         sightingsSyncEnabled = payload.sightingsSyncEnabled,
+        worldFactsSyncEnabled = payload.worldFactsSyncEnabled,
         tupleVersion = "v1",
-        rule = 5,
+        rule = 6,
     }
     if payload.taskSyncEnabled ~= nil then
         tuple.tupleVersion = "v2"
@@ -432,22 +440,25 @@ local function sameAppInfoTuple(a, b)
         and a.professionsSyncEnabled == b.professionsSyncEnabled
         and a.itemHistorySyncEnabled == b.itemHistorySyncEnabled
         and a.sightingsSyncEnabled == b.sightingsSyncEnabled
+        and a.worldFactsSyncEnabled == b.worldFactsSyncEnabled
 end
 
 -- An addon build that predates a key may have recorded this very sequence from the same
 -- payload (an addon swapped in while the game ran, the sequence carried in by a live
 -- slot): it saw the payload without that key. Equal to what that build would have
 -- recorded is the same policy, since the helper mints one tuple per sequence. A
--- recording without `rule` saw neither the v4 key nor the sightings key, one with
--- `rule = 4` all but the sightings key; any other is this build's own and is never
--- compared this way.
+-- recording without `rule` saw neither the v4 key nor the two lanes' keys after it, one
+-- with `rule = 4` neither of those two, one with `rule = 5` all but the world-facts key;
+-- any other is this build's own and is never compared this way.
 local function sameAsOlderRecording(payload, stored)
-    if type(stored) ~= "table" or (stored.rule ~= nil and stored.rule ~= 4) then
+    if type(stored) ~= "table"
+        or (stored.rule ~= nil and stored.rule ~= 4 and stored.rule ~= 5) then
         return false
     end
     local older = {}
     for key, value in pairs(payload) do older[key] = value end
-    older.sightingsSyncEnabled = nil
+    older.worldFactsSyncEnabled = nil
+    if stored.rule ~= 5 then older.sightingsSyncEnabled = nil end
     if stored.rule == nil then older.itemHistorySyncEnabled = nil end
     return sameAppInfoTuple(appInfoSemanticTuple(older), stored)
 end
@@ -507,9 +518,11 @@ end
 -- MAX_RENDERED_LEDGER_STORE_STAMPS), drops the whole map. A storeRef is sixteen
 -- lowercase hex characters (Ledger.lua LEDGER_STORE_REF_BYTES). The `sightings` lane's
 -- `sightingStoresUploadedThrough` is a map of its own on the same terms, read whether or
--- not the ledger's is there.
+-- not the ledger's is there, and so is the `world_facts` lane's
+-- `worldFactStoresUploadedThrough`.
 local ledgerStoreWatermarks = nil
 local sightingStoreWatermarks = nil
+local worldFactStoreWatermarks = nil
 
 local function storeStampMap(raw)
     if type(raw) ~= "table" or not validSafeInteger(raw.generation)
@@ -556,6 +569,7 @@ local function applyAppInfoWatermarks(payload)
     appInfoWatermarks = stamps
     ledgerStoreWatermarks = storeStampMap(payload.ledgerStoresUploadedThrough)
     sightingStoreWatermarks = storeStampMap(payload.sightingStoresUploadedThrough)
+    worldFactStoreWatermarks = storeStampMap(payload.worldFactStoresUploadedThrough)
 end
 
 -- The named lane's acknowledgement, as a FRESH table per call so a consumer
@@ -608,6 +622,15 @@ function BBB:SightingStoreUploadedThrough(storeRef)
     return { captureOrdinal = ordinal, generation = held.generation }
 end
 
+-- One world-facts store's acknowledgement, on LedgerStoreUploadedThrough's terms.
+function BBB:WorldFactStoreUploadedThrough(storeRef)
+    local held = worldFactStoreWatermarks
+    if type(held) ~= "table" or type(storeRef) ~= "string" then return nil end
+    local ordinal = held.stores[storeRef]
+    if ordinal == nil then return nil end
+    return { captureOrdinal = ordinal, generation = held.generation }
+end
+
 -- ── Why the last policy was refused ─────────────────────────────────────────
 -- applyAppInfo refuses a policy fail-closed (an unreadable sequence or floor, an
 -- unsequenced payload once a floor exists, a regression, a different policy at the
@@ -633,13 +656,15 @@ function BBB:AppInfoRefusal()
     return appInfoRefusal
 end
 
--- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua) and the
--- sightings capture (Sightings.lua), which listen for their events only while armed.
+-- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua), the
+-- sightings capture (Sightings.lua) and the world-facts capture (WorldFacts.lua), which
+-- listen for their events only while armed.
 local function appInfoAccepted(self)
-    local changed = self.ItemFlowPolicyChanged
-    if type(changed) == "function" then pcall(changed, self) end
-    changed = self.SightingsPolicyChanged
-    if type(changed) == "function" then pcall(changed, self) end
+    for _, name in ipairs({ "ItemFlowPolicyChanged", "SightingsPolicyChanged",
+        "WorldFactsPolicyChanged" }) do
+        local changed = self[name]
+        if type(changed) == "function" then pcall(changed, self) end
+    end
 end
 
 -- ── The release switch, held for the session ────────────────────────────────
@@ -787,7 +812,60 @@ BBB._planBridge = planBridge
 -- LiveResettle.
 local live = { arrivals = {}, receive = nil }
 
+-- The farm documents (FARM_YIELDS, FARM_ROUTES, CHEST_PLACES, FARM_OFF): WoW Forever's reader,
+-- FarmDocuments.lua, takes this table at load, leaves its envelope on it and closes it at its
+-- first login work. Each type's string is held here as delivered, in memory alone, until the
+-- reader settles it, with the word a refused line left and the lines refused as live. The
+-- login file alone carries them: a line inside a live receive or once the window closed
+-- changes nothing in use, and no live receive withdraws one.
+local farm = {
+    caps = { FARM_YIELDS = 1048576, FARM_ROUTES = 4194304, CHEST_PLACES = 1048576, FARM_OFF = 65536 },
+    held = {}, refused = {}, live = {}, taken = {}, envelope = nil, closed = false,
+}
+BBB._farmDocumentsBridge = farm
+
+-- One farm line, refused quietly with its word or its one string held. No chat line: a
+-- refusal is the reader's /bbb status row.
+local function takeFarmDocument(dataType, key, chunk)
+    if BBB.FARM_DOCUMENTS_DELIVERY_ENABLED ~= true then return end
+    if live.receive or farm.closed then
+        farm.live[dataType] = (farm.live[dataType] or 0) + 1
+        -- The word the login file's own line left stands.
+        if not farm.taken[dataType] then farm.refused[dataType] = "live" end
+        return
+    end
+    farm.taken[dataType] = true
+    if type(farm.envelope) ~= "function" then
+        farm.refused[dataType] = "off-client"
+        return
+    end
+    if key ~= "forever" or type(chunk) ~= "string" then
+        farm.refused[dataType] = "envelope"
+        return
+    end
+    -- Each LF of the document is two characters of the chunk.
+    if #chunk > 2 * farm.caps[dataType] + 64 then
+        farm.refused[dataType] = "size"
+        return
+    end
+    local value, fault, count = loadDataChunk(chunk)
+    local passes = fault == nil and count == 1 and type(value) == "string"
+    if passes then
+        local ok, fits = pcall(farm.envelope, dataType, value)
+        passes = ok and fits == true
+    end
+    if not passes then
+        farm.refused[dataType] = "envelope"
+        return
+    end
+    farm.held[dataType], farm.refused[dataType] = value, nil
+end
+
 local function applyData(self, dataType, key, chunk)
+    if farm.caps[dataType] ~= nil then
+        takeFarmDocument(dataType, key, chunk)
+        return
+    end
     if dataType == "PRICES" then
         -- Stashed undecoded under the desktop's literal key (see pendingPrices); a
         -- non-string key is a no-op.
@@ -1248,6 +1326,16 @@ function BBB:HelperMaxSightingsSchema()
     return 0
 end
 
+--- The highest world-facts store shape the helper drains (`APP_INFO.maxWorldFactsSchema`),
+--- or 0, on HelperMaxSightingsSchema's terms: capture (WorldFacts.lua BBB:WorldFactsArmed)
+--- needs 1.
+function BBB:HelperMaxWorldFactsSchema()
+    local p = policy(self)
+    local advertised = p and p.maxWorldFactsSchema
+    if validSafeInteger(advertised) then return advertised end
+    return 0
+end
+
 --- Whether the desktop app uploads a WoW Forever sweep of a neutral goblin auction house
 --- as a market of its own (`APP_INFO.neutralHouseScans`). Only an explicit `true` counts:
 --- an older desktop app writes none, and the scan lane then stands down at that house. A
@@ -1582,6 +1670,24 @@ end
 function BBB:SightingsCaptureFloor()
     local p = policy(self)
     local floor = p and p.sightingsCaptureFloor
+    if validSafeInteger(floor) then return floor end
+    return 0
+end
+
+-- The `world_facts` lane: its own key, never another lane's grant reused. It gates CAPTURE,
+-- as the sightings lane does (WorldFacts.lua BBB:WorldFactsArmed).
+function BBB:WorldFactsSyncAllowed()
+    local p = policy(self)
+    return p ~= nil
+        and p.worldFactsSyncEnabled == true
+        and validGeneration(p.collectionGeneration)
+end
+
+-- The `world_facts` lane's capture floor, in epoch seconds: a row on or before its UTC day
+-- never uploads, so the store drops it. Not in appInfoSemanticTuple.
+function BBB:WorldFactsCaptureFloor()
+    local p = policy(self)
+    local floor = p and p.worldFactsCaptureFloor
     if validSafeInteger(floor) then return floor end
     return 0
 end

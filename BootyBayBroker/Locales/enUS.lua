@@ -4770,6 +4770,10 @@ L["AUC_BAIT_PASSED"] = "skipped %s listed %s%% lower"
 -- AUC_SOURCE_ASKS is that row's cell in the list, AUC_STATE_ASKS the bar's line over
 -- it, and AUC_ACCEPT_LOW the press that posts a task list's low price after its stop.
 L["AUC_SOURCE_LIVE_AT"] = "lowest listing %s · %s"
+-- Where the listing a post matches is the player's own (nobody else sells past a bait
+-- listing): the row's cell with the reading's age, and the line with the price it matches.
+L["AUC_SOURCE_LIVE_OWN"] = "your listing · %s"
+L["AUC_SOURCE_LIVE_OWN_AT"] = "your listing %s · %s"
 L["AUC_SOURCE_CEILING_HELD"] = "held to your max price"
 L["AUC_SOURCE_CEILING_MARKET"] = "held to your max price · from market value · %s"
 L["AUC_SOURCE_FLOOR_HELD"] = "held to your min price"
@@ -7154,6 +7158,122 @@ L["DESTROY_STOP_IDENTITY"] = "The game would not name that stack."
 -- down: _ONE where the game has Disenchant alone (WoW Forever), _ALL where it has all three.
 L["DESTROY_NO_SPELL_ONE"] = "This character cannot disenchant."
 L["DESTROY_NO_SPELL_ALL"] = "This character cannot disenchant, mill or prospect."
+-- The item lock (Retail and WoW Forever). A carried stack the player locked is never sold,
+-- posted, mailed, destroyed or moved away by the addon. "Locked" is the word players read
+-- for it everywhere.
+--
+-- A tooltip line of its own over a locked stack, above the price rows: the same word as
+-- ITEM_LOCK_REASON, led by the game's padlock icon where the client draws it.
+L["TOOLTIP_ITEM_LOCK"] = "Locked"
+-- One chat line when a lock press is refused at the cap. %d is the cap (200). A click on a
+-- locked item while choosing unlocks it.
+L["ITEM_LOCK_CHAT_CAP"] = "%d items locked. Unlock one first."
+-- One chat line when a lock or unlock press is refused because a newer version of the
+-- addon saved the locks: they still hold, and only an update can change them.
+L["ITEM_LOCK_CHAT_READ_ONLY"] = "Locked items were saved by a newer version. Update to change them."
+-- Said once at login when the saved locks cannot be read at all: none of them hold.
+L["ITEM_LOCK_CHAT_UNREADABLE"] = "Locked items could not be read. Lock them again."
+-- One chat line when the addon stops putting locked items back into their slots after the
+-- game's bag sort, because something sorts again each time it does. "for now": it puts them
+-- back again at a sort a minute later, and the line is said once a session.
+L["ITEM_LOCK_CHAT_RETURN_BREAKER"] = "Something keeps re-sorting your bags. Locked items stay where they land for now."
+-- One chat line when the game refused the move that puts a locked item back into its slot
+-- after a bag sort; the addon stops trying for the session.
+L["ITEM_LOCK_CHAT_RETURN_REFUSED"] = "The game refused to move a locked item. Locked items stay where they land."
+-- The reason a press of the addon refuses a locked stack (selling, posting, mailing,
+-- destroying, moving), shown beside the refused row.
+L["ITEM_LOCK_REASON"] = "Locked"
+-- Under a post of more than one unit, and under the game's Sell slot, when another carried
+-- stack of the same item is locked.
+L["ITEM_LOCK_OTHER_STACK"] = "A stack of this is locked."
+-- The hover of an Auctioning row refused with ITEM_LOCK_OTHER_STACK: the game picks which
+-- stack such a post takes, so the locked one leaves the bags (to the bank) for the rest to post.
+L["ITEM_LOCK_OTHER_STACK_TIP"] = "Bank the locked stack to post the rest."
+-- Under the game's Sell slot when the stack in it is locked.
+L["ITEM_LOCK_THIS_STACK"] = "This item is locked."
+-- After a locked stack was sold by a path the addon could not stop, while the merchant's
+-- buyback list holds it. %s is the item's link.
+L["ITEM_LOCK_SOLD_BUYBACK"] = "Buy back %s: it was locked."
+-- The same, once the buyback list no longer holds it. %s is the item's link.
+L["ITEM_LOCK_SOLD"] = "Sold %s: it was locked."
+-- Settings: the title of the tab that lists the locks.
+L["UI_SETTINGS_ITEM_LOCK"] = "Locked items"
+-- The line under "None" (UI_SETTINGS_HIDDEN_NONE) when nothing is locked: how to lock an item.
+-- "Lock items" is the press above the list: write that press's caption as ITEM_LOCK_MODE
+-- carries it in this language. It wraps under the list at the window's narrowest.
+L["UI_SETTINGS_ITEM_LOCK_HOW"] = "Press Lock items above, then click an item in your bags."
+-- The small press at the end of each locked item's row that unlocks that item.
+L["UI_SETTINGS_ITEM_LOCK_RELEASE"] = "Unlock"
+-- The press under the list that unlocks every lock whose item is not in the bags. %d is how
+-- many (2 or more, or 1).
+L["UI_SETTINGS_ITEM_LOCK_RELEASE_AWAY"] = "Unlock %d not in bags"
+-- The press under the list that unlocks every lock.
+L["UI_SETTINGS_ITEM_LOCK_RELEASE_ALL"] = "Unlock all"
+-- What each of those two presses says after its first press, until it is pressed again (or
+-- the moment passes): %d is how many locks the second press unlocks. The press is as wide as
+-- the longer of its two captions, so keep these near the English length.
+L["UI_SETTINGS_ITEM_LOCK_AGAIN_ALL"] = "Press again to unlock %d"
+L["UI_SETTINGS_ITEM_LOCK_AGAIN_AWAY"] = "Press again to unlock %d not in bags"
+-- Where a locked item is, in a narrow column of its row: in the character's bags, or anywhere
+-- else (banked, worn, mailed, sold).
+L["UI_SETTINGS_ITEM_LOCK_PLACE_BAGS"] = "Bags"
+L["UI_SETTINGS_ITEM_LOCK_PLACE_AWAY"] = "Not in bags"
+-- The switch, on by default, that turns the item lock on or off as a whole: the Locked items
+-- tab's first row. Off, no item is treated as locked and no click locks one.
+L["PREF_BAGS_LOCK_ENABLED"] = "Lock items in your bags"
+-- That switch's hover: what off does, and that the player's locks are not lost.
+L["PREF_BAGS_LOCK_ENABLED_HINT"] = "Applies to all your characters. While off, locked items are treated like any other. Your locks are kept."
+-- The switch, on by default, that puts each locked item back in the slot it was locked in
+-- after the game's own bag sort ("Clean Up" is the game's button that sorts the bags).
+L["PREF_BAGS_LOCK_RETURN"] = "Return locked items to their slots after Clean Up"
+-- The title of the hover of the small padlock button on the game's bag window, left of its
+-- search box. A click on it starts choosing items to lock.
+L["ITEM_LOCK_MODE"] = "Lock items"
+-- The same hover while choosing: each click on an item in the bags locks or unlocks it, and
+-- a click on the padlock button again ends choosing.
+L["ITEM_LOCK_MODE_ON"] = "Click items to lock or unlock them. Click here when done."
+-- The muted line under ITEM_LOCK_MODE: what a lock does, and only that ("Clean Up" is the
+-- game's button that sorts the bags; "the addon" is BootyBayBroker, which never sells, posts
+-- or mails a locked item; a player still can, by hand).
+L["ITEM_LOCK_MODE_HINT"] = "They keep their slot after Clean Up. Merchants won't take them, and the addon never sells, posts or mails them."
+-- The same line while the button cannot start choosing: in combat, or while a window that gives
+-- a click on a bag item its own meaning is open.
+L["ITEM_LOCK_MODE_COMBAT"] = "Not in combat."
+L["ITEM_LOCK_MODE_MUTED"] = "Not with an auction house, mailbox or trade open."
+-- Two more reasons choosing cannot start, said on the same line and as /bbb lock's answer:
+-- the game's gamepad interface is on, or the cursor holds something.
+L["ITEM_LOCK_MODE_GAMEPAD"] = "Not with the gamepad interface."
+L["ITEM_LOCK_MODE_CURSOR"] = "Not with something on the cursor."
+-- One chat line, /bbb lock's answer when it starts choosing items to lock; /bbb lock is typed
+-- as is. Keep it within 100 characters.
+L["ITEM_LOCK_CHAT_MODE"] = "Click items to lock or unlock them. Type /bbb lock again when done."
+-- The press that ends choosing items to lock, at the top of the screen and in Settings.
+L["ITEM_LOCK_DONE"] = "Done"
+-- The answers to /bbb lock trace, a diagnostic record of what the game did with locked items,
+-- kept in the character's own saved file. Rows are entries of that record; a sort is a bag
+-- sort (Clean Up). ON: %d rows kept so far, then how many more sorts it records in full.
+-- PAUSED: the item lock's own switch (PREF_BAGS_LOCK_ENABLED) is off.
+L["ITEM_LOCK_TRACE_ON"] = "Lock trace on: %d rows held, the next %d sorts recorded."
+L["ITEM_LOCK_TRACE_OFF"] = "Lock trace off: %d rows held."
+L["ITEM_LOCK_TRACE_PAUSED"] = "Lock trace paused while the item lock is off: %d rows held."
+-- The same command's answer when the character's trace was saved by a newer version of the
+-- addon: it is kept and read as it is, and nothing is added to it. Within 100 characters.
+L["ITEM_LOCK_TRACE_READ_ONLY"] = "The lock trace was saved by a newer version and stays as it is."
+-- /bbb help's row for /bbb lock: what the command does, a lower-case fragment as the other
+-- rows are ("it" is the command).
+L["CMD_HELP_MEANING_LOCK"] = "click items to lock or unlock them; type it again when done"
+-- The Crafting menu's refusal when a material the craft could consume is in a stack the
+-- player locked (the game picks which stacks a craft uses): %s is the material's name.
+L["CRAFT_LOCKED_ITEM"] = "Locked: %s"
+-- That row's hover, last: the way out ("it" is the locked material; "the game's own window" is
+-- the profession window, where the player crafts by hand).
+L["CRAFT_LOCKED_TIP"] = "Unlock it, or craft in the game's own window."
+-- The reason on a task row's state badge when the item lock blocks it: a lower-case fragment
+-- after the word, as the badge's other reasons are ("Blocked · locked").
+L["LOGISTICS_REASON_LOCKED"] = "locked"
+-- The guided mail's refusal when an attachment may hold units of an item the player locked
+-- (one dragged in by hand, or split off a locked stack): %s is the item's name.
+L["MAIL_SEND_BLOCK_LOCKED_ITEM"] = "Locked: %s"
 -- /bbb realm forget's answer (Identity.lua): the character file's record of its realm is gone.
 L["CMD_REALM_FORGOTTEN"] = "This character's realm record is cleared."
 -- Identity voice and the desktop app's notices (Notices.lua)
@@ -7225,67 +7345,286 @@ L["UI_LEDGER_KIND_RECOVERED"] = "%s*"
 L["UI_LEDGER_RECOVERED_HOVER"] = "Rebuilt from the mail history."
 L["UI_LEDGER_PRICE_NOT_RECORDED"] = "Price not recorded."
 
--- ── Farm routes (FarmRoute.lua, FarmRouteView.lua; WoW Forever) ──────────────────
--- The section's sidebar row and its hover; the loops are mining routes ridden on a mount.
+-- ── Farm routes (FarmsView.lua, FarmRoute.lua, FarmRouteView.lua; WoW Forever) ────
+-- The page's sidebar row and its hover: the farm list, and the routes, mining loops ridden on
+-- a mount.
 L["UI_NAV_FARM_ROUTES"] = "Farm routes"
-L["UI_NAV_HINT_FARM_ROUTES"] = "Mining loops on your minimap and world map, with an arrow that leads you round."
--- A card's name: the route's size, the smallest around one stronghold, the largest across
--- the zone.
-L["FARM_ROUTE_TIGHT"] = "Tight"
-L["FARM_ROUTE_MEDIUM"] = "Medium"
-L["FARM_ROUTE_WIDE"] = "Zone-wide"
--- Under a card's name: the route's spot count, then one lap's time as ridden (riding, the stops
--- to mine and the fights riders met), in seconds under two minutes, else in minutes.
-L["FARM_ROUTE_META_SECONDS"] = "%d spots · %d s a lap"
-L["FARM_ROUTE_META_MINUTES"] = "%d spots · %d min a lap"
--- What the route's ores bring in an hour at the prices held; %s is the money. The figure's
--- age follows it on its own.
-L["FARM_ROUTE_GOLD"] = "About %s an hour"
--- A card's press: ride the route, or stop the one ridden.
+L["UI_NAV_HINT_FARM_ROUTES"] = "Farms and mining routes, ranked by gold an active hour."
+-- A route's name: its zone (%s), then its lap ridden in whole minutes (%d). FARM_ROUTE_MINUTES
+-- is the same without the zone, where a heading already names it; FARM_ROUTE_SPOTS tells two
+-- routes of one zone and length apart by their spot counts (%d), in FARMS_NAME_BAND's brackets.
+-- FARM_ROUTE_LINE is a route's line under a mining farm: those words (%s), then the route's
+-- centre in whole map percent, across and down.
+L["FARM_ROUTE_NAME"] = "%s · %d-min route"
+L["FARM_ROUTE_MINUTES"] = "%d-min route"
+L["FARM_ROUTE_SPOTS"] = "%d spots"
+L["FARM_ROUTE_LINE"] = "%s · around %d, %d"
+-- A route's figure is a ceiling, what its ores bring an hour where no one else mines them:
+-- "Up to" and its money (%s); FARMS_UP_TO_LEAD is the same words alone, before a figure in the
+-- list's Gold column. Its hover says what the figure is, then the zone's (%s) measured mining
+-- (%s the money), or that none was measured there.
+L["FARMS_UP_TO"] = "Up to %s"
+L["FARMS_UP_TO_LEAD"] = "Up to"
+L["FARM_ROUTE_GOLD_TIP"] = "If no one else mines it, at your prices."
+L["FARM_ROUTE_MEASURED"] = "Measured mining in %s: about %s."
+L["FARM_ROUTE_UNMEASURED"] = "No mining measured in %s."
+-- A route's press: ride it, or stop the one ridden or led to (the Now line's press too).
 L["FARM_ROUTE_RIDE"] = "Ride"
 L["FARM_ROUTE_STOP"] = "Stop"
--- In the lap line's place on the card ridden, while the route is not led along: why, as one
--- clause. The loop is the whole route, drawn on the world map and the minimap; the arrow
--- points the way round it, and the trail is the walked line back to it from off it.
-L["FARM_ROUTE_WAIT_FAR"] = "Too far: the loop is on your world map"
--- Too far where the loop is not drawn on the world map.
-L["FARM_ROUTE_WAIT_AWAY"] = "Too far from the loop"
-L["FARM_ROUTE_WAIT_POSITION"] = "Waiting for your position"
-L["FARM_ROUTE_WAIT_DEAD"] = "Waiting while you are dead"
-L["FARM_ROUTE_WAIT_TAXI"] = "Waiting while you fly"
-L["FARM_ROUTE_WAIT_INSTANCE"] = "Waiting while you are in an instance"
-L["FARM_ROUTE_WAIT_HELD"] = "Another addon is using the arrow or trail"
-L["FARM_ROUTE_WAIT_REFUSED"] = "No way found back to the loop"
--- The same line where the game gives the addon no timer or no clock to follow the route by
+-- On the Now line, after the ridden route's name and a dot, while the route is not led
+-- along: why, as one clause in lower case. Too far from the loop; waiting for the position (a
+-- loading screen included); paused while dead, flying or in an instance; another addon holding
+-- the arrow; no way found back to the loop. The route is drawn whole on the world map and the
+-- minimap and the arrow points the way round it.
+L["FARM_ROUTE_WAIT_FAR"] = "too far from the route"
+L["FARM_ROUTE_WAIT_POSITION"] = "waiting for your position"
+L["FARM_ROUTE_WAIT_DEAD"] = "paused while dead"
+L["FARM_ROUTE_WAIT_TAXI"] = "paused while flying"
+L["FARM_ROUTE_WAIT_INSTANCE"] = "paused in an instance"
+L["FARM_ROUTE_WAIT_HELD"] = "another addon holds the arrow"
+L["FARM_ROUTE_WAIT_REFUSED"] = "no way back to the route"
+-- The same clause where the game gives the addon no timer or no clock to follow the route by
 -- (Ride then starts nothing).
-L["FARM_ROUTE_NO_TIMER"] = "The game gave no timer"
-L["FARM_ROUTE_NO_CLOCK"] = "The game gave no clock"
--- The same line while a trip the card's Directions press handed Ferryman, the travel addon,
--- leads the player to the loop; not a warning.
-L["FARM_ROUTE_WAIT_TRIP"] = "Ferryman is leading you to the loop"
--- The hover of the section's zone chooser, where two or more zones have routes.
-L["FARM_ROUTE_ZONE_HINT"] = "Choose which zone's routes to show."
--- The hover of a card's spots and lap line: what the lap's time counts.
-L["FARM_ROUTE_LAP_TIP"] = "With mining stops and the fights riders met."
+L["FARM_ROUTE_NO_TIMER"] = "the game gave no timer"
+L["FARM_ROUTE_NO_CLOCK"] = "the game gave no clock"
+-- The hover of a route's lap: what the lap's time counts.
+L["FARM_ROUTE_LAP_TIP"] = "Riding, mining and fights included."
+-- The Now line, beside the page's title, while a route is ridden: the route's name (%s).
+L["FARM_ROUTE_STRIP_BARE"] = "Riding %s"
+-- The Now line's other words: a trip leading to a farm or a route (%s its name), the player at
+-- the farm a trip led to, a trip that ended short of it or that the travel addon says failed
+-- (each with the press that tries again),
+-- a ride's words (first %s) and why it waits (second %s), and This session after a ride's words
+-- (second %s, FARMS_KPI_LOOTED's or FARMS_KPI_YOURS's words). The name's hover says a press on
+-- it selects that row.
+L["FARMS_NOW_LEADING"] = "Leading you to %s"
+L["FARMS_NOW_AT"] = "At %s"
+L["FARMS_NOW_ENDED"] = "Trip ended: %s"
+L["FARMS_NOW_FAILED"] = "Trip failed: %s"
+L["FARMS_NOW_WAIT"] = "%s · %s"
+L["FARMS_NOW_YOURS"] = "%s · %s"
+L["FARMS_NOW_ROW_TIP"] = "Select it in the list."
 -- The help row of /bbb route, after "  route — "; lower case like the other meanings.
-L["CMD_HELP_MEANING_ROUTE"] = "your farm routes; /bbb route stop ends the one you ride"
--- /bbb route stop's answers.
+L["CMD_HELP_MEANING_ROUTE"] = "the farms that pay you best an active hour; /bbb route stop ends a ride or a trip"
+-- /bbb route stop's answers, by what it stopped: the route ridden, a farm's trip, or nothing.
 L["CMD_ROUTE_STOPPED"] = "Farm route stopped."
-L["CMD_ROUTE_IDLE"] = "No farm route is running."
+L["CMD_ROUTE_TRIP_STOPPED"] = "Trip stopped."
+L["CMD_ROUTE_IDLE"] = "No farm route or trip is running."
+-- The help row of /bbb farms, after "  farms — ", and its answers: the Farms switch in Settings.
+L["CMD_HELP_MEANING_FARMS"] = "show or hide farm routes and chests; /bbb farms on or off sets it"
+L["CMD_FARMS_ON"] = "Farms on."
+L["CMD_FARMS_OFF"] = "Farms off."
+-- /bbb status: the Farm routes page's own reads of the game. %s lists the game's calls that
+-- answered nothing usable this session, each with its state in brackets ("absent", "raised",
+-- "secret", "implausible"); the call names are the game's and stay as they are.
+L["FARMS_STATUS_UNREAD"] = "Farm routes: not read %s"
+-- After it, the calls whose answer differs from the last game build's; the first %s is that
+-- build's number.
+L["FARMS_STATUS_CHANGED"] = "Changed since build %s: %s"
+-- /bbb status: the farm documents the desktop app delivers (WoW Forever), one row a document:
+-- which part it is (yields, routes, chests, off list: what the farms, routes and chest marks
+-- leave out) and which copy is in use: delivered on a day (YYYY-MM-DD), the file that came
+-- with the addon, or none.
+L["CMD_STATUS_FARM_ROW"] = "Farm data, %s: %s"
+L["CMD_STATUS_FARM_YIELDS"] = "yields"
+L["CMD_STATUS_FARM_ROUTES"] = "routes"
+L["CMD_STATUS_FARM_CHESTS"] = "chests"
+L["CMD_STATUS_FARM_OFF"] = "off list"
+L["CMD_STATUS_FARM_DELIVERED"] = "delivered %s"
+L["CMD_STATUS_FARM_DELIVERED_UNDATED"] = "delivered"
+L["CMD_STATUS_FARM_FILE"] = "addon's file %s"
+L["CMD_STATUS_FARM_FILE_UNDATED"] = "addon's file"
+L["CMD_STATUS_FARM_NONE"] = "none"
+-- After a row: how many of the off list's lines were left out as unreadable, and the word
+-- (a code, as it stands) for why a delivered copy was refused.
+L["CMD_STATUS_FARM_DROPPED"] = "%s · dropped: %d"
+L["CMD_STATUS_FARM_REFUSED"] = "%s · refused: %s"
+-- The page's filters: one kind of row shown at a time or every kind (a route counts as
+-- mining), the zone filter's first choice, the character filter (on by default) and the basis
+-- switch (the Market's own two words).
+L["FARMS_KIND_ALL"] = "All"
+L["FARMS_KIND_KILLS"] = "Kills"
+L["FARMS_KIND_MINING"] = "Mining"
+L["FARMS_KIND_HERBALISM"] = "Herbalism"
+L["FARMS_ZONE_ALL"] = "All zones"
+-- The character filter's box is as short as the bar's room allows at the smallest window;
+-- its hover says what it hides.
+L["FARMS_FITS"] = "Fits me"
+L["FARMS_FITS_TIP"] = "Hides farms above your level or skill."
+-- The stamp line under the title, drawn in every state: the oldest price behind the figures
+-- (%s its source and age), or that only what a vendor pays and the coin count, or which of the
+-- realm, region and faction the game did not answer (%s those words, joined); FARMS_STAMP_SHOWN
+-- adds how many rows the list shows (%d) after those words (%s), and FARMS_STAMP_THEN the
+-- warning that the character is not read (second %s) after the rest (first %s). How many farms
+-- and routes are listed opens its hover, the two counts joined by FARMS_STAMP_BOTH.
+L["FARMS_STAMP_ONE"] = "1 farm"
+L["FARMS_STAMP_COUNT"] = "%d farms"
+L["FARMS_STAMP_ONE_ROUTE"] = "1 route"
+L["FARMS_STAMP_ROUTES"] = "%d routes"
+L["FARMS_STAMP_BOTH"] = "%s, %s"
+L["FARMS_STAMP_OLDEST"] = "Oldest price: %s"
+L["FARMS_STAMP_VENDOR"] = "Vendor value only"
+L["FARMS_STAMP_UNREAD"] = "Vendor value only: %s not read"
+L["FARMS_STAMP_SHOWN"] = "%s · %d shown"
+L["FARMS_STAMP_THEN"] = "%s · %s"
+L["FARMS_MISSING_REALM"] = "realm"
+L["FARMS_MISSING_REGION"] = "region"
+L["FARMS_MISSING_FACTION"] = "faction"
+L["FARMS_MISSING_LEVEL"] = "level"
+L["FARMS_AND"] = "%s and %s"
+-- The stamp's hover: the last day the farm table measured (%s, a short date such as "Nov 21"),
+-- and the realm, as the game names it, and faction the prices are for.
+L["FARMS_STAMP_TABLE"] = "Measured to %s"
+L["FARMS_STAMP_FOR"] = "Prices for %s, %s"
+L["FARMS_FACTION_ALLIANCE"] = "Alliance"
+L["FARMS_FACTION_HORDE"] = "Horde"
+-- The stamp line's last words, with the warn mark, where the game does not say the character's
+-- level, faction or a gathering profession: every farm is then listed. Its hover names what (%s).
+L["FARMS_FIT_UNKNOWN"] = "Cannot read your character"
+L["FARMS_FIT_UNKNOWN_TIP"] = "Not read: %s."
+-- The list's columns: the farm, the item it is farmed for, what it needs (a level band, or a
+-- profession and its skill) and its gold an active hour, whose hover says once what every
+-- figure is.
+L["FARMS_COL_FARM"] = "Farm"
+L["FARMS_COL_LEAD"] = "Main drop"
+L["FARMS_COL_NEEDS"] = "Needs"
+L["FARMS_COL_GOLD"] = "Gold an active hour"
+L["FARMS_COL_GOLD_TIP"] = "Estimates at your prices; a route's assumes no one else mines it."
+-- A farm's name: the zone, then its leading drop or "Coin, vendor goods"; a mining or herbalism
+-- zone's the zone alone, its profession added where two shown rows would share the name; a level
+-- band in brackets where two farms of one zone share a name, and where two shown rows would
+-- still share one, FARMS_NAME_COORDS adds the farm's centre in whole map percent.
+L["FARMS_NAME"] = "%s · %s"
+L["FARMS_NAME_BAND"] = "%s (%s)"
+L["FARMS_NAME_COORDS"] = "%s · %d, %d"
+L["FARMS_BAND"] = "%d–%d"
+-- Beside the selected kill area's name: its creatures' level band (%s).
+L["FARMS_LEVELS"] = "Levels %s"
+L["FARMS_LEAD_COIN"] = "Coin, vendor goods"
+L["FARMS_ZONE_UNREAD"] = "Unnamed zone"
+L["FARMS_ITEM_UNREAD"] = "Item %d"
+-- An estimate: a figure rounded to the nearest at two significant figures (%s the money).
+L["FARMS_ABOUT"] = "About %s"
+-- A row's hover under its name: up to three drops, each its name (%s) and how many an active
+-- hour (%s), then what the row's figure is, then the clause of each mark it wears: the glyph
+-- tinted over elite creatures, and after the figure "?" (FARMS_MARK_UNPRICED_TIP) or "~"
+-- (FARMS_THIN_LOWERED).
+L["FARMS_DROP_LINE"] = "%s · %s an active hour"
+L["FARMS_KIND_FARM_TIP"] = "Players' pace here, at your prices."
+L["FARMS_MARK_ELITE_TIP"] = "Elite creatures."
+L["FARMS_MARK_UNPRICED_TIP"] = "Some drops have no price here."
+-- With "Fits this character" off, a farm that does not fit is greyed, its Needs cell in the
+-- caution colour, and its hover says why.
+L["FARMS_UNFIT_LEVEL_TIP"] = "Above your level."
+L["FARMS_UNFIT_ELITE_TIP"] = "Elite creatures too strong for your level."
+L["FARMS_UNFIT_FACTION_TIP"] = "Your faction cannot fight here."
+L["FARMS_UNFIT_PROFESSION_TIP"] = "You have not learned this profession."
+L["FARMS_UNFIT_SKILL_TIP"] = "Most nodes here need more skill."
+-- A mining or herbalism farm whose creatures stand more than two levels above the character:
+-- it still fits, its danger level drawn in the caution colour, and this on the row's hover.
+L["FARMS_DANGER_TIP"] = "Creatures here are above your level."
+-- The list's own states, where no row shows: one sentence each, with no title over it, and
+-- where a filter hid every row the one press that shows them again ("Fits me" off; every kind
+-- and every zone).
+L["FARMS_NO_FARMS"] = "No farm data."
+L["FARMS_NO_FIT"] = "No farm fits this character."
+L["FARMS_SHOW_ALL_FARMS"] = "Show all farms"
+L["FARMS_NO_MATCH"] = "Nothing matches these filters."
+L["FARMS_SHOW_ALL"] = "Show all"
+-- The whole page while Farms is switched off in Settings, and its one press, which turns
+-- Farms on.
+L["FARMS_SWITCHED_OFF"] = "Farms are off."
+L["FARMS_TURN_ON"] = "Turn on"
+-- The pane under the list, the selected row alone. Its head band: the figure (FARMS_ABOUT's
+-- coins) and after it, small, FARMS_HERO_HOUR; under the name, a kill area's level band and the
+-- place joined by FARMS_FACTS. FARMS_THIN_LOWERED is the figure's hover where few runs lowered
+-- it (%d the percent; "%%" is one percent sign).
+L["FARMS_HERO_HOUR"] = "an active hour"
+L["FARMS_FACTS"] = "%s · %s"
+L["FARMS_GOLD_TIP"] = "An active hour of players' farming here, at your prices."
+L["FARMS_THIN_LOWERED"] = "Few runs: lowered %d%%."
+-- Where, under the name that says the zone: the centre in whole map percent, across and down.
+L["FARMS_WHERE"] = "Around %d, %d"
+-- The press in the head band that hands the travel addon a trip to the farm's centre, offered
+-- while the player is away from it: one or two words. FARMS_TRIP_REFUSED is the Now line where
+-- the travel addon did not take a trip to the row named (%s): one short clause, the press that
+-- tries again beside it.
+L["FARMS_DIRECTIONS"] = "Directions"
+-- Its hover, and Ride's: what each press does, in a few words.
+L["FARMS_DIRECTIONS_TIP"] = "The arrow leads you to this farm."
+L["FARM_ROUTE_RIDE_TIP"] = "The arrow leads you round this route."
+L["FARMS_TRIP_REFUSED"] = "Trip refused: %s"
+-- The strip of figures under the head band: a short label over each value, an en dash where
+-- a slot has nothing. FARMS_KPI_ABOUT is a count an hour (%d); FARMS_NEEDS_SKILL a profession
+-- (%s) and its skill (%d).
+L["FARMS_DETAIL_EACH_KILL"] = "Each looted kill"
+L["FARMS_DETAIL_EACH_NODE"] = "Each node visit"
+L["FARMS_KPI_KILLS"] = "Kills an active hour"
+L["FARMS_KPI_NODES"] = "Nodes an active hour"
+L["FARMS_KPI_ABOUT"] = "About %d"
+L["FARMS_PACE_KILL_TIP"] = "Kills up to 5 minutes apart counted; trips away not."
+L["FARMS_PACE_NODE_TIP"] = "Waits of up to 15 minutes counted; trips away not."
+L["FARMS_KPI_NEEDS"] = "Needs"
+L["FARMS_NEEDS_SKILL"] = "%s %d"
+L["FARMS_NEEDS_UNKNOWN_TIP"] = "Some nodes have no known skill."
+L["FARMS_KPI_CHESTS"] = "Chests nearby"
+-- A route's slots: its lap (%d minutes, or seconds, then %d spots) and the chests by its spots.
+L["FARM_ROUTE_KPI_LAP"] = "A lap"
+L["FARM_ROUTE_LAP_VALUE"] = "%d min · %d spots"
+L["FARM_ROUTE_LAP_SECONDS"] = "%d s · %d spots"
+L["FARM_ROUTE_KPI_CHESTS"] = "Chests along it"
+-- This session: what this player looted on the row's map, the money (%s) and active minutes
+-- (%d), and from 30 active minutes the rate. Its hover says how the minutes are counted.
+L["FARMS_KPI_SESSION"] = "This session"
+L["FARMS_KPI_LOOTED"] = "Looted %s · %d min"
+L["FARMS_KPI_YOURS"] = "Yours %s an active hour"
+L["FARMS_YOURS_TIP"] = "Your loot here this session at your prices; waits over 15 minutes left out."
+L["FARMS_YOURS_TIP_KILL"] = "Your loot here this session at your prices; waits over 5 minutes left out."
+-- The figure's breakdown: each item's count an active hour, what one brings and their product,
+-- with where each figure came from ("vendor" where only what a vendor pays prices it, beside
+-- the other rows' age words, which open in lower case too; the other figure's name first where
+-- the basis chosen had none). A kill area's coin and vendor goods close it; FARMS_ROW_OTHER holds
+-- the drops past the table's rows (%d of them).
+L["FARMS_COL_COUNT"] = "Count"
+L["FARMS_COL_COUNT_TIP"] = "How many an active hour."
+L["FARMS_COL_ITEM_GOLD"] = "Gold"
+L["FARMS_COL_ITEM_GOLD_TIP"] = "Count times each."
+L["FARMS_SOURCE_VENDOR"] = "vendor"
+L["FARMS_SOURCE_OTHER"] = "%s · %s"
+L["FARMS_ROW_COIN"] = "Coin"
+L["FARMS_ROW_GOODS"] = "Vendor goods"
+L["FARMS_ROW_OTHER"] = "%d more drops"
+-- On that row's hover, each drop (first %s) with its figure's source and age (second %s).
+L["FARMS_ROW_OTHER_LINE"] = "%s · %s"
+-- Rare drops: one in how many kills or visits (%d), and on hover what a vendor pays (%s).
+L["FARMS_RARE_DROPS"] = "Rare drops"
+L["FARMS_RARE_ODDS"] = "1 in %d"
+L["FARMS_RARE_VENDOR"] = "Vendor %s"
+-- On a mining farm: the heading over a press for each route of its zone (%s the zone).
+L["FARMS_ROUTES_IN"] = "Routes in %s"
 
--- ── Chests on the map (ChestMarks.lua; WoW Forever) ──────────────────────────────
--- Settings, General tab: the heading over the two switches. The marks stand on the world
--- map and the minimap.
-L["PREF_GROUP_MAP"] = "Map"
--- The switch that marks each place where a chest has been found.
+-- ── Farming in Settings (Preferences.lua; WoW Forever) ─────────────────────────────
+-- Settings, General tab: the heading over the travel planner, Farms and the two chest
+-- switches.
+L["PREF_GROUP_FARMING"] = "Farming"
+-- The travel planner's own switch (the addon that plans trips anywhere on the world map),
+-- shown here as well; off, its own map buttons and trips leave the game.
+L["PREF_TRAVEL_LABEL"] = "Travel planner"
+L["PREF_TRAVEL"] = "Plan trips anywhere"
+-- The switch for the Farm routes page and the chest marks together; its words say only what its
+-- label does not.
+L["PREF_FARMS_LABEL"] = "Farms"
+L["PREF_FARMS"] = "Routes and chests"
+-- The switch that marks each place where a chest has been found, on the world map and the
+-- minimap.
 L["PREF_CHESTS_LABEL"] = "Chests"
-L["PREF_CHESTS"] = "Chests on the map"
+L["PREF_CHESTS"] = "On the map"
 -- Its hover. A chest moves among several places, so a mark promises none.
 L["PREF_CHESTS_HINT"] = "Places where players have found chests; one is not always there."
--- Under it: also the boxes only a character who picks locks opens (footlockers, strongboxes).
--- The label is the skill's name, or "locks" where that name would be the tab's longest label.
-L["PREF_CHESTS_LOCKED_LABEL"] = "Lockpicking"
-L["PREF_CHESTS_LOCKED"] = "Locked boxes too"
+-- Under it: also the chests only a character who picks locks opens (footlockers, strongboxes).
+-- The label alone names it in the world map's chest menu, under "Chests" and "On the map".
+L["PREF_CHESTS_LOCKED_LABEL"] = "Locked chests"
+L["PREF_CHESTS_LOCKED"] = "Show them too"
 
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────

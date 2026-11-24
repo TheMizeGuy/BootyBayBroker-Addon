@@ -1,6 +1,7 @@
 -- ChestMapButton.lua — WoW Forever only: the chest marks' button on the world map, in the
--- column of the map's own corner buttons, and its game menu. It writes the Settings page's
--- store and no field of a Blizzard frame.
+-- column of the map's own corner buttons, and its game menu; off the map while Farms is off
+-- (Farms.lua's BBB:FarmsOn). It writes the Settings page's store and no field of a Blizzard
+-- frame.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
@@ -100,6 +101,18 @@ function F.setKind(name, locked)
     end
 end
 
+-- Whether Farms is on (Farms.lua): off, or with the farm off list taking the page down
+-- (BBB:FarmsWithheld), the button is not on the map.
+function F.farmsOn()
+    if callable(BBB.FarmsWithheld) then
+        local ok, withheld = pcall(BBB.FarmsWithheld, BBB)
+        if ok and withheld == true then return false end
+    end
+    if not callable(BBB.FarmsOn) then return true end
+    local ok, on = pcall(BBB.FarmsOn, BBB)
+    return not ok or on ~= false
+end
+
 -- Whether the Settings store the menu writes can be read and written here.
 function F.storeReady()
     if not (callable(BBB.Preference) and callable(BBB.SetPreference) and callable(BBB.ProfileTable)) then
@@ -130,13 +143,13 @@ function F.generate(_, root)
     call(root, "CreateTitle", label("PREF_CHESTS_LABEL", "Chests"))
     local okK, kinds = pcall(BBB.ChestMarkKinds, BBB)
     if not (okK and type(kinds) == "table") then kinds = {} end
-    local open = F.checkbox(root, label("PREF_CHESTS", "Chests on the map"), F.marksOn, F.setMarks)
+    local open = F.checkbox(root, label("PREF_CHESTS", "On the map"), F.marksOn, F.setMarks)
     local locked
     for _, kind in ipairs(kinds) do
         if not kind.locked then
             if open ~= nil then F.kindBox(open, kind, F.marksOn) end
         else
-            locked = locked or F.checkbox(root, label("PREF_CHESTS_LOCKED", "Locked boxes too"),
+            locked = locked or F.checkbox(root, label("PREF_CHESTS_LOCKED_LABEL", "Locked chests"),
                 F.lockedOn, F.setLocked, F.marksOn)
             if locked ~= nil then F.kindBox(locked, kind, F.lockedOn) end
         end
@@ -208,8 +221,8 @@ function F.paint()
     end
 end
 
-function F.art(button, layer, sub, size, x, y)
-    local ok, tex = call(button, "CreateTexture", nil, layer, nil, sub)
+function F.art(button, drawLayer, sub, size, x, y)
+    local ok, tex = call(button, "CreateTexture", nil, drawLayer, nil, sub)
     if not ok or type(tex) ~= "table" then return nil end
     call(tex, "SetSize", size, size)
     call(tex, "SetPoint", "TOPLEFT", button, "TOPLEFT", x, y)
@@ -253,10 +266,10 @@ function F.create(map, kind)
     return button, "context"
 end
 
--- Built once, the first time the marks are offered and the map stands.
+-- Built once, the first time the marks are offered with Farms on and the map stands.
 function F.build()
     if S.button ~= nil then return true end
-    if not (BBB:ChestMarksOffered() and F.storeReady()) then return false end
+    if not (BBB:ChestMarksOffered() and F.storeReady() and F.farmsOn()) then return false end
     local map = F.map()
     local kind = F.menuKind()
     if map == nil or kind == nil then return false end
@@ -327,12 +340,22 @@ end
 --- The map's chest button, for the suites and the pictures; nil where none was built.
 function BBB._chestMapButton() return S.button end
 
+-- The button as Farms stands: built the first time it is wanted, hidden while Farms is off.
+function F.stand()
+    if not F.farmsOn() then
+        if S.button ~= nil then call(S.button, "Hide") end
+        return
+    end
+    if S.button == nil then
+        if not F.build() and F.map() == nil then F.wait() end
+        return
+    end
+    call(S.button, "Show")
+    F.paint()
+end
+
 if callable(BBB.ChestMarksListen) then
     pcall(BBB.ChestMarksListen, BBB, function(what)
-        if what == "offered" then
-            if not F.build() and F.map() == nil then F.wait() end
-        elseif what == "changed" then
-            F.paint()
-        end
+        if what == "offered" or what == "changed" then F.stand() end
     end)
 end

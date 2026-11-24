@@ -56,6 +56,9 @@ BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX = BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX 
 BBB.MAIL_STACK_SEARCH_STACKS = BBB.MAIL_STACK_SEARCH_STACKS or 24
 BBB.MAIL_STACK_SEARCH_SUMS = BBB.MAIL_STACK_SEARCH_SUMS or 512
 
+-- The most slots one carried bag may claim before its walk reads it as empty.
+BBB.MAIL_MAX_SLOTS_SCANNED = BBB.MAIL_MAX_SLOTS_SCANNED or 4096
+
 -- The longest recipient the wire can carry: `mail.recipient` is <= 128 UTF-16 units,
 -- counted here as 128 x 4 = 512 bytes, loose in one direction only so every in-contract
 -- spelling is admitted. Moves with WorkflowPlan.lua's `mail.recipient` plan-field bound: a
@@ -112,7 +115,8 @@ BBB.MAIL_SEND_REFUSALS = {
     "cod_not_clearable",
     -- The bags, and the staging protocol.
     "item_absent", "qty_short", "stack_unsplit", "variant_mismatch",
-    "variant_unresolved", "cursor_stuck", "staging_refused", "staging_mismatch",
+    "variant_unresolved", "player_locked", "cursor_stuck", "staging_refused",
+    "staging_mismatch",
     -- The send itself.
     "send_in_flight", "revalidation_diff", "send_failed", "client_refused",
     "action_blocked", "action_forbidden",
@@ -146,6 +150,7 @@ BBB.MAIL_SEND_WIRE_REASONS = {
     stack_unsplit = "qty_short",
     variant_mismatch = "variant_mismatch",
     variant_unresolved = "variant_unresolved",
+    player_locked = "locally_ignored",
     cursor_stuck = "cursor_stuck",
     staging_refused = "staging_refused",
     staging_mismatch = "staging_mismatch",
@@ -173,6 +178,10 @@ BBB.MAIL_SEND_OUTCOMES = { "confirmed", "failed", "cancelled", "unknown" }
 -- How this client performs the send. The registry's own mechanism vocabulary stays
 -- `insecure-call` for this family on purpose (see `rememberGuided` below).
 BBB.MAIL_SEND_MODES = { "adapter", "guided_manual" }
+
+-- The item a click's own refusal for a locked attachment named, for the line under the press,
+-- which asks for the sentence by its word alone; cleared at each commit.
+local lockedName = nil
 
 -- The sentences, one per refusal, each a one-line FUNCTION because
 -- `Locales\enUS.lua` loads after this file: a label resolved at load is nil for the
@@ -256,6 +265,15 @@ local REASON_TEXT = {
     variant_unresolved = function()
         return label("MAIL_SEND_BLOCK_VARIANT_UNRESOLVED",
             "the game has not said yet which version of that item this is.")
+    end,
+    player_locked = function(diff)
+        local name = type(diff) == "table" and diff.itemName or nil
+        if diff == nil then name = lockedName end
+        local words = label("ITEM_LOCK_REASON", "Locked")
+        if type(name) == "string" and name ~= "" then
+            words = BBB.FormatLabel("MAIL_SEND_BLOCK_LOCKED_ITEM", "Locked: %s", BBB.SafeEcho(name, 64))
+        end
+        return type(BBB.ItemLockMark) == "function" and BBB.ItemLockMark(words) or words
     end,
     cursor_stuck = function()
         return label("MAIL_SEND_BLOCK_CURSOR_STUCK",
@@ -1119,13 +1137,19 @@ end
 local function stacksFor(itemId, variant, want)
     local api = BBB.Containers.readApi()
     if not api then return nil, "item_absent" end
-    local candidates, picks, taken, total = {}, {}, 0, 0
+    local candidates, picks, taken, total, heldTotal = {}, {}, 0, 0, 0
     local unreadable, unnamed, wrongVariant = false, false, false
     local scratch = {}
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
-        -- The count is read raw: a raise reaches the caller's containment rather than
-        -- reading as an empty bag ("not in your bags" would be a wrong sentence).
-        local slots = tonumber(api.slots(bag)) or 0
+        -- A count that raises, or is no count, reaches the caller's containment rather than
+        -- reading as an empty bag ("not in your bags" would be a wrong sentence); so does a
+        -- count past the bound, which no bag has.
+        local okCount, raw = pcall(api.slots, bag)
+        if not okCount then error(raw, 0) end
+        local slots = tonumber(raw) or 0
+        if slots ~= slots or slots > BBB.MAIL_MAX_SLOTS_SCANNED then
+            error("a bag size the game should not answer", 0)
+        end
         for slot = 1, slots do
             local held = BBB.Containers.readSlot(api, bag, slot, scratch)
             local id, count, link = held and held.itemId, held and held.count, held and held.link
@@ -1137,6 +1161,8 @@ local function stacksFor(itemId, variant, want)
                     unnamed = true
                 elseif slotVariant ~= variant then
                     wrongVariant = true
+                elseif BBB.Containers.playerHeld(bag, slot) then
+                    heldTotal = heldTotal + count
                 else
                     total = total + count
                     local pick = {
@@ -1161,7 +1187,8 @@ local function stacksFor(itemId, variant, want)
         if exact then return exact end
         return nil, "stack_unsplit"
     end
-    if total > 0 then return nil, "qty_short", total end
+    if heldTotal > 0 and total + heldTotal >= want then return nil, "player_locked", total end
+    if total + heldTotal > 0 then return nil, "qty_short", total + heldTotal end
     if unreadable then return nil, "variant_unresolved" end
     if unnamed then return nil, "variant_unresolved", nil, unnamedVersionText() end
     if wrongVariant then return nil, "variant_mismatch" end
@@ -1337,6 +1364,36 @@ function BBB:MailSendContents(source)
         bodyText = type(body) == "string" and body ~= "" and body or nil,
         attachments = rows,
     }
+end
+
+--- Of the mail tasks `taskUids` names, the set the lock alone stands in the way of, at a
+--- mailbox or away from one: for some item the stacks the player has not locked fall short of
+--- what the mail carries, and the locked ones would make it up. The Mail section leaves these
+--- out; the send still refuses them.
+function BBB:MailHeldOnly(taskUids)
+    local out = {}
+    if type(taskUids) ~= "table" or not callable(self.WorkflowTaskIdentity) then return out end
+    for _, uid in ipairs(taskUids) do
+        local ok, identity = pcall(self.WorkflowTaskIdentity, self, uid)
+        local items = ok and type(identity) == "table" and readItems(identity) or nil
+        local groups, order = {}, {}
+        for _, item in ipairs(items or {}) do
+            local key = item.itemId .. "|" .. tostring(item.variant)
+            if groups[key] == nil then
+                groups[key] = { itemId = item.itemId, variant = item.variant, qty = 0 }
+                order[#order + 1] = groups[key]
+            end
+            groups[key].qty = groups[key].qty + item.qty
+        end
+        for _, group in ipairs(order) do
+            local read, picks, reason = pcall(stacksFor, group.itemId, group.variant, group.qty)
+            if read and picks == nil and reason == "player_locked" then
+                out[uid] = true
+                break
+            end
+        end
+    end
+    return out
 end
 
 -- ── prepare: the adapter's own live revalidation ────────────────────────────
@@ -1969,6 +2026,68 @@ local function result(prepared, refusalRecord, extra)
     return row
 end
 
+-- Whether the staged set may carry units of a stack the player locked, read inside the click:
+-- the held slot or what is known of it (`itemName`), `{}` where it cannot be shown free, or
+-- nil. An attachment this click made itself is one of `own`'s keys, each pick proven free
+-- before its pickup; nothing in the client's source says an attached slot reads in use by the
+-- time the attach returns, so those are counted by what was picked up. The rest were attached
+-- by hand, and an attached stack stays in its bag slot, in use, until the mail goes: a held
+-- stack in use of such an item, or an occupied slot that reads nothing and answers held, says
+-- so. Where any carried stack of such an item is held, each of its attachments must stand for
+-- a slot in use of its item and version that is not held, one slot each, so a portion split
+-- off a held stack is caught whichever slot the client keeps in use. With no bag reader that
+-- cannot be shown.
+local function heldAttachment(rows, own)
+    local C = BBB.Containers
+    local mine, hand = {}, {}
+    for _, key in ipairs(own or {}) do mine[key] = (mine[key] or 0) + 1 end
+    for _, row in ipairs(rows) do
+        local key = "i:" .. row.itemId .. (row.variant and (":" .. row.variant) or "")
+        if (mine[key] or 0) > 0 then
+            mine[key] = mine[key] - 1
+        else
+            row.key = key
+            hand[#hand + 1] = row
+        end
+    end
+    if #hand == 0 then return nil end
+    local named, first, staged = {}, nil, {}
+    for _, row in ipairs(hand) do
+        staged[row.itemId] = row.name or staged[row.itemId] or true
+        if C.playerHeldKey(row.itemId) then
+            named[row.itemId] = true
+            first = first or row
+        end
+    end
+    local function nameOf(itemId)
+        local name = staged[itemId]
+        return type(name) == "string" and name or nil
+    end
+    local api = C.readApi()
+    if api == nil then return first and { itemName = first.name } or nil end
+    local free, scratch = {}, {}
+    for _, bag in ipairs(C.carriedBags()) do
+        for slot = 1, C.slotCountOf(api, bag, BBB.MAIL_MAX_SLOTS_SCANNED) do
+            local live = C.readSlot(api, bag, slot, scratch)
+            if live == nil then
+                if C.playerHeld(bag, slot) then return { bag = bag, slot = slot } end
+            elseif live.locked and staged[live.itemId] then
+                if C.playerHeld(bag, slot) then
+                    return { bag = bag, slot = slot, itemName = nameOf(live.itemId) }
+                end
+                if live.key ~= nil then free[live.key] = (free[live.key] or 0) + 1 end
+            end
+        end
+    end
+    for _, row in ipairs(hand) do
+        if named[row.itemId] then
+            if (free[row.key] or 0) < 1 then return { itemName = row.name } end
+            free[row.key] = free[row.key] - 1
+        end
+    end
+    return nil
+end
+
 local function commitRefusal(prepared, reason, extra)
     local _, record = refuse(reason, extra)
     return result(prepared, record)
@@ -1991,6 +2110,7 @@ local function commit(prepared)
         endBatch()
         return row
     end
+    lockedName = nil
 
     if type(prepared) ~= "table" then
         return done(commitRefusal(nil, "validation_failed"))
@@ -2082,6 +2202,8 @@ local function commit(prepared)
     local cap = prepared.attachmentCap or attachmentCap()
 
     local held = stagedSlots(cap)
+    -- The keys of the attachments this click makes itself, each pick proven free first.
+    local own = {}
     if held == nil then
         -- Staging cannot be VERIFIED here, which is the one state in which this
         -- adapter cannot say what the player is about to send. The family switches
@@ -2144,6 +2266,10 @@ local function commit(prepared)
                     return done(commitRefusal(prepared, "stack_unsplit",
                         { have = slotCount, want = pick.count }))
                 end
+                if BBB.Containers.playerHeld(pick.bag, pick.slot) then
+                    return done(commitRefusal(prepared, "player_locked",
+                        { bag = pick.bag, slot = pick.slot }))
+                end
 
                 local pickupCall
                 local ns = _G.C_Container
@@ -2172,6 +2298,7 @@ local function commit(prepared)
                 end
 
                 guarded(_G.ClickSendMailItemButton)
+                own[#own + 1] = "i:" .. pick.itemId .. (pick.variant and (":" .. pick.variant) or "")
                 -- Whatever the attach did not take goes back to the bag it came
                 -- from: one best-effort drop, reported by the whole-set read below
                 -- rather than retried.
@@ -2193,6 +2320,12 @@ local function commit(prepared)
     if setVerdict ~= nil then
         return done(commitRefusal(prepared, setVerdict,
             { staged = #verify, want = prepared.confirm.itemCount }))
+    end
+    -- Nothing is sent or handed to Blizzard's Send over a stack the player locked.
+    local heldAt = heldAttachment(verify, own)
+    if heldAt ~= nil then
+        lockedName = heldAt.itemName
+        return done(commitRefusal(prepared, "player_locked", heldAt))
     end
     machineState = "staged_verified"
 

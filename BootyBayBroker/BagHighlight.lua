@@ -348,7 +348,8 @@ end
 
 -- What the carried bags hold in stacks that can be listed: how many of each, by countKey,
 -- into `counts`, with each such slot's key into `slotKeys` and a link's item id into
--- `keyItems` where those are given. `memo` is BBB:SlotNeverListable's.
+-- `keyItems` where those are given. `memo` is BBB:SlotNeverListable's. A stack the
+-- player locked (BBB.Containers.playerHeld) is neither counted nor keyed.
 local function carriedCounts(counts, memo, slotKeys, keyItems)
     local containers = BBB.Containers
     if type(containers) ~= "table" or not callable(containers.carriedBags)
@@ -356,6 +357,7 @@ local function carriedCounts(counts, memo, slotKeys, keyItems)
         or not callable(BBB.SlotNeverListable) then
         return counts
     end
+    local playerHeld = callable(containers.playerHeld) and containers.playerHeld or nil
     for _, bag in ipairs(containers.carriedBags()) do
         local okSlots, slots = pcall(containers.numSlots, bag)
         slots = okSlots and tonumber(slots) or 0
@@ -367,7 +369,8 @@ local function carriedCounts(counts, memo, slotKeys, keyItems)
             itemId = ok and whole(tonumber(BBB.PlainValue(itemId)), 1, 2 ^ 31 - 1) or nil
             stack = itemId and tonumber(BBB.PlainValue(stack)) or nil
             stack = stack and stack == stack and whole(math.floor(stack), 1, MAX_STACK) or nil
-            if itemId and stack and not BBB:SlotNeverListable(bag, slot, itemId, isBound, memo) then
+            if itemId and stack and not (playerHeld and playerHeld(bag, slot))
+                and not BBB:SlotNeverListable(bag, slot, itemId, isBound, memo) then
                 local key = countKey(itemId, link)
                 counts[key] = (counts[key] or 0) + stack
                 if slotKeys then slotKeys[slotIndex(bag, slot)] = key end
@@ -407,6 +410,11 @@ function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count)
     local ok, marked = pcall(function()
         if callable(self.SlotNeverListable)
             and self:SlotNeverListable(bag, slot, itemId, isBound, memo) then
+            return false
+        end
+        local containers = self.Containers
+        if type(bag) == "number" and type(slot) == "number" and type(containers) == "table"
+            and callable(containers.playerHeld) and containers.playerHeld(bag, slot) then
             return false
         end
         local id = tonumber(itemId)
@@ -896,6 +904,11 @@ function advice.listen()
         pcall(BBB.RegisterScanSnapshotListener, BBB, advice.forget)
     end
     if callable(BBB.OnPreferenceChanged) then pcall(BBB.OnPreferenceChanged, BBB, advice.forget) end
+    -- A lock pressed or released changes which stacks are counted, with no bag event.
+    local lock = BBB.ItemLock
+    if type(lock) == "table" and callable(lock.onChange) then
+        pcall(lock.onChange, advice.bagsMoved)
+    end
 end
 
 function advice.clock()

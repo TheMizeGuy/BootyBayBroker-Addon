@@ -182,7 +182,7 @@ local NAV_HINT = {
     end,
     routes = function()
         return label("UI_NAV_HINT_FARM_ROUTES",
-            "Mining loops on your minimap and world map, with an arrow that leads you round.")
+            "Farms and mining routes, ranked by gold an active hour.")
     end,
     mail = function()
         return label("UI_NAV_HINT_MAIL",
@@ -365,6 +365,28 @@ local TEXT = {
     hidden = function() return label("UI_SETTINGS_HIDDEN", "Hidden items") end,
     hiddenShow = function() return label("UI_SETTINGS_HIDDEN_SHOW", "Show again") end,
     hiddenNone = function() return label("UI_SETTINGS_HIDDEN_NONE", "None") end,
+    -- The carried stacks the player locked (ItemLock.lua), Retail and WoW Forever. How a lock
+    -- is made, one sentence for everyone: the tab's own press (grid.lock.modePress), then an item.
+    lockNone = function()
+        return label("UI_SETTINGS_ITEM_LOCK_HOW",
+            "Press Lock items above, then click an item in your bags.")
+    end,
+    lockRelease = function() return label("UI_SETTINGS_ITEM_LOCK_RELEASE", "Unlock") end,
+    lockReleaseAll = function() return label("UI_SETTINGS_ITEM_LOCK_RELEASE_ALL", "Unlock all") end,
+    lockReleaseAway = function(count)
+        return BBB.FormatLabel("UI_SETTINGS_ITEM_LOCK_RELEASE_AWAY", "Unlock %d not in bags", count)
+    end,
+    -- Each asking press's question, with the count its second press unlocks.
+    lockAgainAll = function(count)
+        return BBB.FormatLabel("UI_SETTINGS_ITEM_LOCK_AGAIN_ALL", "Press again to unlock %d", count)
+    end,
+    lockAgainAway = function(count)
+        return BBB.FormatLabel("UI_SETTINGS_ITEM_LOCK_AGAIN_AWAY",
+            "Press again to unlock %d not in bags", count)
+    end,
+    -- Where a locked stack is: carried, or anywhere else.
+    lockBags = function() return label("UI_SETTINGS_ITEM_LOCK_PLACE_BAGS", "Bags") end,
+    lockAway = function() return label("UI_SETTINGS_ITEM_LOCK_PLACE_AWAY", "Not in bags") end,
     -- The Vendor panel: the least profit the panel beside a vendor asks of a carried item
     -- (VendorHistory.lua's setting), typed as money.
     vendor = function() return label("UI_NAV_VENDOR", "Vendor") end,
@@ -1791,7 +1813,7 @@ end
 -- The sections whose reads are all this install's own: a sync would bring them nothing,
 -- so their error state's next step is the reload alone, standalone or not.
 local LOCAL_READS = { dashboard = true, ledger = true, shopping = true, settings = true,
-    market = true }
+    market = true, routes = true }
 
 -- `empty` HAS NO SHARED NEXT STEP: no menu sends the player to the site to build
 -- something; a section with an in-game next step passes its own.
@@ -3155,6 +3177,15 @@ local function placeNavFoot(win, sidebarHeight)
     end
 end
 
+-- Whether section `id` has its row, asked once as the sidebar is built: an entry's
+-- `navShown` answering false stands the row down until the next reload.
+function grid.navShown(id)
+    local entry = sectionEntries[id]
+    if type(entry) ~= "table" or type(entry.navShown) ~= "function" then return true end
+    local ok, shown = pcall(entry.navShown)
+    return not ok or shown ~= false
+end
+
 local function buildSidebar(win)
     local pad = themeSpace("sm", 4)
     win.sidebar = UI.Frame(win, {
@@ -3192,7 +3223,7 @@ local function buildSidebar(win)
                     x = pad + iconInset }
             end
             offset = offset + rowHeight
-        elseif SECTION_SET[entry.id] then
+        elseif SECTION_SET[entry.id] and grid.navShown(entry.id) then
             -- An optional row no file registered has no row at all.
             -- Not a kit press, whose own hover ground would draw a second shape.
             local row = UI.Frame(win.sidebar, {
@@ -3384,11 +3415,12 @@ end
 -- groups in order; a group is `section[name]`.
 grid.SETTINGS_TABS = {
     { id = "general", page = "general",
-      groups = { "window", "display", "sound", "chat", "map" } },
+      groups = { "window", "display", "sound", "chat", "farming" } },
     { id = "game", page = "game",
       groups = { "tooltip", "bags", "professions", "panels", "vendor" } },
     { id = "auction", page = "auction",
       groups = { "scan", "share", "house", "sell", "auctioning", "highlight", "deals" } },
+    { id = "locks", page = "locks", groups = { "locks" } },
     { id = "help", groups = { "help" } },
 }
 
@@ -3396,7 +3428,7 @@ grid.SETTINGS_TABS = {
 grid.PREF_GROUPS = {
     sound = function() return label("PREF_GROUP_SOUND", "Sound") end,
     chat = function() return label("PREF_GROUP_CHAT", "Chat") end,
-    map = function() return label("PREF_GROUP_MAP", "Map") end,
+    farming = function() return label("PREF_GROUP_FARMING", "Farming") end,
     tooltip = function() return label("PREF_GROUP_TOOLTIP", "Item tooltips") end,
     bags = function() return label("PREF_GROUP_BAGS", "Bags") end,
     professions = function() return label("PREF_GROUP_PROFESSIONS", "Profession window") end,
@@ -3441,10 +3473,12 @@ local function rowLabel(panel, resolver)
 end
 
 -- ONE SWITCH: the kit's check row, the box and its words as one press as tall as the
--- page's other controls, so a click anywhere on the words ticks it.
+-- page's other controls, so a click anywhere on the words ticks it. Where updates reach
+-- (FirstOpen.lua loads), its words keep the room a wider face draws them in, so the client's
+-- own face does not cut them.
 local function checkRow(parent, resolver, checked, onToggle)
     return UI.CheckBox(parent, {
-        row = true, text = resolver, checked = checked,
+        row = true, text = resolver, checked = checked, faceRoom = BBB.FIRST_OPEN == true,
         height = grid.controlHeight(),
         onToggle = function(on) if type(onToggle) == "function" then onToggle(on) end end,
     })
@@ -4725,6 +4759,670 @@ function grid.hidden.build(section, panel)
 end
 
 
+-- THE LOCKED ITEMS, the one group of a tab of its own where ItemLock.lua loads: the lock's
+-- own switch, then every lock on a list that takes the tab's free height, carried first and
+-- then by name, each row its item, its stack's count, where it is and its own Unlock; under
+-- the list Unlock all and, while a lock is not in the bags, a press for those, each asking
+-- before it acts; last the put-back's switch. With the lock off and no lock, the switch alone.
+-- No row repeats the tab's word. The locks are
+-- what the player made, not a setting: Restore defaults reaches the switches, registry
+-- entries, and never a lock.
+grid.lock = {
+    -- The list's least height in rows: under it the page scrolls rather than the list.
+    MIN_ROWS = 3,
+    -- An asking press's second press counts after a double-click's span and not long after
+    -- the first (VendorHistory.lua's clear); a row drawn for another lock takes no press for
+    -- that span after, the player not having seen it yet.
+    AGAIN_MIN = 0.4, AGAIN_MAX = 10,
+}
+
+function grid.lock.api()
+    local api = BBB.ItemLock
+    if type(api) ~= "table" then return nil end
+    for _, name in ipairs({ "entries", "release", "releaseAway", "releaseAll", "readOnly",
+        "onChange" }) do
+        if type(api[name]) ~= "function" then return nil end
+    end
+    return api
+end
+
+function grid.lock.offered() return grid.lock.api() ~= nil end
+
+-- Whether the lock is switched on; off, every press under its switch greys.
+function grid.lock.on(api)
+    if type(api.enabled) ~= "function" then return true end
+    local ok, on = pcall(api.enabled)
+    return not ok or on ~= false
+end
+
+-- The reason a press under the switch gives while it is off, as a switch that needs another does.
+function grid.lock.needs()
+    local def = grid.prefs.ask("PreferenceInfo", "bags.lockEnabled")
+    local ok, words = pcall(type(def) == "table" and def.text or nil)
+    return TEXT.needs(ok and type(words) == "string" and words or "bags.lockEnabled")
+end
+
+-- The press that starts and ends the lock mode (ItemLockReach.lua), a row of its own under the
+-- lock's switch that stands whatever bags are open: the same mode for everyone, shown by the bag
+-- window's own button where one is open. "Lock items", and "Done" while the mode is on, as wide
+-- as the wider word; greyed with its reason where the mode cannot start (the lock switched off
+-- among them). The mode's changes, heard once a session, reach the press the tab now holds.
+function grid.lock.modePress(panel)
+    local reach = BBB.ItemLockReach
+    if type(reach) ~= "table" or type(reach.toggle) ~= "function"
+        or type(reach.state) ~= "function" or type(reach.onChange) ~= "function" then
+        return nil
+    end
+    local press = UI.Button(panel, { kind = "secondary", height = grid.controlHeight(),
+        onClick = function() pcall(reach.toggle, "settings") end })
+    if press == nil then return nil end
+    grid.lock.syncMode(press)
+    if not grid.lock.modeHeard then
+        grid.lock.modeHeard = pcall(reach.onChange, function()
+            local section = window and window._sections and window._sections.settings
+            local current = type(section) == "table" and type(section.locks) == "table"
+                and section.locks.modePress or nil
+            if current ~= nil then grid.lock.syncMode(current) end
+            grid.lock.changed()
+        end)
+    end
+    return press
+end
+
+-- The press as the mode stands: its word, its width and its reason.
+function grid.lock.syncMode(press)
+    local reach = BBB.ItemLockReach
+    local ok, on, _, why = pcall(reach.state)
+    if not ok then on, why = false, nil end
+    local rest = function() return label("ITEM_LOCK_MODE", "Lock items") end
+    local done = function() return label("ITEM_LOCK_DONE", "Done") end
+    press:SetWords(done)
+    local wide = press:FitWidth()
+    press:SetWords(rest)
+    wide = math.max(wide, press:FitWidth())
+    if on then press:SetWords(done) end
+    call(press, "SetWidth", wide)
+    local api = grid.lock.api()
+    local readOk, readOnly = true, false
+    if api ~= nil then readOk, readOnly = pcall(api.readOnly) end
+    readOnly = not readOk or readOnly == true
+    if on then
+        press:SetReason(nil)
+    elseif readOnly or (api ~= nil and not grid.lock.on(api)) then
+        grid.lock.reason(press, api == nil or grid.lock.on(api), readOnly)
+    elseif type(why) == "function" then
+        -- The mode's own words for what stops it, resolved at the hover.
+        press:SetReason("ITEM_LOCK_MODE", why)
+    else
+        press:SetReason(nil)
+    end
+    call(press, press._lockHidden and "Hide" or "Show")
+end
+
+function grid.lock.now()
+    local fn = _G.GetTime
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn)
+    if ok and type(value) == "number" and value == value then return value end
+    return nil
+end
+
+function grid.lock.rowHeight() return grid.controlHeight() end
+
+-- A name or a quality the client gave late repaints the list.
+function grid.lock.arrived() grid.lock.changed() end
+
+-- The item a lock names: its key's id, else its link's.
+function grid.lock.idOf(entry)
+    local key = entry.key
+    local id = tonumber(key) or (type(key) == "string" and tonumber(key:match("^i:(%d+)")))
+    if id == nil and type(entry.link) == "string" then
+        id = tonumber(entry.link:match("item:(%d+)"))
+    end
+    return id
+end
+
+-- The name the stack's link carries, else the item's once the client has it; nil until then.
+function grid.lock.name(entry, id)
+    local name = type(entry.link) == "string" and entry.link:match("|h%[(.-)%]|h") or nil
+    if type(name) == "string" and name ~= "" then return name end
+    if id == nil then return nil end
+    name = UI.ItemName(id, grid.lock.arrived)
+    if type(name) == "string" and name ~= "" then return name end
+    return nil
+end
+
+-- The item's quality as the client answers it; nil until it does.
+function grid.lock.quality(id)
+    local ns = _G.C_Item
+    local read = id ~= nil and type(ns) == "table" and ns.GetItemQualityByID or nil
+    if type(read) ~= "function" then return nil end
+    local ok, value = pcall(read, id)
+    value = ok and BBB.PlainValue(value) or nil
+    if type(value) == "number" then return value end
+    UI.ItemName(id, grid.lock.arrived)
+    return nil
+end
+
+-- Carried before not in the bags, each by name, one the client has not named after those it
+-- has, then the store's own order.
+function grid.lock.before(a, b)
+    if a.away ~= b.away then return b.away end
+    if (a.sortName == nil) ~= (b.sortName == nil) then return a.sortName ~= nil end
+    if a.sortName ~= b.sortName then return a.sortName < b.sortName end
+    return a.order < b.order
+end
+
+-- The locks as the list draws them, each with the count its lock last saw.
+function grid.lock.model(api)
+    local ok, list = pcall(api.entries)
+    if not ok or type(list) ~= "table" then list = {} end
+    local models = {}
+    for i = 1, #list do
+        local entry = list[i]
+        if type(entry) == "table" and type(entry.guid) == "string" then
+            local id = grid.lock.idOf(entry)
+            local name = grid.lock.name(entry, id)
+            models[#models + 1] = { guid = entry.guid, id = id, name = name,
+                sortName = name and name:lower(), quality = grid.lock.quality(id),
+                link = type(entry.link) == "string" and entry.link or nil,
+                away = entry.away == true, count = tonumber(entry.count), order = i }
+        end
+    end
+    table.sort(models, grid.lock.before)
+    return models
+end
+
+-- The locks a press of `which` would unlock among `entries`: every one, or those not in the
+-- bags; how many, and one string naming exactly which.
+function grid.lock.setOf(entries, which)
+    local guids = {}
+    for _, entry in ipairs(entries) do
+        if type(entry) == "table" and type(entry.guid) == "string"
+            and (which ~= "away" or entry.away == true) then
+            guids[#guids + 1] = entry.guid
+        end
+    end
+    table.sort(guids)
+    return #guids, table.concat(guids, "\n")
+end
+
+-- The same, as the locks stand now.
+function grid.lock.liveSet(api, which)
+    local ok, list = pcall(api.entries)
+    if not ok or type(list) ~= "table" then return -1, nil end
+    return grid.lock.setOf(list, which)
+end
+
+-- One row of the list, built the first time the list is that long and kept after: the item
+-- (its icon, its name in its quality's ink, its tooltip on hover), the stack's count, where it
+-- is, its Unlock; every other row striped, as the help list's.
+function grid.lock.row(panel, index)
+    local row = panel.rows[index]
+    if row ~= nil then return row end
+    local list = panel.list
+    row = UI.Frame(list:Host(), {})
+    if row == nil then return nil end
+    row.item = UI.ItemCell(row, {})
+    row.count = UI.Value(row, { font = "body", color = "text.mid" })
+    row.place = UI.Label(row, { font = "body", color = "text.mid" })
+    row.unlock = UI.Button(row, { kind = "ghost", fit = true,
+        height = grid.lock.rowHeight() - 2 * themeSpace("xs", 2),
+        onClick = function() grid.lock.releaseRow(panel, row) end })
+    if not (row.item and row.count and row.place and row.unlock) then
+        call(row, "Hide")
+        return nil
+    end
+    row.unlock:SetWords(TEXT.lockRelease)
+    local material = UI.Material
+    if type(material) == "table" and type(material.wash) == "function" then
+        local ok, band = pcall(material.wash, row, { token = "bg.row", blend = "BLEND",
+            shown = false })
+        if ok and type(band) == "table" then row.band = band end
+    end
+    list:Add(row, { height = grid.lock.rowHeight() })
+    panel.rows[index] = row
+    return row
+end
+
+function grid.lock.bind(row, model, index)
+    if row.guid ~= nil and row.guid ~= model.guid then row._lockBoundAt = grid.lock.now() end
+    row.guid = model.guid
+    row.item:BindItem(model.id, model.name, model.quality, model.link)
+    if model.count ~= nil and model.count > 1 then
+        row.count:SetNumber(model.count)
+    else
+        row.count:Clear()
+    end
+    row.place:SetResolver(model.away and TEXT.lockAway or TEXT.lockBags)
+    if row.band ~= nil then row.band:SetShown(index % 2 == 0) end
+    call(row, "Show")
+end
+
+function grid.lock.unbind(row)
+    row.guid, row._lockBoundAt = nil, nil
+    row.item:SetItem(nil)
+    row.count:Clear()
+    row.place:Clear()
+    call(row, "Hide")
+end
+
+-- The columns the rows share, measured on the rows drawn: from the row's right its Unlock, the
+-- widest place, the widest count, and the item in the rest.
+function grid.lock.placeColumns(panel, n)
+    local gap, pad = themeSpace("md", 8), themeSpace("sm", 4)
+    local countW, placeW = 0, 0
+    for i = 1, n do
+        local row = panel.rows[i]
+        countW = math.max(countW, math.ceil(UI.TextWidth(row.count, 0)))
+        placeW = math.max(placeW, math.ceil(UI.TextWidth(row.place, 0)))
+    end
+    for i = 1, n do
+        local row = panel.rows[i]
+        local pressW = row.unlock:FitWidth()
+        local rowH = grid.lock.rowHeight()
+        local shape = ("%d/%d/%d/%d"):format(countW, placeW, pressW, rowH)
+        if row._lockShape ~= shape then
+            row._lockShape = shape
+            call(row.unlock, "ClearAllPoints")
+            call(row.unlock, "SetPoint", "RIGHT", row, "RIGHT", -pad, 0)
+            call(row.place, "ClearAllPoints")
+            call(row.place, "SetPoint", "RIGHT", row.unlock, "LEFT", -gap, 0)
+            call(row.place, "SetWidth", placeW)
+            call(row.count, "ClearAllPoints")
+            call(row.count, "SetPoint", "RIGHT", row.place, "LEFT", countW > 0 and -gap or 0, 0)
+            call(row.count, "SetWidth", countW)
+            call(row.item, "ClearAllPoints")
+            call(row.item, "SetPoint", "LEFT", row, "LEFT", pad, 0)
+            call(row.item, "SetPoint", "RIGHT", row.count, "LEFT", -gap, 0)
+            -- The row's height: its hover is a target the pointer finds.
+            call(row.item, "SetHeight", rowH)
+        end
+    end
+end
+
+-- A press under the switch greys with the store's reason, or the switch's, or is offered.
+function grid.lock.reason(press, on, readOnly)
+    if readOnly then
+        press:SetReason("ITEM_LOCK_CHAT_READ_ONLY",
+            "Locked items were saved by a newer version. Update to change them.")
+    elseif not on then
+        press:SetReason("UI_SETTINGS_NEEDS", grid.lock.needs)
+    else
+        press:SetReason(nil)
+    end
+end
+
+-- Unlock all while any lock stands, the press for the locks not in the bags while one is
+-- away: each says its question in the danger register while it asks. A press that does not
+-- apply holds no words.
+function grid.lock.paintPresses(panel)
+    local armed = panel._armed
+    local specs = {
+        { press = panel.unlockAll, which = "all", count = panel._lockCount or 0,
+          rest = TEXT.lockReleaseAll, ask = TEXT.lockAgainAll },
+        { press = panel.unlockAway, which = "away", count = panel._lockAway or 0,
+          rest = TEXT.lockReleaseAway, ask = TEXT.lockAgainAway },
+    }
+    for _, spec in ipairs(specs) do
+        local press, count = spec.press, spec.count
+        if count > 0 then
+            press._lockRest = function() return spec.rest(count) end
+            press._lockAsk = function() return spec.ask(count) end
+            press._lockAsking = armed ~= nil and armed.which == spec.which
+            press:SetWords(press._lockAsking and press._lockAsk or press._lockRest)
+            press:SetKind(press._lockAsking and "danger" or "secondary")
+            grid.lock.reason(press, panel._lockOn ~= false, panel._lockReadOnly == true)
+            call(press, "Show")
+        else
+            press._lockRest, press._lockAsk, press._lockAsking = nil, nil, nil
+            press:SetWords(nil)
+            press:SetKind("secondary")
+            call(press, "Hide")
+        end
+    end
+    grid.lock.fitPresses(panel)
+end
+
+-- Each shown press as wide as the wider of its two words as they measure now, so it stands
+-- still when it asks.
+function grid.lock.fitPresses(panel)
+    for _, press in ipairs({ panel.unlockAll, panel.unlockAway }) do
+        if press._lockRest ~= nil then
+            press:SetWords(press._lockAsk)
+            local wide = press:FitWidth()
+            press:SetWords(press._lockRest)
+            press._lockWide = math.max(wide, press:FitWidth())
+            if press._lockAsking then press:SetWords(press._lockAsk) end
+            call(press, "SetWidth", press._lockWide)
+        end
+    end
+end
+
+-- The list as the locks stand: a row each, or "None" and how a lock is made; every press
+-- greyed with its reason while the lock is off or its store a newer version's. A question
+-- whose count moved, or that can no longer be answered, stands down.
+function grid.lock.paint(panel)
+    local api = grid.lock.api()
+    if panel == nil or panel.list == nil or api == nil then return false end
+    panel._dirty = nil
+    local models = grid.lock.model(api)
+    local on = grid.lock.on(api)
+    local readOk, readOnly = pcall(api.readOnly)
+    readOnly = not readOk or readOnly == true
+    local sets = {}
+    for _, which in ipairs({ "all", "away" }) do
+        local count, key = grid.lock.setOf(models, which)
+        sets[which] = { count = count, key = key }
+    end
+    panel._lockSets = sets
+    panel._lockCount, panel._lockAway = sets.all.count, sets.away.count
+    panel._lockOn, panel._lockReadOnly = on, readOnly
+    local armed = panel._armed
+    if armed ~= nil and (readOnly or not on or armed.key ~= sets[armed.which].key) then
+        panel._armed = nil
+    end
+    local n = 0
+    for i, model in ipairs(models) do
+        local row = grid.lock.row(panel, i)
+        if row == nil then break end
+        grid.lock.bind(row, model, i)
+        grid.lock.reason(row.unlock, on, readOnly)
+        n = i
+    end
+    for i = n + 1, #panel.rows do grid.lock.unbind(panel.rows[i]) end
+    panel._rowsShown = n
+    -- The lock off and none made: the switch alone, no list and no press.
+    local front = not on and n == 0
+    panel._lockFront = front
+    call(panel.well, front and "Hide" or "Show")
+    local mode = panel.modePress
+    if mode ~= nil then
+        mode._lockHidden = front
+        call(mode, front and "Hide" or "Show")
+    end
+    if n == 0 and not front then
+        panel.none:SetResolver(TEXT.hiddenNone)
+        call(panel.none, "Show")
+        panel.howTo:SetResolver(TEXT.lockNone)
+        call(panel.howTo, "Show")
+    else
+        panel.none:Clear()
+        call(panel.none, "Hide")
+        panel.howTo:Clear()
+        call(panel.howTo, "Hide")
+    end
+    grid.lock.paintPresses(panel)
+    return true
+end
+
+-- A change to the locks or their switch: the list repainted once, on the next frame, and the
+-- page laid out again while it shows; out of sight, when it next does.
+function grid.lock.changed()
+    if grid.lock.due then return end
+    if BBB.ClientAfter(0, grid.lock.turn) then
+        grid.lock.due = true
+    else
+        grid.lock.turn()
+    end
+end
+
+function grid.lock.turn()
+    grid.lock.due = false
+    local section = window and window._sections and window._sections.settings
+    local panel = type(section) == "table" and section.locks or nil
+    if type(panel) ~= "table" or panel.list == nil then return end
+    if call(panel, "IsVisible") ~= true then
+        panel._dirty = true
+        return
+    end
+    grid.lock.paint(panel)
+    if type(section.Reflow) == "function" then section:Reflow() end
+end
+
+-- A question no longer on screen stands down.
+function grid.lock.disarm(panel)
+    if panel._armed == nil then return end
+    panel._armed = nil
+    grid.lock.paintPresses(panel)
+end
+
+-- One lock's own Unlock, on the lock the row was drawn for, nothing where that lock is gone.
+-- A row drawn for another lock moments ago takes no press: the player cannot have seen it.
+function grid.lock.releaseRow(panel, row)
+    local api = grid.lock.api()
+    local guid = row and row.guid
+    if api == nil or type(guid) ~= "string" then return false end
+    local now, drawn = grid.lock.now(), row._lockBoundAt
+    if now ~= nil and drawn ~= nil and now - drawn < grid.lock.AGAIN_MIN then return false end
+    grid.lock.disarm(panel)
+    local ok, done = pcall(api.release, guid)
+    grid.lock.changed()
+    return ok and done == true
+end
+
+-- Every lock, or every lock not in the bags, each with one change notice; how many went.
+function grid.lock.releaseAll(api, which)
+    local ok, n = pcall(which == "away" and api.releaseAway or api.releaseAll)
+    return ok and tonumber(n) or 0
+end
+
+-- A press of Unlock all or of the press for the locks not in the bags: the first asks about
+-- the locks the list shows; the second acts on exactly those, or, where they are no longer
+-- the ones a press would unlock, asks again about the ones that are. One within a
+-- double-click of the question is that same press, one long after it asks again. Answers how
+-- many it unlocked.
+function grid.lock.ask(panel, which)
+    local api = grid.lock.api()
+    if api == nil then return 0 end
+    local shown = (panel._lockSets or {})[which] or { count = 0 }
+    local now, armed = grid.lock.now(), panel._armed
+    local same = armed ~= nil and armed.which == which and armed.key == shown.key
+    local age = (same and armed.at ~= nil and now ~= nil) and (now - armed.at) or nil
+    if shown.count <= 0 then
+        panel._armed = nil
+    elseif same and age ~= nil and age < grid.lock.AGAIN_MIN then
+        return 0
+    elseif same and (age == nil or age <= grid.lock.AGAIN_MAX) then
+        local count, key = grid.lock.liveSet(api, which)
+        if key == armed.key then
+            panel._armed = nil
+            local done = grid.lock.releaseAll(api, which)
+            grid.lock.paintPresses(panel)
+            grid.lock.changed()
+            return done
+        end
+        panel._armed = count > 0 and { which = which, at = now, key = key } or nil
+    else
+        panel._armed = { which = which, at = now, key = shown.key }
+    end
+    grid.lock.paintPresses(panel)
+    return 0
+end
+
+-- The page's height for this group, less the page's own padding at the depth its spacing
+-- yields to (UI.Stack's), where the group stands alone on its tab; nil where every tab
+-- shares one page.
+function grid.lock.room(section)
+    if section.tabs == nil or type(section.Height) ~= "function" then return nil end
+    local height = tonumber(section:Height())
+    if height == nil or height <= 0 then return nil end
+    local pad = themeSpace("md", 8)
+    if grid.yieldDepth(section) >= 2 then pad = math.min(pad, themeSpace("sm", 4)) end
+    return height - 2 * pad
+end
+
+-- How tall a switch of the group stands at `width`: one row, or two where its words fold.
+function grid.lock.switchHeight(check, width)
+    local rowH = grid.controlHeight()
+    return check:Measure() > width and 2 * rowH or rowH
+end
+
+-- A switch of the group on a row of its own at the group's edge, at `y`, folded onto a second
+-- line where its words do not fit on one. Answers the row's foot.
+function grid.lock.placeSwitch(panel, check, width, y)
+    local need = check:Measure()
+    local fold = need > width
+    local h = grid.lock.switchHeight(check, width)
+    call(check.caption, "SetWordWrap", fold)
+    call(check.caption, "SetMaxLines", fold and 2 or 1)
+    call(check, "SetHeight", h)
+    call(check, "SetWidth", fold and math.max(width, UI.WINDOW_HIT_TARGET) or need)
+    placeAt(check, "LEFT", panel, 0, y + h / 2)
+    return y + h
+end
+
+-- The presses under the list on as many lines as the group's width asks; each line's presses.
+function grid.lock.pressLines(panel, width)
+    local lines, line, x = {}, nil, 0
+    local gapX = themeSpace("md", 8)
+    for _, press in ipairs({ panel.unlockAll, panel.unlockAway }) do
+        if call(press, "IsShown") == true then
+            local w = math.min(press._lockWide or 0, width)
+            call(press, "SetWidth", w)
+            if line == nil or x + w > width then
+                line, x = {}, 0
+                lines[#lines + 1] = line
+            end
+            line[#line + 1] = press
+            x = x + w + gapX
+        end
+    end
+    return lines
+end
+
+-- The list's well at `y`, `height` tall across the group, the rows inside it in from its
+-- corners; with no row, "None" where the first row would stand and how a lock is made under it.
+function grid.lock.placeList(panel, y, width, height)
+    local well, list = panel.well, panel.list
+    call(well, "ClearAllPoints")
+    call(well, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -y)
+    call(well, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, -y)
+    call(well, "SetHeight", height)
+    if well.surface ~= nil then pcall(well.surface.Recut, well.surface) end
+    local inset = grid.wellInset(well)
+    if list._lockInset ~= inset then
+        list._lockInset = inset
+        call(list, "ClearAllPoints")
+        call(list, "SetPoint", "TOPLEFT", well, "TOPLEFT", inset, -inset)
+        call(list, "SetPoint", "BOTTOMRIGHT", well, "BOTTOMRIGHT", -inset, inset)
+    end
+    list:LayAt(width - 2 * inset, height - 2 * inset)
+    if call(panel.none, "IsShown") ~= true then return end
+    local x, rowH = inset + themeSpace("md", 8), grid.lock.rowHeight()
+    placeAt(panel.none, "LEFT", panel, x, y + inset + rowH / 2)
+    local howTo = panel.howTo
+    howTo:SetTextWidth(math.max(width - 2 * x, 1))
+    call(howTo, "ClearAllPoints")
+    call(howTo, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, -(y + inset + rowH))
+    call(howTo, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -x, -(y + inset + rowH))
+end
+
+-- The group, its height the page's whole where it stands alone on its tab: the lock's own
+-- switch, the place of the mode's press, the list in the free height (never under its least),
+-- the presses under it, the put-back's switch last, every row from the group's edge.
+function grid.lock.layout(section, panel, width)
+    if panel._dirty then grid.lock.paint(panel) end
+    -- Measured here, so a font that moved lays every column and press out again.
+    grid.lock.placeColumns(panel, panel._rowsShown or 0)
+    grid.lock.fitPresses(panel)
+    local gapY, gapX = themeSpace("sm", 4), themeSpace("md", 8)
+    local rowH = grid.controlHeight()
+    local y, foot = 0, 0
+    local switch = panel.lockEnabled
+    if switch ~= nil and switch.shown then
+        foot = grid.lock.placeSwitch(panel, switch.check, width, y)
+        y = foot + gapY
+    end
+    local back = panel.lockReturn
+    if panel._lockFront then
+        if back ~= nil then call(back.check, "Hide") end
+        return foot
+    end
+    if back ~= nil and back.shown then call(back.check, "Show") end
+    local mode = panel.modePress
+    if mode ~= nil and call(mode, "IsShown") ~= false then
+        placeAt(mode, "LEFT", panel, 0, y + rowH / 2)
+        y = y + rowH + gapY
+    end
+    local lines = grid.lock.pressLines(panel, width)
+    local below = #lines > 0 and #lines * (gapY + rowH) or 0
+    local backH = (back ~= nil and back.shown) and grid.lock.switchHeight(back.check, width) or 0
+    if backH > 0 then below = below + gapY + backH end
+    local least = grid.lock.MIN_ROWS * grid.lock.rowHeight() + 2 * grid.wellInset(panel.well)
+    local room = grid.lock.room(section)
+    local listH = room ~= nil and math.max(least, room - y - below) or least
+    grid.lock.placeList(panel, y, width, listH)
+    y = y + listH
+    for _, line in ipairs(lines) do
+        y = y + gapY
+        local x = 0
+        for _, press in ipairs(line) do
+            placeAt(press, "LEFT", panel, x, y + rowH / 2)
+            x = x + (tonumber(call(press, "GetWidth")) or 0) + gapX
+        end
+        y = y + rowH
+    end
+    if backH > 0 then y = grid.lock.placeSwitch(panel, back.check, width, y + gapY) end
+    return y
+end
+
+-- A switch of this group (Preferences.lua `bags.lockEnabled`, `bags.lockReturn`) as a
+-- registry row, painted and written as every row is, with no label: the tab's word names it.
+function grid.lock.switch(section, panel, id)
+    local def = grid.prefs.ask("PreferenceInfo", id)
+    if type(def) ~= "table" or def.kind ~= "toggle" then return nil end
+    local row = { id = id, def = def, panel = panel, section = section, tab = "locks",
+        indent = 0 }
+    row.check = checkRow(panel, def.text, false, function(on) grid.prefs.write(row, on) end)
+    if row.check == nil then return nil end
+    panel["pref:" .. id] = row.check
+    grid.prefs.tip(row, row.check)
+    section.prefRows[#section.prefRows + 1] = row
+    section.prefById[id] = row
+    return row
+end
+
+-- The group, where the lock loads; nil elsewhere.
+function grid.lock.build(section, canvas)
+    local api = grid.lock.api()
+    if api == nil then return nil end
+    local panel = UI.Frame(canvas, {})
+    if panel == nil then return nil end
+    panel.rows = {}
+    panel.well = UI.Frame(panel, {})
+    if panel.well ~= nil then
+        panel.list = UI.Stack(panel.well, { scroll = true, gap = 0, padding = 0,
+            scrollBand = "auto" })
+        panel.none = UI.Label(panel.well, { font = "body", color = "text.low" })
+        panel.howTo = sentence(panel.well, nil, "text.low")
+    end
+    local height = grid.controlHeight()
+    panel.unlockAll = UI.Button(panel, { kind = "secondary", height = height,
+        onClick = function() grid.lock.ask(panel, "all") end })
+    panel.unlockAway = UI.Button(panel, { kind = "secondary", height = height,
+        onClick = function() grid.lock.ask(panel, "away") end })
+    if not (panel.list and panel.none and panel.howTo and panel.unlockAll and panel.unlockAway) then
+        call(panel, "Hide")
+        return nil
+    end
+    panel.well.surface = grid.surface(panel.well, "well", { sideDepth = "corner" })
+    -- Asked to clip, as the page's own scroll frame is, on every client.
+    if panel.list.scrollFrame then call(panel.list.scrollFrame, "SetClipsChildren", true) end
+    panel.lockEnabled = grid.lock.switch(section, panel, "bags.lockEnabled")
+    panel.modePress = grid.lock.modePress(panel)
+    panel.lockReturn = grid.lock.switch(section, panel, "bags.lockReturn")
+    call(panel, "HookScript", "OnHide", function() grid.lock.disarm(panel) end)
+    function panel:ContentHeight()
+        return grid.lock.layout(section, self, settingsWidth(section))
+    end
+    if not grid.lock.heard then
+        grid.lock.heard = pcall(api.onChange, grid.lock.changed)
+    end
+    grid.lock.paint(panel)
+    return panel
+end
+
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
 -- in a column after the longest. Each entry is [key region, meaning block], under
 -- `help.<name>Key` and `help.<name>`. The bindings' second row has an empty key: it says
@@ -5558,6 +6256,20 @@ function grid.prefs.tabRoom(section)
     return width
 end
 
+-- The bar's tabs in order, the Locked items tab only where its group was built.
+function grid.prefs.tabSpecs(section)
+    local tabs = {
+        { id = "general", key = "UI_SETTINGS_TAB_GENERAL", fallback = "General" },
+        { id = "game", key = "UI_SETTINGS_TAB_GAME", fallback = "In game" },
+        { id = "auction", key = "UI_SETTINGS_TAB_AUCTION", fallback = "Auction house" },
+    }
+    if section.locks ~= nil then
+        tabs[#tabs + 1] = { id = "locks", key = "UI_SETTINGS_ITEM_LOCK", fallback = "Locked items" }
+    end
+    tabs[#tabs + 1] = { id = "help", key = "UI_SETTINGS_TAB_HELP", fallback = "Help" }
+    return tabs
+end
+
 -- The tabs laid out, folded into rows where one row leaves the press no room, and the
 -- row they stand on as tall as those rows.
 function grid.prefs.layTabs(section)
@@ -5816,7 +6528,7 @@ local function buildSettings(win, host)
     section.header, section.page, section.tabRow = header, page, tabRow
     -- The page opens on General; the tab chosen since is the window's for the session.
     section.tab = grid.prefs.tabOf(win._settingsTab) ~= nil and win._settingsTab or "general"
-    section.tabLabels = { general = {}, game = {}, auction = {}, help = {} }
+    section.tabLabels = { general = {}, game = {}, auction = {}, locks = {}, help = {} }
     section.prefRows, section.prefById, section.tabOffered = {}, {}, {}
     -- The scroll frame shows its canvas through a window the size of the stack; asked
     -- to clip, so a canvas taller than the card is cut inside the card's edge on every
@@ -5971,6 +6683,7 @@ local function buildSettings(win, host)
         grid.hidden.build(section, auctioning)
     end
     section.auctioning = auctioning
+    section.locks = grid.lock.build(section, canvas)
 
     -- ── The Vendor group: the least profit before the vendor's panel names an item.
     local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor) or nil
@@ -6082,12 +6795,7 @@ local function buildSettings(win, host)
     })
     if section.restore then section.restore:SetWords(TEXT.restore) end
     section.tabs = UI.TabBar(tabRow, {
-        tabs = {
-            { id = "general", key = "UI_SETTINGS_TAB_GENERAL", fallback = "General" },
-            { id = "game", key = "UI_SETTINGS_TAB_GAME", fallback = "In game" },
-            { id = "auction", key = "UI_SETTINGS_TAB_AUCTION", fallback = "Auction house" },
-            { id = "help", key = "UI_SETTINGS_TAB_HELP", fallback = "Help" },
-        },
+        tabs = grid.prefs.tabSpecs(section),
         -- As wide as their words; the chosen tab wears the card it opens into.
         fit = true, wrap = true, ground = "bg.card", selected = section.tab,
         room = function() return grid.prefs.tabRoom(section) end,
@@ -6544,6 +7252,7 @@ local function buildWindow()
         if panel.highlight then grid.highlight.paint(panel.highlight) end
         if panel.deals then grid.deals.paint(self, panel.deals) end
         if panel.auctioning then grid.hidden.paint(panel.auctioning) end
+        if panel.locks then grid.lock.paint(panel.locks) end
         -- The reset press follows the mount in force: a window to move, or none.
         if panel.dockReset then
             call(panel.dockReset, dockIsWindow() and "Show" or "Hide")
@@ -6624,7 +7333,12 @@ local function buildWindow()
     -- BEFORE the first selection: a restored Settings section builds inside it and
     -- states whether Escape works, which is this registration's answer.
     registerEscape()
-    win:Select(UI.WindowState().section)
+    -- An optional section whose row this window did not build (its file stood it down) is not
+    -- restored: the window opens on its default instead.
+    local restored = UI.WindowState().section
+    local nav = NAV_BY_ID[restored]
+    if type(nav) == "table" and nav.optional and win:NavRow(restored) == nil then restored = DEFAULT_SECTION end
+    win:Select(restored)
     return win
 end
 
@@ -6836,8 +7550,9 @@ function BBB:ShowUIWindow()
 end
 
 -- The window opened on Settings at `tab` (an id of grid.SETTINGS_TABS); a tab it does not
--- know opens Settings on the tab it would open on anyway. Truthy once Settings is shown.
-function UI.ShowSettings(tab)
+-- know opens Settings on the tab it would open on anyway. `group`, a group of that tab, is
+-- brought into the card. Truthy once Settings is shown.
+function UI.ShowSettings(tab, group)
     local ok, shown = pcall(BBB.ShowUIWindow, BBB)
     if not ok or not shown or window == nil then return false end
     local known = type(tab) == "string" and grid.prefs.tabOf(tab) ~= nil
@@ -6846,6 +7561,14 @@ function UI.ShowSettings(tab)
     local section = window._sections and window._sections.settings
     if known and type(section) == "table" and section.tabs ~= nil then
         pcall(section.tabs.Select, section.tabs, tab)
+        local panel = type(group) == "string" and section[group] or nil
+        if type(panel) == "table" and call(panel, "IsShown") == true then
+            pcall(section.Reflow, section)
+            local top = section:ChildTop(panel)
+            if type(top) == "number" then
+                pcall(section.Reveal, section, top, top + (tonumber(call(panel, "GetHeight")) or 0))
+            end
+        end
     end
     return true
 end

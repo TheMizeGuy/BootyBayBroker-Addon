@@ -29,7 +29,8 @@ local BAG_SPACE_STACKS_PER_PRESS = 1
 BBB.BAG_SPACE_REFUSALS = {
     "disabled", "paused", "latched", "in_combat", "in_flight", "outcome_unknown",
     "merchant_open", "cursor_busy", "cursor_unreadable", "slot_changed", "count_changed",
-    "left_out", "locked", "identity_unreadable", "proof_stale", "cursor_mismatch",
+    "left_out", "locked", "player_locked", "identity_unreadable", "proof_stale",
+    "cursor_mismatch",
     "action_forbidden", "action_blocked", "call_refused_unattributed", "combine_changed",
 }
 
@@ -124,49 +125,10 @@ function A.merchantOpen()
     return not ok or shown
 end
 
--- The player's cursor: nil when empty and readable, else `cursor_busy` or
--- `cursor_unreadable`. Nothing is cleared here: it is the player's.
-function A.cursorVerdict()
-    local reads = {
-        { _G.GetCursorInfo, A.present }, { _G.CursorHasItem, A.set },
-        { _G.SpellIsTargeting, A.set },
-    }
-    for _, read in ipairs(reads) do
-        if not A.callable(read[1]) then return "cursor_unreadable" end
-    end
-    for _, name in ipairs({ "SpellCanTargetItem", "SpellCanTargetItemID", "InRepairMode" }) do
-        local fn = rawget(_G, name)
-        if fn ~= nil then
-            if not A.callable(fn) then return "cursor_unreadable" end
-            reads[#reads + 1] = { fn, A.set }
-        end
-    end
-    for _, read in ipairs(reads) do
-        local ok, held = pcall(read[2], read[1])
-        if not ok then return "cursor_unreadable" end
-        if held then return "cursor_busy" end
-    end
-    return nil
-end
-
--- The reads that prove what our own pickup put on the cursor.
-function A.cursorReadable()
-    local cursor, item = _G.C_Cursor, _G.C_Item
-    return type(cursor) == "table" and A.callable(cursor.GetCursorItem)
-        and type(item) == "table" and A.callable(item.GetItemGUID)
-        and A.callable(item.GetStackCount)
-end
-
-function A.holdsExactly(source)
-    local location = _G.C_Cursor.GetCursorItem()
-    if type(location) ~= "table" then return false end
-    local bag, slot = location:GetBagAndSlot()
-    if bag ~= source.bag or slot ~= source.slot then return false end
-    if _G.C_Item.GetItemGUID(location) ~= source.guid then return false end
-    if _G.C_Item.GetStackCount(location) ~= source.count then return false end
-    local kind, itemId = _G.GetCursorInfo()
-    return kind == "item" and itemId == source.itemId
-end
+-- The cursor reads are Containers.lua's, shared with the item lock's put-back.
+A.cursorVerdict = BBB.Containers.cursorVerdict
+A.cursorReadable = BBB.Containers.cursorReadable
+A.holdsExactly = BBB.Containers.holdsExactly
 
 -- Whether the cursor holds exactly `source`, the stack our pickup named.
 function A.cursorHolds(source)
@@ -175,12 +137,7 @@ function A.cursorHolds(source)
 end
 
 -- Whether the cursor holds anything, an unreadable cursor counting as held.
-function A.cursorHeld()
-    local okInfo, info = pcall(A.present, _G.GetCursorInfo)
-    local okHas, has = pcall(A.set, _G.CursorHasItem)
-    if not okInfo or not okHas then return true end
-    return info or has
-end
+A.cursorHeld = BBB.Containers.cursorHeld
 
 function A.guidRead(fn, guid)
     local answer = fn(guid)
@@ -248,6 +205,14 @@ end
 
 function A.whole(value)
     return type(value) == "number" and value == value and value == math.floor(value)
+end
+
+-- Whether the player holds either stack a press would pick up or fill.
+function A.held(first, second)
+    for _, at in ipairs({ first or false, second or false }) do
+        if type(at) == "table" and BBB.Containers.playerHeld(at.bag, at.slot) then return true end
+    end
+    return false
 end
 
 -- The stack the press acts on, read again. Answers nil and the fresh record, or the
@@ -439,6 +404,12 @@ local function commit(self, context)
     local kind = prepared.kind
     local word = A.gate(self, kind) or A.cursorGate()
     if word ~= nil then return A.refuse(word, nil, prepared) end
+    local first = kind == "delete" and prepared.source or prepared.from
+    for _, at in ipairs({ first or false, kind ~= "delete" and prepared.to or false }) do
+        if type(at) == "table" and BBB.Containers.playerHeld(at.bag, at.slot) then
+            return A.refuse("player_locked", nil, prepared)
+        end
+    end
     local fields
     if kind == "delete" then
         word, fields = A.checkDelete(prepared.source)
@@ -460,7 +431,6 @@ local function commit(self, context)
         return A.refuse("disabled", nil, prepared)
     end
 
-    local first = kind == "delete" and prepared.source or prepared.from
     local token = ActionKit.armCall(self, nil, pickupCall)
     local picked = A.guarded(pickup, first.bag, first.slot)
     local refused = ActionKit.refusalVerdict(self, token)
@@ -529,6 +499,9 @@ function BBB:BagSpacePrepare(frozen)
     local word = A.gate(self, frozen.kind) or A.cursorGate()
     if word ~= nil then return nil, word, A.diffFor(word) end
     local fields
+    if frozen.kind == "delete" and A.held(frozen) then
+        return nil, "player_locked", A.diffFor("player_locked")
+    end
     if frozen.kind == "delete" then
         local now
         word, fields, now = A.checkDelete({ bag = frozen.bag, slot = frozen.slot,
@@ -541,6 +514,9 @@ function BBB:BagSpacePrepare(frozen)
         from = A.position(frozen.from), to = A.position(frozen.to) }
     word, fields = A.checkCombine(prepared)
     if word ~= nil then return nil, word, A.diffFor(word, fields) end
+    if A.held(prepared.from, prepared.to) then
+        return nil, "player_locked", A.diffFor("player_locked")
+    end
     prepared.from.itemId, prepared.to.itemId = prepared.itemId, prepared.itemId
     return prepared
 end
