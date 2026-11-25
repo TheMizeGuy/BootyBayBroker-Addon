@@ -387,6 +387,9 @@ local function exportOpen()
     if type(BBB.IsStandalone) ~= "function" then return false end
     local ok, standalone = pcall(BBB.IsStandalone, BBB)
     if not ok or standalone ~= false then return false end
+    -- Nothing is drawn while the desktop app withholds the market lane (Bridge.lua
+    -- SweepKeptHere), an export made before it included.
+    if type(BBB.SweepKeptHere) == "function" and BBB:SweepKeptHere() then return false end
     return helperReads()
 end
 

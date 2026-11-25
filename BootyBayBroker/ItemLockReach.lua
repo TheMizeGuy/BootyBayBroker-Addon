@@ -63,6 +63,7 @@ local R = {
     ctx = {},       -- what the last paint read: covering, targeted, choosing
     listeners = {},
     stale = false,  -- a repaint of the bag addons' padlocks waits for combat's end
+    marksOn = nil,  -- whether the lock was on at the last repaint of their padlocks
 }
 
 local function callable(value) return type(value) == "function" end
@@ -845,7 +846,13 @@ function R.tell(what)
 end
 
 function R.heard(what)
-    if what == "lock" then pcall(R.repaintMarks) end
+    -- Off, their padlocks came down with the notice that switched it off; nothing repaints them
+    -- until it is on.
+    if what == "lock" then
+        local on = B.on()
+        if on or R.marksOn ~= false then pcall(R.repaintMarks) end
+        R.marksOn = on
+    end
     pcall(R.syncDone)
     if R.owner ~= nil then pcall(R.paint) end
     R.tell(what)

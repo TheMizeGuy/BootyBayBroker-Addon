@@ -1473,7 +1473,7 @@ local function replicateVisitText(self, visit)
     elseif reason == "replicate-refused" or reason == "no-replicate-api"
         or reason == "no-consent" or reason == "neutral-house" or reason == "ah-closed"
         or reason == "allowance-spent" or reason == "unidentified-house"
-        or reason == "identity" then
+        or reason == "identity" or reason == "lane-moved" then
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NOT_SENT", "not sent")
     elseif reason == "ruleset" or reason == "replicate-list-gone"
         or reason == "replicate-cut-short" or reason == "unidentified-answer" then
@@ -1845,6 +1845,9 @@ function BBB:ScanOutcomeText(outcome)
         -- listings were written nowhere.
         return BBB.LocaleLabel("OUTCOME_RULESET",
             "scan finished: this character's WoW Forever ruleset is unconfirmed")
+    elseif reason == "no-consent" and not outcome.stored then
+        -- The market lane refused what the visit read.
+        return BBB.LocaleLabel("OUTCOME_SWEEP_FAILED", "scan failed: nothing was saved")
     end
     local rows = shareCount(outcome.rows)
     -- A count this file will not measure with is a corrupted record, not a state:
@@ -1887,6 +1890,14 @@ function BBB:ScanOutcomeText(outcome)
     return BBB.FormatLabel("OUTCOME_STOPPED", "scan stopped early: %s captured", captured)
 end
 
+-- Whether this install's own sweeps are kept here while the desktop app withholds its
+-- market lane (Bridge.lua SweepKeptHere). Not keptLocally: its other lanes may sync.
+local function sweepKept(self)
+    if type(self.SweepKeptHere) ~= "function" then return false end
+    local ok, kept = pcall(self.SweepKeptHere, self)
+    return ok and kept == true
+end
+
 -- Whether what this install collects is kept rather than synced: a standalone install,
 -- or a market whose sweeps stay local (LocalSweepOnlyMarket). A raising accessor is a no.
 local function keptLocally(self)
@@ -1921,7 +1932,7 @@ function BBB:ScanSyncHintText()
     if type(self.RetailOwnScanMarket) == "function" then
         okRetail, retail = pcall(self.RetailOwnScanMarket, self)
     end
-    if not (okRetail and retail == true) and not keptLocally(self)
+    if not (okRetail and retail == true) and not keptLocally(self) and not sweepKept(self)
         and type(self.ScreenExportCarriesScans) == "function" then
         local ok, carries = pcall(self.ScreenExportCarriesScans, self)
         if ok and carries == true then
@@ -1945,8 +1956,9 @@ function BBB:ScanCaptureText(outcome)
     if not rows or rows == 0 then return nil end
     local captured = self:ListingPhrase(rows)
     local hint, sending
-    if outcome.origin == "foreign" then
-        -- Another addon's answer, kept on this computer alone: no strip carries it.
+    if outcome.origin ~= nil then
+        -- Kept on this computer alone (another addon's answer, or a sweep read while the
+        -- market lane was withheld): no strip carries it.
         hint, sending = BBB.LocaleLabel("SCANMSG_CHAT_SAVE", "/reload to save."), false
     else
         hint, sending = self:ScanSyncHintText()
@@ -3186,6 +3198,8 @@ function slash.statusReport(self)
             and not self:ScanSweepAllowed() then
             laneShut = true
         end
+        -- A withheld install sweeps for its own prices alone: nothing is collected.
+        if not laneShut and sweepKept(self) then laneShut = true end
         if laneShut then
             closed = self:ScanStatusText()
             -- Rung 1 is NotScannableText; recorded so the scan row does not repeat it.

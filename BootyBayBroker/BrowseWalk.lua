@@ -566,6 +566,7 @@ end
 -- The packed walk into the store; at most PAGE_SCAN_KEEP markets, the oldest first out.
 function PACK.assign(pack)
     local self, w = pack.self, pack.w
+    if ask(self, "ScanSweepAllowed", w.region) ~= true then return false end
     local store = storeTable(self)
     if store == nil then return false end
     store[pack.key] = { at = w.firstAnswerAt, endedAt = pack.endedAt,
@@ -647,7 +648,10 @@ local function finish(self, reason)
         pcall(self.AHCancel, self, record.requestId, "cancelled")
     end
     local kept = false
-    if KEEPS[reason] and w.keyCount > 0 and w.firstAnswerAt ~= nil then
+    -- Nothing is kept of a walk the lane has shut under.
+    if KEEPS[reason] and w.keyCount > 0 and w.firstAnswerAt ~= nil
+        and ask(self, "ScanSweepAllowed", w.region) == true
+    then
         local ok, began = pcall(PACK.start, self, w, reason)
         if not ok then K.pack = nil end
         kept = ok and began == true
@@ -839,9 +843,12 @@ local function readTurn(self, w)
     end
 end
 
--- The stops that need no message: the switch, the house, the bounds, a list replaced.
+-- The stops that need no message: the switch, the lane, the house, the bounds, a list
+-- replaced.
 local function endWord(self, w, now)
     if BBB.AH_WALK_ENABLED == false then return "disabled" end
+    -- The lane the walk began under, read again each step: a revocation keeps nothing.
+    if ask(self, "ScanSweepAllowed", w.region) ~= true then return "failed" end
     if ask(self, "IsAuctionHouseOpen") == false then return "closed" end
     if w.replaced then return "replaced" end
     if now - w.startedAt >= capped(BBB.AH_WALK_MAX_SECONDS, PAGE_SCAN_MAX_SECONDS) then
@@ -1111,8 +1118,9 @@ function BBB:StartBrowseWalk()
     if offered ~= true then return false, word end
     local frame = ensureFrame(self)
     if frame == nil then return false, "client" end
-    local key = marketKey(self)
-    K.walk = { key = key, version = version(self), startedAt = clock(), pages = 0, cursor = 0,
+    local key, region = marketKey(self)
+    K.walk = { key = key, region = region, version = version(self), startedAt = clock(), pages = 0,
+        cursor = 0,
         firstKey = nil, firstAnswerAt = nil, keyUnit = {}, keyDt = {}, keyCount = 0,
         itemKeys = {}, items = {}, itemDt = {}, itemBuckets = {}, variantUnit = {},
         variantDt = {}, variantBuckets = {}, pairs = 0, pending = nil, rows = nil,

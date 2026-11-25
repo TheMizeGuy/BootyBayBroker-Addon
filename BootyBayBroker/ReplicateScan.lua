@@ -7,7 +7,9 @@
 -- Not a second record writer: rows reach disk only through `records.store` (the seam
 -- over ScanStore.lua's StoreExport) and its packer, so the export has the one shape
 -- savedvars.rs and the strict ingest schema admit. Not a second consent surface:
--- ScanSweepAllowed is asked when a visit opens and again at the write.
+-- ScanSweepAllowed is asked when a visit opens and again at the write, and where its rows
+-- may go is decided when it opens, confirmed at its first send and held to the lane while
+-- they are read (sweepDestination, laneHolds).
 -- A Retail visit is price-only (`priceOnly`, the price-only read below): it keeps one
 -- cheapest unit buyout per item and no row, and its summary goes to the local store
 -- alone, never an export. Another addon's answer, at the market its request was made at,
@@ -126,6 +128,9 @@ local askedRestored = false
 -- Whether that post-hook is installed (InitReplicateScan, once a session).
 local replicateHooked = false
 
+-- Whether a visit whose lane moved is being begun again (beginAgain), so it happens once.
+local restart = { running = false }
+
 -- ── Reading the client without trusting it ──────────────────────────────────
 
 -- The editions this lane may serve (a conjunct: the generation read decides whether this
@@ -219,16 +224,57 @@ local function neutralHouseKeyed()
     if faction ~= "Alliance" and faction ~= "Horde" then return false end
     if answersTrue("IsStandalone") then return false end
     local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
-    if type(region) ~= "string" or answersTrue("LocalSweepOnlyMarket", region) then
+    if type(region) ~= "string" or answersTrue("LocalSweepOnlyMarket", region)
+        or answersTrue("SweepKeptHere", region)
+    then
         return false
     end
     return true
 end
 
 -- The house tag a visit carries to its store: "Neutral", or nil for the player's faction.
-local function houseTag()
-    if neutralHouseKeyed() then return "Neutral" end
+-- A visit whose rows are kept here (`dest`, sweepDestination) keys no goblin house.
+local function houseTag(dest)
+    if dest ~= "kept" and neutralHouseKeyed() then return "Neutral" end
     return nil
+end
+
+-- Where a visit's rows may go, decided when it begins and confirmed at its first send: "export"
+-- under market consent, "kept" on a WoW Forever install whose market lane the desktop app
+-- withholds (the local store alone, marked; BBB:SweepKeptHere), "local" for the player's own
+-- sweep on this computer (Retail, a market only that sweep prices, a standalone install),
+-- which stays local whatever policy lands before the write, nil where no sweep may go out.
+local function sweepDestination(region)
+    if answersTrue("ScanCollectionAllowed", region) then return "export" end
+    if answersTrue("SweepKeptHere", region) then return "kept" end
+    if answersTrue("ScanSweepAllowed", region) then return "local" end
+    return nil
+end
+
+-- The market key exactly false in the desktop app's policy: a revocation.
+local function marketRevoked()
+    local ok, off = pcall(function()
+        local p = rawget(BBB, "appInfo")
+        return type(p) == "table" and p.marketCollectionEnabled == false
+    end)
+    return ok and off == true
+end
+
+-- Whether the lane still admits what `current` reads: never under a revocation, and an
+-- export visit only under market consent. Asked when the answer arrives, at every policy
+-- change while it is read (BBB:ReplicateLaneMoved) and at the write; a visit that once
+-- fails is spoiled and writes neither store.
+local function laneHolds(current)
+    if current.spoiled then return false end
+    -- A visit the ruleset reset re-keyed away (ResetReplicateVisitRegion) ends on settle's
+    -- own "ruleset" path.
+    if current.region == nil then return true end
+    local holds = not marketRevoked()
+    if holds and current.dest == "export" then
+        holds = answersTrue("ScanCollectionAllowed", current.region)
+    end
+    if not holds then current.spoiled = true end
+    return holds
 end
 
 -- Scanner.lua's reading of the open house ("faction", "neutral", or nil for none open or
@@ -846,8 +892,47 @@ local function packTurn(forGeneration)
     settle(owed[1], owed[2])
 end
 
+-- A typed scan whose visit the lane refused hears once that nothing was saved; a press
+-- from the Scan tab (`shown`) is answered on the tab, and a visit ended before its first
+-- send (`quiet`) says nothing.
+local function sayNotSaved(current)
+    if current.manual and not current.shown and not current.quiet then
+        BBB:Print(BBB.LocaleLabel("SCANMSG_SCAN_FAILED", "Scan failed, so nothing was saved."))
+    end
+end
+
+-- End a visit the lane spoiled (laneHolds) as "no-consent": nothing it read is chosen,
+-- packed or written. Under a revocation, a delete order, no record goes back into the
+-- scanner section it clears.
+local function settleSpoiled()
+    local current = visit
+    visit = nil
+    generation = generation + 1
+    local read = current.priceOnly and (current.readCursor or 0) or current.listingsSeen
+    local record = current.record
+    if record then
+        record.listingsSeen = current.listingsSeen
+        record.rowsBanked = current.priceOnly and read or #current.rows
+        record.unresolved = current.unresolved
+        -- One that ended before it was sent (beginAgain) is no failed scan.
+        record.stopReason = current.quiet and "lane-moved" or "no-consent"
+    end
+    if not current.quiet and (not current.foreign or current.manual) then
+        records.settleEmpty(current.manual, "no-consent", read)
+    end
+    sayNotSaved(current)
+    if not current.revoked then
+        settleRecord(current, false)
+        if current.quiet then notifyScanState() end
+    elseif current.foreign then
+        notifyScanState()
+    end
+    return "no-consent"
+end
+
 settle = function(stopReason, complete)
     if not visit then return nil end
+    if visit.spoiled then return settleSpoiled() end
     if visit.priceOnly then return settlePrices(stopReason, complete) end
     -- Whichever site settles an incomplete visit on the feed edition, its export is whole
     -- items within the cap, chosen once (a settle owed to the pack turns comes back here).
@@ -944,10 +1029,13 @@ settle = function(stopReason, complete)
     end
     -- The gate is asked again at the write: the line between a consented observation and
     -- an unconsented one does not rest on a check made a minute earlier.
-    if not BBB:ScanSweepAllowed(region) then
+    if not BBB:ScanSweepAllowed(region) or not laneHolds(current) then
         if record then record.stopReason = "no-consent" end
         -- What was read is counted, so the verdict says "read, not stored".
-        if reported then records.settleEmpty(current.manual, nil, current.listingsSeen) end
+        if reported then
+            records.settleEmpty(current.manual, "no-consent", current.listingsSeen)
+        end
+        sayNotSaved(current)
         settleRecord(current, false)
         return "no-consent"
     end
@@ -990,8 +1078,8 @@ settle = function(stopReason, complete)
         startedAt = current.startedAt,
         manual = current.manual,
         priceMap = prices,
-        localOnly = current.foreign,
-        origin = current.foreign and "foreign" or nil,
+        localOnly = current.foreign or current.dest == "kept" or current.dest == "local",
+        origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         -- The rows already packed, as they banked or in the turns above, so the store
         -- packs nothing again.
         packer = current.packer,
@@ -1203,11 +1291,14 @@ storePrices = function()
         record.stopReason = stopReason
     end
     -- The gate is asked again at the write, as settle asks it.
-    if not current.region or not BBB:ScanSweepAllowed(current.region) then
+    if not current.region or not BBB:ScanSweepAllowed(current.region)
+        or not laneHolds(current)
+    then
         if record then record.stopReason = "no-consent" end
         if not current.foreign or current.manual then
-            records.settleEmpty(current.manual, nil, current.listingsSeen)
+            records.settleEmpty(current.manual, "no-consent", rows)
         end
+        sayNotSaved(current)
         settleRecord(current, false)
         return "no-consent"
     end
@@ -1219,8 +1310,8 @@ storePrices = function()
         manual = current.manual,
         priceMap = current.priceMap,
         ownedPrices = true,
-        localOnly = current.foreign,
-        origin = current.foreign and "foreign" or nil,
+        localOnly = current.foreign or current.dest == "kept" or current.dest == "local",
+        origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         summaryPacked = current.packing:chunks(),
         rowCount = rows,
         uniqueCount = current.uniqueCount,
@@ -2204,11 +2295,50 @@ local function identityRefused(manual, current)
     return true
 end
 
+local beginVisit
+local requestMarket
+
+-- A visit whose lane moved before its first send ends unsent, quiet and with no verdict of
+-- its own, and the scan begins again once, the way it was begun (a press's own, or an
+-- automatic one while the automatic scan is still on), under the lane as it now stands;
+-- beginVisit's refusals speak for a press. Answers whether a request is now in flight.
+local function beginAgain(announce)
+    local old = visit
+    old.spoiled, old.quiet = true, true
+    settle("no-consent", false)
+    if restart.running or not (old.manual or BBB:AutoscanEnabled() == true) then return false end
+    restart.running = true
+    local ok, sent = pcall(function()
+        if not beginVisit(old.manual) then return false end
+        visit.shown = old.shown
+        return requestMarket(announce)
+    end)
+    restart.running = false
+    return ok and sent == true
+end
+
 -- Put the visit's one whole-market request on the wire, or park on the throttle. Answers
 -- whether anything is now in flight. `announce` is a player waiting on this call with no
 -- surface showing the scan's state (a typed command); the automatic path never passes it.
-local function requestMarket(announce)
+requestMarket = function(announce)
     if not visit or visit.requested then return true end
+    -- A request already sent goes out again only while the lane still admits what it would
+    -- read (laneHolds). A first send confirms the destination the visit was shaped for when
+    -- it began; where the lane has moved since, the scan begins again under the lane as it
+    -- stands (beginAgain).
+    if visit.region == nil then
+        -- The ruleset reset re-keyed it away: it could never bank, so it spends nothing.
+        settle("ruleset", false)
+        return false
+    elseif visit.sent then
+        if not laneHolds(visit) or not answersTrue("ScanSweepAllowed", visit.region) then
+            visit.spoiled = true
+            settle("no-consent", false)
+            return false
+        end
+    elseif sweepDestination(visit.region) ~= visit.dest then
+        return beginAgain(announce)
+    end
     -- On WoW Forever a first request asks the house open now (Scanner.lua's reading, an
     -- opening it did not hear read first): where that house's tag or kind differs from the
     -- visit's, the visit takes them and its record's key is read again, so the gates below
@@ -2216,7 +2346,7 @@ local function requestMarket(announce)
     if not visit.resent and onForever() then
         local kind = houseKind()
         if answersTrue("IsAuctionHouseOpen") then
-            local tag = houseTag()
+            local tag = houseTag(visit.dest)
             if tag ~= visit.house or kind ~= visit.houseKind then
                 visit.house, visit.houseKind = tag, kind
                 if visit.record then visit.record.key = recordKey() end
@@ -2279,7 +2409,7 @@ local function requestMarket(announce)
         return true
     end
     visit.waitingForThrottle = false
-    visit.requested = true
+    visit.requested, visit.sent = true, true
     -- Through a gate read open the request leaves the client in the call. Retail and WoW
     -- Forever alone: MoP Classic keeps its one re-send after a drop.
     visit.sentOpen = gate == true and retailOrForever()
@@ -2306,7 +2436,7 @@ end
 -- Open a visit, if this client and install have one to open. Answers the visit or nil.
 -- `foreign` opens one over another addon's answer already in hand (readForeign): no
 -- request, so no allowance to wait on, and never at a goblin house's own market.
-local function beginVisit(manual, foreign)
+beginVisit = function(manual, foreign)
     if not replicateLaneSupported() then return nil end
     -- Capability and consent before anything reaches the wire, through the seam the
     -- legacy lane opens on (ScanSweepAllowed).
@@ -2363,7 +2493,10 @@ local function beginVisit(manual, foreign)
     -- may (houseTag), else the visit stands down, by Scanner.lua's reading
     -- (IsNeutralAuctionHouse), positive only. Said only to a player who asked, in
     -- StartScan's words.
-    local house = houseTag()
+    -- Where its rows may go (sweepDestination), decided now and confirmed at the first send;
+    -- another addon's answer is kept on this computer whatever the lane.
+    local dest = not foreign and sweepDestination(region) or nil
+    local house = houseTag(dest)
     if not house and answersTrue("IsNeutralAuctionHouse") then
         if manual then sayNeutralHouse() end
         return nil
@@ -2404,7 +2537,8 @@ local function beginVisit(manual, foreign)
     -- Each listing's variant, read where the sweep is the feed (WoW Forever), is uploaded
     -- rather than kept on this computer, and the helper reads the variant cell: the shipped
     -- table's items, else nil.
-    local variants = not foreign and not priceOnly and wholeItems
+    -- Not for a sweep kept on this computer, which carries no row.
+    local variants = not foreign and not priceOnly and dest ~= "kept" and wholeItems
         and not answersTrue("LocalSweepOnlyMarket", region)
         and type(records.variantsOpen) == "function"
         and records.variantsOpen() and variantRead.items() or nil
@@ -2414,6 +2548,7 @@ local function beginVisit(manual, foreign)
         priceOnly = priceOnly or nil,
         -- Another addon's answer, kept in the local store alone (readForeign).
         foreign = foreign or nil,
+        dest = dest,
         -- The price-only read's own state: each item's verdict, the items with a listing
         -- out of contract, and the listings that named no item.
         verdicts = priceOnly and {} or nil,
@@ -2454,7 +2589,7 @@ local function beginVisit(manual, foreign)
         -- The seam's packer when the helper reads the packed export, else nil; constant
         -- within a session. A price-only visit packs no row, nor one the local store
         -- takes alone.
-        packer = not priceOnly and not foreign and records.newPacker() or nil,
+        packer = not priceOnly and not foreign and dest ~= "kept" and records.newPacker() or nil,
         variants = variants,
         variantRows = 0,
         variantGaps = 0,
@@ -2495,7 +2630,7 @@ function BBB:OnReplicateAuctionHouseShow()
     -- off or nothing new may be asked, and from here it is at an auctioneer.
     houseOpen = true
     readForeignAsked()
-    local tag, kind = houseTag(), houseKind()
+    local tag, kind = houseTag(visit and visit.dest), houseKind()
     -- A visit whose request has not gone out will ask THIS house, so it takes this
     -- house's tag and kind (and its record the matching key) before the record opens.
     if visit and not visit.requested then
@@ -2584,7 +2719,7 @@ end
 
 -- Whether the house now read is the one the visit's request went to, by tag and kind.
 local function atVisitsHouse()
-    return houseTag() == visit.house and houseKind() == visit.houseKind
+    return houseTag(visit.dest) == visit.house and houseKind() == visit.houseKind
 end
 
 -- The throttled message window reopened (the edge, or the park's re-read finding it
@@ -2758,6 +2893,11 @@ function BBB:OnReplicateListUpdate()
         -- The allowance is spent the moment the server answers, so the window is stamped
         -- here.
         stampAllowance()
+        -- Its rows are read from here to the write, under the lane as it stands now.
+        if not laneHolds(visit) then
+            settle("no-consent", false)
+            return
+        end
         readMarket()
     end)
     if not ok then settleRaisedRead(forGeneration) end
@@ -2818,6 +2958,20 @@ function BBB:InitReplicateScan()
     shared.registerExportStoredListener(function(key)
         if key == nil then unsavedKeys = {} end
     end)
+end
+
+-- The desktop app's policy was accepted mid-session, from whatever load (Bridge.lua
+-- appInfoAccepted): a visit whose answer is being read is held to its destination's lane
+-- as it now stands (laneHolds), so every row it writes was read under that lane.
+function BBB:ReplicateLaneMoved()
+    if not visit then return end
+    -- A revocation is a delete order: it ends any visit at once, read or not yet answered.
+    if marketRevoked() then
+        visit.spoiled, visit.revoked = true, true
+        settle("no-consent", false)
+    elseif visit.read and not laneHolds(visit) then
+        settle("no-consent", false)
+    end
 end
 
 -- Whether this client's scan lane is this one, for Scanner.lua's routing.

@@ -1836,10 +1836,14 @@ function B.deleteAsked()
     return false
 end
 
--- The switch turned on in the middle of a visit: what the merchant's open and the delete
--- question would have done had it been on then (the walk itself the switch's notice asks).
+-- The switch turned on in the middle of a visit: what the merchant's open, a destroying spell's
+-- target and the delete question would have done had it been on then.
 function B.switchedOn()
-    if B.merchantShown() then B.merchantOpened() end
+    if B.merchantShown() then
+        B.merchantOpened()
+    elseif B.targeting() then
+        B.run()
+    end
     if B.deleteAsked() then B.springSoon("delete") end
 end
 
@@ -1951,8 +1955,13 @@ end
 -- dealt another slot would carry the last slot's padlock and cover until the next frame; a
 -- window whose pass follows another walk in the same frame paints its own buttons now and
 -- leaves the rest to the next frame's walk, unless the input style or the spell's target moved
--- since that walk, which every window's covers read: then every window is walked now.
+-- since that walk, which every window's covers read: then every window is walked now. Off, a
+-- pass paints nothing; the first after the switch walks, which takes the bags down.
 function B.repaint(frame)
+    if not B.on() then
+        if not B.resting then B.run() end
+        return
+    end
     if B.walked and B.styleRead() == B.style and B.targeting() == B.targeted then
         B.coverNow = B.covering()
         if B.onScreen(frame) then pcall(B.paintWindow, frame, B.coverNow) end
@@ -2241,7 +2250,7 @@ function B.windowHidden(window)
     if B.choosing and window == B.host then
         B.hostGone = window
         if not BBB.ClientAfter(0, B.hostCheck) then B.hostCheck() end
-    else
+    elseif B.on() then
         B.request()
     end
 end
@@ -2353,15 +2362,22 @@ do
     local lock = BBB.ItemLock
     if type(lock) == "table" and callable(lock.onChange) then
         lock.onChange(function()
-            local on = B.on()
+            local on, walk = B.on(), B.walk
+            B.capFreed()
             if on and B.wasOn ~= true then pcall(B.switchedOn) end
             B.wasOn = on
             if B.choosing and not on then B.stop("lock_off") end
-            B.capFreed()
-            pcall(B.paintJunk)
             -- What is held at a merchant or under a spell's target is covered in the call that
-            -- changed it, whoever changed it; elsewhere the next frame's walk paints it.
-            if on and (B.coverNow or B.targeted or B.choosing) then B.run() else B.request() end
+            -- changed it, whoever changed it; elsewhere the next frame's walk paints it. A walk
+            -- this call already ran painted it.
+            if B.walk == walk then
+                pcall(B.paintJunk)
+                if on and (B.coverNow or B.targeted or B.choosing) then
+                    B.run()
+                elseif on or not B.resting then
+                    B.request()
+                end
+            end
             B.springSoon("soon")
             if callable(BBB.RequestBagMarks) then pcall(BBB.RequestBagMarks, BBB) end
             B.told("lock")

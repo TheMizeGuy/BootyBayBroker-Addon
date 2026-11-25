@@ -99,11 +99,15 @@ function L.freeOrdinary(snap, homes, avoid)
 end
 
 -- Whether a bag takes `stack` for certain: the reagent bag only an item the client reads as a
--- crafting reagent, any other bag as L.fits says.
+-- crafting reagent, and never a bag, any other bag as L.fits says.
 function S.takes(info, stack)
-    if info.reagent then return S.itemAnswer("GetItemInfo", 17, stack.itemId) == true end
+    if info.reagent then
+        return not S.isBag(stack.itemId) and S.itemAnswer("GetItemInfo", 17, stack.itemId) == true
+    end
     return L.fits(info, stack)
 end
+-- ItemLock.lua homes a lock only where this answers yes.
+L.takes = S.takes
 
 -- A free slot of a bag of a special kind the client says takes `stack` (the reagent bag only
 -- for an item it reads as a crafting reagent), one no live lock calls home where there is one.
@@ -111,13 +115,7 @@ function L.freeFitting(snap, homes, avoid, stack)
     local spare
     for _, bag in ipairs(snap.order or {}) do
         local info = snap.bags[bag]
-        local takes = false
-        if info and info.reagent then
-            takes = S.itemAnswer("GetItemInfo", 17, stack.itemId) == true
-        elseif info and not info.ordinary then
-            takes = L.fits(info, stack)
-        end
-        if takes then
+        if info and not info.ordinary and S.takes(info, stack) then
             for slot = 1, info.slots do
                 local key = L.slotKey(bag, slot)
                 if snap.at[key] == nil and not (avoid and avoid[key]) then
@@ -214,9 +212,11 @@ function L.planOne(r, stack, snap, standing, homes, ctx)
     local fit = L.freeFitting(snap, homes, ctx.avoid, occupant)
     local function open(at) return at ~= nil and not homes[L.slotKey(at.bag, at.slot)] end
     local free = (open(fit) and fit) or (open(plain) and plain) or fit or plain
-    -- Bags full: a held occupant of another item, out of its own home, swaps with the stack
-    -- whose home it fills; that merges nothing and puts one more lock home.
-    if plain == nil and held and differs and fromBag and S.takes(fromBag, occupant) then
+    -- A held occupant of another item, out of its own home, swaps with the stack whose home it
+    -- fills where the swap puts both home, and in full bags wherever it lands: that merges
+    -- nothing and puts one more lock home.
+    local mutual = held and held.homeBag == stack.bag and held.homeSlot == stack.slot
+    if (plain == nil or mutual) and held and differs and fromBag and S.takes(fromBag, occupant) then
         return { from = from, to = L.pos(occupant), tried = r.guid }
     end
     if free == nil then
@@ -269,7 +269,7 @@ end
 -- takes it, to a third stack's place by a trade the held stack then makes too), as does
 -- a held stack standing in another's home. A stack at its home is never moved, and no move
 -- targets a home another live lock stands in, but for two held stacks in each other's homes
--- in full bags.
+-- and, in full bags, a held stack out of its own home.
 -- Moves that need no detour go first, so a detour never parks a stack in the home of a lock
 -- that could have gone straight there.
 function L.plan(records, snap, ctx)
@@ -430,7 +430,7 @@ function S.arm()
     -- A lock a merge made in a window that is over takes its home where that window left it,
     -- before this sort moves it.
     if not L.sortWindowOpen() and L.homeAll() then
-        L.settleHomes(L.records(), L.young, {}, {})
+        L.settleHomes(L.records(), L.young, {}, {}, L.snapshot())
         L.notify()
     end
     -- The player's own Clean Up click is never the re-sort the breaker is for.
@@ -622,9 +622,9 @@ end
 -- A drop that emptied the cursor moved nothing until the stack reads where it was dropped.
 -- Once the pair's two slots are out of use: there, it counts; with no bag report for their
 -- bags since and the bags as they read at the pair, the server turned the swap down, and the
--- stack is tried where it stands; else the sort moved things since, and the drop landed
--- first. At the sort's call every slot reads in use, so only the stack's GUID in the target
--- counts it there.
+-- stack the move was for is tried where it stands; else the sort moved things since, and the
+-- drop landed first. At the sort's call every slot reads in use, so only the stack's GUID in
+-- the target counts it there.
 function S.confirm(window, snap)
     local pending = window and window.pending
     if pending == nil then return end
@@ -642,8 +642,9 @@ function S.confirm(window, snap)
     local landed = snap.byGuid[guid]
     if not (landed and landed.bag == pending.to.bag and landed.slot == pending.to.slot)
         and pending.updates == 0 and S.unchanged(pending.where, snap) then
-        window.tried[guid] = true
-        window.left[guid] = S.spot(guid, pending.from)
+        local mover = pending.mover or guid
+        window.tried[mover] = true
+        window.left[mover] = S.spot(mover, pending.start or pending.from)
         L.trace("skip", "turned_down")
         return
     end
@@ -663,6 +664,11 @@ function S.pair(window, move, now, snap)
         window.again = true
     end
     if not S.still(from) or not okTo then return end
+    -- The stack the move is for: the one picked up, or the target where the occupant is dropped
+    -- on it. It starts where it stands and lands at the pair's other slot.
+    local mover = move.tried or from.guid
+    local start, land = from, to
+    if mover == to.guid then start, land = to, from end
     S.lastPairAt, S.pairCalls = now, S.calls
     L.trace("pair", from.bag, from.slot, to.bag, to.slot, S.short(from.guid))
     pcall(pickup, from.bag, from.slot)
@@ -690,14 +696,14 @@ function S.pair(window, move, now, snap)
     -- A drop the client refused leaves the stack on the cursor: nothing moved.
     if Containers.cursorHeld() then
         pcall(clear)
-        window.tried[from.guid] = true
-        window.left[from.guid] = S.spot(from.guid, from)
+        window.tried[mover] = true
+        window.left[mover] = S.spot(mover, start)
         window.again = true
         return
     end
     if move.tried then
         window.tried[move.tried] = true
-        window.left[move.tried] = S.spot(move.tried, to)
+        window.left[move.tried] = S.spot(move.tried, land)
     end
     local where = { n = 0 }
     for _, stack in ipairs(snap.stacks) do
@@ -706,7 +712,8 @@ function S.pair(window, move, now, snap)
         end
     end
     window.pending = { guid = from.guid, from = { bag = from.bag, slot = from.slot },
-        to = { bag = to.bag, slot = to.slot }, at = now, where = where, updates = 0 }
+        to = { bag = to.bag, slot = to.slot }, at = now, where = where, updates = 0,
+        mover = mover, start = { bag = start.bag, slot = start.slot } }
 end
 
 function S.issue(window, move, now, snap)
@@ -899,7 +906,20 @@ L.onLook = function(snap)
     S.look(snap)
 end
 
+-- Whether the client has a loot window open, as it answers now: the game's loot frame shown, or
+-- loot listed (an auto-loot or another addon's loot frame shows none of the game's).
+function S.lootOpen()
+    if L.shown("LootFrame") then return true end
+    local count = rawget(_G, "GetNumLootItems")
+    if not L.callable(count) then return false end
+    local ok, n = pcall(count)
+    n = ok and BBB.PlainValue(n) or nil
+    return L.whole(n) and n > 0
+end
+
 L.onSwitch = function()
+    -- Off with no lock stored no loot window's open or close was heard.
+    S.loot = S.lootOpen()
     if S.stood ~= nil and S.switchOn() and L.enabled() then S.resume() end
     if not S.active() then S.close(S.window, "off") end
 end

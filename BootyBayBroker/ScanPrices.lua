@@ -470,11 +470,18 @@ end
 -- and game version, or the key alone with none open. Another addon's answer (an envelope
 -- with an `origin`) is never this client's to hand on: while it is the open snapshot, the
 -- upload export of the player's own last sweep is offered in its place, under the same
--- window rules. `stampOnly` skips the copy.
+-- window rules. `stampOnly` skips the copy. An install whose market lane is withheld
+-- (Bridge.lua SweepKeptHere) offers nothing at all, its older export included.
 function BBB:ScanSnapshotForPeers(stampOnly)
     local key = scanExportKey()
     -- Only the upload realm's key is ever offered: a scan key it is not never leaves here.
     if key ~= scanKeyMemo then return nil, nil, nil, nil end
+    -- Asked by the snapshot's own market, so a moment the live region is unread hands
+    -- nothing out.
+    local region = type(key) == "string" and key:match("^(.-)/") or nil
+    if region and type(BBB.SweepKeptHere) == "function" and BBB:SweepKeptHere(region) then
+        return nil, nil, key, nil
+    end
     local prices, at = openScanPrices()
     if not prices or not key or key ~= scanPriceKey or type(scanPriceEnvelope) ~= "table" then
         return nil, nil, key, nil

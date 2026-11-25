@@ -643,6 +643,9 @@ BBB.APP_INFO_REFUSALS = {
 }
 
 local appInfoRefusal = nil
+-- Whether the payload last refused as "unsequenced" carried no policy at all (no
+-- generation and no lane key: the packaged placeholder), for BBB:SweepKeptHere.
+local unsequencedBare = false
 
 local function refuseAppInfo(reason)
     appInfoRefusal = reason
@@ -658,13 +661,24 @@ end
 
 -- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua), the
 -- sightings capture (Sightings.lua) and the world-facts capture (WorldFacts.lua), which
--- listen for their events only while armed.
+-- listen for their events only while armed, and holds a whole-market read under way to
+-- the lane as it now stands (ReplicateScan.lua).
 local function appInfoAccepted(self)
     for _, name in ipairs({ "ItemFlowPolicyChanged", "SightingsPolicyChanged",
-        "WorldFactsPolicyChanged" }) do
+        "WorldFactsPolicyChanged", "ReplicateLaneMoved" }) do
         local changed = self[name]
         if type(changed) == "function" then pcall(changed, self) end
     end
+end
+
+-- Carry out a revocation's delete for the policy in force where no resettle may follow (a
+-- policy accepted outside a live receive, or in a receive refused after it). The login and
+-- LiveResettle carry out their own, for the policy a whole batch settled on, and tell the
+-- price surfaces.
+local function carryOutPolicy(self)
+    if pendingAppInfo ~= nil or rawget(self, "db") == nil then return end
+    local apply = self.ApplyCollectionPolicy
+    if type(apply) == "function" then pcall(apply, self) end
 end
 
 -- ── The release switch, held for the session ────────────────────────────────
@@ -742,7 +756,15 @@ local function applyAppInfo(self, payload)
     if floor ~= nil and not hasFloor then return refuseAppInfo("floor_unreadable") end
 
     if sequence == nil then
-        if hasFloor then return refuseAppInfo("unsequenced") end
+        if hasFloor then
+            unsequencedBare = payload.collectionGeneration == nil
+            for key, value in pairs(appInfoSemanticTuple(payload)) do
+                if key ~= "tupleVersion" and key ~= "rule" and value ~= nil then
+                    unsequencedBare = false
+                end
+            end
+            return refuseAppInfo("unsequenced")
+        end
         self.appInfo = payload
         holdFamiliesOff(payload, true)
         applyAppInfoWatermarks(payload)
@@ -932,7 +954,10 @@ local function applyData(self, dataType, key, chunk)
         -- writes. `policySequence` does, persisted as a floor beside the semantic tuple:
         -- unsequenced APP_INFO is valid only while no floor was ever accepted, and a
         -- corrupt floor fails closed.
-        if applyAppInfo(self, payload) then live.arrivals.APP_INFO = true end
+        if applyAppInfo(self, payload) then
+            live.arrivals.APP_INFO = true
+            carryOutPolicy(self)
+        end
     elseif dataType == "WORKFLOW_PLAN" then
         -- `key` is ignored: a plan is account-scoped. The one place a plan enters the
         -- addon, after the shared decode, sandbox, fault report and type check above.
@@ -968,7 +993,8 @@ end
 function BBB:BeginLiveReceive()
     live.receive = {
         APP_INFO = {}, WORKFLOW_PLAN = {}, prices = {}, unreadable = {},
-        priorRefusal = appInfoRefusal, priorPlanFault = planBridge.planFault(),
+        priorRefusal = appInfoRefusal, priorBare = unsequencedBare,
+        priorPlanFault = planBridge.planFault(),
         priorFamiliesOff = familiesOff.added,
     }
     return true
@@ -988,15 +1014,20 @@ function BBB:EndLiveReceive(discard)
     local refused = nil
     if discard or held.unreadable.APP_INFO then refused = "unreadable" end
     if not refused and #held.APP_INFO == 0 then refused = "unsequenced" end
+    local accepted = false
     for _, payload in ipairs(held.APP_INFO) do
         if refused then
             holdFamiliesOff(payload, false)
         elseif not applyAppInfo(self, payload) then
             refused = appInfoRefusal or "unreadable"
+        else
+            accepted = true
         end
     end
     if refused then
-        appInfoRefusal = held.priorRefusal
+        -- A policy accepted before the refusal stays in force with no resettle to come.
+        if accepted then carryOutPolicy(self) end
+        appInfoRefusal, unsequencedBare = held.priorRefusal, held.priorBare
         planBridge.restorePlanFault(held.priorPlanFault)
         local shell = self.UI
         if familiesOff.added > held.priorFamiliesOff and type(shell) == "table"
@@ -1551,11 +1582,51 @@ function BBB:ScanCollectionAllowed(region)
     return self:MarketCollectionConsented() and self:IsScanUploadSupported(region)
 end
 
+-- Is this a WoW Forever install the desktop app has written whose market lane it WITHHOLDS,
+-- the key omitted (signed out, no generation, a grant in flight, or an addon manager's
+-- placeholder over the floor), on a market a consented install would upload? Its sweeps are
+-- KEPT HERE: the local store alone, marked, never exported (ReplicateScan.lua's kept visit,
+-- ScanStore.lua StoreExport). Every unknown answers false, a raise included: a payload
+-- still queued, an unreadable store, policy or floor, a policy refused for any reason but
+-- "unsequenced", a market key that is anything but absent. With no policy in force only the
+-- packaged placeholder refused over a valid floor opens it, and only where the policy the
+-- floor recorded left the market absent or granted.
+local function sweepKeptHere(self, region)
+    if self:GetGameVersion() ~= "forever" or self:IsScanUploadSupported(region) ~= true then
+        return false
+    end
+    if pendingAppInfo ~= nil then return false end
+    local g = appInfoStore(self)
+    if not g then return false end
+    local raw = rawget(self, "appInfo")
+    if raw ~= nil and type(raw) ~= "table" then return false end
+    local floor = g.appDataPolicySequenceFloor
+    if floor ~= nil and not validSafeInteger(floor) then return false end
+    if appInfoRefusal ~= nil and appInfoRefusal ~= "unsequenced" then return false end
+    if self:MarketCollectionConsented() then return false end
+    if not self:CollectionPolicyUnwritten() then
+        return policy(self).marketCollectionEnabled == nil
+    end
+    if floor == nil or appInfoRefusal ~= "unsequenced" or not unsequencedBare then
+        return false
+    end
+    local held = g.appDataPolicySemanticTuple
+    if type(held) ~= "table" then return false end
+    local market = held.marketCollectionEnabled
+    return market == nil or market == true
+end
+
+function BBB:SweepKeptHere(region)
+    local ok, kept = pcall(sweepKeptHere, self, region)
+    return ok and kept == true
+end
+
 -- May this client run an auction-house SWEEP at all? The scan-permission seam every
 -- sweep entry asks (Scanner.lua's automatic start, `/bbb scan` and retry;
--- ReplicateScan.lua's visit and write). Two disjoint ways in: a consented install
--- sweeps for the upload (ScanCollectionAllowed), and a STANDALONE install sweeps for
--- its own prices into the local store the helper never reads. Both need
+-- ReplicateScan.lua's visit and write). Disjoint ways in: a consented install sweeps
+-- for the upload (ScanCollectionAllowed), and a STANDALONE install, or a WoW Forever
+-- install whose market lane the desktop app withholds (SweepKeptHere), sweeps for its
+-- own prices into the local store the helper never reads. Each needs
 -- IsScanUploadSupported. A market with no scan lane, and a Retail market, sweep only into
 -- that local store (Constants.lua LocalSweepOnlyMarket, RetailOwnScanMarket), unless the
 -- desktop app's policy turns the market off: Core.lua ApplyCollectionPolicy clears that
@@ -1563,6 +1634,7 @@ end
 -- a sweep may upload still asks ScanCollectionAllowed.
 function BBB:ScanSweepAllowed(region)
     if self:ScanCollectionAllowed(region) then return true end
+    if self:SweepKeptHere(region) then return true end
     if self:LocalSweepOnlyMarket(region) or self:RetailOwnScanMarket(region) then
         local p = policy(self)
         return not (p and p.marketCollectionEnabled == false)

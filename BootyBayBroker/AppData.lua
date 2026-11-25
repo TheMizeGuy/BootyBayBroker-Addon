@@ -32,7 +32,8 @@
 -- ever written to (no policy here AND no `appDataPolicySequenceFloor`), the addon runs
 -- STANDALONE (Bridge.lua IsStandalone). Extracting the ZIP over a helper-managed folder
 -- is NOT standalone: the persisted floor refuses this placeholder as unsequenced, and
--- every lane stays shut until the app's next sync and a /reload.
+-- every upload lane stays shut until the app's next sync and a /reload. On WoW Forever the
+-- player's own scan still runs there, kept on this computer (Bridge.lua SweepKeptHere).
 
 local _, BBB = ...
 if not BBB or not BBB.LoadData then return end

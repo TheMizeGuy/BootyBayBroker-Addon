@@ -498,6 +498,21 @@ local SCAN_TEXT = {
         return label("UI_DOCK_SCAN_SHARING_OFF",
             "Open the BootyBayBroker desktop app, follow its prompts, then press Reload.")
     end,
+    -- /bbb status's own sentence for an install whose sweeps are kept here because the
+    -- desktop app withholds its market lane (`BBB:SweepKeptHere`): the hover of the open
+    -- tab's state title, which names no Reload press since none is drawn. nil elsewhere.
+    kept = function()
+        if ask("SweepKeptHere") ~= true then return nil end
+        if ask("CollectionPolicyUnwritten") == true then
+            return label("STATUS_POLICY_UNWRITTEN",
+                "The desktop app has not written its settings to this install yet (an addon manager"
+                .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
+                .. "."
+        end
+        return label("STATUS_SCAN_SHARING_OFF",
+            "Auction scans are not collected; open the BootyBayBroker"
+            .. " desktop app and follow its prompts, then /reload") .. "."
+    end,
 }
 
 local SCAN_PAIR = {
@@ -621,6 +636,7 @@ local function neutralWantsNewerApp()
     if faction ~= "Alliance" and faction ~= "Horde" then return false end
     local region = ask("GetUploadRegionKey")
     return type(region) == "string" and ask("LocalSweepOnlyMarket", region) == false
+        and ask("SweepKeptHere", region) ~= true
 end
 
 -- The scanner's refusal sentence at a neutral house, the one `/bbb scan` prints there, as
@@ -912,6 +928,11 @@ local function scanVerdict()
     elseif reason == "replicate-unresolved" then
         return label("UI_DOCK_SCAN_PARTIAL", "The game could not read some listings."),
             "warn", SCAN_STATE.partial
+    elseif reason == "no-consent" then
+        -- The market lane moved under the visit (ReplicateScan.lua laneHolds). One that
+        -- ended before it was sent ("lane-moved") stands as no scan at all.
+        return label("SCANMSG_SCAN_FAILED", "Scan failed, so nothing was saved."),
+            "warn", SCAN_STATE.stopped
     elseif reason == "replicate-row-cap" then
         -- A different partial: the client answered every listing and the addon's own
         -- export ceiling refused the rest (40,000 rows off Forever; on it 200,000, or the
@@ -1366,6 +1387,14 @@ local function paintScan(view)
     if state ~= nil then
         if state.title then pcall(state.title.SetResolver, state.title, title) end
         if state.badge then pcall(state.badge.SetState, state.badge, tone) end
+        -- The title answers the pointer only where its hover has something to say.
+        local hovers = SCAN_TEXT.kept() ~= nil
+        if state._hovers ~= hovers then
+            state._hovers = hovers
+            if not call(state, "SetMouseMotionEnabled", hovers) then
+                call(state, "EnableMouse", hovers)
+            end
+        end
     end
     showCell(view.phase, view.phaseResolver, detail ~= nil)
     -- The gates, read ONCE for the whole paint, in the order the lane itself refuses:
@@ -1702,6 +1731,14 @@ local SCAN_SURFACE = {
                 call(view.state.badge, "ClearAllPoints")
                 call(view.state.badge, "SetPoint", "LEFT", view.state.title, "LEFT",
                     -indent, 0)
+            end
+            if type(UI.AttachTooltip) == "function" then
+                local state = view.state
+                UI.AttachTooltip(state, {
+                    captionFn = function() return state.title and state.title:GetText() end,
+                    reasonFn = SCAN_TEXT.kept,
+                    reasonOnly = true,
+                })
             end
         end
 

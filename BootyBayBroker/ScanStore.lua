@@ -45,7 +45,8 @@ do
     -- (BBB.SCAN_SV_SCHEMA_LARGE): an older desktop app cuts a larger file at 200,000 rows
     -- in file order, and skips that stamp whole even under a figure a newer one left
     -- behind. A sweep no desktop app uploads (a standalone install, a market only the
-    -- player's own sweep prices) gains nothing from a figure, so it never takes one.
+    -- player's own sweep prices, an install whose market lane is withheld) gains nothing
+    -- from a figure, so it never takes one.
     local function foreverFigure()
         local ok, figure = pcall(function()
             local large = BBB.SCAN_SV_SCHEMA_LARGE
@@ -59,6 +60,7 @@ do
             if type(figure) ~= "number" or figure <= SCAN_FOREVER_MAX_ROWS
                 or (type(BBB.IsStandalone) == "function" and BBB:IsStandalone())
                 or (type(BBB.LocalSweepOnlyMarket) == "function" and BBB:LocalSweepOnlyMarket())
+                or (type(BBB.SweepKeptHere) == "function" and BBB:SweepKeptHere())
             then
                 return nil
             end
@@ -726,7 +728,7 @@ function BBB:GetLastScanOutcome()
         parked    = lastOutcome.parked,     -- saveResumePoint actually WROTE a cursor
         stored    = lastOutcome.stored,     -- StoreExport's first return
         -- WHY this sweep ended badly: StoreExport's refusal enum verbatim
-        -- ("kept-better", "no-clock", "identity", "ruleset"), "sweep-failed" from a
+        -- ("kept-better", "no-clock", "identity", "ruleset", "no-consent"), "sweep-failed" from a
         -- swallowed error, or "no-whole-item" (settleEmpty). A reader that matches must
         -- let an unknown value fall through.
         reason    = lastOutcome.reason,
@@ -741,7 +743,8 @@ function BBB:GetLastScanOutcome()
         manual    = lastOutcome.manual,
         -- "Neutral" where the rows went to a neutral goblin house's own market.
         house     = lastOutcome.house,
-        -- "foreign" where the store took another addon's answer (ReplicateScan.lua).
+        -- "foreign" where the store took another addon's answer, "kept" a sweep read while
+        -- the market lane was withheld (ReplicateScan.lua).
         origin    = lastOutcome.origin,
         -- The sweep's longest single piece of work and the time its store took, in ms
         -- off debugprofilestop; nil where the client has no profiler (/bbb perf).
@@ -805,6 +808,8 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
     elseif reason == "no-clock" then
         BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
             "Not saved: the game gave no server time (%s read).", captured))
+    elseif reason == "no-consent" then
+        BBB:Print(BBB.LocaleLabel("SCANMSG_SCAN_FAILED", "Scan failed, so nothing was saved."))
     else
         BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY",
             "Not saved: realm or faction could not be read (%s read).", captured))
@@ -1098,13 +1103,16 @@ function shared.identityBankable()
     if not (okFaction and (faction == "Alliance" or faction == "Horde")) then return false end
     if kind == "upload" then return true end
     local okLocal, kept = pcall(localStoreOnly)
-    return okLocal and kept == true
+    if okLocal and kept == true then return true end
+    -- A sweep kept on this computer while the market lane is withheld writes there too.
+    local okKept, keptHere = pcall(BBB.SweepKeptHere, BBB)
+    return okKept and keptHere == true
 end
 
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
 -- unless a fragment would replace a larger, still-fresh one. Returns false and the
--- refusal ("identity", "ruleset", "no-clock", "kept-better"), or true, nil, the key
--- written and the envelope. `stats.house` "Neutral" names a neutral goblin house's own market.
+-- refusal ("identity", "ruleset", "no-clock", "kept-better", "no-consent"), or true, nil,
+-- the key written and the envelope. `stats.house` "Neutral" names a neutral goblin house's own market.
 -- `stats.complete` is the wire label, `stats.walked` retention-only (never written); a
 -- proven hole clears both. `stats.takenFrameOnly` selects the shorter keep-better window.
 -- `stats.scanType` and `stats.startedAt` are the producer's own: the mechanism and the
@@ -1112,7 +1120,8 @@ end
 -- that keeps no rows read) in place of #rows, and `stats.priceSummaryPacked` (chunks a
 -- producer packed in its own turns) in place of packing the summary here.
 -- `stats.localOnly` sends the write to the local store whatever the install, and
--- `stats.origin` ("foreign") marks that envelope as another addon's answer.
+-- `stats.origin` marks that envelope: "foreign" another addon's answer, "kept" a sweep
+-- read while the market lane was withheld.
 local function StoreExport(rows, region, stats)
     local self = BBB
     region = region or BBB:GetUploadRegionKey()
@@ -1131,6 +1140,10 @@ local function StoreExport(rows, region, stats)
     local faction = BBB:GetFactionKey()
     if faction ~= "Alliance" and faction ~= "Horde" then return false, "identity" end
     local localOnly = (stats and stats.localOnly == true) or localStoreOnly(region)
+    -- While the market lane is withheld nothing reaches the upload store, whoever writes.
+    if not localOnly and type(BBB.SweepKeptHere) == "function" and BBB:SweepKeptHere(region) then
+        return false, "no-consent"
+    end
     -- A scan key the upload realm is not keys the local store alone.
     if kind ~= "upload" and not localOnly then return false, "identity" end
     local exports = self:GlobalTable(localOnly and LOCAL_SCAN_STORE or "exports")
@@ -1719,9 +1732,10 @@ end
 -- only where its count matches `rows`), stats. A sweep that keeps no rows hands an empty
 -- `rows` with rowCount (the listings it read), summaryPacked (its own summary chunks)
 -- and ownedPrices (its map is adopted as the snapshot, not copied: it is done with it).
--- localOnly keeps the write in the local store whatever the install, and origin
--- ("foreign") marks another addon's answer: unless a player's press adopted it, it says
--- nothing, and where it stored nothing it leaves the last verdict as it was.
+-- localOnly keeps the write in the local store whatever the install, and origin marks
+-- the envelope: "foreign" another addon's answer, which unless a player's press adopted it
+-- says nothing and, where it stored nothing, leaves the last verdict as it was; "kept" a
+-- sweep read while the market lane was withheld, which reports as any own sweep.
 -- Returns (stored, refusal).
 function records.store(rows, opts)
     opts = opts or {}
@@ -1742,7 +1756,7 @@ function records.store(rows, opts)
         stats.rowCount = stated
     end
     if type(opts.summaryPacked) == "table" then stats.priceSummaryPacked = opts.summaryPacked end
-    local origin = opts.origin == "foreign" and "foreign" or nil
+    local origin = (opts.origin == "foreign" or opts.origin == "kept") and opts.origin or nil
     stats.localOnly = opts.localOnly == true or nil
     stats.origin = origin
     local stored, reason, key, envelope = StoreExport(rows, opts.region, stats)
@@ -1754,7 +1768,7 @@ function records.store(rows, opts)
     if stored and opts.house == nil and records.sweepIsFeed() then
         setAsideLowListings(rows, opts.priceMap, key, envelope)
     end
-    if origin and not manual then
+    if origin == "foreign" and not manual then
         if not stored then return stored, reason end
     else
         reportStoreOutcome(stats.complete and true or false, stored, reason, count,
