@@ -2306,11 +2306,24 @@ function sell.boughtBackHere(slot, memo)
     return memo.back[slot.id .. ":" .. variant] == true
 end
 
+-- Whether a held leveling route keeps the stack (Leveling.lua, WoW Forever): read once a
+-- memo, so the list reads the bags once and the click's own verdict reads them again.
+function sell.kept(self, slot, memo)
+    if memo.keep == nil then
+        local ok, walk = false, nil
+        if callable(self.LevelingKeptStacks) then ok, walk = pcall(self.LevelingKeptStacks, self) end
+        memo.keep = ok and type(walk) == "table" and type(walk.kept) == "table" and walk or false
+    end
+    local row = memo.keep and memo.keep.kept[slot.bag]
+    return type(row) == "table" and row[slot.slot] ~= nil
+end
+
 function sell.judge(self, slot, memo, want)
     local id = slot.id
     if id == nil or slot.noValue == true or sell.boughtBackHere(slot, memo) then return nil end
     local vendorUnit = stackSellValue(id, slot.link)
     if vendorUnit == nil or vendorUnit <= 0 then return nil end
+    if sell.kept(self, slot, memo) then return nil end
     local rule, unit, basis, quote = nil, nil, nil, nil
     if want ~= "bound" then
         local limit = sell.limit(id, vendorUnit)
@@ -4192,6 +4205,8 @@ end
 -- The dock's press: the window's Vendor section on the tab the dock names, held while the
 -- section is on screen so its own choice does not override it, and never kept past that.
 local function openVendorTab(tab)
+    -- A Vendor section the player hid is not opened (the press stands greyed, saying so).
+    if callable(UI.SectionReachable) and not UI.SectionReachable("vendor") then return end
     if callable(BBB.ShowUIWindow) and BBB:ShowUIWindow() and callable(UI.WindowFrame) then
         local win = UI.WindowFrame()
         if win and callable(win.Select) then pcall(win.Select, win, "vendor") end
@@ -5831,6 +5846,10 @@ local function buildDock(owner, container)
                 or TEXT.openHistory)
             call(container.barOpen, "SetWords", openTab == "plan" and TEXT.openTasks
                 or TEXT.openHistory)
+        end
+        if callable(UI.SectionPress) then
+            UI.SectionPress(container.open, "vendor")
+            UI.SectionPress(container.barOpen, "vendor")
         end
         local warned = paintWarnings()
         local poolless = noPricePool(owner)

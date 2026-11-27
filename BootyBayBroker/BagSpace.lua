@@ -79,6 +79,7 @@ function P.leftOutReason(s, kept, toolIds, objectives)
     end
     if s.quality == nil or s.vendor == nil or s.name == nil then return "loading" end
     if kept[s.itemId] then return "kept" end
+    if s.route then return "route" end
     if s.quest or s.classId == 12 or P.named(objectives, s.name) then return "quest" end
     if s.bound or s.neverListable then return "bound" end
     if s.hasLoot then return "opens" end
@@ -537,6 +538,18 @@ function P.foreverPlain(id)
     return ok and listed == false
 end
 
+-- Whether a held leveling route keeps the stack (Leveling.lua, WoW Forever), read once a walk.
+function P.routeKept(bag, slot, memo)
+    if type(memo) ~= "table" then return false end
+    if memo.keep == nil then
+        local ok, walk = false, nil
+        if callable(BBB.LevelingKeptStacks) then ok, walk = pcall(BBB.LevelingKeptStacks, BBB) end
+        memo.keep = ok and type(walk) == "table" and type(walk.kept) == "table" and walk or false
+    end
+    local row = memo.keep and memo.keep.kept[bag]
+    return type(row) == "table" and row[slot] ~= nil
+end
+
 -- One slot as the ranking takes it, or nil for an empty slot. `light` reads identity and
 -- the stack size alone.
 function P.readStack(api, bag, slot, memo, light)
@@ -550,6 +563,7 @@ function P.readStack(api, bag, slot, memo, light)
     local guid, guidRaised = P.guidAt(location)
     r.guid, r.unsure = guid, locationRaised or guidRaised
     r.held = BBB.Containers.playerHeld(bag, slot)
+    r.route = P.routeKept(bag, slot, memo)
     if r.link ~= nil then r.maxStack = P.maxStackOf(r.link, memo) end
     local id = P.whole(r.itemId, 1, P.MAX_ITEM_ID)
     r.itemId = id

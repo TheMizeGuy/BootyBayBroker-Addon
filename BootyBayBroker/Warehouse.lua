@@ -2601,6 +2601,8 @@ local function lockHover(parent, region, count)
 end
 
 local function openRulesTab()
+    -- A Warehouse section the player hid is not opened (the press stands greyed, saying so).
+    if callable(UI.SectionReachable) and not UI.SectionReachable("warehouse") then return end
     if callable(BBB.ShowUIWindow) and BBB:ShowUIWindow() and callable(UI.WindowFrame) then
         local win = UI.WindowFrame()
         if win and callable(win.Select) then pcall(win.Select, win, "warehouse") end
@@ -2699,6 +2701,7 @@ local function buildDock(owner, container)
         container.waitsOnBank = #steps == 0 and not info.bankOpen
             and ((type(rows) == "table" and #rows > 0) or (info.pullsWaiting or 0) > 0)
         container.rules = info.rules
+        if callable(UI.SectionPress) then UI.SectionPress(container.edit, "warehouse") end
         local planWaiting = ask(owner, "LogisticsTaskListWaiting", "warehouse") or 0
         container.planWaiting = planWaiting
         if planWaiting == 1 then

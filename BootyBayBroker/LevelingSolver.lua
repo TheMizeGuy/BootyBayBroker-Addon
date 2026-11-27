@@ -34,6 +34,7 @@
 -- point; on short routes also relocations of held-stock points and compound steps over the
 -- open state). A second search, inside a share of the first's work, starts again from routes
 -- that bring a maker and a recipe using its product in together, which no single change does.
+-- On short routes a last pass gives runs of points across steps to one recipe.
 -- An instance with few enough assignments has every one walked instead.
 -- Given `instance.tidy` (shares of the objective per change, per change removing a tentative
 -- recipe, and in all), a last phase trades those few copper for fewer steps: it merges a
@@ -81,6 +82,9 @@ local FINE_POINTS = 48
 local KICK_ROUNDS = 4
 local KICK_SWEEPS = 3
 local KICK_WORK = 60000
+-- The windows pass on such routes: its rounds, and its work cap, the walk-judged search it
+-- runs after each round's change included.
+local WINDOW_ROUNDS, WINDOW_WORK = 8, 60000
 -- Up to this many walked points, every assignment is walked and the best is the route. It
 -- covers every golden case the reference answers by walking every assignment, so on those
 -- the two agree by construction, not by the search's reach.
@@ -211,7 +215,7 @@ end
 
 local KNOWN_FIELDS = {
     id = true, yellow = true, grey = true, from = true, fee = true, needs = true,
-    reagents = true, output = true, effort = true,
+    reagents = true, output = true, effort = true, bars = true,
 }
 
 local function pairOf(g)
@@ -267,9 +271,21 @@ local function readRecipe(raw, idCount, oneOffs)
         if not item then return nil end
         output = { item = item, qty = qty }
     end
+    -- Skills where the recipe may not serve a point, as ranges from one skill up to, not
+    -- including, another; it still makes its product for other points there.
+    local bars
+    if raw.bars ~= nil then
+        if type(raw.bars) ~= "table" then return nil end
+        bars = {}
+        for _, b in ipairs(raw.bars) do
+            local a, z = type(b) == "table" and b[1] or nil, type(b) == "table" and b[2] or nil
+            if not (isInt(a) and isInt(z)) or a >= z then return nil end
+            bars[#bars + 1] = { a, z }
+        end
+    end
     return {
         id = id, yellow = yellow, grey = grey, from = from, fee = fee, effort = effort, needs = needs,
-        reagents = reagents, output = output, raw = raw,
+        reagents = reagents, output = output, bars = bars, raw = raw,
     }
 end
 
@@ -418,7 +434,17 @@ local function prepare(instance)
         pace(P)
         rec.lo = rec.from > skill and rec.from or skill
         rec.hi = rec.grey < target and rec.grey or target
-        local serves = rec.grey > 0 and rec.lo < rec.hi
+        -- The window's barred points, by their place in it; a window barred throughout serves none.
+        local barred, nBarred = nil, 0
+        for _, b in ipairs(rec.bars or {}) do
+            for s = b[1] > rec.lo and b[1] or rec.lo, (b[2] < rec.hi and b[2] or rec.hi) - 1 do
+                barred = barred or {}
+                if not barred[s - rec.lo + 1] then barred[s - rec.lo + 1], nBarred = true, nBarred + 1 end
+            end
+        end
+        rec.barred = barred
+        if barred then P.barred = true end
+        local serves = rec.grey > 0 and rec.lo < rec.hi and nBarred < rec.hi - rec.lo
         local missing
         for j = 1, #rec.reagents do
             if not sourceable(P, rec.reagents[j].item, { [rec] = true }, 0) then
@@ -488,7 +514,8 @@ end
 -- effort, stock ignored); with no buy price and no open maker, the cheapest closed maker,
 -- whose fee and one-offs are then paid. Ties go to buying, then to the lower recipe id.
 -- `isOpen(m)` says whether a maker's fee and one-offs are already paid. The rule answers
--- the kind, the unit cost, the maker, and the money in that unit cost (it less the effort).
+-- the kind, the unit cost, the maker, the money in that unit cost (it less the effort), and
+-- the money of a unit the maker it would choose makes, whichever kind it answers.
 
 local function inPath(path, m)
     for i = 1, #path do
@@ -531,7 +558,7 @@ local function newSourcing(P, isOpen)
         local hit = slot[key]
         if hit then
             if not hit[1] then return nil end
-            return hit[1], hit[2], hit[3], hit[4]
+            return hit[1], hit[2], hit[3], hit[4], hit[5]
         end
         local open, openUnit, openMoney, closed, closedUnit, closedMoney
         if #path - 1 < MAX_MAKER_DEPTH and spent < MAKER_BUDGET then
@@ -575,9 +602,10 @@ local function newSourcing(P, isOpen)
         elseif closed then
             kind, unit, maker, money = "make", closedUnit, closed, closedMoney
         end
-        slot[key] = { kind, unit, maker, money }
+        local made = openMoney or closedMoney
+        slot[key] = { kind, unit, maker, money, made }
         if not kind then return nil end
-        return kind, unit, maker, money
+        return kind, unit, maker, money, made
     end
     return decide
 end
@@ -849,7 +877,7 @@ local function walk(P, assign, detail, draws, base, x0, saves, sameOpen)
         if rec then
             local s = skill + k - 1
             local inv = rec.inv and rec.inv[s - rec.lo + 1]
-            if not inv or inv == huge then
+            if not inv or inv == huge or (rec.barred and rec.barred[s - rec.lo + 1]) then
                 P.lost = P.lost + walked
                 return nil, "infeasible", { recipe = rec.id, skill = s, why = "never_usable" }
             end
@@ -1046,11 +1074,11 @@ local function computeCosts(P, rec)
         credit = out.qty * (c or sell)
         if not c or lessEq(c, sell) then vend = rec.vend end
     end
-    local inv, effort, lose = rec.inv, rec.effort, P.lose
+    local inv, effort, lose, barred = rec.inv, rec.effort, P.lose, rec.barred
     for s = rec.lo, rec.hi - 1 do
         local x = s - rec.lo + 1
-        local c, charge, ok = 0, 0, true
-        for j = 1, #rec.reagents do
+        local c, charge, ok = 0, 0, not (barred and barred[x])
+        for j = 1, ok and #rec.reagents or 0 do
             local g = rec.reagents[j]
             local pr, charged = priceFor(P, g.item, s, rec)
             if not pr then
@@ -1608,13 +1636,15 @@ local function updateBest(P, st, changed, old)
     end
 end
 
--- How much of a coupled price the walk charges the point that uses the item: nothing while
--- the price is the vendor's for an item the route makes (the unit comes from its own stock),
--- the money of the acquisition once the price is the acquisition's, else all of it.
+-- What a coupled price puts into the cost of the point that uses the item, against which the
+-- point's surplus is floored: while the price is the vendor's for an item the route makes, the
+-- unit comes from its own stock and carries what its maker paid for it (the walk charges none
+-- of it, but counts it in the point's cost); the money of the acquisition once the price is the
+-- acquisition's; else all of it.
 local function chargedOf(P, item, price)
     local it = P.items[item]
-    if P.madeHere[item] and lessEq(price, it and it.sell or 0) then return 0 end
-    local kind, unit, _, money = P.decide(item, P.target - 1, {})
+    local kind, unit, _, money, made = P.decide(item, P.target - 1, {})
+    if P.madeHere[item] and lessEq(price, it and it.sell or 0) then return made or 0 end
     if kind and not lessThan(price, unit) then return money end
     return price
 end
@@ -1770,6 +1800,16 @@ local function emptyRoute(instance, P, why)
     return route
 end
 
+-- Whether a recipe may not serve some point from k to j (places in the route).
+local function barredIn(rec, k, j)
+    local barred = rec.barred
+    if not barred then return false end
+    for x = k, j do
+        if barred[x - rec.klo + 1] then return true end
+    end
+    return false
+end
+
 local function finish(P, assign, W, quick)
     local skill, N = P.skill, P.N
     local route = {
@@ -1845,7 +1885,7 @@ local function finish(P, assign, W, quick)
             local opts = P.options[k]
             for o = 1, #opts do
                 local alt = opts[o]
-                if alt ~= rec and alt.khi >= j and open(alt) then
+                if alt ~= rec and alt.khi >= j and open(alt) and not barredIn(alt, k, j) then
                     local sum, obj, n = 0, 0, 0
                     for x = k, j do
                         local c = unitAtMargin(P, W, alt, skill + x - 1)
@@ -2737,6 +2777,18 @@ end
 -- are too many or none is feasible.
 local function exhaustive(P)
     local N, options = P.N, P.options
+    if P.barred then
+        -- Only the recipes each point allows are walked.
+        local allowed = {}
+        for k = 1, N do
+            local list = {}
+            for _, rec in ipairs(options[k]) do
+                if not (rec.barred and rec.barred[k - rec.klo + 1]) then list[#list + 1] = rec end
+            end
+            allowed[k] = list
+        end
+        options = allowed
+    end
     local count = 1
     for k = 1, N do
         local n = #options[k]
@@ -3141,6 +3193,51 @@ local function widen(P, st, pool, coupled)
     stopped(P)
 end
 
+-- Windows: on a short route, a run of two or more points, wherever it starts and ends, given
+-- to one recipe that may serve all of it; every such change is walked and the one that gains
+-- most taken, then the walk-judged search again, while the pass's work lasts. A maker on the
+-- first points of its consumer's span, or held stock spent on a run across steps, gains only
+-- as a whole, which no change of one point or of one step reaches. It starts from the best
+-- route found and takes only what the walk says gains.
+local function windows(P, pool)
+    local N = P.N
+    if N > FINE_POINTS then return end
+    local stop = searchWork(P) + WINDOW_WORK
+    P.searchEnd = stop
+    for _ = 1, WINDOW_ROUNDS do
+        local held = pool.best
+        local base = resumable(P, held)
+        local top, topCand
+        for a = 1, N - 1 do
+            local opts = P.options[a]
+            for o = 1, #opts do
+                local rec = opts[o]
+                local b, whole = a, held[a] == rec
+                while serves(rec, a) and b < N and serves(rec, b + 1) do
+                    b = b + 1
+                    whole = whole and held[b] == rec
+                    if searchWork(P) >= stop or stopped(P) then break end
+                    if not whole then
+                        local cand = {}
+                        for x = 1, N do cand[x] = held[x] end
+                        for x = a, b do cand[x] = rec end
+                        local W = walk(P, cand, false, nil, base, a)
+                        if W and isNum(W.obj) and walkBetter(pool, W) and (not top or W.points > top.points
+                            or (W.points == top.points and lessThan(W.obj, top.obj))) then
+                            top, topCand = W, cand
+                        end
+                    end
+                end
+            end
+        end
+        if not top then break end
+        pool.best, pool.bestObj, pool.bestPoints = topCand, top.obj, top.points
+        if searchWork(P) >= stop or stopped(P) then break end
+        descend(P, pool)
+    end
+    P.searchEnd = huge
+end
+
 -- ── The tidy pass ──────────────────────────────────────────────────────────
 -- A route a few copper cheaper for an extra step is not one a player follows: every step
 -- is a recipe to find, often a trainer or an auction trip. Asked for by `instance.tidy`,
@@ -3413,6 +3510,7 @@ local function search(P, pool, coupled)
     if stopped(P) then return end
     polish(P, pool)
     if pool.best and not stopped(P) then widen(P, st, pool, coupled) end
+    if pool.best and not stopped(P) then windows(P, pool) end
 end
 
 local function solve(instance)
@@ -3478,6 +3576,9 @@ local function evaluate(instance, steps, quick)
             for s = a, b - 1 do
                 if s < rec.lo or s >= rec.hi then
                     return nil, "infeasible", { recipe = rec.id, skill = s, why = "never_usable" }
+                end
+                if rec.barred and rec.barred[s - rec.lo + 1] then
+                    return nil, "infeasible", { recipe = rec.id, skill = s, why = "barred" }
                 end
                 assign[s - P.skill + 1] = rec
             end

@@ -20,10 +20,10 @@
 --   BBB:OnPreferenceChanged(fn)        fn(id) after any change, by any route
 --   BBB:PreferenceChanged(id)          for a module that wrote its own cell
 --
--- A declaration: `id`, `page` ("general", "game", "auction", "locks"), `group`, `kind` ("toggle",
--- "choice", "number", "money"), `default` (a value, or a function for one the install
--- decides), `read(self)` and `write(self, value)`, and optionally `offered(self)`,
--- `needs` (the id of the toggle it depends on), `beside` (the id of a toggle whose line
+-- A declaration: `id`, `page` ("general", "game", "auction", "locks", "sections"), `group`,
+-- `kind` ("toggle", "choice", "number", "money"), `default` (a value, or a function for
+-- one the install decides), `read(self)` and `write(self, value)`, and optionally
+-- `offered(self)`, `needs` (the id of the toggle it depends on), `beside` (the id of a toggle whose line
 -- the page draws this one on, after its words, where that line has room), `choices(self)`
 -- for a choice, `apply(self, value)` run after a write, `reset(self)` where putting the
 -- default back is not writing it, `atDefault(self)`, `command`, and the resolvers `label`,
@@ -38,7 +38,7 @@ local label = BBB.LocaleLabel
 
 local registry = { order = {}, byId = {}, listeners = {} }
 
-local PAGES = { general = 1, game = 2, auction = 3, locks = 4 }
+local PAGES = { general = 1, game = 2, auction = 3, locks = 4, sections = 5 }
 local KINDS = { toggle = true, choice = true, number = true, money = true }
 
 local function callable(value) return type(value) == "function" end
@@ -848,6 +848,29 @@ declare({
     end,
 })
 
+-- The best recipes under the profession window's table (CraftOverlay.lua), on the clients
+-- whose window draws them: Retail and WoW Forever. It goes with the table, and stands on
+-- the table's line: the In game tab has no row to spare. Unset reads on, and Restore
+-- defaults clears the cell rather than writing one.
+declare({
+    id = "craft.best", page = "game", group = "professions", kind = "toggle",
+    default = true, needs = "craft.detail", beside = "craft.detail", apply = overlayRepaint,
+    offered = function(self) return BBB.FIRST_OPEN == true and overlayOffered(self) end,
+    reset = function(self)
+        local t = self:ProfileTable("craftOverlay")
+        if not t then return false end
+        t.best = nil
+        return true
+    end,
+    label = function() return label("CRAFT_OVERLAY_BEST_TITLE", "Best now") end,
+    text = function() return label("PREF_CRAFT_BEST", "Best recipes") end,
+    hint = function()
+        return label("PREF_CRAFT_BEST_HINT",
+            "The three recipes you know with the most profit per craft, under the selected"
+            .. " recipe's table.")
+    end,
+}, cell("craftOverlay", "best"))
+
 -- The panels beside a vendor and the bank (UI/AHDock.lua). Off takes the panel and its
 -- tab away; on brings them back at once where that window is open.
 local PANELS = {
@@ -911,6 +934,36 @@ for _, panel in ipairs(PANELS) do
         }, cell(panel.section, child.field, true))
     end
 end
+
+-- Whether what the held leveling routes still need is kept off every list that sells
+-- (Leveling.lua, WoW Forever), on until switched off. On the Vendor panel's line, beside the
+-- list to sell's own switches, and offered with it: the In game tab has no row to spare and
+-- the Bags group's lines are taken. The cell declares no AceDB default, so Restore defaults
+-- clears it.
+declare({
+    id = "leveling.keep", page = "game", group = "panels", kind = "toggle", default = true,
+    beside = "panel.merchant",
+    offered = function(self)
+        return callable(self.LevelingKeepCount) and self:ProfileTable("bags") ~= nil
+            and self:PreferenceOffered("panel.merchant")
+    end,
+    apply = function(self)
+        if callable(self.RequestBagMarks) then self:RequestBagMarks() end
+    end,
+    reset = function(self)
+        local t = self:ProfileTable("bags")
+        if not t then return false end
+        t.keepLeveling = nil
+        return true
+    end,
+    label = function() return label("PREF_LEVELING_KEEP_LABEL", "Leveling") end,
+    text = function() return label("PREF_LEVELING_KEEP", "Keep route items") end,
+    hint = function()
+        return label("PREF_LEVELING_KEEP_HINT",
+            "What your leveling routes still need is never marked or offered for sale, only"
+            .. " what you carry beyond it.")
+    end,
+}, cell("bags", "keepLeveling"))
 
 -- The auction house: scanning and sharing. The dock's place registers from UI/Window.lua.
 

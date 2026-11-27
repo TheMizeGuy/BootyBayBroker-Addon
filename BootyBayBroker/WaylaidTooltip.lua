@@ -1,11 +1,14 @@
 -- WaylaidTooltip.lua — on WoW Forever, the block under a Waylaid Crate's or a Craftsman's
--- Writ's item tooltip: a crate's bundles each at its cost, the cheapest marked, and the cost
--- per Merchant's Favor; the order a writ's quest asks for and the cost per reputation point;
--- one stamp naming the oldest price behind every figure. Every figure is CraftQueue.lua's
--- quote, one memo a draw, so this file names no price reader. It prices only what
--- WaylaidData_Camelot.lua lists for the hovered crate or writ, and a crate only where its own
--- tooltip lines give that table's quantities in its order and name no other item in a bundle's
--- place. It searches nothing, stores nothing, prints nothing and moves no money.
+-- Writ's item tooltip: a crate's bundles each at what is still to buy past what the character
+-- carries, bought or made by a recipe it knows, whichever costs less, the cheapest whole fill
+-- marked, the cost per Merchant's Favor and the Favor the character holds; the order a writ's quest asks
+-- for and the cost per reputation point; one stamp naming the oldest price behind every
+-- figure. Every figure is CraftQueue.lua's quote, one memo a draw, so this file names no price
+-- reader. It prices only what WaylaidData_Camelot.lua lists for the hovered crate or writ, and
+-- a crate only where its own tooltip lines give that table's quantities in its order and name
+-- no other item in a bundle's place. It asks the client's own count of the crate's bundle items
+-- and the Favor held once a draw, walks no bag, searches nothing, stores nothing, prints nothing
+-- and moves no money.
 local _, BBB = ...
 
 local function label(key, fallback)
@@ -65,25 +68,46 @@ local function ink(token, r, g, b)
     return r, g, b
 end
 
+-- The client's answer for the Merchant's Favor currency, or nil where the call is missing,
+-- raises or answers no plain table.
+local function favorInfo()
+    local info = rawget(_G, "C_CurrencyInfo")
+    if type(info) ~= "table" then return nil end
+    local okGet, get = pcall(fieldOf, info, "GetCurrencyInfo")
+    if not (okGet and callable(get)) then return nil end
+    local ok, currency = pcall(get, FAVOR_CURRENCY)
+    currency = ok and BBB.PlainValue(currency) or nil
+    return type(currency) == "table" and currency or nil
+end
+
 -- The currency's name as the client spells it, kept once read; the locale's otherwise.
 local favorName = nil
 local function favorWord()
     if favorName then return favorName end
-    local info = rawget(_G, "C_CurrencyInfo")
-    local get = type(info) == "table" and info.GetCurrencyInfo or nil
-    if callable(get) then
-        local ok, currency = pcall(get, FAVOR_CURRENCY)
-        currency = ok and BBB.PlainValue(currency) or nil
-        if type(currency) == "table" then
-            local okName, name = pcall(fieldOf, currency, "name")
-            name = okName and BBB.PlainValue(name) or nil
-            if type(name) == "string" and name ~= "" and #name <= 64 and not name:find("|", 1, true) then
-                favorName = name
-                return name
-            end
+    local currency = favorInfo()
+    if currency then
+        local okName, name = pcall(fieldOf, currency, "name")
+        name = okName and BBB.PlainValue(name) or nil
+        if type(name) == "string" and name ~= "" and #name <= 64 and not name:find("|", 1, true) then
+            favorName = name
+            return name
         end
     end
     return label("WAYLAID_FAVOR", "Merchant's Favor")
+end
+
+-- The Merchant's Favor the character holds, as the client counts it, read each draw: nil
+-- where the call is missing, raises or answers no whole count.
+local function favorHeld()
+    local currency = favorInfo()
+    if currency == nil then return nil end
+    local okQuantity, quantity = pcall(fieldOf, currency, "quantity")
+    quantity = okQuantity and BBB.PlainValue(quantity) or nil
+    if type(quantity) ~= "number" or quantity < 0 or quantity >= 2 ^ 31
+        or quantity ~= math.floor(quantity) then
+        return nil
+    end
+    return quantity
 end
 
 -- ── The crate's own lines ───────────────────────────────────────────────────
@@ -202,7 +226,7 @@ end
 -- CraftOldestText's input: one entry a figure behind the block, from a pool refilled each draw.
 local pool, parts = {}, {}
 local sums = { parts = parts }
-local figures, costs, moneys = {}, {}, {}
+local figures, costs, moneys, haves, wholes = {}, {}, {}, {}, {}
 
 local function note(n, figure)
     if figure == nil then return n end
@@ -234,8 +258,30 @@ local function basisWords(text, figure)
         return BBB.FormatLabel("WAYLAID_BASIS_MARKET", "%s · market value", text)
     elseif figure.basis == "vendor" then
         return BBB.FormatLabel("WAYLAID_BASIS_VENDOR", "%s · vendor", text)
+    elseif figure.basis == "made" then
+        return BBB.FormatLabel("WAYLAID_BASIS_MADE", "%s · made", text)
     end
     return text
+end
+
+-- A bundle's unit figure, the one place a bundle is priced: the quote's cost to buy it (a
+-- merchant's price where cheaper), or to make it where a recipe the character knows makes it
+-- for less.
+local function bundleFigure(item, memo)
+    return BBB:CraftQuote(item, memo, true, true)
+end
+
+-- How many of `item` the character carries, as the client counts its bags and reagent bag
+-- (never a bank), one item at a time so no draw walks the bags: a whole count, and none for
+-- anything else.
+local function carriedOf(item)
+    local items = rawget(_G, "C_Item")
+    local read = type(items) == "table" and items.GetItemCount or nil
+    if not callable(read) then read = rawget(_G, "GetItemCount") end
+    if not callable(read) then return 0 end
+    local ok, n = pcall(read, item)
+    n = ok and BBB.PlainValue(n) or nil
+    return count(n) and n or 0
 end
 
 local function addFigureRow(tooltip, text, figure)
@@ -246,8 +292,10 @@ end
 -- The pinned window keeps what it drew until it is refilled: Tooltip.lua refills it at the
 -- close of the sources the block's figures came from, as it does after its own row.
 local function finish(tooltip, stamp, id)
-    local r, g, b = ink("text.low", 0.58, 0.56, 0.52)
-    tooltip:AddLine(INDENT .. stamp, r, g, b)
+    if stamp then
+        local r, g, b = ink("text.low", 0.58, 0.56, 0.52)
+        tooltip:AddLine(INDENT .. stamp, r, g, b)
+    end
     if callable(tooltip.Show) then tooltip:Show() end
     if callable(BBB.ArmPinnedRetraction) then pcall(BBB.ArmPinnedRetraction, BBB, tooltip, id) end
 end
@@ -260,54 +308,99 @@ local function stampOf(n)
     return text
 end
 
+-- Whether bundle `i` is a cheaper fill than bundle `j`: worth less whole, every unit at its
+-- figure, carried ones too (what is carried could be sold), or as much and more of it carried.
+local function cheaper(row, i, j)
+    if wholes[i] ~= wholes[j] then return wholes[i] < wholes[j] end
+    return haves[i] * row[2 * j] > haves[j] * row[2 * i]
+end
+
 local function drawCrate(tooltip, id, row, data)
     if not linesAgree(data, row) then return end
     local memo = BBB:CraftQuoteMemo()
     local bundles = #row / 2
-    local priced, cheapest = 0, nil
+    local costed, ranked, cheapest = 0, 0, nil
     for i = 1, bundles do
-        local figure = BBB:CraftQuote(row[2 * i - 1], memo, true)
-        figures[i] = figure or false
-        costs[i] = figure and figure.copper * row[2 * i] or false
-        if figure then
-            priced = priced + 1
-            if cheapest == nil or costs[i] < costs[cheapest] then cheapest = i end
+        local item, quantity = row[2 * i - 1], row[2 * i]
+        local figure = bundleFigure(item, memo)
+        local have = math.min(quantity, carriedOf(item))
+        figures[i], haves[i] = figure or false, have
+        wholes[i] = figure and figure.copper * quantity or false
+        if have == quantity then
+            costs[i] = 0
+        else
+            costs[i] = figure and figure.copper * (quantity - have) or false
+        end
+        if costs[i] then costed = costed + 1 end
+        if wholes[i] then
+            ranked = ranked + 1
+            if cheapest == nil or cheaper(row, i, cheapest) then cheapest = i end
         end
     end
     local own = BBB:CraftQuote(id, memo)
-    if priced == 0 or not BBB:CraftQuotesUsable(memo) then return end
+    if costed == 0 or not BBB:CraftQuotesUsable(memo) then return end
     for i = 1, bundles do
-        if costs[i] then
+        if costs[i] and costs[i] > 0 then
             moneys[i] = money(costs[i])
             if moneys[i] == nil then return end
         end
     end
+    -- Bundles all carried whole cost nothing to fill: none is cheaper than another.
+    local buying = false
+    for i = 1, bundles do
+        if costs[i] and costs[i] > 0 then buying = true end
+    end
+    local marked = ranked > 1 and buying
     local favor, odd = row.favor, row.odd
     local perFavor = nil
-    if favor and not (type(odd) == "table" and odd[row[2 * cheapest - 1]]) then
-        perFavor = money(rounded((costs[cheapest] + (own and own.copper or 0)) / favor))
-        if perFavor == nil then return end
+    if favor and cheapest and not (type(odd) == "table" and odd[row[2 * cheapest - 1]]) then
+        local total = wholes[cheapest] + (own and own.copper or 0)
+        if total > 0 then
+            perFavor = money(rounded(total / favor))
+            if perFavor == nil then return end
+        end
     end
-    -- The crate's own figure is behind the cost per Favor alone.
+    -- The crate's own figure and the cheapest bundle's are behind the cost per Favor, every
+    -- figure the mark weighs behind the mark, and a bundle carried whole behind nothing else.
     local n = 0
-    for i = 1, bundles do n = note(n, figures[i] or nil) end
-    if perFavor then n = note(n, own) end
-    local stamp = stampOf(n)
-    if stamp == nil then return end
+    for i = 1, bundles do
+        if haves[i] < row[2 * i] or (marked and wholes[i]) then n = note(n, figures[i] or nil) end
+    end
+    if perFavor then
+        if haves[cheapest] == row[2 * cheapest] then n = note(n, figures[cheapest] or nil) end
+        n = note(n, own)
+    end
+    local stamp = nil
+    if n > 0 then
+        stamp = stampOf(n)
+        if stamp == nil then return end
+    end
+    local held = favorHeld()
+    local heldLine = held and BBB.FormatLabel("WAYLAID_FAVOR_HELD", "%s: %d", favorWord(), held)
+        or nil
     tooltip:AddLine(label("WAYLAID_FILL_LEAD", "BootyBayBroker · fill with"), 1, 0.82, 0)
     local mr, mg, mb = ink("text.mid", 0.73, 0.71, 0.66)
     for i = 1, bundles do
-        local figure = figures[i]
-        if figure then
-            local text = basisWords(words[i], figure)
-            if priced > 1 and i == cheapest then
-                text = BBB.FormatLabel("WAYLAID_CHEAPEST", "%s · cheapest", text)
-                tooltip:AddDoubleLine(INDENT .. text, moneys[i], 1, 1, 1, 1, 1, 1)
-            else
-                tooltip:AddDoubleLine(INDENT .. text, moneys[i], mr, mg, mb, 1, 1, 1)
-            end
+        local figure, quantity, have = figures[i], row[2 * i], haves[i]
+        local text, right = words[i], DASH
+        if have == quantity then
+            right = label("WAYLAID_CARRIED", "Carried")
         else
-            tooltip:AddDoubleLine(INDENT .. words[i], DASH, mr, mg, mb, mr, mg, mb)
+            if have > 0 then
+                text = BBB.FormatLabel("WAYLAID_HAVE", "%s · %d/%d", text, have, quantity)
+            end
+            if figure then
+                text = basisWords(text, figure)
+                right = moneys[i]
+            end
+        end
+        if marked and i == cheapest then
+            text = BBB.FormatLabel("WAYLAID_CHEAPEST", "%s · cheapest", text)
+            tooltip:AddDoubleLine(INDENT .. text, right, 1, 1, 1, 1, 1, 1)
+        elseif right == DASH then
+            tooltip:AddDoubleLine(INDENT .. text, DASH, mr, mg, mb, mr, mg, mb)
+        else
+            tooltip:AddDoubleLine(INDENT .. text, right, mr, mg, mb, 1, 1, 1)
         end
     end
     if perFavor then
@@ -321,6 +414,7 @@ local function drawCrate(tooltip, id, row, data)
         end
         addFigureRow(tooltip, text, perFavor)
     end
+    if heldLine then tooltip:AddLine(INDENT .. heldLine, mr, mg, mb) end
     finish(tooltip, stamp, id)
 end
 

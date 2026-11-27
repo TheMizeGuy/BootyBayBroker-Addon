@@ -160,6 +160,8 @@ M.registered = false
 M.armed, M.inTurn, M.rearm, M.inlining = false, false, false, false
 M.tickArmed, M.tickDue, M.tickGen = false, false, 0
 M.hiddenAt = false
+-- The idle release's own timer: the hide stamp it was armed for, and its generation.
+M.idleFor, M.idleGen = false, 0
 M.sawClosed = false
 M.t0, M.budget = false, 2
 -- The warm-up: with the window open and no Market on screen, the build and the orders a
@@ -341,9 +343,14 @@ end
 -- ids a warm-up holds for a show with it. Answers whether it stamped one.
 function M.cool()
     M.warmOn = false
-    if M.anyVisible() or M.hiddenAt then return false end
+    if M.anyVisible() then return false end
+    if M.hiddenAt then
+        M.armIdle()
+        return false
+    end
     if M.state == "idle" and not M.building and next(M.scratch) == nil then return false end
     M.hiddenAt = M.frameNow() or false
+    M.armIdle()
     return M.hiddenAt ~= false
 end
 
@@ -1215,6 +1222,34 @@ function M.idleExpired()
             >= bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000)
 end
 
+-- On Retail and WoW Forever, one timer a hide, armed only for a model the idle rule could
+-- let go: it frees memory and decides nothing else. Its wake releases the model only where
+-- the idle time has passed since the stamp, no Market is on screen and the window is
+-- closed; a wake before its time (a harness draining every timer at once) does nothing and
+-- arms nothing.
+function M.armIdle()
+    if BBB.FIRST_OPEN ~= true or not M.hiddenAt or M.idleFor == M.hiddenAt then return end
+    if math.max(M.live.n, M.live.high, M.next.high, #M.scratch)
+        < bound(BBB.MARKET_RELEASE_MIN_ROWS, 8000) then
+        return
+    end
+    local now = M.frameNow()
+    if now == nil then return end
+    local wait = bound(BBB.MARKET_IDLE_RELEASE_SECONDS, 300) - (now - M.hiddenAt)
+    local gen = M.idleGen + 1
+    if BBB.ClientAfter(math.max(wait, 0) + 1, function()
+        if gen == M.idleGen then M.idleWake() end
+    end) then
+        M.idleGen, M.idleFor = gen, M.hiddenAt
+    end
+end
+
+function M.idleWake()
+    M.idleFor = false
+    if M.anyVisible() or M.hostOpen() then return end
+    if M.idleExpired() then M.release() end
+end
+
 -- ── Triggers ────────────────────────────────────────────────────────────────
 
 -- A price source moved. With no mount on screen the model is only marked, and the show
@@ -1330,6 +1365,7 @@ function M.onHidden()
     if M.anyVisible() then return end
     M.hiddenAt = M.frameNow() or false
     W.forgetAsks()
+    M.armIdle()
 end
 
 -- ── The age tick ────────────────────────────────────────────────────────────

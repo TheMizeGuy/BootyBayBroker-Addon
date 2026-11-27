@@ -184,6 +184,7 @@ local function step(self, name, fn, ...)
     end
     local fault = ("startup step %s failed: %s"):format(name, tostring(err))
     if #faults < 20 then faults[#faults + 1] = fault end
+    if type(BBB.NoteFault) == "function" then BBB.NoteFault("startup", fault) end
     local get = rawget(_G, "geterrorhandler")
     if type(get) == "function" then
         local okGet, handler = pcall(get)
@@ -3005,6 +3006,65 @@ local function logisticsSectionFor(self, word)
     return nil
 end
 
+-- ── What the newest release added (/bbb new; Settings' Help tab, UI/Window.lua) ─────
+-- At most three lines, newest release first, each a locale key; `forever` marks a line whose
+-- feature WoW Forever alone has. Read only when the player asks: nothing is shown or printed
+-- after an update. Retail and WoW Forever. Each entry names, as a literal, the release that added
+-- its lines: a release that adds a line adds an entry under its own version, and one that adds
+-- none adds no entry (test_toc holds the entries newest first and none newer than the package).
+-- A release that gave a client fewer than three lines is followed by the lines of the releases
+-- before it, since a player may never have run those; an entry no client reads any more is
+-- dropped.
+BBB.WHATS_NEW = {
+    { version = "0.82.2", lines = {
+        { forever = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_STEP_BANNER",
+                "Leveling: /bbb step keeps your current step on a small banner.")
+        end },
+    } },
+    { version = "0.82.0", lines = {
+        { forever = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_LEVELING_OPTIONS",
+                "Leveling: leave a recipe out, or buy a material instead of making it.")
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_RECIPES_PROFIT",
+                "Recipes open most profitable first, with a Min profit filter and Hide.")
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_MAKE_OR_BUY",
+                "A material you can make is costed at the cheaper of buying or making it.")
+        end },
+    } },
+}
+
+--- For this client: the version of the newest release that has a line for it, and its lines
+--- followed by older releases' until there are three; nil where no release has one.
+function BBB:WhatsNew()
+    if BBB.FIRST_OPEN ~= true or type(BBB.WHATS_NEW) ~= "table" then return nil end
+    local okVersion, game = pcall(self.GetGameVersion, self)
+    local forever = okVersion and game == "forever"
+    local version, lines = nil, {}
+    for _, release in ipairs(BBB.WHATS_NEW) do
+        if #lines >= 3 then break end
+        if type(release) == "table" and type(release.lines) == "table" then
+            for i = 1, #release.lines do
+                if #lines >= 3 then break end
+                local line = release.lines[i]
+                if type(line) == "table" and (forever or not line.forever) then
+                    local ok, text = pcall(line.text)
+                    if ok and type(text) == "string" and text ~= "" then
+                        lines[#lines + 1] = text
+                        version = version or tostring(release.version)
+                    end
+                end
+            end
+        end
+    end
+    if lines[1] == nil then return nil end
+    return version, lines
+end
+
 -- The slash handler's private functions: one table rather than a local each, so
 -- the chunk keeps its headroom under Lua's 200-local ceiling. `arms` maps a verb to
 -- its handler (the arms below the help block).
@@ -4129,6 +4189,16 @@ function slash.helpBlock(self, ctx, all)
         commands[#commands + 1] = { "lock", BBB.LocaleLabel("CMD_HELP_MEANING_LOCK",
             "click items to lock or unlock them; type it again when done") }
     end
+    -- The Leveling route's step banner's: its file loaded (WoW Forever).
+    if type(BBB.LevelingBannerToggle) == "function" then
+        commands[#commands + 1] = { "step", BBB.LocaleLabel("CMD_HELP_MEANING_STEP",
+            "your leveling route's current step on a banner") }
+    end
+    -- What the newest release added: its arm's own condition (Retail and WoW Forever).
+    if BBB.FIRST_OPEN == true and self:WhatsNew() ~= nil then
+        commands[#commands + 1] = { "new", BBB.LocaleLabel("CMD_HELP_MEANING_NEW",
+            "what the newest version added") }
+    end
     -- Unconditional and last: a player told their input is not a command needs
     -- somewhere to go.
     commands[#commands + 1] = { "help", BBB.LocaleLabel("CMD_HELP_MEANING_HELP",
@@ -4264,6 +4334,24 @@ function slash.arms.verify(self, arg)
     return true
 end
 
+-- What the newest release added (Retail and WoW Forever), the lines Settings' Help tab lists.
+function slash.arms.new(self, arg)
+    if arg ~= "" or BBB.FIRST_OPEN ~= true then return false end
+    local version, lines = self:WhatsNew()
+    if version == nil then return false end
+    local out = { BBB.FormatLabel("CMD_NEW_HEADER", "New in version %s:", version) }
+    for _, line in ipairs(lines) do out[#out + 1] = "  " .. line end
+    self:PrintReport(out)
+    return true
+end
+
+-- The session's error list (Verify.lua), `clear` emptying it, on Retail and WoW Forever; the
+-- Classic manifests answer it as any word no arm takes.
+function slash.arms.errors(self, arg)
+    if BBB.FIRST_OPEN ~= true or not self.PrintErrorLog then return false end
+    return self:PrintErrorLog(arg)
+end
+
 -- Move the opened shell to one section. `true` is the player flag: the shell
 -- remembers the section, as a nav-rail click does.
 function slash.showSection(id)
@@ -4356,6 +4444,14 @@ end
 function slash.arms.loot(self, arg, ctx)
     if arg ~= "" or type(BBB.LootSessionToggle) ~= "function" then return false end
     local ok, done = pcall(BBB.LootSessionToggle)
+    return ok and done == true
+end
+
+-- The Leveling route's step banner (LevelingBanner.lua, WoW Forever only): shown or hidden,
+-- answered on the banner alone. Where its file did not load, the word is not a command.
+function slash.arms.step(self, arg, ctx)
+    if arg ~= "" or type(BBB.LevelingBannerToggle) ~= "function" then return false end
+    local ok, done = pcall(BBB.LevelingBannerToggle)
     return ok and done == true
 end
 
@@ -4480,7 +4576,7 @@ function slash.arms.ledger(self, arg, ctx)
         return false
     end
     printRecordLines(self, ledgerLines, ledgerUnreadableText)
-    selectedSection(self, "ledger")
+    if not slash.sayHidden(self, "ledger") then selectedSection(self, "ledger") end
     return true
 end
 
@@ -4490,8 +4586,12 @@ function slash.arms.dashboard(self, arg, ctx)
     if arg ~= "" or not (ctx.recordReadable.dashboard and self.DashboardBlockIds) then
         return false
     end
-    selectedSection(self, "dashboard")
+    local ui = BBB.UI
+    local hidden = type(ui) == "table" and type(ui.SectionHidden) == "function"
+        and ui.SectionHidden("dashboard") == true
+    if not hidden then selectedSection(self, "dashboard") end
     printRecordLines(self, dashboardLines, dashboardUnbuiltText)
+    if hidden then slash.sayHidden(self, "dashboard") end
     return true
 end
 
@@ -5559,6 +5659,47 @@ function slash.context(self, input)
     }
 end
 
+-- The section each word opens, where it opens one (Retail and WoW Forever hide sections:
+-- UI/Window.lua's UI.SectionHidden). Read on the bare word, `/bbb market` with any search,
+-- `/bbb cancel scan` and `/bbb logistics <section>`.
+slash.OPENS = {
+    shop = "shopping", shopping = "shopping", market = "market", auctioning = "auctioning",
+    cancel = "cancel", craft = "crafting", crafting = "crafting", leveling = "leveling",
+    route = "routes", mail = "mail", vendor = "vendor", warehouse = "warehouse",
+    destroy = "destroy",
+}
+
+-- A word that opens a section the player hid says so in one line, and opens nothing.
+function slash.hiddenOpen(self, name, arg, ctx)
+    local ui = BBB.UI
+    if type(ui) ~= "table" or type(ui.SectionHidden) ~= "function" then return false end
+    local id = slash.OPENS[name]
+    if name == "logistics" then
+        id = arg:match("^%a*$") and logisticsSectionFor(self, arg) or nil
+    elseif name == "market" then
+        if ctx.rest:lower() == "categories" then id = nil end
+    elseif arg ~= "" and not (name == "cancel" and arg == "scan") then
+        id = nil
+    end
+    if id == nil then return false end
+    return slash.sayHidden(self, id)
+end
+
+-- Where the player hid section `id`, the one line that says so and where to bring it back;
+-- answers whether it was hidden. `/bbb ledger` and `/bbb dashboard` print it after their
+-- read-out, which is the answer whatever the sidebar shows.
+function slash.sayHidden(self, id)
+    local ui = BBB.UI
+    if type(ui) ~= "table" or type(ui.SectionHidden) ~= "function"
+        or ui.SectionHidden(id) ~= true then
+        return false
+    end
+    local word = type(ui.SectionLabel) == "function" and ui.SectionLabel(id) or id
+    self:Print(BBB.FormatLabel("CMD_SECTION_HIDDEN",
+        "%s is hidden; show it again in Settings, Sections.", word))
+    return true
+end
+
 -- Run the verb's arm (a FUSED verb carries its argument on it); anything no arm
 -- handled gets the command list.
 function slash.run(self, input)
@@ -5574,6 +5715,7 @@ function slash.run(self, input)
         end
     end
     ctx.arm = name
+    if name and slash.hiddenOpen(self, name, ctx.token:sub(#name + 1), ctx) then return end
     if name and slash.arms[name](self, ctx.token:sub(#name + 1), ctx) then return end
     slash.helpBlock(self, ctx)
 end
@@ -5607,6 +5749,7 @@ function BBB:ReportCommandFault(fault)
     if fault == nil or not named or type(text) ~= "string" or echoable(text) == "" then
         text = BBB.LocaleLabel("CMD_FAULT_UNNAMED", "An unnamed fault")
     end
+    if type(BBB.NoteFault) == "function" then BBB.NoteFault("command", text) end
     self:Print(echoable(text, 200) .. BBB.LocaleLabel("CMD_FAULT_REPORT",
         " — please report it at bootybaybroker.com."))
 end

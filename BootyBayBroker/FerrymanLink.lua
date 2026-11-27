@@ -1,9 +1,10 @@
--- FerrymanLink.lua — WoW Forever: the one file that names Ferryman, the travel planner addon
--- built beside this one, through the global table it publishes. It answers where the
--- nearest trainer of a profession stands and hands a trip there to Ferryman from the
--- player's click. Ferryman absent, not ready, or answering nothing whole, every call here
--- answers nil and the surfaces that ask draw nothing of it. Nothing here runs at load, on
--- an event or on a timer.
+-- FerrymanLink.lua — WoW Forever: where to learn a recipe or a rank, and the way there. A
+-- trainer this character saw list it (LevelingObserve.lua keeps where each one stands)
+-- comes first; else Ferryman, the travel planner addon built beside this one, named here
+-- through the global table it publishes, answers the nearest trainer of the profession.
+-- From the player's click a trip goes to Ferryman where it takes one, else the game's own
+-- map pin is set. Ferryman absent, not ready, or answering nothing whole, its calls here
+-- answer nil. Nothing here runs at load, on an event or on a timer.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
@@ -98,21 +99,24 @@ local function ask(fn, ...)
     return nil
 end
 
--- The client's skill line of a profession as the core keys it (the leveling book's own line
--- id, or the client's name for that line, as the Recipes tab keys it), where it is one of the
--- lines Ferryman's Trainer answers.
-local function skillLineOf(key)
+-- The book line of a profession as the core keys it (the leveling book's own line id, or
+-- the client's name for that line, as the Recipes tab keys it), among `only` where given.
+local function bookLineOf(key, only)
     local lines = ask(BBB.LevelingBookLines)
     if type(lines) ~= "table" then return nil end
     local named = type(key) == "string" and key ~= ""
     for _, line in ipairs(lines) do
-        if TRAINER_LINES[line] and (line == key
+        if (only == nil or only[line]) and (line == key
             or (named and ask(BBB.LevelingLineName, line) == key)) then
             return line
         end
     end
     return nil
 end
+
+-- The client's skill line of a profession, where it is one of the lines Ferryman's Trainer
+-- answers.
+local function skillLineOf(key) return bookLineOf(key, TRAINER_LINES) end
 
 --- Where the nearest trainer of a profession this character's faction can use stands, from
 --- where the player stands: `{ name, uiMapID, x, y, zone?, yards?, npcID? }` (a copy, plain
@@ -127,6 +131,120 @@ function BBB:TrainerPlace(professionKey)
     local ok, answer = pcall(trainer, line)
     if not ok then return nil end
     return placeOf(answer)
+end
+
+-- A client table's function, tested for at the call: nil where the client has none.
+local function clientCall(space, name)
+    local ns = BBB.PlainValue(rawget(_G, space))
+    if type(ns) ~= "table" then return nil end
+    local ok, fn = pcall(index, ns, name)
+    if ok and callable(fn) then return fn end
+    return nil
+end
+
+-- Where the player stands: the map and the place on it, or nil.
+local function playerSpot()
+    local best, position = clientCall("C_Map", "GetBestMapForUnit"),
+        clientCall("C_Map", "GetPlayerMapPosition")
+    if best == nil or position == nil then return nil end
+    local ok, map = pcall(best, "player")
+    map = ok and id(BBB.PlainValue(map)) or nil
+    if map == nil then return nil end
+    local okPosition, vector = pcall(position, map, "player")
+    vector = okPosition and BBB.PlainValue(vector) or nil
+    if type(vector) ~= "table" then return nil end
+    local okXY, x, y = pcall(function() return vector:GetXY() end)
+    if not okXY then return nil end
+    x, y = fraction(BBB.PlainValue(x)), fraction(BBB.PlainValue(y))
+    if x == nil or y == nil then return nil end
+    return map, x, y
+end
+
+-- The yards between two places on one map, from the map's own size; nil where the client
+-- gives none.
+local function yardsOn(map, ax, ay, bx, by)
+    local size = clientCall("C_Map", "GetMapWorldSize")
+    if size == nil then return nil end
+    local ok, width, height = pcall(size, map)
+    if not ok then return nil end
+    width, height = yardsOf(BBB.PlainValue(width)), yardsOf(BBB.PlainValue(height))
+    if width == nil or height == nil or width == 0 or height == 0 then return nil end
+    local dx, dy = (ax - bx) * width, (ay - by) * height
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+local function zoneOf(map)
+    local info = clientCall("C_Map", "GetMapInfo")
+    if info == nil then return nil end
+    local ok, answer = pcall(info, map)
+    answer = ok and BBB.PlainValue(answer) or nil
+    if type(answer) ~= "table" then return nil end
+    return said(field(answer, "name"))
+end
+
+-- A recipe as the surfaces name it: its spell id, or its key ("s:<id>").
+local function spellOf(service)
+    if type(service) == "string" then service = tonumber(service:match("^s:(%d+)$")) end
+    return id(service)
+end
+
+-- The trainer to send the player to among those seen to teach it (LevelingTrainersFor's
+-- answer, the newest first): the nearest on the player's own map, else the one seen most
+-- recently. A copy in a place's shape, `teaches` true.
+local function seenPlace(seen)
+    local map, px, py = playerSpot()
+    local best, bestYards, bestGap = nil, nil, nil
+    for _, entry in ipairs(seen) do
+        local x = type(entry) == "table" and fraction(entry.x) or nil
+        local y = x ~= nil and fraction(entry.y) or nil
+        if y ~= nil and said(entry.name) ~= nil and id(entry.uiMapID) ~= nil
+            and (best == nil or map ~= nil) then
+            local here = map ~= nil and entry.uiMapID == map
+            local yards = here and yardsOn(map, px, py, x, y) or nil
+            local gap = here and (yards or ((px - x) ^ 2 + (py - y) ^ 2)) or nil
+            if best == nil or (gap ~= nil and (bestGap == nil or gap < bestGap)) then
+                best, bestYards, bestGap = entry, yards, gap
+            end
+        end
+    end
+    if best == nil then return nil end
+    return { name = said(best.name), uiMapID = best.uiMapID, x = best.x, y = best.y,
+        zone = zoneOf(best.uiMapID), yards = bestYards, npcID = id(best.npcID), teaches = true }
+end
+
+--- Where to learn a recipe or a rank of a profession: `{ name, uiMapID, x, y, zone?, yards?,
+--- npcID?, teaches }`, a copy of plain values. A trainer this character saw list it comes
+--- first (`teaches` true): the nearest on the player's own map, else the one seen most
+--- recently. Else Ferryman's nearest trainer of the profession, as TrainerPlace answers,
+--- `teaches` false: not checked for this recipe or rank. `service` is the recipe's spell id
+--- or key ("s:<id>"), `rankAt` the skill the rank's training passes; with neither, the
+--- answer is TrainerPlace's as it is. Ask only for what is selected.
+function BBB:LearnPlace(professionKey, service, rankAt)
+    local spell, rank = spellOf(service), id(rankAt)
+    local asked = spell ~= nil or rank ~= nil
+    local line = asked and bookLineOf(professionKey) or nil
+    local seen = line ~= nil and ask(BBB.LevelingTrainersFor, line, spell, rank) or nil
+    local place = type(seen) == "table" and seenPlace(seen) or nil
+    if place ~= nil then return place end
+    place = self:TrainerPlace(professionKey)
+    if place ~= nil and asked then place.teaches = false end
+    return place
+end
+
+--- Whether LearnPlace can name a place for a recipe or a rank, asking Ferryman nothing: a
+--- trainer this character saw list it, or a Ferryman whose Trainer answers the profession's
+--- line. A list of steps may ask it of every row; LearnPlace itself, of what is selected or pressed.
+function BBB:LearnPlaceOffered(professionKey, service, rankAt)
+    local spell, rank = spellOf(service), id(rankAt)
+    local line = (spell ~= nil or rank ~= nil) and bookLineOf(professionKey) or nil
+    local seen = line ~= nil and ask(BBB.LevelingTrainersFor, line, spell, rank) or nil
+    for _, entry in ipairs(type(seen) == "table" and seen or {}) do
+        if type(entry) == "table" and fraction(entry.x) ~= nil and fraction(entry.y) ~= nil
+            and said(entry.name) ~= nil and id(entry.uiMapID) ~= nil then
+            return true
+        end
+    end
+    return ferryman("Trainer") ~= nil and skillLineOf(professionKey) ~= nil
 end
 
 --- Hand a trip to `place` (a TrainerPlace answer) to Ferryman, titled `title` (none for an
@@ -171,6 +289,12 @@ function BBB:PlaceWhereText(place, form)
     if yards ~= nil and form <= (name ~= nil and 2 or 1) then
         text = text .. " · " .. BBB.FormatLabel("TRAVEL_YARDS", "%s yd", grouped(math.floor(yards + 0.5)))
     end
+    -- Whether a trainer seen to teach it stands there, or only the profession's nearest one.
+    if place.teaches == true then
+        text = BBB.FormatLabel("TRAVEL_TEACHES", "Teaches it: %s", text)
+    elseif place.teaches == false then
+        text = BBB.FormatLabel("TRAVEL_NEAREST", "Nearest trainer, not checked: %s", text)
+    end
     return text
 end
 
@@ -208,4 +332,46 @@ end
 --- The one clause a press says where Ferryman refused its trip.
 function BBB:TravelRefusedText()
     return label("TRAVEL_REFUSED", "Ferryman refused the trip")
+end
+
+--- Whether this client can set the game's own map pin from here: C_Map's user waypoint and
+--- the point it takes.
+function BBB:PinOffered()
+    return clientCall("C_Map", "SetUserWaypoint") ~= nil
+        and clientCall("UiMapPoint", "CreateFromCoordinates") ~= nil
+end
+
+--- Set the game's own map pin on `place` and have the game track it, only from the player's
+--- click. It takes the place of the pin the map holds, as the game's own pin does; nothing
+--- here clears one. Answers true where it was set, false where the client set none on that
+--- map, nil where this client sets no pin.
+function BBB:PinPlace(place)
+    local set = clientCall("C_Map", "SetUserWaypoint")
+    local point = clientCall("UiMapPoint", "CreateFromCoordinates")
+    if set == nil or point == nil then return nil end
+    place = placeOf(place)
+    if place == nil then return false end
+    local can = clientCall("C_Map", "CanSetUserWaypointOnMap")
+    if can ~= nil then
+        local ok, yes = pcall(can, place.uiMapID)
+        if not ok or BBB.PlainValue(yes) ~= true then return false end
+    end
+    local ok, made = pcall(point, place.uiMapID, place.x, place.y)
+    made = ok and BBB.PlainValue(made) or nil
+    if made == nil or not pcall(set, made) then return false end
+    local track = clientCall("C_SuperTrack", "SetSuperTrackedUserWaypoint")
+    if track ~= nil then pcall(track, true) end
+    return true
+end
+
+--- The clause a press says where the client set no pin on that map, with where the place
+--- is on the map's own grid instead: its zone, where it has one, and its coordinates.
+function BBB:PinRefusedText(place)
+    if type(place) ~= "table" then return nil end
+    local x, y = fraction(place.x), fraction(place.y)
+    if x == nil or y == nil then return nil end
+    local spot = ("%.1f, %.1f"):format(x * 100, y * 100)
+    local zone = said(place.zone)
+    if zone ~= nil then spot = zone .. " " .. spot end
+    return BBB.FormatLabel("TRAVEL_PIN_REFUSED", "No map pin here: %s", spot)
 end

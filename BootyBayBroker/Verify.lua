@@ -15,6 +15,9 @@
 -- Ships in every TOC, absent from the help list (a checklist tool, not a player
 -- command). The record is local, rides no consent lane, and lives under its own
 -- `verify` key so a probe run cannot overwrite it.
+--
+-- It also keeps `/bbb errors`, the session's list of the faults the addon's own
+-- boundaries caught and the actions the client blocked or forbade it, for a bug report.
 
 local ADDON_NAME, BBB = ...
 
@@ -174,6 +177,75 @@ local function ensureFrame()
     return verifyFrame
 end
 
+-- ── The session's error list ────────────────────────────────────────────────
+-- Each distinct fault once, with its count and when it was first and last seen, in the
+-- order first seen; past the cap a new one is only counted. Held in memory alone: nothing
+-- is saved or uploaded, and the client's error handler is never set or wrapped, since a
+-- handler of ours would have the client blame this addon for other addons' faults.
+
+local ERROR_ROWS_MAX = 30
+local ERROR_TEXT_BYTES = 240
+local errorLog = { rows = {}, index = {}, dropped = 0 }
+
+-- The kinds a fault is noted under, each the word its row leads with.
+local ERROR_KINDS = {
+    startup = function() return BBB.LocaleLabel("ERRORS_KIND_STARTUP", "Startup") end,
+    command = function() return BBB.LocaleLabel("ERRORS_KIND_COMMAND", "Command") end,
+    event = function() return BBB.LocaleLabel("ERRORS_KIND_EVENT", "Event") end,
+    data = function() return BBB.LocaleLabel("ERRORS_KIND_DATA", "Data") end,
+    blocked = function() return BBB.LocaleLabel("ERRORS_KIND_BLOCKED", "Blocked") end,
+    forbidden = function() return BBB.LocaleLabel("ERRORS_KIND_FORBIDDEN", "Forbidden") end,
+}
+
+local function clockNow()
+    local read = globalValue("time")
+    if not callable(read) then return nil end
+    local ok, now = pcall(read)
+    now = BBB.PlainValue(now)
+    if ok and type(now) == "number" and now == now then return now end
+    return nil
+end
+
+local function clockText(at)
+    local format = globalValue("date")
+    if type(at) ~= "number" or not callable(format) then return "?" end
+    local ok, text = pcall(format, "%H:%M:%S", at)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return "?"
+end
+
+local function noteFault(kind, fault, where)
+    if ERROR_KINDS[kind] == nil then return end
+    local named, text = pcall(tostring, fault)
+    if not named or type(text) ~= "string" then text = "?" end
+    if type(where) == "string" and where ~= "" then text = where .. ": " .. text end
+    text = BBB.SafeEcho(text, ERROR_TEXT_BYTES)
+    local key = kind .. "\0" .. text
+    local now = clockNow()
+    local row = errorLog.index[key]
+    if row ~= nil then
+        row.count = row.count + 1
+        row.last = now or row.last
+        return
+    end
+    if #errorLog.rows >= ERROR_ROWS_MAX then
+        errorLog.dropped = errorLog.dropped + 1
+        return
+    end
+    row = { kind = kind, text = text, count = 1, first = now, last = now }
+    errorLog.rows[#errorLog.rows + 1] = row
+    errorLog.index[key] = row
+end
+
+--- Note one fault on the session's error list: `kind` one of ERROR_KINDS' names, `fault`
+--- the error, `where` (optional) what raised it. Never raises: every boundary calls it
+--- from its own failure path.
+function BBB.NoteFault(kind, fault, where)
+    -- The list is read on Retail and WoW Forever alone.
+    if BBB.FIRST_OPEN ~= true then return end
+    pcall(noteFault, kind, fault, where)
+end
+
 -- ── The refusal channel ─────────────────────────────────────────────────────
 
 local PROTECTION_EVENTS = { "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }
@@ -187,8 +259,17 @@ local listenerLive
 -- The record last stored, so the foreign COUNTER (a number, not shareable by
 -- reference) stays current between runs.
 local storedRecord
+-- The listener runs from load for the error list; the record takes refusals only from
+-- the first run on.
+local recording = false
 
 local function noteRefusal(_, event, addon, action)
+    addon, action = BBB.PlainValue(addon), BBB.PlainValue(action)
+    if addon == ADDON_NAME then
+        BBB.NoteFault(event == "ADDON_ACTION_FORBIDDEN" and "forbidden" or "blocked",
+            action == nil and "?" or action)
+    end
+    if not recording then return end
     if addon == ADDON_NAME then
         if #refusals >= MAX_REFUSAL_ROWS then return end
         refusals[#refusals + 1] = { event = token(event), action = token(action) }
@@ -348,6 +429,7 @@ end
 local function buildRecord(self)
     -- Started BEFORE the walk, so a refusal the walk provokes is caught.
     startListening()
+    recording = true
 
     -- Knock on the lazily-registering families once (Actions.lua
     -- EnsureActionAdapters, shared with `/bbb probe`), so the readout answers for the
@@ -557,6 +639,60 @@ function BBB:RunActionVerify()
         or BBB.LocaleLabel("VERIFY_NOT_RECORDED",
             "Copy the lines above into the in-client checklist."
             .. " This client could not store the record."))
+end
+
+-- A row's line: its kind's word, then how often and when, then the fault itself.
+local function errorLine(row)
+    local kind = ERROR_KINDS[row.kind]()
+    if row.count == 1 then
+        return "  " .. BBB.FormatLabel("ERRORS_ROW_ONCE", "%s at %s: %s", kind,
+            clockText(row.first), row.text)
+    end
+    return "  " .. BBB.FormatLabel("ERRORS_ROW", "%s %d times, first at %s, last at %s: %s",
+        kind, row.count, clockText(row.first), clockText(row.last), row.text)
+end
+
+--- `/bbb errors` lists this session's faults and opens the feedback address ready to copy;
+--- `/bbb errors clear` empties the list. Answers false for any other word.
+function BBB:PrintErrorLog(arg)
+    if arg == "clear" then
+        errorLog.rows, errorLog.index, errorLog.dropped = {}, {}, 0
+        self:Print(BBB.LocaleLabel("ERRORS_CLEARED", "Error list cleared."))
+        return true
+    end
+    if arg ~= "" then return false end
+    local rows = errorLog.rows
+    if #rows == 0 and errorLog.dropped == 0 then
+        self:Print(BBB.LocaleLabel("ERRORS_NONE", "No errors this session."))
+        return true
+    end
+    local lines = { BBB.FormatLabel("ERRORS_HEADER", "Errors this session, version %s:",
+        BBB.SafeEcho(BBB.version or "?", MAX_TOKEN_BYTES)) }
+    for i = 1, #rows do lines[#lines + 1] = errorLine(rows[i]) end
+    if errorLog.dropped > 0 then
+        lines[#lines + 1] = "  " .. BBB.FormatLabel("ERRORS_DROPPED", "%d more not kept.",
+            errorLog.dropped)
+    end
+    -- The Help tab's own copy box, where the window can open it.
+    local address = type(BBB.FEEDBACK_URL) == "string" and BBB.FEEDBACK_URL or BBB.WEBSITE_URL
+    local ui, opened = BBB.UI, false
+    if type(ui) == "table" and callable(ui.ShowWebsiteAddress) and type(address) == "string" then
+        local ok, shown = pcall(ui.ShowWebsiteAddress, address)
+        opened = ok and shown == true
+    end
+    if opened then
+        lines[#lines + 1] = BBB.LocaleLabel("ERRORS_REPORT_BOX",
+            "To report them, copy the address in the box.")
+    else
+        lines[#lines + 1] = BBB.FormatLabel("ERRORS_REPORT_AT", "Report them at %s.",
+            (tostring(address or ""):gsub("^%a+://", "")))
+    end
+    if callable(self.PrintReport) then
+        self:PrintReport(lines)
+    else
+        for _, line in ipairs(lines) do self:Print(line) end
+    end
+    return true
 end
 
 -- ── The four `/bbb tasks` read-outs ────────────────────────────────────────
@@ -840,3 +976,8 @@ function BBB:PrintWorkflowSearchBudget()
             and BBB.SafeEcho(holder, BBB.ECHO_MAX)
             or BBB.LocaleLabel("CMD_TASKS_SEARCH_SLOT_FREE", "free")))
 end
+
+-- The refusal listener from load on Retail and WoW Forever (FirstOpen.lua loads before this
+-- file there alone), so the error list hears a blocked or forbidden action whenever it comes.
+-- An event registration costs nothing a frame.
+if BBB.FIRST_OPEN == true then startListening() end

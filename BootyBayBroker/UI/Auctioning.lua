@@ -2450,17 +2450,17 @@ local QUEUE_COLUMNS = {
     { key = "have", cell = "text", titleKey = "AUC_COL_HAVE", titleFallback = "In bags",
       width = 56, priority = 7, sortable = false, justify = "RIGHT" },
     { key = "qty", cell = "text", titleId = "QTY", width = 60, priority = 8,
-      sortable = false, justify = "RIGHT" },
+      sortable = false, justify = "RIGHT", required = true },
     { key = "unit", cell = "money", titleKey = "AUC_COL_UNIT", titleFallback = "Unit",
-      priority = 6, sortable = false },
+      priority = 6, sortable = false, required = true },
     { key = "total", cell = "money", titleKey = "AUC_COL_TOTAL",
-      titleFallback = "Total", priority = 9, sortable = false },
+      titleFallback = "Total", priority = 9, sortable = false, required = true },
     -- `maxWidth` is the measured ceiling (sizeCountColumns writes it when a mount is
     -- built); the sample is the floor, and the list measures it again on a scale
     -- broadcast. The widest line is the same one at every scale, so it is found once.
     { key = "source", cell = "text", titleKey = "AUC_COL_SOURCE",
       titleFallback = "Price from", maxWidth = 360, flex = 3,
-      priority = 5, sortable = false, lead = true,
+      priority = 5, sortable = false, lead = true, required = true,
       sample = function()
           if surface.sourceFloor == nil then
               local line, width = surface.widestLine((surface.sourceLines()))
@@ -4208,7 +4208,7 @@ local function buildQueuePane(view, host)
         -- said nothing the sentence did not.
         emptyState = { titleResolver = surface.queueEmptyTitle, becauseResolver = queueEmptyText },
         -- The pane's own state: centred in the well the list fills, not at its top.
-        stateFill = true,
+        stateFill = true, columnsId = "auctioning",
         point = {
             { "TOPLEFT", pane, "TOPLEFT", 0, -rowHeight },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 },

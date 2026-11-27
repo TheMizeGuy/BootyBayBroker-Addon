@@ -93,8 +93,8 @@ F.WHY = {
 }
 
 -- Each left-out reason's words for `n` stacks, in the order a tie is listed.
-F.OUT_ORDER = { "player_locked", "equipment_set", "quest", "kept", "skipped", "locked", "refundable",
-    "tool", "cosmetic", "refused", "unread", "short" }
+F.OUT_ORDER = { "player_locked", "equipment_set", "quest", "kept", "route", "skipped", "locked",
+    "refundable", "tool", "cosmetic", "refused", "unread", "short" }
 F.OUT_WORDS = {
     player_locked = function(n)
         return BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", F.TEXT.playerHeld(), n)
@@ -105,6 +105,7 @@ F.OUT_WORDS = {
         return BBB.FormatLabel("DESTROY_OUT_QUEST", "%d quest items", n)
     end,
     kept = function(n) return BBB.FormatLabel("DESTROY_OUT_KEPT", "%d kept", n) end,
+    route = function(n) return BBB.FormatLabel("DESTROY_OUT_ROUTE", "%d your leveling routes need", n) end,
     skipped = function(n) return BBB.FormatLabel("DESTROY_OUT_SKIPPED", "%d skipped in every task", n) end,
     locked = function(n) return BBB.FormatLabel("DESTROY_OUT_LOCKED", "%d locked", n) end,
     refundable = function(n) return BBB.FormatLabel("DESTROY_OUT_REFUND", "%d still refundable", n) end,

@@ -287,11 +287,11 @@ function F.read(memo, id, basis, gate)
         local sold, figures = F.shared("StackSaleFigures", id, nil, 1)
         if type(figures) == "table" and type(figures.quote) == "table" then
             F.track(memo, figures.quote)
-            local lead = basis == "buyout" and figures.buyoutNet or figures.marketNet
-            local used, other = basis, false
+            local lead, used, other = figures.marketNet, basis, false
+            if basis == "buyout" then lead = figures.buyoutNet end
             if lead == nil then
-                lead = basis == "buyout" and figures.marketNet or figures.buyoutNet
                 used = basis == "buyout" and "market" or "buyout"
+                if used == "market" then lead = figures.marketNet else lead = figures.buyoutNet end
                 other = lead ~= nil
             end
             if type(lead) == "number" and lead > 0 then
@@ -316,16 +316,18 @@ end
 -- One item's figure this paint: { copper, auction, basis, other, age, at, quote, figure,
 -- vendor }, `copper` the larger of the auction and vendor figures (nil: neither), `basis`
 -- "market", "buyout" or "vendor". The vendor figure is the document's, else the quote's,
--- else the client's; a first answer of 0 is an item no vendor buys, and no figure.
-function F.item(memo, id, basis, docVendor, gate)
+-- else the client's; a first answer of 0 is an item no vendor buys, and no figure. `bare`, a
+-- loop's item, takes no vendor figure at all.
+function F.item(memo, id, basis, docVendor, gate, bare)
     local read = F.read(memo, id, basis, gate)
     local key = docVendor
-    if key == nil then key = false end
+    if bare then key = "bare" elseif key == nil then key = false end
     local out = read.outs[key]
     if out ~= nil then return out end
-    local vendor = F.rule.copper(docVendor)
-    if vendor == nil then vendor = read.sold end
-    if vendor == nil then
+    local vendor = nil
+    if not bare then vendor = F.rule.copper(docVendor) end
+    if vendor == nil and not bare then vendor = read.sold end
+    if vendor == nil and not bare then
         if read.shop == nil then read.shop = F.rule.copper(F.shared("VendorSellValue", id)) or false end
         vendor = read.shop or nil
     end
@@ -353,11 +355,11 @@ end
 
 -- FarmHourValue's arithmetic under a context already decided: { memo, basis, gate, vendor }.
 -- The oldest figure is the oldest auction figure the total counts, never one a vendor beat.
-function F.hourValue(yield, ctx)
+function F.hourValue(yield, ctx, bare)
     local total, oldest, lacked = 0, nil, false
     local info = { unpriced = 0, vendorOnly = 0 }
     for _, id in ipairs(F.ids(yield)) do
-        local fig = F.item(ctx.memo, id, ctx.basis, ctx.vendor and ctx.vendor[id], ctx.gate)
+        local fig = F.item(ctx.memo, id, ctx.basis, ctx.vendor and ctx.vendor[id], ctx.gate, bare)
         if fig.auction == nil then lacked = true end
         if fig.copper == nil then
             info.unpriced = info.unpriced + 1
@@ -404,12 +406,13 @@ end
 --- source-and-age words; `quote` and `figure` what a source-and-age chip takes; `part` a
 --- CraftQuote-shaped figure for BBB:CraftOldestText), nil where no auction figure counts;
 --- `lacked`, true where any item had no auction figure; `info`, `{ unpriced, vendorOnly }`,
---- how many items had no figure at all and how many only a vendor's.
-function BBB:FarmHourValue(yield, basis, vendor, memo)
+--- how many items had no figure at all and how many only a vendor's. `bare` true is a loop's
+--- hour: each item at its auction figure alone, no vendor figure.
+function BBB:FarmHourValue(yield, basis, vendor, memo, bare)
     if type(yield) ~= "table" then return nil, nil, true, { unpriced = 0, vendorOnly = 0 } end
     local ctx = F.context(basis, type(vendor) == "table" and vendor or nil, memo)
     if not ctx.on then return nil, nil, true, { unpriced = 0, vendorOnly = 0 } end
-    local total, oldest, lacked, info = F.hourValue(yield, ctx)
+    local total, oldest, lacked, info = F.hourValue(yield, ctx, bare == true)
     if ctx.memo.broken then return nil, nil, true, info end
     return floor(total + 0.5), oldest, lacked, info
 end
@@ -641,8 +644,8 @@ end
 
 -- One loop of zone `map` as a row, or nil for one that breaks the route core's shape. Its
 -- figure is BBB:FarmHourValue's arithmetic over the units of it this character can mine
--- (F.minable) at the paint's basis, with no vendor figure of the document's, drawn only where
--- every one of those items has an auction figure.
+-- (F.minable) at the paint's basis, with no vendor figure, drawn only where every one of those
+-- items has an auction figure.
 function F.loop(map, route, ctx, who, need)
     if type(route) ~= "table" or C.ROUTES[route.id] == nil or type(route.yield) ~= "table"
         or type(route.ores) ~= "table" then
@@ -672,7 +675,7 @@ function F.loop(map, route, ctx, who, need)
     end
     ctx.vendor = nil
     local own, minable = F.minable(yield, need, who)
-    local total, oldest, lacked, info = F.hourValue(own, ctx)
+    local total, oldest, lacked, info = F.hourValue(own, ctx, true)
     local row = { id = ("r:%d:%s"):format(map, route.id), kind = "r", map = map, route = route.id,
         yield = own, vendor = {}, lap = lap, spots = spots, places = places, info = info, extra = {} }
     if ctx.figures and not lacked and oldest ~= nil then
@@ -728,7 +731,8 @@ function F.leadOf(row, ctx)
     for _, id in ipairs(F.ids(row.yield)) do
         local units, gold = row.yield[id], -1
         if ctx.figures then
-            local fig = F.item(ctx.memo, id, ctx.basis, row.vendor and row.vendor[id], ctx.gate)
+            local fig = F.item(ctx.memo, id, ctx.basis, row.vendor and row.vendor[id], ctx.gate,
+                row.kind == "r")
             if fig.copper ~= nil then gold = units * fig.copper end
         end
         if gold > bestGold or (gold == bestGold and units > bestUnits) then
@@ -954,8 +958,8 @@ end
 ---     reason    why it does not fit: "level", "elite", "faction" (a kill area's), "profession",
 ---               "skill" (a gathering farm's or a loop's, whose creatures never fail it); nil
 ---     copper    gold an hour in copper after the thin-data factor, or nil where none is drawn;
----               a loop's is BBB:FarmHourValue's over its own modelled units, with no factor,
----               and nil unless every one of its items has an auction figure
+---               a loop's is BBB:FarmHourValue's over its own modelled units, with no factor
+---               and no vendor figure, nil unless every one of its items has an auction figure
 ---     mark      the one mark that applies, first of "elite", "skill" (a node's skill not
 ---               known), "thin" (the thin-data factor under 90%), "unpriced" (an item with no
 ---               figure); nil; a loop's is always "modelled", its figure being a model's
@@ -993,10 +997,10 @@ end
 -- id, perHour, count, copper, gold, basis, other, age, vendor, short }, `count` its units an
 -- hour lowered by `factor` (whole percent) and `gold` count times `copper`, nil where no
 -- figure is drawn.
-function F.yieldRows(yield, vendor, factor, ctx)
+function F.yieldRows(yield, vendor, factor, ctx, bare)
     local rows, share = {}, (factor or 100) / 100
     for _, item in ipairs(F.ids(yield)) do
-        local fig = F.item(ctx.memo, item, ctx.basis, vendor and vendor[item], ctx.gate)
+        local fig = F.item(ctx.memo, item, ctx.basis, vendor and vendor[item], ctx.gate, bare)
         local auction = ctx.figures and fig.basis ~= "vendor" and fig.copper ~= nil
         local count = yield[item] * share
         local copper = ctx.figures and fig.copper or nil
@@ -1015,7 +1019,7 @@ function F.yieldRows(yield, vendor, factor, ctx)
     return rows
 end
 
--- The rows of an hour of `yield` (item id to units an hour), a farm's or a route's, under
+-- The rows of an hour of `yield` (item id to units an hour), priced as a farm's, under
 -- `memo` (a paint's, BBB:FarmsPaintMemo) at this character's basis: each item's units an
 -- hour lowered by `factor` (whole percent, 100 where nil), what one is worth and their
 -- product, as F.yieldRows answers them, the most gold first. `vendor` maps an item id to
@@ -1037,7 +1041,7 @@ end
 function F.breakdown(row, ctx)
     local farm = row.farm
     local factor = farm and farm.adjPct or 100
-    local rows = F.yieldRows(row.yield, row.vendor, factor, ctx)
+    local rows = F.yieldRows(row.yield, row.vendor, factor, ctx, row.kind == "r")
     if farm ~= nil and farm.kind == "k" and ctx.figures then
         local kills = farm.pace * factor / 100
         local goods = farm.grey + farm.gear

@@ -6212,6 +6212,15 @@ function UI.ConfirmButton(parent, opts)
         end
     end
 
+    -- Its surface moved it on screen: from any state a click acts from, the next click acts only
+    -- once it has stood where it now stands (confirmKit.dwell), its context and words kept.
+    -- Answers whether it was held.
+    function frame:Dwell()
+        if st.phase ~= "armed" and st.phase ~= "review" and st.phase ~= "stale" then return false end
+        confirmKit.dwell(st)
+        return true
+    end
+
     function frame:Phase() return st.phase end
     function frame:Mechanism() return st.mechanism end
     function frame:Context() return st.ctx end

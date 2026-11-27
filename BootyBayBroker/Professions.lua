@@ -12,9 +12,11 @@
 -- cooldown (0 means "ready now"). A line's recipe keys (`s:<spellId>` or
 -- `i:<resultItemId>`, read verbatim by the site) ride ONE comma-joined string.
 --
--- CAPTURE IS CONSENTED, unlike the ledger's: nothing in game reads this store. The
--- crafting menu's own index is a different, local store (CraftQueue.lua `craftKnown`),
--- fed from the same panel listener whatever this lane's consent says.
+-- CAPTURE IS CONSENTED, unlike the ledger's: in game only the Recipes tab reads it, for a
+-- cooldown no window showed this session (`BBB:ProfessionCooldowns`). The crafting menu's own
+-- index is a different, local store (CraftQueue.lua `craftKnown`), fed from the same panel
+-- listener whatever this lane's consent says; so are its cooldown reads, which go through
+-- `BBB:ProfessionCooldownSeconds` and keep nothing here.
 
 local _, BBB = ...
 
@@ -375,6 +377,13 @@ local function cooldownSeconds(recipeID, index)
         if ok then return spellRemaining(start, duration, nil, nil) end
     end
     return nil
+end
+
+--- Seconds the recipe `recipeID` has left on its cooldown as the client answers now (0 for
+--- none left), or nil where no read answers. Reads only, whatever the lane's consent.
+function BBB:ProfessionCooldownSeconds(recipeID)
+    if not positiveInteger(recipeID) then return nil end
+    return cooldownSeconds(recipeID, nil)
 end
 
 --- Offer one row's cooldown to the line; answers whether a readable cooldown was DROPPED,
@@ -1512,6 +1521,25 @@ function BBB:ProfessionsState()
         maxRecipes = maxRecipes(),
         maxLines = maxLines(),
     }
+end
+
+-- When each recipe cooldown the walks read ends, `{ [spellId] = readyAt }` on the server
+-- clock, for the Recipes tab's detail (Crafting.lua): empty where the store cannot be read,
+-- never creating it.
+function BBB:ProfessionCooldowns()
+    local out = {}
+    local store = peekStore(self)
+    if not store then return out end
+    for _, line in ipairs(store.lines) do
+        if type(line) == "table" and type(line.cooldowns) == "table" then
+            for _, row in ipairs(line.cooldowns) do
+                local spellId = type(row) == "table" and positiveInteger(row.spellId) or nil
+                local at = spellId and tonumber(row.readyAt) or nil
+                if at ~= nil and at == at and at < 2 ^ 53 then out[spellId] = at end
+            end
+        end
+    end
+    return out
 end
 
 -- What the walk itself did, counters and switches only, for the sweep in flight or the

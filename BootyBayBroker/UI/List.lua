@@ -1908,6 +1908,8 @@ local SORT_GLYPH_MARGIN = 0.25
 -- Defined with the caption's placement below; paintHeader re-bounds the caption
 -- whenever its arrow comes or goes.
 local boundCaption
+-- The columns the player hides (Retail and WoW Forever), defined with the layout below.
+local away = {}
 
 -- The middle of one atlas cell, as SetTexCoord's four numbers; nil for a malformed one.
 local function glyphCrop(glyph)
@@ -2009,7 +2011,7 @@ local function paintHeader(list, header)
             header:SetReason("UI_LIST_UNSORTABLE", UI.ListUnsortableText())
             -- The click goes with the affordance: a header that still answered a click
             -- would be inert in a way the player cannot see.
-            call(header, "SetScript", "OnClick", nil)
+            away.click(list, header, nil)
         elseif header.unsortableReason ~= nil then
             -- A REFUSAL BELONGS TO THE PROVIDER THAT REFUSED IT: a same-shaped provider
             -- reuses these header buttons, so the reason and the dead click are reset.
@@ -2017,7 +2019,7 @@ local function paintHeader(list, header)
             -- column had none).
             header.unsortableReason = nil
             header:SetReason(nil)
-            call(header, "SetScript", "OnClick", header._sortClick)
+            away.click(list, header, header._sortClick)
         end
     end
     -- The greyed ink of a refused column is the button's own.
@@ -2056,7 +2058,7 @@ local function applyDeclaredSort(list, provider)
     for i = 1, columns ~= nil and #columns or 0 do
         if columns[i].key == key then declared = columns[i].sortable ~= false end
     end
-    if not declared then return false end
+    if not declared or away.hides(list, key) then return false end
     local dir = (spec.dir or spec[2]) == "desc" and "desc" or "asc"
     if spec.markOnly == true then
         list._sortKey, list._sortDir, list._sortMarkOnly = key, dir, true
@@ -2095,6 +2097,8 @@ local function placeSortMark(header)
     end
     local ink = 0
     if type(UI.TextWidth) == "function" then ink = UI.TextWidth(header.caption, 0) end
+    -- The words of a face drawn wider than measured reach left by UI.FaceRoom.
+    if type(UI.FaceRoom) == "function" then ink = ink + UI.FaceRoom(ink) end
     local width = tonumber(header._columnW) or 0
     local room = width - SORT_ARROW_ROOM
     if room >= 0 and ink > room then ink = room end
@@ -2331,7 +2335,7 @@ local function configureHeader(list, header, column)
     -- exactly what was there (nil for a declared-unsortable column).
     local sortable = column.sortable ~= false
     header._sortClick = sortable and header._builtClick or nil
-    call(header, "SetScript", "OnClick", header._sortClick)
+    away.click(list, header, header._sortClick)
     -- A refusal belonged to the column this button served before.
     if header.unsortableReason ~= nil then
         header.unsortableReason = nil
@@ -3580,6 +3584,7 @@ local function normalizeColumns(columns, iconSize, tight)
                 cut = column.cut == "middle" and "middle" or nil,
                 lower = type(column.lower) == "function" and column.lower or nil,
                 leadSample = column.leadSample,
+                required = column.required == true or nil,
             }
             -- The figure lead is every column's (UI.ListColumnLead); an explicit
             -- `lead` either way is carried, since a column with an inset takes the
@@ -3875,7 +3880,8 @@ local function moneyFormOf(list, set)
     if w == nil then return list._tightMoney == true or list._moneyHold == true end
     local own = false
     if set ~= nil then
-        list._moneyNeeds = fillMoneyNeeds(set, list._tightMoney == true, list._moneyNeeds or {})
+        list._moneyNeeds = fillMoneyNeeds(away.kept(list, set), list._tightMoney == true,
+            list._moneyNeeds or {})
         own = UI.ListMoneyTightFor(list._moneyNeeds, w, w - searchReserve(list))
     end
     list._ownTight = own
@@ -4119,9 +4125,10 @@ end
 -- whether a fixed column shrank under its width to fit. On a size change, never in a bind.
 local function fitColumns(list, columns, tails, width, held)
     local squeezed = false
+    local hidden = away.of(list, columns)
     for i = 1, #columns do
         local column = columns[i]
-        column.shown = column ~= held
+        column.shown = column ~= held and not (hidden ~= nil and hidden[column.key] == true)
         column.forced = nil
         column.w = column.flex and column.lo or column.width
         tails[i] = 0
@@ -4258,7 +4265,8 @@ function UI.ListShownFor(list, declared)
     local iconSize = iconSizeFor(list)
     local set = normalizeColumns(declared, iconSize, list._tightMoney)
     local tight = list._moneyHold == true or UI.ListMoneyTightFor(
-        fillMoneyNeeds(set, list._tightMoney == true, {}), width, width - searchReserve(list))
+        fillMoneyNeeds(away.kept(list, set), list._tightMoney == true, {}), width,
+        width - searchReserve(list))
     if tight ~= (list._tightMoney == true) then set = normalizeColumns(declared, iconSize, tight) end
     fitShown(list, set, {}, width)
     local shown = {}
@@ -4296,6 +4304,192 @@ local function layoutColumns(list)
     -- one comparison per row for it.
     list._dropped = dropped
     return true
+end
+
+-- ── Columns the player hides (Retail and WoW Forever) ──────────────────────────
+--
+-- A list built with `columnsId` offers, on a right-click of its header, the kit's menu with a
+-- check line for each column it may hide: never its first column, an item column, one with
+-- no caption or one its declaration marks `required` (a figure's age, which the price rule
+-- has every figure name). The profile keeps them (`db.profile.listColumns`,
+-- `{ [columnsId] = "key,key" }`, at most UI.LIST_COLUMNS_MAX_LISTS lists): a hidden column is
+-- laid out as a dropped one, its room going to the flex columns, and an order by it gives
+-- way to the list's declared order, else to its first column's.
+UI.LIST_COLUMNS_MAX_LISTS = 16
+UI.LIST_COLUMNS_MAX_BYTES = 255
+
+function away.offered(list)
+    return BBB.FIRST_OPEN == true and type(list) == "table" and list._columnsId ~= nil
+        and not list._headless
+end
+
+function away.store()
+    local db = BBB.db
+    if type(db) ~= "table" then return nil end
+    local ok, raw = pcall(function() return db.profile.listColumns end)
+    if ok and type(raw) == "table" then return raw end
+    return nil
+end
+
+-- The keys the profile hides from `list`, as a set.
+function away.read(list)
+    local set = {}
+    if not away.offered(list) then return set end
+    local raw = away.store()
+    local text = raw and raw[list._columnsId]
+    if type(text) ~= "string" or #text > UI.LIST_COLUMNS_MAX_BYTES then return set end
+    for key in text:gmatch("[^,]+") do set[key] = true end
+    return set
+end
+
+-- Whether the column at `i` of `columns` may be hidden.
+function away.hideable(columns, i)
+    local column = columns[i]
+    if i <= 1 or column.cell == "item" or column.required then return false end
+    local caption = captionText(column)
+    return type(caption) == "string" and caption ~= ""
+end
+
+-- The keys of `columns` hidden from `list` that may be hidden, as a set; nil for none.
+function away.of(list, columns)
+    if type(list) ~= "table" or type(columns) ~= "table" then return nil end
+    -- Read on the first layout that asks, and again after any change (away.set), so two lists
+    -- under one id follow each other.
+    if list._away == nil or list._awayGen ~= away.gen then
+        list._away, list._awayGen = away.read(list), away.gen
+    end
+    local set = list._away
+    if next(set) == nil then return nil end
+    local out = nil
+    for i = 1, #columns do
+        if set[columns[i].key] and away.hideable(columns, i) then
+            out = out or {}
+            out[columns[i].key] = true
+        end
+    end
+    return out
+end
+
+function away.hides(list, key)
+    local out = away.of(list, list._columns)
+    return out ~= nil and out[key] == true
+end
+
+--- Whether the player hid column `key` of `list` (Retail and WoW Forever): a surface that
+--- orders or lays its own column set reads it, so a column the player hid is neither its
+--- order nor dropped from what it hands the list.
+function UI.ListColumnHidden(list, key)
+    return away.offered(list) and away.hides(list, key) or false
+end
+
+-- `set` less the columns hidden from `list`; `set` itself where none is.
+function away.kept(list, set)
+    local out = away.of(list, set)
+    if out == nil then return set end
+    local kept = {}
+    for i = 1, #set do
+        if not out[set[i].key] then kept[#kept + 1] = set[i] end
+    end
+    return kept
+end
+
+-- A head's click: on a list that hides columns, the right button opens their menu and the
+-- left one sorts where the column sorts.
+function away.click(list, header, click)
+    if not away.offered(list) then
+        call(header, "SetScript", "OnClick", click)
+        return
+    end
+    header._sortPress = click
+    if not header._awayWired then
+        header._awayWired = true
+        call(header, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
+    end
+    call(header, "SetScript", "OnClick", away.press)
+end
+
+function away.press(header, button)
+    if button == "RightButton" then
+        away.menu(header._list)
+        return
+    end
+    if header._sortPress ~= nil then header._sortPress(header, button) end
+end
+
+-- The menu at the pointer: a line for each column of the shown set the list may hide, ticked
+-- while it shows. Answers whether it opened.
+function away.menu(list)
+    local columns = type(list) == "table" and list._columns or nil
+    if columns == nil or type(UI.Menu) ~= "function" then return false end
+    local entries = { { kind = "title",
+        text = function() return label("UI_LIST_COLUMNS", "Columns") end } }
+    for i = 1, #columns do
+        if away.hideable(columns, i) then
+            local column = columns[i]
+            local key = column.key
+            entries[#entries + 1] = { kind = "check",
+                text = function() return captionText(column) or key end,
+                checked = function() return not away.hides(list, key) end,
+                onToggle = function(on) away.set(list, key, not on) end }
+        end
+    end
+    if #entries == 1 then return false end
+    list._columnMenu = list._columnMenu or UI.Menu(list, {})
+    return list._columnMenu ~= nil and list._columnMenu:Open(entries) == true
+end
+
+-- One column hidden or shown again: the profile written whole, the list laid out at once.
+function away.set(list, key, hide)
+    local db = BBB.db
+    if type(db) ~= "table" or not away.offered(list) or key:find(",", 1, true) then
+        return false
+    end
+    local set = away.read(list)
+    set[key] = hide and true or nil
+    local keys = {}
+    for k in pairs(set) do keys[#keys + 1] = k end
+    table.sort(keys)
+    local text = keys[1] ~= nil and table.concat(keys, ",") or nil
+    if text ~= nil and #text > UI.LIST_COLUMNS_MAX_BYTES then return false end
+    local copy, lists = {}, 0
+    for id, held in pairs(away.store() or {}) do
+        if id ~= list._columnsId then
+            copy[id] = held
+            lists = lists + 1
+        end
+    end
+    if text ~= nil and lists >= UI.LIST_COLUMNS_MAX_LISTS then return false end
+    copy[list._columnsId] = text
+    if next(copy) == nil then copy = nil end
+    if not pcall(function() db.profile.listColumns = copy end) then return false end
+    away.gen = (away.gen or 0) + 1
+    list._away, list._awayGen = away.read(list), away.gen
+    away.relay(list)
+    return true
+end
+
+-- The list laid out again over what the player hides, as a resize lays it, and an order by
+-- a column it now hides given up for the declared one, else the first column's.
+function away.relay(list)
+    if list._columns == nil then return end
+    followMeasuredWidths(list, true)
+    list:Layout()
+    local provider = list._provider
+    if list._sortKey ~= nil and away.hides(list, list._sortKey) and provider ~= nil then
+        list._sortKey, list._sortDir, list._sortMarkOnly = nil, nil, nil
+        if not applyDeclaredSort(list, provider) then
+            local first = list._columns[1]
+            if first ~= nil and first.sortable ~= false and type(provider.sort) == "function" then
+                local ok, accepted = pcall(provider.sort, provider, first.key, "asc")
+                if ok and accepted ~= false then list._sortKey, list._sortDir = first.key, "asc" end
+            end
+        end
+        list._sortedAt = provider.cache and provider.cache._reindexed or nil
+        paintHeaders(list)
+    end
+    list._generation = list._generation + 1
+    list._resumeAt = nil
+    refreshGuarded(list)
 end
 
 -- ── UI.ScrollFade ───────────────────────────────────────────────────────────
@@ -4529,6 +4723,8 @@ function UI.List(parent, opts)
     -- `opts.keepsPick(id)`: answering true, a click on the row already picked keeps it picked
     -- and changes nothing, as the game's own lists do, rather than letting it go.
     frame._keepsPick = type(opts.keepsPick) == "function" and opts.keepsPick or nil
+    -- `opts.columnsId`: the list's own name for the columns the player hides (away).
+    frame._columnsId = type(opts.columnsId) == "string" and opts.columnsId or nil
     frame._density = opts.density
     frame._subline = opts.subline == true
     -- The order every new provider starts in, with its arrow (applyDeclaredSort).
@@ -4560,6 +4756,27 @@ function UI.List(parent, opts)
     frame._bodyHeight = height - frame._headerHeight
     if frame._bodyHeight < 0 then frame._bodyHeight = 0 end
 
+    -- Whether the client says a modifier key is held.
+    frame._keyHeld = function(key)
+        if type(key) ~= "function" then return false end
+        local ok, down = pcall(key)
+        return (ok and down) and true or false
+    end
+
+    -- A press laid over one of the row's cells takes the hover alone, so the row keeps every
+    -- click (`row._cellPress`): the press, where it is shown and under the pointer, else nil.
+    local function cellPressUnder(row)
+        local press = row._cellPress
+        if type(press) ~= "table" or type(press.IsMouseOver) ~= "function"
+            or type(press.IsVisible) ~= "function" then
+            return nil
+        end
+        local okShown, visible = pcall(press.IsVisible, press)
+        local okOver, over = pcall(press.IsMouseOver, press)
+        if okShown and visible == true and okOver and over == true then return press end
+        return nil
+    end
+
     -- ── The hoisted scripts ────────────────────────────────────────────────
     -- Built once per LIST and shared by every row (a closure per row would allocate per
     -- pool resize). THE ROW OWNS THE MOUSE: a modified click on a row holding an item goes
@@ -4570,9 +4787,20 @@ function UI.List(parent, opts)
         local list = row._list
         if list == nil then return end
         local modified, router = _G.IsModifiedClick, _G.HandleModifiedItemClick
+        local held, okLink, chat, okDress, dress = false, false, nil, false, nil
         if type(modified) == "function" then
-            local okLink, chat = pcall(modified, "CHATLINK")
-            local okDress, dress = pcall(modified, "DRESSUP")
+            okLink, chat = pcall(modified, "CHATLINK")
+            okDress, dress = pcall(modified, "DRESSUP")
+            -- With no action the client answers whether any modifier is held.
+            local okAny, any = pcall(modified)
+            held = ((okLink and chat) or (okDress and dress) or (okAny and any)) and true or false
+        end
+        -- A client that answers nothing there still says which keys are down.
+        if not held then
+            held = frame._keyHeld(_G.IsShiftKeyDown) or frame._keyHeld(_G.IsControlKeyDown)
+                or frame._keyHeld(_G.IsAltKeyDown)
+        end
+        if type(modified) == "function" then
             if (okLink and chat) or (okDress and dress) then
                 -- The row's item is read only for a modified click: its own cell's link,
                 -- else the item its provider names.
@@ -4594,6 +4822,14 @@ function UI.List(parent, opts)
             end
         end
         if row._id == nil then return end
+        -- A plain left click under the pointer on a row's press is that press's; any other
+        -- click there is the row's.
+        local cellPress = (button == nil or button == "LeftButton") and not held and cellPressUnder(row) or nil
+        if cellPress ~= nil then
+            local click = cellPress:GetScript("OnClick")
+            if type(click) == "function" then pcall(click, cellPress, "LeftButton") end
+            return
+        end
         if button == "RightButton" and list._onContext ~= nil then
             -- The menu acts on what the list shows selected, so the row is picked first.
             if list._selected[row._id] == nil then
@@ -4688,17 +4924,26 @@ function UI.List(parent, opts)
         local list = row._list
         if list == nil or list._onActivate == nil then return end
         if row._id == nil or row._index == nil then return end
+        -- A double click on a row's press was that press's click, as its first was.
+        if cellPressUnder(row) ~= nil then return end
         pcall(list._onActivate, row._id, row._index)
     end
     -- A head's click, guarded as UI.Button guards its own (a greyed head answers nothing).
     -- Silent, as the client's own auction-house heads are: the turned mark is the answer.
+    -- A column opens on the order its provider's `firstSort` names for it ("desc" for one a
+    -- reader wants highest first), else ascending; a press on the sorted column reverses it.
     frame._onHeaderClick = function(header)
         if type(header.IsUIEnabled) == "function" and not header:IsUIEnabled() then return end
         local list = header._list
         if list == nil then return end
         local key = header._columnKey
-        local direction = "asc"
-        if list._sortKey == key and list._sortDir == "asc" then direction = "desc" end
+        local provider = list._provider
+        local first = type(provider) == "table" and type(provider.firstSort) == "table"
+            and provider.firstSort[key] == "desc" and "desc" or "asc"
+        local direction = first
+        if list._sortKey == key and list._sortDir == first then
+            direction = first == "asc" and "desc" or "asc"
+        end
         list:SortBy(key, direction)
     end
 

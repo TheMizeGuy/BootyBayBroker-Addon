@@ -486,7 +486,7 @@ local function profileNow()
     local clock = rawget(_G, "debugprofilestop")
     if type(clock) ~= "function" then return nil end
     local ok, now = pcall(clock)
-    return ok and type(now) == "number" and now or nil
+    return ok and type(BBB.PlainValue(now)) == "number" and now or nil
 end
 
 -- Note one piece of the visit's work begun at `startedAt` for /bbb perf: the longest,
@@ -673,6 +673,94 @@ local function bankRow(row)
         count = 0
     end
     visit.itemRows[itemID] = count + 1
+end
+
+-- ── The sweep's garbage, given back ─────────────────────────────────────────
+-- A sweep this large leaves its rows and the strings it packed them through as garbage the
+-- client's own collector reaches only minutes later. Once one settles on WoW Forever and
+-- the store's level pass has let its rows go, the collector is stepped a slice a frame,
+-- never in combat, until two cycles finish or its time runs out: the first ends the cycle
+-- under way, the second takes what the sweep left. It frees memory and decides nothing.
+BBB.SCAN_COLLECT_MIN_ROWS = BBB.SCAN_COLLECT_MIN_ROWS or 60000
+local collect = { SLICE_MS = 2, STEP_KB = 64, STEPS_MAX = 256, CYCLES = 2, SECONDS = 10,
+    WAIT_SECONDS = 60, gen = 0, run = nil }
+
+function collect.clock()
+    local now = BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetTime")))
+    if type(now) ~= "number" or now ~= now then return nil end
+    return now
+end
+
+-- A fight, or a client that will not say: anything but a plain false.
+function collect.fighting()
+    local combat = rawget(_G, "InCombatLockdown")
+    if type(combat) ~= "function" then return false end
+    local ok, fighting = pcall(combat)
+    return (not ok) or BBB.PlainValue(fighting) ~= false
+end
+
+function collect.next(gen)
+    if not BBB.ClientAfter(0, function() collect.turn(gen) end) then collect.run = nil end
+end
+
+-- One frame's slice: steps until SLICE_MS is spent (one step where no profiling clock
+-- reads, STEPS_MAX where it never moves). While the store's level pass still reads the rows
+-- nothing they hold is garbage, so the steps wait for it (WAIT_SECONDS at most), and their
+-- own time starts at the first. The run ends on its last cycle, its time, a fight, or a
+-- collector the client refuses.
+function collect.turn(gen)
+    local run = collect.run
+    if gen ~= collect.gen or run == nil then return end
+    local now = collect.clock()
+    local step = rawget(_G, "collectgarbage")
+    if now == nil or collect.fighting() or type(step) ~= "function" then
+        collect.run = nil
+        return
+    end
+    if run.startedAt == nil then
+        if type(records.levelPassPending) == "function" and records.levelPassPending() then
+            if now - run.armedAt >= collect.WAIT_SECONDS then
+                collect.run = nil
+                return
+            end
+            return collect.next(gen)
+        end
+        run.startedAt = now
+    elseif now - run.startedAt >= collect.SECONDS then
+        collect.run = nil
+        return
+    end
+    local startedAt = profileNow()
+    for _ = 1, collect.STEPS_MAX do
+        local ok, finished = pcall(step, "step", collect.STEP_KB)
+        if not ok then
+            collect.run = nil
+            return
+        end
+        if finished then
+            run.cycles = run.cycles + 1
+            if run.cycles >= collect.CYCLES then
+                collect.run = nil
+                return
+            end
+        end
+        local at = startedAt and profileNow()
+        if not at or at - startedAt >= collect.SLICE_MS then break end
+    end
+    collect.next(gen)
+end
+
+-- After a settled visit that held `rows` rows; a run already going starts again.
+function collect.start(rows)
+    if rows < BBB.StoredBound(BBB.SCAN_COLLECT_MIN_ROWS, 60000) or collect.fighting()
+        or type(rawget(_G, "collectgarbage")) ~= "function" then
+        return
+    end
+    local now = collect.clock()
+    if now == nil then return end
+    collect.gen = collect.gen + 1
+    collect.run = { armedAt = now, cycles = 0 }
+    collect.next(collect.gen)
 end
 
 -- ── Settling ────────────────────────────────────────────────────────────────
@@ -969,6 +1057,7 @@ settle = function(stopReason, complete)
     -- leave a visit to settle twice.
     visit = nil
     generation = generation + 1
+    if onForever() then pcall(collect.start, #current.rows) end
     -- Another addon's answer nobody here asked about leaves no verdict of its own.
     local reported = not current.foreign or current.manual
     local chosen, vouched = current.choice[1], current.choice[2]

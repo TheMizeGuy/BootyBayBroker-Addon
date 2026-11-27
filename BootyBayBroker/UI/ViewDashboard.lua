@@ -1028,6 +1028,8 @@ end
 local function selectWindowSection(id)
     local win = view.window
     if type(win) ~= "table" or type(win.Select) ~= "function" then return false end
+    -- A section the player hid is neither opened nor acted on.
+    if type(UI.SectionReachable) == "function" and not UI.SectionReachable(id) then return false end
     return (pcall(win.Select, win, id, true))
 end
 
@@ -2869,6 +2871,8 @@ local function paintRecent(model)
     local rows = reason == nil and ledger.recent or {}
     local shown = 0
     if card.open ~= nil then
+        -- No press into a Ledger the player hid.
+        show(card.open, type(UI.SectionReachable) ~= "function" or UI.SectionReachable("ledger"))
         -- The Ledger opens on the character playing, whom a page of more than them (or
         -- of another character) names on the press.
         local playing = nil
@@ -3279,6 +3283,11 @@ paintStart = function(model)
             local section = spec.section
             local caption = section and UI.SectionLabel and UI.SectionLabel(section) or nil
             if press ~= nil then
+                -- No press into a section the player hid.
+                if caption and type(UI.SectionReachable) == "function"
+                    and not UI.SectionReachable(section) then
+                    caption = nil
+                end
                 press.section = caption and section or nil
                 if caption then pcall(press.SetWords, press, function() return UI.SectionLabel(section) end) end
                 show(press, caption ~= nil)

@@ -4,7 +4,8 @@
 -- Forever capture nudge (`BBB:CraftKnownNudge`) are CraftOverlay.lua's, reached through
 -- `BBB:CraftOverlayRegister`. Draws one compact figure per learnt row of the pooled
 -- recipe list (re-derived on every row hand-over, so a recycled row never shows its last
--- recipe) and a detail block in the first free place on the schematic form.
+-- recipe), a detail block in the first free place on the schematic form, and under it,
+-- where the form has room, the profession's best recipes.
 -- Read-only toward Blizzard (CraftOverlay.lua's taint rule): only `hooksecurefunc`,
 -- `HookScript` and Blizzard's own callback registries; what it keeps about a Blizzard
 -- frame lives here in weak-keyed tables. No price is read here.
@@ -13,6 +14,12 @@ local _, BBB = ...
 
 -- The Blizzard addon the window lives in (LoadOnDemand on both clients).
 local BLIZZARD_ADDON = "Blizzard_Professions"
+
+-- The release lever for a click on a best recipe's line: the client's own OpenRecipe, never
+-- the window's own selection, whose form Init would build the transaction the Create
+-- button crafts from inside the addon's call. Off until a client shows the window it opens
+-- leaves that button untainted.
+BBB.CRAFT_BEST_OPEN_ENABLED = false
 
 -- ── Small guards ────────────────────────────────────────────────────────────
 
@@ -102,13 +109,13 @@ local RANK_STEPS = 8
 
 local function shownRecipeID(info)
     if type(info) ~= "table" then return nil end
-    local id = tonumber(info.recipeID)
+    local id = tonumber(BBB.PlainValue(info.recipeID))
     if id == nil then return nil end
-    local nextID, steps = tonumber(info.nextRecipeID), 0
+    local nextID, steps = tonumber(BBB.PlainValue(info.nextRecipeID)), 0
     while nextID ~= nil and steps < RANK_STEPS do
         local nextInfo = recipeInfoOf(nextID)
-        if nextInfo == nil or nextInfo.learned ~= true then break end
-        id, nextID, steps = nextID, tonumber(nextInfo.nextRecipeID), steps + 1
+        if nextInfo == nil or BBB.PlainValue(nextInfo.learned) ~= true then break end
+        id, nextID, steps = nextID, tonumber(BBB.PlainValue(nextInfo.nextRecipeID)), steps + 1
     end
     return id
 end
@@ -555,7 +562,8 @@ end
 
 -- The holder's size round a block `height` tall, with the block `pad` in from its edge.
 local function padHolder(held, height, pad)
-    call(held.holder, "SetSize", BLOCK_WIDTH + 2 * pad, height + 2 * pad)
+    held.w, held.h = BLOCK_WIDTH + 2 * pad, height + 2 * pad
+    call(held.holder, "SetSize", held.w, held.h)
     if held.pad ~= pad then
         held.pad = pad
         call(held.block, "Place", held.holder, "TOPLEFT", "TOPLEFT", pad, -pad)
@@ -565,9 +573,10 @@ end
 -- Everything Blizzard's form is showing, as rectangles: its known parts and their
 -- words, and whatever else the client lists as its children or regions, less the
 -- art the whole form wears (a background, the nine-slice), the holder itself and any
--- region `skip` names (its words still count).
+-- region `skip` names (its words still count). Answers them and how many shown regions
+-- answered no rectangle.
 local function occupants(form, holder, formRect, skip)
-    local out, seen = {}, {}
+    local out, seen, unread = {}, {}, 0
     local area = (formRect.right - formRect.left) * (formRect.top - formRect.bottom)
     local function add(region)
         if type(region) ~= "table" or seen[region] or region == holder then return end
@@ -575,7 +584,10 @@ local function occupants(form, holder, formRect, skip)
         if skip and skip[region] then return end
         if not isVisible(region) then return end
         local rect = rectOf(region)
-        if rect == nil then return end
+        if rect == nil then
+            unread = unread + 1
+            return
+        end
         local size = (rect.right - rect.left) * (rect.top - rect.bottom)
         if size <= 0 or size >= area * 0.6 then return end
         out[#out + 1] = rect
@@ -595,7 +607,7 @@ local function occupants(form, holder, formRect, skip)
             end
         end
     end
-    return out
+    return out, unread
 end
 
 -- The shown material containers' extent: their left, top and right, and the lowest
@@ -639,7 +651,10 @@ local function outsideLeft(formRect)
     return edge + 4
 end
 
+-- The offset is kept, so the holder's rectangle is the form's and it, read from nothing of
+-- the addon's own.
 local function anchorHolder(held, form, x, y)
+    held.x, held.y = x, y
     call(held.holder, "ClearAllPoints")
     call(held.holder, "SetPoint", "TOPLEFT", form, "TOPLEFT", x, y)
 end
@@ -709,6 +724,7 @@ local function placeHolder(form, held, height, reach, beside)
     end
 
     showShelf(held, false)
+    held.x, held.y = nil, nil
     call(held.holder, "ClearAllPoints")
     local below = nil
     for _, key in ipairs({ "OptionalReagents", "Reagents", "Description" }) do
@@ -935,6 +951,270 @@ local function formLevel(form)
     return level
 end
 
+-- ── The best recipes ────────────────────────────────────────────────────────
+-- Up to three of the open profession's known recipes with the most profit per craft, in a
+-- strip under the selected recipe's block where the form has room for it there; the
+-- block's place is decided first and never moved for it. Which recipes is settled by a walk
+-- over the ids the window's list is built from, PER_TURN a frame and never in a paint,
+-- again when the line, the basis or the list changes or the last walk is REFRESH seconds
+-- old; a paint prices only the KEEP it kept, through its own memo, so the strip's figures
+-- are the rows' own and stand or fall with the block's.
+
+local BEST = { LINES = 3, KEEP = 6, PER_TURN = 25, MOST = 600, REFRESH = 60, NARROW = 180,
+    INSIDE = { details = true, below = true, beside = true, right = true } }
+
+local function clockNow()
+    local fn = rawget(_G, "GetTime")
+    if not callable(fn) then return nil end
+    local ok, at = pcall(fn)
+    at = ok and tonumber(BBB.PlainValue(at)) or nil
+    if at == nil or at ~= at then return nil end
+    return at
+end
+
+-- The recipe ids the open window's list is built from, its search and filters applied, at
+-- most MOST, and a signature that changes when they do.
+local function bestCandidates()
+    local api = rawget(_G, "C_TradeSkillUI")
+    if type(api) ~= "table" then return {}, "" end
+    local list = api.GetFilteredRecipeIDs
+    if not callable(list) then list = api.GetAllRecipeIDs end
+    if not callable(list) then return {}, "" end
+    local ok, ids = pcall(list)
+    ids = ok and BBB.PlainValue(ids) or nil
+    if type(ids) ~= "table" then return {}, "" end
+    local out, sum = {}, 0
+    for _, value in ipairs(ids) do
+        if #out >= BEST.MOST then break end
+        local id = tonumber(BBB.PlainValue(value))
+        if id ~= nil and id == id then
+            out[#out + 1] = id
+            sum = (sum + id) % 2147483647
+        end
+    end
+    return out, #out .. ":" .. sum
+end
+
+local function bestOrder(a, b)
+    if a.copper ~= b.copper then return a.copper > b.copper end
+    if a.name ~= b.name then return tostring(a.name) < tostring(b.name) end
+    return (tonumber(a.recipeID) or 0) < (tonumber(b.recipeID) or 0)
+end
+
+-- One turn of a walk: up to PER_TURN ids read and priced through the walk's own paint,
+-- each learnt recipe once at the rank its row shows, the best KEEP kept; the next turn a
+-- frame on, and the form painted once the walk ends.
+local function bestTurn(form, best, epoch)
+    if best.epoch ~= epoch then return end
+    local walk = best.walk
+    if walk == nil or not isVisible(form) then
+        best.running = false
+        return
+    end
+    local paint = walk.paint
+    local last = math.min(#walk.ids, walk.cursor + BEST.PER_TURN - 1)
+    for index = walk.cursor, last do
+        local info = recipeInfoOf(walk.ids[index])
+        if type(info) == "table" and BBB.PlainValue(info.learned) == true then
+            local id = shownRecipeID(info)
+            if id ~= nil and not walk.seen[id] then
+                walk.seen[id] = true
+                local record = readRecipe(id)
+                local line = record and paint:BestLine(record, paint:Math(record)) or nil
+                if line then
+                    walk.found[#walk.found + 1] = line
+                    table.sort(walk.found, bestOrder)
+                    walk.found[BEST.KEEP + 1] = nil
+                end
+            end
+        end
+    end
+    walk.cursor = last + 1
+    if walk.cursor <= #walk.ids then
+        if not BEST.after(form, best, epoch) then best.running = false end
+        return
+    end
+    local ranked = {}
+    if paint:Usable() then
+        for index, line in ipairs(walk.found) do ranked[index] = line.recipeID end
+    end
+    best.running, best.walk = false, nil
+    best.ranked, best.key, best.line, best.at = ranked, walk.key, walk.line, clockNow()
+    if callable(BEST.paint) then pcall(BEST.paint, form) end
+end
+
+-- The walk's next turn, a frame on; false where the client has no timer.
+function BEST.after(form, best, epoch)
+    local timers = rawget(_G, "C_Timer")
+    local after = type(timers) == "table" and timers.After or nil
+    if not callable(after) then return false end
+    return (pcall(after, 0, function()
+        if not pcall(bestTurn, form, best, epoch) then best.running = false end
+    end))
+end
+
+-- Start a walk over `ids` for `key`, unless one for it runs already.
+local function bestWalk(form, best, key, line, ids)
+    if best.running and best.walk ~= nil and best.walk.key == key then return end
+    local paint = newPaint()
+    if paint == nil then return end
+    best.epoch = best.epoch + 1
+    best.walk = { key = key, line = line, ids = ids, cursor = 1, seen = {}, found = {},
+        paint = paint }
+    best.running = true
+    if not BEST.after(form, best, best.epoch) then
+        best.running, best.walk = false, nil
+        best.ranked, best.key, best.line, best.at = {}, key, line, clockNow()
+    end
+end
+
+-- The ids this paint prices for the strip: the last walk's, a new walk started where none
+-- has run for the window's line, the paint's basis and the list, or the last is stale. The
+-- last walk's stand while a new one runs for the same line; another line's, never.
+local function bestRanked(form, state, paint)
+    local best = state.best
+    if best == nil then
+        best = { ranked = {}, epoch = 0 }
+        state.best = best
+    end
+    local ids, signature = bestCandidates()
+    if #ids == 0 then return {} end
+    local line = nil
+    if callable(BBB.CraftOpenLine) then
+        local ok, name = pcall(BBB.CraftOpenLine, BBB)
+        if ok and type(name) == "string" then line = name end
+    end
+    local key = table.concat({ tostring(line), tostring(paint:Basis()), signature }, "|")
+    local now = clockNow()
+    if best.key ~= key or best.at == nil or (now ~= nil and now - best.at >= BEST.REFRESH) then
+        bestWalk(form, best, key, line, ids)
+    end
+    if best.line ~= line then return {} end
+    return best.ranked or {}
+end
+
+-- This paint's lines: the ranked recipes priced through its own memo, best first, at most
+-- LINES.
+local function bestLines(form, state, paint)
+    local lines = {}
+    for _, id in ipairs(bestRanked(form, state, paint)) do
+        local record = readRecipe(id)
+        local line = record and paint:BestLine(record, paint:Math(record)) or nil
+        if line then lines[#lines + 1] = line end
+    end
+    table.sort(lines, bestOrder)
+    for index = #lines, BEST.LINES + 1, -1 do lines[index] = nil end
+    return lines
+end
+
+-- Where the strip may stand under the holder: the most lines, up to `count`, whose
+-- rectangle is inside the form and clear of everything on it and of the materials' cells,
+-- cut short of whatever stands in its way on the right where that leaves NARROW. Answers
+-- the rectangle, how many lines and how wide each line may run (`BEST.reach`), or nil.
+local function bestRoom(form, held, strip, count, beside)
+    local formRect = rectOf(form)
+    if formRect == nil or held.x == nil or held.y == nil or held.w == nil then return nil end
+    local holderRect = { left = formRect.left + held.x, top = formRect.top + held.y }
+    holderRect.right, holderRect.bottom = holderRect.left + held.w, holderRect.top - held.h
+    local taken, unread = occupants(form, held.holder, formRect)
+    for _, rect in ipairs(beside or {}) do taken[#taken + 1] = rect end
+    local right = math.min(holderRect.right, formRect.right - MARGIN)
+    for lines = count, 1, -1 do
+        local rect = { left = holderRect.left, right = right, top = holderRect.bottom,
+            bottom = holderRect.bottom - strip:Height(lines) - PAD }
+        if rect.left >= formRect.left + MARGIN and rect.bottom >= formRect.bottom + MARGIN then
+            for _, other in ipairs(taken) do
+                if overlaps(rect, other) then
+                    rect.right = other.left > rect.left and math.min(rect.right, other.left)
+                        or rect.left
+                end
+            end
+            local clear = rect.right - rect.left - 2 * PAD >= BEST.NARROW
+            for _, other in ipairs(taken) do
+                if clear and overlaps(rect, other) then clear = false end
+            end
+            if clear then
+                return rect, lines, unread == 0 and BEST.reach(strip, rect, lines, taken, formRect)
+                    or nil
+            end
+        end
+    end
+    return nil
+end
+
+-- How wide each of the strip's `lines` may run where its words need the room: from the
+-- strip's edge on to the form's margin, short of whatever stands in that line's own band.
+-- Only where every shown region of the form answered its measures (`bestRoom`).
+function BEST.reach(strip, rect, lines, taken, formRect)
+    local out = {}
+    for index = 1, lines do
+        local band = { left = rect.left, right = formRect.right - MARGIN,
+            top = rect.top - strip:Height(index - 1), bottom = rect.top - strip:Height(index) }
+        if index == lines then band.bottom = rect.bottom end
+        for _, other in ipairs(taken) do
+            if overlaps(band, other) then
+                band.right = math.max(rect.right, math.min(band.right, other.left))
+            end
+        end
+        out[index] = band.right - rect.left - 2 * PAD
+    end
+    return out
+end
+
+-- The holder's strip, built once; nil where the client cannot build it.
+function BEST.strip(held)
+    if held.best ~= nil then return held.best or nil end
+    held.best = false
+    if not callable(BBB.CraftOverlayBestStrip) then return nil end
+    local ok, strip = pcall(BBB.CraftOverlayBestStrip, BBB, held.holder, { onPick = BEST.open })
+    if ok and type(strip) == "table" then held.best = strip end
+    return held.best or nil
+end
+
+-- The strip under the block: drawn where the paint shows it, the block stands inside the
+-- form, a known recipe pays and the form has room under the block; cleared otherwise.
+local function drawBest(form, held, state, paint, beside)
+    local strip = BEST.strip(held)
+    if strip == nil then return end
+    local lines = nil
+    if paint ~= nil and state.height > 0 and BEST.INSIDE[state.where] == true
+        and paint:ShowsBest() and paint:Usable() then
+        lines = bestLines(form, state, paint)
+    end
+    local rect, count, reach = nil, 0, nil
+    if lines ~= nil and #lines > 0 then
+        rect, count, reach = bestRoom(form, held, strip, #lines, beside)
+    end
+    if rect == nil then
+        strip:Clear()
+        return
+    end
+    for index = #lines, count + 1, -1 do lines[index] = nil end
+    strip:SetLines(lines, rect.right - rect.left - 2 * PAD, BBB.CRAFT_BEST_OPEN_ENABLED == true,
+        reach)
+    strip:Place(held.holder, PAD)
+end
+
+-- A click on a line, where the lever allows it: out of combat and while the client is not
+-- switching what the window lists, the client's own OpenRecipe for that recipe.
+function BEST.open(recipeID)
+    if BBB.CRAFT_BEST_OPEN_ENABLED ~= true then return false end
+    local api = rawget(_G, "C_TradeSkillUI")
+    local open = type(api) == "table" and api.OpenRecipe or nil
+    local id = tonumber(recipeID)
+    if not callable(open) or id == nil then return false end
+    local combat = rawget(_G, "InCombatLockdown")
+    if not callable(combat) then return false end
+    local okCombat, inCombat = pcall(combat)
+    if not okCombat or BBB.PlainValue(inCombat) ~= false then return false end
+    local changing = api.IsDataSourceChanging
+    if callable(changing) then
+        local ok, answer = pcall(changing)
+        if not ok or BBB.PlainValue(answer) ~= false then return false end
+    end
+    return (pcall(open, id))
+end
+
 -- Draw the selected recipe's block, and re-place it where the form's layout may have
 -- moved (a new recipe, a changed allocation, a resize) or the block's height changed.
 local function paintForm(form)
@@ -962,12 +1242,14 @@ local function paintForm(form)
         state.height = 0
         call(held.holder, "Hide")
     end
+    drawBest(form, held, state, paint, cellRects(state, beside))
     if paint then
         paint:Finish(held.block.frame, function() paintForm(form) end)
     elseif callable(BBB.CraftOverlayStandDown) then
         BBB:CraftOverlayStandDown(held.block.frame)
     end
 end
+BEST.paint = paintForm
 
 -- One repaint of the form on the next frame, whatever number asked for it in this one: an
 -- allocation is reported while Blizzard's quality dialog still stands over the rows, and

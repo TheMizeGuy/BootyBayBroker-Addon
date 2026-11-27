@@ -222,9 +222,9 @@ local function claimStateFor(key)
 end
 
 -- A count the client just answered with: `tonumber` returns NaN and infinity as is, and
--- `for i = 1, inf` never ends inside an event handler.
+-- `for i = 1, inf` never ends inside an event handler. A secret is no count.
 local function readCount(value)
-    local n = tonumber(value)
+    local n = tonumber(BBB.PlainValue(value))
     if not n or n ~= n or n < 0 or n >= math.huge or n ~= math.floor(n) then return nil end
     return n
 end
@@ -1272,6 +1272,7 @@ local function sweepInbox(self, atClose)
     -- the client holds, at an open mailbox: a slice would read as letters taken.
     if refused == 0 and walk == n and state.mailOpen then
         addonAnswer(self, "MailHistoryObserveInbox", letters, readCount(rawTotal))
+        addonAnswer(self, "BoughtObserveInbox", letters, readCount(rawTotal))
     end
 
     -- Gate three: the mailbox answered but no mail did, a shape change or a wholesale
@@ -1401,6 +1402,7 @@ local function reportMailboxFault(owner, event, method, err)
     local faults = type(owner._eventListenerFaults) == "table"
         and owner._eventListenerFaults or mailboxFaults
     local faultKey = event .. "/" .. method
+    if type(BBB.NoteFault) == "function" then BBB.NoteFault("event", err, faultKey) end
     if faults[faultKey] then return end
     faults[faultKey] = true
     if type(owner.Print) ~= "function" or type(BBB.FormatLabel) ~= "function"

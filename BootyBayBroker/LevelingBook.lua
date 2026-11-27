@@ -7,7 +7,8 @@
 -- LevelingBookLines an empty list.
 --
 -- A reagent or output is { item = id, qty = n }, also readable as { id, n }. Every recipe
--- carries `cast`, its cast time in seconds.
+-- carries `cast`, its cast time in seconds. A side is the client's own faction word,
+-- "Alliance" or "Horde"; a standing is the client's standing id (5 Friendly to 8 Exalted).
 local _, BBB = ...
 
 local MAX_REAGENTS = 8
@@ -75,17 +76,28 @@ local function reagentsOf(text)
     return list
 end
 
--- "item:skill[:flags[:spec[:level]]]", flags 1 bind on pickup, 2 reputation.
+local SIDES = { A = "Alliance", H = "Horde" }
+
+-- "item:skill[:flags[:spec[:level[:faction:standing]]]]", flags 1 bind on pickup, 2
+-- reputation (the faction and the standing it asks for follow), 4 Alliance only, 8 Horde only.
 local function scrollOf(text)
     local f = {}
     for cell in (text .. ":"):gmatch("([^:]*):") do f[#f + 1] = cell end
-    if #f < 2 or #f > 5 then return nil end
+    if #f < 2 or #f > 7 or #f == 6 then return nil end
     local item, skill = positive(f[1]), whole(f[2])
     local flags, spec, level = whole(f[3] or "0"), whole(f[4] or "0"), whole(f[5] or "0")
-    if not item or not skill or not flags or flags > 3 or not spec or not level then return nil end
+    if not item or not skill or not flags or flags > 15 or not spec or not level then return nil end
+    local bits = { flags % 2, math.floor(flags / 2) % 2, math.floor(flags / 4) % 2, math.floor(flags / 8) }
+    if bits[3] == 1 and bits[4] == 1 then return nil end
+    local faction, standing = positive(f[6]), whole(f[7])
+    if f[6] ~= nil and (not faction or not standing or standing < 1 or standing > 8 or bits[2] ~= 1) then
+        return nil
+    end
     return {
-        item = item, skill = skill, bop = flags % 2 == 1, rep = flags >= 2,
+        item = item, skill = skill, bop = bits[1] == 1, rep = bits[2] == 1,
         spec = spec > 0 and spec or nil, level = level > 1 and level or nil,
+        side = (bits[3] == 1 and "Alliance") or (bits[4] == 1 and "Horde") or nil,
+        repFaction = faction, repStanding = faction and standing or nil,
     }
 end
 
@@ -149,6 +161,9 @@ local function recipeOf(text)
         elseif tag == "k" and not r.cast then
             value = seconds(rest)
             r.cast = value
+        elseif tag == "g" and not r.side then
+            value = SIDES[rest]
+            r.side = value
         end
         if value == nil then return nil end
     end
@@ -265,6 +280,109 @@ function BBB:LevelingBookStation(key)
         memo.stations = stations
     end
     return memo.stations[key]
+end
+
+-- A tool category a recipe names: `{ item, bop, items }`, the item bought for it, whether
+-- that item binds when picked up, and every item that holds the category, the bought one
+-- first. A line that cannot be read, or names a category already read, is skipped.
+function BBB:LevelingBookTool(category)
+    local d = book()
+    if not d or type(category) ~= "number" then return nil end
+    if not memo.tools then
+        local tools = {}
+        local text = d.tools
+        if type(text) == "string" then
+            for row in text:gmatch("[^\n]+") do
+                local id, bop, rest = row:match("^(%d+) ([01]) (%d[%d ]*)$")
+                id = positive(id)
+                if id and not tools[id] then
+                    local items, seen = {}, {}
+                    for cell in rest:gmatch("%d+") do
+                        local item = positive(cell)
+                        if not item or seen[item] then
+                            items = nil
+                            break
+                        end
+                        seen[item] = true
+                        items[#items + 1] = item
+                    end
+                    if items then tools[id] = { item = items[1], bop = bop == "1", items = items } end
+                end
+            end
+        end
+        memo.tools = tools
+    end
+    return memo.tools[category]
+end
+
+-- The game's own conversions, each an item used up by its own Use: `{ spell, reagents =
+-- { { item, qty } }, output = { item, qty } }`, a recipe's shape. A line that cannot be read,
+-- or names a spell twice, is skipped; an empty list without the data.
+function BBB:LevelingBookConversions()
+    local d = book()
+    if not d then return {} end
+    if not memo.conversions then
+        local list, seen = {}, {}
+        local text = d.conversions
+        if type(text) == "string" then
+            for row in text:gmatch("[^\n]+") do
+                local spell, used, made = row:match("^(%d+) (%S+) (%S+)$")
+                spell = positive(spell)
+                local reagent, output = used and itemQty(used), made and itemQty(made)
+                if spell and reagent and output and reagent.item ~= output.item and not seen[spell] then
+                    seen[spell] = true
+                    list[#list + 1] = { spell = spell, reagents = { reagent }, output = output }
+                end
+            end
+        end
+        memo.conversions = list
+    end
+    return memo.conversions
+end
+
+-- The rank spells a trainer teaches, per profession: `{ [line] = { [rank] = { spell, ... } } }`
+-- and each spell's `{ line, rank }`, decoded once. A line that cannot be read is skipped.
+local function ranksOf(d)
+    if not memo.ranks then
+        local byLine, bySpell = {}, {}
+        local text = d.ranks
+        if type(text) == "string" then
+            for row in text:gmatch("[^\n]+") do
+                local line, rank, rest = row:match("^(%d+) (%d) ([%d ]+)$")
+                line, rank = positive(line), whole(rank)
+                if line and rank and rank >= 1 and rank <= 4 then
+                    local spells = {}
+                    for s in rest:gmatch("%d+") do spells[#spells + 1] = positive(s) end
+                    byLine[line] = byLine[line] or {}
+                    if byLine[line][rank] == nil then
+                        byLine[line][rank] = spells
+                        for _, s in ipairs(spells) do
+                            if bySpell[s] == nil then bySpell[s] = { line = line, rank = rank } end
+                        end
+                    end
+                end
+            end
+        end
+        memo.ranks = { byLine = byLine, bySpell = bySpell }
+    end
+    return memo.ranks
+end
+
+--- A profession's ranks: `{ [rank] = { spell, ... } }`, rank 1 Apprentice to 4 Artisan, each
+--- the spells a trainer may list for it; nil for a line with none.
+function BBB:LevelingBookRanks(lineId)
+    local d = book()
+    if not d or type(lineId) ~= "number" then return nil end
+    return ranksOf(d).byLine[lineId]
+end
+
+--- The profession and rank a rank spell trains: `line, rank`, or nil.
+function BBB:LevelingBookRankOf(spellId)
+    local d = book()
+    if not d or type(spellId) ~= "number" then return nil end
+    local entry = ranksOf(d).bySpell[spellId]
+    if entry == nil then return nil end
+    return entry.line, entry.rank
 end
 
 -- The index is read straight off the text (each recipe line opens with its spell), and a

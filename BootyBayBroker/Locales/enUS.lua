@@ -3634,6 +3634,36 @@ L["CRAFT_BOM_EMPTY_FOREIGN"] =
 L["CRAFT_BOM_EMPTY_TITLE"] = "No recipes yet"
 L["CRAFT_BOM_FOOTER"] = "%d recipes · %d you can make"
 L["CRAFT_BOM_FOOTER_ONE"] = "%d recipe · %d you can make"
+-- Crafting, Recipes tab, Known view (Retail and WoW Forever): the row over the list. The profit
+-- floor's words beside its money box (keep short) and the box's hover; the presses that put back
+-- the recipes the floor leaves off and the ones the player hid (%d how many; "Show" and "Show
+-- all" say what the press does); and the hidden press's hover head, over the recipes' names.
+L["CRAFT_BOM_MIN_PROFIT"] = "Min profit"
+L["CRAFT_BOM_MIN_PROFIT_HINT"] = "Recipes making less per craft leave the list."
+L["CRAFT_BOM_UNDER"] = "%d under · Show"
+L["CRAFT_BOM_HIDDEN"] = "%d hidden · Show all"
+L["CRAFT_BOM_HIDDEN_HEAD"] = "Hidden recipes"
+-- Where the row cannot hold the two presses' whole clauses, each says its count alone; the
+-- floor's press then says on hover what it does.
+L["CRAFT_BOM_UNDER_SHORT"] = "%d under"
+L["CRAFT_BOM_HIDDEN_SHORT"] = "%d hidden"
+L["CRAFT_BOM_UNDER_HINT"] = "Clears the min profit."
+-- The selected recipe's detail: the press at its heading's right end that takes the recipe off
+-- the list, and the sentence a refused press leaves under the detail. Short.
+L["CRAFT_BOM_HIDE"] = "Hide"
+L["CRAFT_BOM_HIDE_FULL"] = "Your hidden list is full."
+L["CRAFT_BOM_HIDE_UNREADABLE"] = "Your hidden recipes could not be read."
+-- The Known list's title where the floor and the hidden recipes leave it no row.
+L["CRAFT_BOM_FILTERED_TITLE"] = "Nothing left to show"
+-- The selected recipe's detail: the line naming when its cooldown ends, "Ready" or "Ready in"
+-- the time left (%s, "3 h 20 m" in the game's own units).
+L["CRAFT_COOLDOWN"] = "Cooldown"
+L["CRAFT_COOLDOWN_READY"] = "Ready"
+L["CRAFT_COOLDOWN_IN"] = "Ready in %s"
+-- Crafting, Queue tab (Retail and WoW Forever): the totals line's name for what the player's own
+-- queued crafts bring, after the materials' "To buy"; "Loss" where they bring less than nothing.
+L["CRAFT_QUEUE_TOTAL_PROFIT"] = "Profit"
+L["CRAFT_QUEUE_TOTAL_LOSS"] = "Loss"
 L["CRAFT_BOM_SHORT"] = "Short %s"
 L["CRAFT_BOM_SHORT_ENTRY"] = "%d × %s"
 L["CRAFT_BOM_MATS_UNREADABLE"] = "the game did not list what this takes."
@@ -3687,6 +3717,18 @@ L["CRAFT_BLOCKED_MATERIAL_SHORT"] = "you carry %d %s; this craft needs %d."
 L["CRAFT_BLOCKED_MATERIAL_SHORT_BANKS"] = "you have %d %s in your bags and banks; this craft needs %d."
 -- The Recipes tab's press: it crafts the recipe on screen, so it is not "Craft next".
 L["CRAFT_PRESS_CRAFT"] = "Craft"
+-- The press that stands in a craft press's place while its profession window is not open
+-- (the Recipes tab and the Leveling page; Retail and WoW Forever): its caption and hover,
+-- each naming the profession. Then the Leveling page's Craft press: its hover, the batch
+-- it makes (the first %s is "3 crafts of X", a side craft's naming the step after it), and
+-- the one clause the bar says where a batch it started was stopped at the step's end.
+L["CRAFT_OPEN_PROFESSION"] = "Open %s"
+L["CRAFT_OPEN_PROFESSION_HINT"] = "Opens your %s window."
+L["CRAFT_LEVEL_CRAFT_MAKES"] = "Makes %s now."
+L["CRAFT_LEVEL_CRAFT_MAKES_FIRST"] = "Makes %s now, needed first for %s."
+L["CRAFT_LEVEL_STOPPED_STEP"] = "Crafting stopped at %d, the step's last point."
+L["CRAFT_LEVEL_STOPPED_RANK"] = "Crafting stopped at %d: train the next rank."
+L["CRAFT_LEVEL_STOPPED_END"] = "Crafting stopped at %d, the route's end."
 L["CRAFT_BLOCKED_THROTTLED"] =
     "wait for the last craft to finish, then press again; if this keeps showing, reload."
 L["CRAFT_BLOCKED_HOUSE_CLOSED"] = "open the profession window this craft needs."
@@ -4964,6 +5006,22 @@ L["CRAFT_NO_PRICES_NO_POOL"] = "This realm has no market prices; counts and mate
 L["CRAFT_NO_PRICES_NO_SCAN"] = "No market prices yet; counts and materials still work."
 L["CRAFT_FIGURE_EACH_SOURCE"] = "each · %s"
 L["CRAFT_FIGURE_EACH_BARE"] = "each"
+-- A material a recipe's cost takes as MADE from the character's own recipe instead of
+-- bought (Retail and WoW Forever): "made" stands where a figure's source would, then the
+-- source and age of the oldest price behind it. "bought" leads a material line's words where
+-- the material could also be made. Lower case: they continue a line ("each · made · …").
+L["CRAFT_FIGURE_MADE"] = "made"
+L["CRAFT_FIGURE_MADE_AGED"] = "made · %s"
+L["CRAFT_FIGURE_BOUGHT"] = "bought"
+L["CRAFT_FIGURE_BOUGHT_AGED"] = "bought · %s"
+-- The hover over a made-or-bought material line's words on the Recipes pane. "Shop this" is
+-- the pane's press (CRAFT_BOM_SHOP): for a made material it lists what making it takes.
+L["CRAFT_MAKE_TIP_MADE"] = "Made from its own materials, which Shop this lists."
+L["CRAFT_MAKE_TIP_DEARER"] = "The other way is cheaper."
+-- A click on the words switches the material for the rest of the session: the other way's
+-- price of one, then its source and age.
+L["CRAFT_MAKE_TIP_TO_BUY"] = "Click to count it bought: %s each, %s."
+L["CRAFT_MAKE_TIP_TO_MAKE"] = "Click to count it made: %s each, %s."
 L["CRAFT_NEEDS_NOT_LISTED"] = "Open %s once so the game lists what your queue takes."
 L["CRAFT_NEEDS_NOT_LISTED_ANY"] = "Open your profession windows once so the game lists what your queue takes."
 L["CRAFT_COL_QUEUED"] = "Queued"
@@ -5070,6 +5128,15 @@ L["CRAFT_OVERLAY_BASIS"] = "Priced by"
 L["PREF_CRAFT_MARKET"] = "By market value"
 L["PREF_CRAFT_MARKET_HINT"] = "Prices the profession window and the Crafting menu by market value,"
     .. " where an item has one, instead of min buyout."
+-- The profession window's best recipes (Retail and WoW Forever): BEST_TITLE heads the strip
+-- under the selected recipe's table that names, best first, up to three known recipes with
+-- the most profit per craft, and labels its Settings switch where that switch takes a row
+-- of its own. PREF_CRAFT_BEST is that switch, on the "Selected recipe" line; its hover
+-- says what it shows.
+L["CRAFT_OVERLAY_BEST_TITLE"] = "Best now"
+L["PREF_CRAFT_BEST"] = "Best recipes"
+L["PREF_CRAFT_BEST_HINT"] = "The three recipes you know with the most profit per craft, under the"
+    .. " selected recipe's table."
 L["CRAFT_FIGURE_BASIS_AGED"] = "%s · %s"
 -- A Queue row's Materials cell: how many of the recipe's materials (`%d`) the bags hold
 -- enough of for every queued craft of the row, over how many it takes (`%d`). "for all"
@@ -6428,6 +6495,11 @@ L["CRAFT_LEVEL_ONE_OFF_UNSEEN_ONE"] = "plus 1 trainer fee not known yet"
 L["CRAFT_LEVEL_BACK"] = "What a vendor pays for what you make"
 L["CRAFT_LEVEL_TOTALS_HOVER"] = "Where the cost goes"
 L["CRAFT_LEVEL_CHOOSER_HINT"] = "Choose which profession's route to show."
+-- The chooser's heading over the professions not learned yet, the overview's column for the
+-- end each route runs to, and the banner's clause on a preview of one not learned.
+L["CRAFT_LEVEL_NOT_LEARNED"] = "Not learned"
+L["CRAFT_LEVEL_COL_ENDS"] = "Ends at"
+L["CRAFT_LEVEL_PREVIEW"] = "A preview: you have not learned this profession."
 
 -- This character's own crafts of the profession against what the skill-up odds
 -- expected: on the card's hover, or on the card as a warning when points come slow. The
@@ -6504,6 +6576,25 @@ L["CRAFT_LEVEL_OFFER_QUICKER_SAME"] = "A quicker route saves %s of crafting at t
 L["CRAFT_LEVEL_OFFER_STEP"] = "%s: %s instead of %s"
 L["CRAFT_LEVEL_SWITCH"] = "Switch"
 L["CRAFT_LEVEL_SWITCH_HINT"] = "Takes that route; your queue and lists stay as they are."
+L["CRAFT_LEVEL_HOVER_TIME"] = "Crafting time"
+L["CRAFT_LEVEL_HELD_COVERS"] = "You hold enough for %s crafts"
+L["CRAFT_LEVEL_HELD_COVERS_ONE"] = "You hold enough for 1 craft"
+-- The current step's crafts made since the line's last point (on its hover); a tool the
+-- route makes at an earlier step, with that step's place in the list; Shop missing's hover
+-- where it only lowers the lines it wrote, and the lines it removed (_MORE follows a
+-- sentence that already says what it added or lowered).
+L["CRAFT_LEVEL_MADE_SINCE"] = "%s made since the last point"
+L["CRAFT_LEVEL_MADE_SINCE_ONE"] = "1 made since the last point"
+L["CRAFT_LEVEL_TOOL_MADE_AT"] = "%s: made at step %d"
+L["CRAFT_LEVEL_SHOP_HINT_LOWER"] = "Lowers the lines it added to your list '%s' to what is still needed."
+L["CRAFT_LEVEL_SHOP_REMOVED_ONE"] = "Removed 1 material from your list '%s'."
+L["CRAFT_LEVEL_SHOP_REMOVED"] = "Removed %d materials from your list '%s'."
+L["CRAFT_LEVEL_SHOP_REMOVED_MORE"] = "%s removed."
+L["CRAFT_LEVEL_COST_UP"] = "Your route now costs %s more."
+L["CRAFT_LEVEL_COST_DOWN"] = "Your route now costs %s less."
+L["CRAFT_LEVEL_COST_WAS"] = "When you last looked"
+L["CRAFT_LEVEL_DECLINE_HINT"] = "Keep your route. This offer stays away this session unless prices or the route change."
+L["CRAFT_LEVEL_AUCTION_MORE"] = "What you make brings %s more at auction"
 L["CRAFT_LEVEL_REPLACED_NO_PRICE"] = "Your route changed: %s has no price now."
 L["CRAFT_LEVEL_REPLACED_GREY"] = "Your route changed: %s no longer gives points."
 L["CRAFT_LEVEL_REPLACED_TRAINER"] = "Your route changed: a trainer teaches %s only from %d."
@@ -6523,6 +6614,12 @@ L["CRAFT_LEVEL_LEARN_UNSEEN"] = "no trainer has shown it yet"
 L["CRAFT_LEVEL_BUY_RECIPE"] = "Buy %s"
 L["CRAFT_LEVEL_BOUND_RECIPE"] = "binds when picked up: no auction price"
 L["CRAFT_LEVEL_PLACE_STATION"] = "Place %s"
+L["CRAFT_LEVEL_MARK_TOOL"] = "Needs tool"
+L["CRAFT_LEVEL_NEEDS_TOOL"] = "Needs: %s"
+L["CRAFT_LEVEL_TOOL_UNPRICED_ONE"] = "1 step needs a tool: no price for %s."
+L["CRAFT_LEVEL_TOOL_UNPRICED"] = "%s steps need a tool: no price for %s."
+L["CRAFT_LEVEL_REFUSE_QUEUE_TOOL"] = "Get %s first."
+L["CRAFT_LEVEL_QUEUE_TOOL_FIRST"] = "get %s first."
 L["CRAFT_LEVEL_HELD_UNPRICED"] = "no price · you hold enough"
 L["CRAFT_LEVEL_MAKES"] = "Makes about %d"
 L["CRAFT_LEVEL_MAKES_ONE"] = "Makes 1"
@@ -6533,6 +6630,25 @@ L["CRAFT_LEVEL_NEXT_BEST"] = "Next best: %s"
 L["CRAFT_LEVEL_NEXT_BEST_MORE"] = "more for these points"
 L["CRAFT_LEVEL_NEXT_BEST_SAME"] = "costs the same for these points"
 L["CRAFT_LEVEL_NEXT_BEST_LESS"] = "less for these points, but slower"
+-- The selected step's runner-up once the model has walked it in the step's place over the
+-- whole route: the difference's lead after its figure, then, joined with " · ", one reason.
+L["CRAFT_LEVEL_EXACT_MORE"] = "more in all"
+L["CRAFT_LEVEL_EXACT_LESS"] = "less in all"
+L["CRAFT_LEVEL_EXACT_SAME"] = "costs the same in all"
+L["CRAFT_LEVEL_WHY_MATERIALS"] = "its materials cost more"
+L["CRAFT_LEVEL_WHY_BACK"] = "a vendor pays less for what it makes"
+L["CRAFT_LEVEL_WHY_FEE"] = "it has a fee or recipe to buy"
+L["CRAFT_LEVEL_WHY_CRAFTS"] = "%s crafts against %s"
+L["CRAFT_LEVEL_WHY_SLOWER"] = "slower"
+-- A holding the route draws none of, on the card's hover: how many, the item, the recipe that
+-- would use it, and what the route would cost with it (or save, and how much longer it casts).
+L["CRAFT_LEVEL_UNUSED_MORE"] = "Using your %s %s on %s would cost %s more."
+L["CRAFT_LEVEL_UNUSED_LESS"] = "Using your %s %s on %s would cost %s less."
+L["CRAFT_LEVEL_UNUSED_SLOWER"] = "Using your %s %s on %s would save %s but take %s longer."
+-- A leftover put first, offered in the notice row: the recipe, how many, the item and the
+-- saving; its hover names the points.
+L["CRAFT_LEVEL_LEFTOVER"] = "Crafting %s first with your %s %s saves %s."
+L["CRAFT_LEVEL_LEFTOVER_STEP"] = "%s: %s first, then your route"
 
 -- A step's row hover: the Crafts figure (a fragment), and one sentence per thing the
 -- step needs; FEE labels a trainer's fee.
@@ -6602,6 +6718,29 @@ L["CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT_ONE"] = "to buy, with a margin; 1 of them
 L["CRAFT_LEVEL_SHOP_MERCHANT_MORE"] = "%s more from a merchant."
 L["CRAFT_LEVEL_SHOP_MERCHANT_MORE_ONE"] = "1 more from a merchant."
 L["CRAFT_LEVEL_SHOP_ALREADY"] = "Your list '%s' already has it all."
+-- How far Shop missing buys (the Route options menu's title and its three words), what was
+-- bought and is still in the mail (a material row's count, the banner's clause, the
+-- Shopping section's stock line), the bar's note and hover over part of the route, the
+-- selected current step's own Shop step, and what a press that lowered its own lines says.
+L["CRAFT_LEVEL_OPT_SHOP"] = "Shop missing buys"
+L["CRAFT_LEVEL_OPT_SHOP_ROUTE"] = "Whole route"
+L["CRAFT_LEVEL_OPT_SHOP_RANK"] = "To the next rank"
+L["CRAFT_LEVEL_OPT_SHOP_STEP"] = "This step"
+L["CRAFT_LEVEL_IN_MAIL"] = "%s in the mail"
+L["CRAFT_LEVEL_COLLECT_MAIL"] = "Collect your mail."
+L["CRAFT_LEVEL_SHOP_HINT_STEP"] = "Adds what this step still needs to your list '%s', with a margin on each material."
+L["CRAFT_LEVEL_SHOP_STEP"] = "Shop step"
+L["CRAFT_LEVEL_SHOP_HINT_RANK"] = "Adds what the route still needs to the next rank to your list '%s', with a margin on each material."
+L["CRAFT_LEVEL_SHOP_NOTE_STEP"] = "to buy for this step, with a margin"
+L["CRAFT_LEVEL_SHOP_NOTE_STEP_MERCHANT_ONE"] = "to buy for this step, with a margin; 1 of them from a merchant"
+L["CRAFT_LEVEL_SHOP_NOTE_STEP_MERCHANT"] = "to buy for this step, with a margin; %s of them from a merchant"
+L["CRAFT_LEVEL_SHOP_NOTE_RANK"] = "to buy to the next rank, with a margin"
+L["CRAFT_LEVEL_SHOP_NOTE_RANK_MERCHANT_ONE"] = "to buy to the next rank, with a margin; 1 of them from a merchant"
+L["CRAFT_LEVEL_SHOP_NOTE_RANK_MERCHANT"] = "to buy to the next rank, with a margin; %s of them from a merchant"
+L["CRAFT_LEVEL_SHOP_LOWERED_ONE"] = "Lowered 1 material on your list '%s'."
+L["CRAFT_LEVEL_SHOP_LOWERED"] = "Lowered %d materials on your list '%s'."
+L["CRAFT_LEVEL_SHOP_ADDED_LOWERED"] = "Added %d and lowered %d materials on your list '%s'."
+L["SHOP_IN_MAIL"] = "%d in the mail"
 L["CRAFT_LEVEL_QUEUE"] = "Queue next step"
 L["CRAFT_LEVEL_QUEUE_HINT"] = "Puts %s crafts of %s on your queue: points %d to %d."
 L["CRAFT_LEVEL_QUEUE_HINT_ONE"] = "Puts 1 craft of %s on your queue: point %d."
@@ -6650,6 +6789,8 @@ L["CRAFT_LEVEL_SOLVING_COMBAT"] = "Paused in combat."
 -- and the sentences after a press, which name what went on the queue ahead of the step.
 L["CRAFT_LEVEL_MAKE_FIRST"] = "Make %s first"
 L["CRAFT_LEVEL_MAKE_FIRST_LEARN"] = "%s · learn it first"
+L["CRAFT_LEVEL_MAKE_WITH"] = "%s · with %s"
+L["CRAFT_LEVEL_MAKE_FROM"] = "from %s %s"
 L["CRAFT_LEVEL_QUEUE_HINT_FIRST"] = "Anything it needs crafted first is queued before it."
 L["CRAFT_LEVEL_QUEUE_HINT_ONLY_FIRST"] = "Queues the items %s needs crafted first."
 L["CRAFT_LEVEL_QUEUED_SIDE"] = "%s crafts of %s"
@@ -6658,6 +6799,61 @@ L["CRAFT_LEVEL_QUEUED_FIRST_ONLY"] = "On your queue: %s, to make first for %s."
 L["CRAFT_LEVEL_QUEUED_FIRST"] = "Queued before them: %s."
 L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN"] = "Learn %s first; it is not queued."
 L["CRAFT_LEVEL_QUEUE_SIDE_UNKNOWN_MANY"] = "Learn %s first; they are not queued."
+-- The route's options (LevelingView.lua's Route options press and its menu): the press on
+-- a step's row that leaves its recipe out, the menu's titles and the lines that put a
+-- recipe back or let the route make an item again, the leave-out column's head that puts
+-- every one back (its hover names them), a side craft's Buy it and a bought
+-- material's Make it with their hovers, a gap only left-out recipes would fill, and the two
+-- caps LevelingObserve.lua refuses past.
+L["CRAFT_LEVEL_ROUTE_OPTIONS"] = "Route options"
+L["CRAFT_LEVEL_LEAVE_OUT"] = "Leave out"
+L["CRAFT_LEVEL_LEFT_OUT_COUNT"] = "Left out: %d"
+L["CRAFT_LEVEL_PUT_BACK"] = "Put back %s"
+L["CRAFT_LEVEL_PUT_BACK_ALL"] = "Put back all"
+L["CRAFT_LEVEL_PUT_BACK_COUNT"] = "Put back %d recipes"
+L["CRAFT_LEVEL_BOUGHT_COUNT"] = "Bought ready-made: %d"
+L["CRAFT_LEVEL_MAKE_AGAIN"] = "Make %s"
+L["CRAFT_LEVEL_BUY_IT"] = "Buy it"
+L["CRAFT_LEVEL_MAKE_IT"] = "Make it"
+L["CRAFT_LEVEL_BUY_IT_HINT"] = "The route buys it ready-made instead."
+L["CRAFT_LEVEL_MAKE_IT_HINT"] = "The route may make it again."
+L["CRAFT_LEVEL_GAP_LEFT_OUT"] = "Points %d to %d need a recipe you left out."
+L["CRAFT_LEVEL_GAP_ROW_LEFT_OUT"] = "Needs a recipe you left out"
+L["CRAFT_LEVEL_STRUCK_CAP"] = "At most %d recipes can be left out."
+L["CRAFT_LEVEL_BUY_READY_CAP"] = "At most %d items can be bought ready-made."
+-- The route's pace and the green rule (LevelingView.lua's V.ROUTE_OPTIONS): the menu's
+-- title and its three words, the chosen pace's hover against Balanced (its money, then its
+-- crafting time, each signed, or the same), and the green rule's check with its hover's count.
+L["CRAFT_LEVEL_OPT_PACE"] = "Pace"
+L["CRAFT_LEVEL_PACE_CHEAPEST"] = "Cheapest"
+L["CRAFT_LEVEL_PACE_BALANCED"] = "Balanced"
+L["CRAFT_LEVEL_PACE_FEWEST"] = "Fewest crafts"
+L["CRAFT_LEVEL_PACE_VS"] = "Against Balanced: %s, %s"
+L["CRAFT_LEVEL_PACE_SAME"] = "The same route as Balanced"
+L["CRAFT_LEVEL_PACE_SAME_COST"] = "same cost"
+L["CRAFT_LEVEL_PACE_SAME_TIME"] = "same crafting time"
+L["CRAFT_LEVEL_OPT_NO_GREEN"] = "No green recipes"
+L["CRAFT_LEVEL_GREEN_POINTS"] = "Green points on the route: %s"
+-- Recipes behind a standing, a side or Merchant's Favor, and the ranks' fees (Leveling.lua,
+-- LevelingView.lua, CraftLearn.lua): the route option that lets the route learn a recipe a
+-- merchant sells for Merchant's Favor; what a reputation asks (the client's standing word,
+-- then its faction name) on a gap row, a gap's sentence and a recipe item's hover, with the
+-- bare forms where the client named neither; a count of Merchant's Favor and the card's
+-- hover line for the route's Favor recipes; the next rank's character level; and the To
+-- learn hover's Favor and side clauses.
+L["CRAFT_LEVEL_OPT_FAVOR"] = "Use Merchant's Favor recipes"
+L["CRAFT_LEVEL_NEEDS_STANDING"] = "Needs %s with %s"
+L["CRAFT_LEVEL_NEEDS_REPUTATION"] = "Needs more reputation"
+L["CRAFT_LEVEL_GAP_STANDING"] = "Points %d to %d need %s with %s."
+L["CRAFT_LEVEL_GAP_REPUTATION"] = "Points %d to %d need more reputation."
+L["CRAFT_LEVEL_HOW_STANDING"] = "%s needs %s with %s."
+L["CRAFT_LEVEL_FAVOR_COST"] = "%s Merchant's Favor"
+L["CRAFT_LEVEL_FAVOR_RECIPES"] = "Recipes for Merchant's Favor"
+L["CRAFT_LEVEL_RANK_LEVEL"] = "The next rank needs character level %d."
+L["CRAFT_LEARN_FAVOR"] = "Sold for %s Merchant's Favor"
+L["CRAFT_LEARN_FAVOR_REFUSED"] = "Sold for %s Merchant's Favor; not to you yet"
+L["CRAFT_LEARN_SIDE_ALLIANCE"] = "Only the Alliance can learn it."
+L["CRAFT_LEARN_SIDE_HORDE"] = "Only the Horde can learn it."
 
 -- ── Bag space (UI/BagSpaceFrame.lua; Retail and WoW Forever) ─────────────────
 -- The small window a full-bags error brings up while looting, and /bbb space. It lists
@@ -6927,9 +7123,93 @@ L["CRAFT_LEARN_EMPTY"] = "Every recipe your skill reaches is learned."
 -- A Craftsman's Writ whose quest asks for more than one of its item: the lead row, with the
 -- count asked for and the whole order's price on its right.
 L["WAYLAID_WRIT_LEAD_COUNT"] = "BootyBayBroker · ordered items (%d)"
+-- A Waylaid Crate's bundle row where the character carries some of the bundle's item, in its
+-- bags or reagent bag: the game's words ("20 Copper Ore"), then how many it carries out of
+-- the bundle's quantity ("20 Copper Ore · 12/20"). The row's price is for the rest alone.
+L["WAYLAID_HAVE"] = "%s · %d/%d"
+-- Stands where the price would on a bundle row when the character carries the whole bundle:
+-- nothing is left to buy. One word.
+L["WAYLAID_CARRIED"] = "Carried"
+-- A Waylaid Crate's bundle row priced at what making the bundle costs, by a recipe the
+-- character knows, because that is less than buying it: the game's words, then "made".
+L["WAYLAID_BASIS_MADE"] = "%s · made"
+-- A Waylaid Crate's block, its row before the stamp: the Merchant's Favor the character holds,
+-- the currency's name as the client spells it, then the count ("Merchant's Favor: 37").
+L["WAYLAID_FAVOR_HELD"] = "%s: %d"
 -- A To learn row's hover, Recipes tab, and its learn cost's source: the recipe item that
 -- teaches it is already in the character's bags, so learning it costs nothing. One clause.
 L["CRAFT_LEARN_HELD"] = "In your bags"
+-- Crafting, Recipes tab, WoW Forever: the two chips on the To learn view's own row over its
+-- list: the recipes the character's skill reaches (as To learn has always listed), or every
+-- recipe of each profession's book. Short.
+L["CRAFT_LEARN_REACH"] = "In reach"
+L["CRAFT_LEARN_ALL"] = "All"
+-- The All view's Status cell: where a recipe stands for this character. _SKILL's %d is the
+-- skill it is learned at; _GATED a recipe item whose own requirement the character does not
+-- meet; _NONE a recipe nothing in the game teaches any more. Keep them short: a list cell.
+L["CRAFT_LEARN_STATE_KNOWN"] = "Known"
+L["CRAFT_LEARN_STATE_NOW"] = "Can learn now"
+L["CRAFT_LEARN_STATE_ITEM"] = "Needs recipe item"
+L["CRAFT_LEARN_STATE_SKILL"] = "Needs skill %d"
+L["CRAFT_LEARN_STATE_GATED"] = "Can't learn yet"
+L["CRAFT_LEARN_STATE_NONE"] = "No source"
+-- The All view's row hover: why a recipe cannot be had, one clause each.
+L["CRAFT_LEARN_NONE_ITEM"] = "No recipe item for it is left in the game."
+L["CRAFT_LEARN_NONE_TRAINER"] = "Your trainer's list leaves it out."
+L["CRAFT_LEARN_GATED"] = "Its recipe item has a requirement you do not meet."
+-- The All view's row hover: the skill at which the recipe turns yellow, then grey.
+L["CRAFT_LEARN_BAND"] = "Yellow at %d · grey at %d"
+-- The All view's count on the title row: _KNOWN where one profession is in view (%d the
+-- recipes known, then the profession's total); else how many recipes the list holds.
+L["CRAFT_LEARN_FOOTER_KNOWN"] = "Known %d of %d"
+L["CRAFT_LEARN_FOOTER_ALL_ONE"] = "1 recipe"
+L["CRAFT_LEARN_FOOTER_ALL"] = "%d recipes"
+-- An empty To learn view whose every row the filters below hide: its title.
+L["CRAFT_LEARN_EMPTY_FILTERED_TITLE"] = "Hidden by your filters"
+-- WoW Forever, the To learn view's filters over its list: three chips for how a recipe is
+-- taught (any way, by a trainer, by a recipe item), then a check that hides recipes whose
+-- product binds when picked up, with its hover; _HIDDEN at the row's end counts the rows they
+-- hide. Keep them short.
+L["CRAFT_LEARN_FILTER_ANY"] = "Any source"
+L["CRAFT_LEARN_FILTER_TRAINER"] = "Trainer"
+L["CRAFT_LEARN_FILTER_ITEM"] = "Recipe item"
+L["CRAFT_LEARN_FILTER_BOUND"] = "Hide bind on pickup"
+L["CRAFT_LEARN_FILTER_BOUND_TIP"] = "Hides recipes whose product binds when picked up."
+L["CRAFT_LEARN_HIDDEN"] = "%d hidden"
+-- A To learn row taught by a recipe item: the press under its cost line that puts the item on
+-- the crafting shopping list (CRAFT_SHOP_LIST_NAME) and opens it, then what the press did:
+-- %s the item's name and the list's name, in the order each sentence names them.
+L["CRAFT_LEARN_SHOP"] = "Shop recipe"
+L["CRAFT_LEARN_SHOP_ADDED"] = "Added %s to your list '%s'."
+L["CRAFT_LEARN_SHOP_ALREADY"] = "Your list '%s' already has %s."
+-- Crafting, Recipes tab (Retail and WoW Forever): a price the player typed for one recipe, where
+-- a figure's source stands ("each · typed"); the press over the figure that opens the box,
+-- its hover, and the press that clears every typed price of the recipe; the refusals at the
+-- store's caps.
+L["CRAFT_FIGURE_TYPED"] = "typed"
+L["CRAFT_TYPED_HINT"] = "Click to type your own price for one."
+L["CRAFT_TYPED_CLEAR"] = "Use held prices"
+L["CRAFT_TYPED_REFUSE_STORE"] = "Your typed prices could not be read, so nothing changed."
+L["CRAFT_TYPED_REFUSE_RECIPES"] = "Typed prices are kept for %d recipes at most."
+L["CRAFT_TYPED_REFUSE_PRICES"] = "A recipe keeps %d typed prices at most."
+-- A product a vendor pays more for than its auction figure after the cut: where its source
+-- stands on the pane and in the profession window's block, after the oldest price of the rest
+-- on a list's Age cell, before it on a hover, and after the recipe item tooltip's profit words.
+L["CRAFT_FIGURE_TO_VENDOR"] = "to a vendor"
+-- The Recipes pane's profit hover: one craft's profit by each way to sell what it makes, the
+-- one the figures count marked (_COUNTED); on WoW Forever the profit an hour of crafting.
+L["CRAFT_OUTLET_AUCTION"] = "At auction after the cut: %s"
+L["CRAFT_OUTLET_VENDOR"] = "To a vendor: %s"
+L["CRAFT_OUTLET_FACE"] = "Face to face, no cut: %s"
+L["CRAFT_OUTLET_COUNTED"] = "%s · counted"
+L["CRAFT_OUTLET_PER_HOUR"] = "About %s an hour of crafting"
+-- The Recipes bar, beside the stepper: how many of the recipe's product the bags hold.
+L["CRAFT_BOM_CARRIED"] = "%d in bags"
+-- WoW Forever, a To learn row taught by a recipe item: the press that puts the item on Watch's
+-- own list (UI_DOCK_TAB_WATCH's tab), then what it did; %s the item's name.
+L["CRAFT_LEARN_WATCH"] = "Watch"
+L["CRAFT_LEARN_WATCH_ADDED"] = "Added %s to Watch's list."
+L["CRAFT_LEARN_WATCH_ALREADY"] = "Watch's list already has %s."
 -- The item tooltip's row for the listing the player last looked at in the auction house this
 -- session (Retail and WoW Forever). TOOLTIP_SEEN labels a muted row with a per-unit price at
 -- its right, like the rows above it; %s is how long ago the house showed it (UI_AGE_AGO, "2 m
@@ -7070,11 +7350,27 @@ L["MARKET_BY_DAY_NONE"] = "No price that day"
 -- after a " · ". TRAVEL_GO is the press that hands the trip to Ferryman: one or two words,
 -- and not the word the page uses for the leveling route. TRAVEL_REFUSED stands in the
 -- line's place when Ferryman did not take the trip (most often over a trip the player set
--- there): one short clause.
+-- there): one short clause. TRAVEL_NO_TRAINER is said beside the page's bar when a step row's
+-- Status press looked for the step's trainer and found none: one short clause.
 L["TRAVEL_WHERE"] = "%s, %s"
 L["TRAVEL_YARDS"] = "%s yd"
 L["TRAVEL_GO"] = "Directions"
 L["TRAVEL_REFUSED"] = "Ferryman refused the trip"
+L["TRAVEL_NO_TRAINER"] = "No trainer found"
+-- The same line names who stands there: TRAVEL_TEACHES leads a trainer this character saw
+-- list the step's recipe or rank, TRAVEL_NEAREST the profession's nearest trainer from
+-- Ferryman, not checked for it (%s the trainer, zone and distance). TRAVEL_PIN is the
+-- press where it sets the game's own map pin instead of a trip: one or two words.
+-- TRAVEL_PIN_REFUSED stands in the line's place when the game took no pin on that map (%s
+-- the zone and the map coordinates): one short clause. CRAFT_LEVEL_ALSO_HERE(_ONE) sits
+-- under the line: how many other recipes of the route that trainer teaches at the
+-- character's skill now.
+L["TRAVEL_TEACHES"] = "Teaches it: %s"
+L["TRAVEL_NEAREST"] = "Nearest trainer, not checked: %s"
+L["TRAVEL_PIN"] = "Map pin"
+L["TRAVEL_PIN_REFUSED"] = "No map pin here: %s"
+L["CRAFT_LEVEL_ALSO_HERE_ONE"] = "1 more of this route's recipes can be learned here"
+L["CRAFT_LEVEL_ALSO_HERE"] = "%d more of this route's recipes can be learned here"
 
 -- ── The Destroy page's Bags tab (Retail and WoW Forever) ────────────────────
 -- The page's tabs: the carried stacks this character can break down, and the website's
@@ -7344,6 +7640,41 @@ L["SCANMSG_IDENTITY_NOT_ASKED"] = "Not scanned: realm or faction could not be re
 L["UI_LEDGER_KIND_RECOVERED"] = "%s*"
 L["UI_LEDGER_RECOVERED_HOVER"] = "Rebuilt from the mail history."
 L["UI_LEDGER_PRICE_NOT_RECORDED"] = "Price not recorded."
+
+-- ── The Ledger's Holdings view (LedgerHoldings.lua, UI/ViewLedger.lua; Retail and WoW Forever)
+-- The chip beside the ranges, the list's five own column heads (Item is the shared catalog's)
+-- and the strip's two other captions (Invested is the column's word): each short for its column.
+L["UI_LEDGER_HOLDINGS"] = "Holdings"
+L["UI_LEDGER_COL_HELD"] = "Held"
+L["UI_LEDGER_COL_AVG_COST"] = "Avg cost"
+L["UI_LEDGER_COL_INVESTED"] = "Invested"
+L["UI_LEDGER_COL_NOW"] = "Now"
+L["UI_LEDGER_COL_GAIN"] = "Gain"
+L["UI_LEDGER_SUM_WORTH"] = "Worth now"
+L["UI_LEDGER_SUM_REALISED"] = "Realised"
+-- Held units past the purchases on record (%d): no cost is known for them, so Invested and
+-- Gain leave them out.
+L["UI_LEDGER_HOLD_UNCOSTED"] = "%d more with no cost on record"
+-- Under Invested: the held items (%d) with a cost that Invested and Worth now both leave out,
+-- so the two compare the same items: nothing prices them, or (NO_GAIN) their row shows no gain.
+-- _ONE for one item.
+L["UI_LEDGER_HOLD_UNPRICED"] = "%d items with no price are left out"
+L["UI_LEDGER_HOLD_UNPRICED_ONE"] = "%d item with no price is left out"
+L["UI_LEDGER_HOLD_NO_GAIN"] = "%d items with no gain shown are left out"
+L["UI_LEDGER_HOLD_NO_GAIN_ONE"] = "%d item with no gain shown is left out"
+-- A row's hover where units on record left by a way no record names: the average is over the
+-- units bought (first %d), and the second %d is how many left with no record.
+L["UI_LEDGER_HOLD_UNRECORDED"] = "Average over %d bought; %d left with no record"
+-- Under Worth now: the age of the oldest price behind it (%s, that price's own age words).
+L["UI_LEDGER_HOLD_OLDEST"] = "Oldest price: %s"
+-- A WoW Forever item that comes in versions: its rows name none, so it shows no price.
+L["UI_LEDGER_HOLD_VERSIONS"] = "Each version has its own price."
+L["UI_LEDGER_HOLD_UNMATCHED"] = "A sale with no purchase on record books nothing."
+-- The list's empty state: its title, and what fills it.
+L["UI_LEDGER_HOLD_EMPTY_TITLE"] = "No holdings yet"
+L["UI_LEDGER_HOLD_EMPTY"] = "Auction-house buys you still carry or bank show here."
+-- Under the list before the bank was ever read: what it holds is not counted yet.
+L["UI_LEDGER_HOLD_BANK"] = "Bank not counted yet: open it once."
 
 -- ── Farm routes (FarmsView.lua, FarmRoute.lua, FarmRouteView.lua; WoW Forever) ────
 -- The page's sidebar row and its hover: the farm list, and the routes, mining loops ridden on
@@ -7626,6 +7957,91 @@ L["PREF_CHESTS_HINT"] = "Places where players have found chests; one is not alwa
 L["PREF_CHESTS_LOCKED_LABEL"] = "Locked chests"
 L["PREF_CHESTS_LOCKED"] = "Show them too"
 
+-- ── What the leveling routes still need (Leveling.lua; WoW Forever) ─────────────
+-- Over a carried stack a leveling route keeps, in the sell word's place: %s the profession
+-- (the game's own name), %s how many units the route still needs.
+L["TOOLTIP_KEEP_ROUTE"] = "%s route needs %s"
+-- The same where routes of more than one profession need the item (%s the units).
+L["TOOLTIP_KEEP_ROUTES"] = "Leveling routes need %s"
+-- Settings, In game tab, on the Vendor panel's line: the switch that keeps what the routes need
+-- off every list that sells. Its label, shown only where it takes a row of its own.
+L["PREF_LEVELING_KEEP_LABEL"] = "Leveling"
+L["PREF_LEVELING_KEEP"] = "Keep route items"
+-- Its hover.
+L["PREF_LEVELING_KEEP_HINT"] = "What your leveling routes still need is never marked or offered for sale, only what you carry beyond it."
+-- Bag space's and the Destroy page's left-out count: stacks a leveling route keeps (%d).
+L["BAG_SPACE_OUT_ROUTE"] = "%d your leveling routes need"
+L["DESTROY_OUT_ROUTE"] = "%d your leveling routes need"
+
+-- ── /bbb errors (Verify.lua) ────────────────────────────────────────────────
+-- The session's list of faults the addon caught and of actions the game blocked or
+-- forbade it, for a bug report. %s is the addon's version.
+L["ERRORS_HEADER"] = "Errors this session, version %s:"
+-- A fault seen once: its kind (one of ERRORS_KIND_*), the clock time, the fault's own text.
+L["ERRORS_ROW_ONCE"] = "%s at %s: %s"
+-- A fault seen more than once: its kind, how often, the first and last clock times, its text.
+L["ERRORS_ROW"] = "%s %d times, first at %s, last at %s: %s"
+-- Past the list's cap, how many more were only counted.
+L["ERRORS_DROPPED"] = "%d more not kept."
+-- The last line, where the feedback address opened in its copy box.
+L["ERRORS_REPORT_BOX"] = "To report them, copy the address in the box."
+-- The last line where no box can open; %s is the address.
+L["ERRORS_REPORT_AT"] = "Report them at %s."
+L["ERRORS_NONE"] = "No errors this session."
+-- /bbb errors clear.
+L["ERRORS_CLEARED"] = "Error list cleared."
+-- What a fault came from: a step of the addon's start, a /bbb command, a game event the
+-- addon was handling, data it read, and an action the game blocked or forbade it.
+L["ERRORS_KIND_STARTUP"] = "Startup"
+L["ERRORS_KIND_COMMAND"] = "Command"
+L["ERRORS_KIND_EVENT"] = "Event"
+L["ERRORS_KIND_DATA"] = "Data"
+L["ERRORS_KIND_BLOCKED"] = "Blocked"
+L["ERRORS_KIND_FORBIDDEN"] = "Forbidden"
+
+-- ── Sections, list columns and what's new (UI/Window.lua, UI/List.lua, Core.lua) ─────────
+-- Retail and WoW Forever.
+-- Settings: the tab that hides sidebar sections and picks the one the window opens on.
+-- "Section" is a row of the window's sidebar (Dashboard, Market, Mail ...).
+L["UI_SETTINGS_TAB_SECTIONS"] = "Sections"
+-- The label of the choice of the section the window opens on.
+L["UI_SETTINGS_NAV_OPEN"] = "Opens on"
+-- That choice's first member: the section the player last had open.
+L["UI_SETTINGS_NAV_OPEN_LAST"] = "Where you left it"
+-- The label beside the switches, one per section, that keep a section in the sidebar.
+L["UI_SETTINGS_NAV_SHOWN"] = "In the sidebar"
+-- On the hover of a switch whose section is the last one left besides Settings.
+L["UI_SETTINGS_NAV_KEEP"] = "One section besides Settings stays in the sidebar."
+-- /bbb and a hidden section's word (/bbb mail). %s is the section's name.
+L["CMD_SECTION_HIDDEN"] = "%s is hidden; show it again in Settings, Sections."
+-- The title of the menu a right-click on a list's header opens: a line per column to show or hide.
+L["UI_LIST_COLUMNS"] = "Columns"
+-- /bbb new: the line over what the newest release added. %s is the version ("0.82.0").
+L["CMD_NEW_HEADER"] = "New in version %s:"
+-- The help row of /bbb new, after "  new — ".
+L["CMD_HELP_MEANING_NEW"] = "what the newest version added"
+-- Settings, Help tab: the heading over the same lines. %s is the version.
+L["UI_SETTINGS_NEWS"] = "What's new in %s"
+-- What the newest release added, one line each (at most three a release). "Min profit"
+-- and "Hide" are the Recipes tab's own words (CRAFT_BOM_MIN_PROFIT, CRAFT_BOM_HIDE).
+L["WHATS_NEW_RECIPES_PROFIT"] = "Recipes open most profitable first, with a Min profit filter and Hide."
+L["WHATS_NEW_MAKE_OR_BUY"] = "A material you can make is costed at the cheaper of buying or making it."
+-- WoW Forever alone. "Leveling" is the section's name (UI_NAV_LEVELING).
+L["WHATS_NEW_LEVELING_OPTIONS"] = "Leveling: leave a recipe out, or buy a material instead of making it."
+-- WoW Forever alone: the step banner (LevelingBanner.lua). "Leveling" as above; "/bbb step" is
+-- typed as it stands.
+L["WHATS_NEW_STEP_BANNER"] = "Leveling: /bbb step keeps your current step on a small banner."
+
+-- The Leveling route's step banner (LevelingBanner.lua, WoW Forever): its Settings switch
+-- and its hover, the /bbb step help row, the hovers of its two arrows, and the same switch as
+-- a check on the Leveling page's head beside Route options (short: it shares that row).
+L["PREF_LEVELING_BANNER"] = "Leveling step banner"
+L["PREF_LEVELING_BANNER_HINT"] = "Your leveling route's current step and its presses, with the window closed."
+L["CMD_HELP_MEANING_STEP"] = "your leveling route's current step on a banner"
+L["CRAFT_LEVEL_BANNER_PREV"] = "Previous step"
+L["CRAFT_LEVEL_BANNER_NEXT"] = "Next step"
+L["CRAFT_LEVEL_BANNER_CHECK"] = "Step banner"
+
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────
 --
@@ -7638,3 +8054,6 @@ _G.BINDING_NAME_BBB_TOGGLE_WINDOW = "Toggle the BootyBayBroker window"
 -- The second row: a key that presses the auction bar's Buy next, Post or
 -- Cancel next ("button" is the press on the bar under the BootyBayBroker tab).
 _G.BINDING_NAME_BBB_PRESS_AUCTION_BAR = "Press the auction bar's button"
+
+
+

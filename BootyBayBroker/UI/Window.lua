@@ -499,6 +499,13 @@ local TEXT = {
     heldShowHouse = function()
         return label("UI_STATE_HELD_SHOW_AH", "Show the auction house")
     end,
+    -- The Sections tab (Retail and WoW Forever): where the window opens, and the sidebar's rows.
+    navOpen = function() return label("UI_SETTINGS_NAV_OPEN", "Opens on") end,
+    navOpenLast = function() return label("UI_SETTINGS_NAV_OPEN_LAST", "Where you left it") end,
+    navShown = function() return label("UI_SETTINGS_NAV_SHOWN", "In the sidebar") end,
+    navKeep = function()
+        return label("UI_SETTINGS_NAV_KEEP", "One section besides Settings stays in the sidebar.")
+    end,
 }
 
 -- The help list's commands. Typed the same in every language: the slash command is
@@ -2643,9 +2650,9 @@ end
 -- What a section's nav badge says, READ-ONLY: `state, count` as the sidebar draws them, or
 -- nil. The Dashboard's to-do card reads every section here, and refreshBadge tells the
 -- open card when a badge moves. It builds no badge and needs no open window; a section the
--- shell pins `unsupported` answers nothing.
+-- shell pins `unsupported`, or one the player hid, answers nothing.
 function UI.SectionBadgeState(id)
-    if type(id) ~= "string" or not SECTION_SET[id] then return nil end
+    if type(id) ~= "string" or not SECTION_SET[id] or UI.SectionHidden(id) then return nil end
     local entry = sectionEntries[id]
     if entry == nil or type(entry.badge) ~= "function" then return nil end
     if window ~= nil and shownVariant(sectionRecord(window, id, false)) == "unsupported" then
@@ -2793,6 +2800,7 @@ local function paintStatusBar(win)
         -- Off the client, so through the sanitized route; nothing at all when the
         -- client does not say, rather than a placeholder name.
         if line ~= nil then win.status:SetUntrusted(line) else win.status:Clear() end
+        if win.fitReport ~= nil then win.fitReport() end
     end
     if win.version then win.version:Refresh() end
 end
@@ -2854,6 +2862,32 @@ local function buildStatusBar(win)
             if self.caption then paintWord(self.caption, "text.mid") end
         end)
     end
+    -- Where to report a problem, on Retail and WoW Forever: a glyph left of the link that
+    -- opens the Help tab's feedback address, so nothing the bar already drew moves.
+    if BBB.FIRST_OPEN == true and type(BBB.FEEDBACK_URL) == "string"
+        and type(outward) == "table" then
+        local press = grid.press(win.statusBar, {
+            point = { "RIGHT", link or win.version or win.statusBar,
+                (link or win.version) and "LEFT" or "RIGHT", -gap, 0 },
+            onClick = function()
+                if UI.ShowWebsiteAddress(BBB.FEEDBACK_URL) then grid.sound("press") end
+            end,
+            tinted = true,
+        })
+        if press ~= nil then
+            call(press, "SetSize", UI.WINDOW_HIT_TARGET, UI.WINDOW_HIT_TARGET)
+            press.glyph = grid.glyph(press, "info", grid.LINK_GLYPH_UNITS)
+            if press.glyph ~= nil then
+                press.marks[1] = press.glyph
+                if type(UI.AttachTooltip) == "function" then
+                    UI.AttachTooltip(press, { captionFn = TEXT.report })
+                end
+                win.report = press
+            else
+                call(press, "Hide")
+            end
+        end
+    end
     -- BOUNDED ON BOTH EDGES: the name is the client's, of any length, so it is cut
     -- short of the link (or the version) rather than drawn under it.
     local bound = win.website or win.version
@@ -2864,6 +2898,20 @@ local function buildStatusBar(win)
                     -(win.website and gap or themeSpace("lg", 12)), 0 } },
     })
     if win.status then call(win.status, "SetWordWrap", false) end
+    -- The name keeps its whole room: the glyph stands at the room's end and shows only while
+    -- the name stops short of it, read again when the name, the bar's width or the scale moves.
+    if win.report ~= nil and win.status ~= nil then
+        local report, status = win.report, win.status
+        win.fitReport = function()
+            local room = BBB.PlainValue(call(status, "GetWidth"))
+            local spare = type(room) == "number" and room - UI.TextWidth(status, 0) or nil
+            call(report, "SetShown", spare ~= nil and spare >= UI.WINDOW_HIT_TARGET + gap)
+        end
+        call(win.statusBar, type(win.statusBar.HookScript) == "function" and "HookScript"
+            or "SetScript", "OnSizeChanged", win.fitReport)
+        win.statusBar.OnThemeChanged = win.fitReport
+        if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(win.statusBar) end
+    end
     paintStatusBar(win)
 end
 
@@ -3096,7 +3144,8 @@ local function applySidebar(win, expanded)
     -- read without the words.
     if type(win.navGroups) == "table" then
         for _, header in pairs(win.navGroups) do
-            call(header, (expanded and not win._navHeadersAway) and "Show" or "Hide")
+            call(header, (expanded and not win._navHeadersAway and not header._navEmpty) and "Show"
+                or "Hide")
         end
     end
     -- The well takes back what the sidebar gave up (124 units), in the same call.
@@ -3138,7 +3187,8 @@ local function placeNavFoot(win, sidebarHeight)
         if win._navHeadersAway ~= away then
             win._navHeadersAway = away
             for _, header in pairs(win.navGroups or {}) do
-                call(header, (sidebarExpanded(win) and not away) and "Show" or "Hide")
+                call(header, (sidebarExpanded(win) and not away and not header._navEmpty) and "Show"
+                    or "Hide")
             end
         end
         if win._navHeaderSlot ~= slot then
@@ -3186,6 +3236,272 @@ function grid.navShown(id)
     return not ok or shown ~= false
 end
 
+-- ── Hidden sections (Retail and WoW Forever) ─────────────────────────────────
+--
+-- The sections the player took off the sidebar and the one the window opens on, the
+-- profile's (`db.profile.sections`, `{ hidden = { id, .. }, open = id }`, written whole and
+-- nil once neither is set). Settings is never hidden and one other section always stays: a
+-- stored list that would leave none hides nothing. A hidden section has no row, is never
+-- built or selected and answers no badge; what it does outside the window is its own.
+grid.nav = { LAST = "last", IDS = {} }
+for i = 1, #NAV do
+    local id = NAV[i].id
+    if id ~= nil and id ~= "settings" then grid.nav.IDS[id] = true end
+end
+
+function grid.nav.store()
+    local db = BBB.db
+    if BBB.FIRST_OPEN ~= true or type(db) ~= "table" then return nil end
+    local ok, raw = pcall(function() return db.profile.sections end)
+    if ok and type(raw) == "table" then return raw end
+    return nil
+end
+
+-- A section the player may take off the sidebar: one this window has, Settings aside.
+function grid.nav.keepable(id)
+    return type(id) == "string" and id ~= "settings" and SECTION_SET[id] == true
+end
+
+-- The stored ids that name a section of NAV, as a set, registered here or not.
+function grid.nav.stored(raw)
+    local set, list = {}, raw and raw.hidden
+    if type(list) ~= "table" then return set end
+    for i = 1, #NAV do
+        local id = list[i]
+        if type(id) == "string" and grid.nav.IDS[id] then set[id] = true end
+    end
+    return set
+end
+
+-- Whether `set` leaves the sidebar a section besides Settings.
+function grid.nav.leaves(set)
+    for i = 1, #SECTIONS do
+        local id = SECTIONS[i]
+        if grid.nav.keepable(id) and not set[id] and grid.navShown(id) then return true end
+    end
+    return false
+end
+
+-- The sections hidden now, as a set.
+function grid.nav.hidden()
+    local set = grid.nav.stored(grid.nav.store())
+    if next(set) == nil or not grid.nav.leaves(set) then return {} end
+    return set
+end
+
+function UI.SectionHidden(id)
+    return type(id) == "string" and grid.nav.hidden()[id] == true
+end
+
+--- Whether a press may bring section `id` up: one the window registers and the player did not
+--- hide.
+function UI.SectionReachable(id)
+    return UI.Section(id) ~= nil and not UI.SectionHidden(id)
+end
+
+--- A press whose one job is to open section `id`, where its section is the one way to do what
+--- it does: greyed while the player hides the section, its hover the one clause that says so.
+--- Answers whether it is offered.
+function UI.SectionPress(press, id)
+    if type(press) ~= "table" or type(press.SetReason) ~= "function" then return false end
+    if not UI.SectionHidden(id) then
+        press:SetReason(nil)
+        return true
+    end
+    press:SetReason("CMD_SECTION_HIDDEN", function()
+        return BBB.FormatLabel("CMD_SECTION_HIDDEN",
+            "%s is hidden; show it again in Settings, Sections.", UI.SectionLabel(id) or id)
+    end)
+    return false
+end
+
+-- The first section after `id` in the sidebar's order, round from the start, that the
+-- sidebar shows, Settings aside; nil where none does.
+function grid.nav.after(id, set)
+    set = set or grid.nav.hidden()
+    local n, start = #SECTIONS, 0
+    for i = 1, n do
+        if SECTIONS[i] == id then start = i end
+    end
+    for step = 1, n do
+        local other = SECTIONS[(start + step - 1) % n + 1]
+        if grid.nav.keepable(other) and not set[other] and grid.navShown(other) then
+            return other
+        end
+    end
+    return nil
+end
+
+-- The section the window's own open lands on: the player's choice, the next shown one
+-- where that is hidden, or nil for where the player left it.
+function grid.nav.opening()
+    local raw = grid.nav.store()
+    local open = raw and raw.open
+    if not grid.nav.keepable(open) then return nil end
+    local set = grid.nav.hidden()
+    if set[open] or not grid.navShown(open) then return grid.nav.after(open, set) end
+    return open
+end
+
+-- What the window may open on, in the sidebar's order after where the player left it;
+-- each word a resolver, or resolved for the registry.
+function grid.nav.choices(resolved)
+    local function word(resolver) return resolved and resolver() or resolver end
+    local out = { { id = grid.nav.LAST, text = word(TEXT.navOpenLast) } }
+    local set = grid.nav.hidden()
+    for i = 1, #SECTIONS do
+        local id = SECTIONS[i]
+        if grid.nav.keepable(id) and not set[id] and grid.navShown(id) then
+            out[#out + 1] = { id = id, text = word(NAV_BY_ID[id].text) }
+        end
+    end
+    return out
+end
+
+function grid.nav.save(set, open)
+    local db = BBB.db
+    if type(db) ~= "table" then return false end
+    local list = {}
+    for i = 1, #NAV do
+        local id = NAV[i].id
+        if id ~= nil and set[id] then list[#list + 1] = id end
+    end
+    local value = nil
+    if #list > 0 or open ~= nil then value = { hidden = list[1] and list or nil, open = open } end
+    return (pcall(function() db.profile.sections = value end))
+end
+
+-- One section off the sidebar or back on it, the window following at once. True, or
+-- false and why; the section the window opens on, hidden, gives way to the next.
+function grid.nav.setShown(id, shown)
+    if not grid.nav.keepable(id) then return false end
+    local raw = grid.nav.store()
+    -- From what the sidebar shows: a stored list that leaves nothing hides nothing, and the
+    -- next switch writes over it.
+    local set = grid.nav.hidden()
+    set[id] = (not shown) or nil
+    if not shown and not grid.nav.leaves(set) then return false, TEXT.navKeep() end
+    local open = raw and raw.open
+    if type(open) ~= "string" or not grid.nav.IDS[open] then open = nil end
+    if not shown and open == id then open = grid.nav.after(id, set) end
+    if not grid.nav.save(set, open) then return false end
+    grid.nav.apply()
+    return true
+end
+
+function grid.nav.setOpen(id)
+    local set = grid.nav.hidden()
+    local open = id ~= grid.nav.LAST and id or nil
+    if open ~= nil and (not grid.nav.keepable(open) or set[open]) then return false end
+    return grid.nav.save(set, open)
+end
+
+-- The built window follows the store: its rows, and an open section that went off the
+-- sidebar gives way to the next.
+function grid.nav.apply()
+    local win = window
+    if win == nil or win.sidebar == nil or win._navEligible == nil then return end
+    grid.navFlow(win)
+    applySidebar(win, sidebarExpanded(win))
+    if UI.SectionHidden(win._section) then win:Select(win._section) end
+    paintNav(win)
+    win:RefreshBadges()
+end
+
+-- One section's row, unplaced (the flow places it). Not a kit press, whose own hover
+-- ground would draw a second shape.
+function grid.navRow(win, entry)
+    local pad = themeSpace("sm", 4)
+    local rowHeight = themeRow("nav", 24)
+    local row = UI.Frame(win.sidebar, {
+        kind = "Button", height = rowHeight, width = UI.WINDOW_NAV_ROW_WIDTH,
+        point = { "TOPLEFT", win.sidebar, "TOPLEFT", pad, -pad },
+    })
+    if not row then return nil end
+    row._window, row._navText, row._navId = win, entry.text, entry.id
+    call(row, "EnableMouse", true)
+    call(row, "RegisterForClicks", "LeftButtonUp")
+    call(row, "SetScript", "OnClick", function()
+        if win._section ~= entry.id then grid.sound("tab") end
+        win:Select(entry.id, true)
+    end)
+    local hook = type(row.HookScript) == "function" and "HookScript" or "SetScript"
+    call(row, hook, "OnEnter", navHoverEnter)
+    call(row, hook, "OnLeave", navHoverLeave)
+    -- On the row itself, not a child frame (see cueTexture), in one layer.
+    row.fill = grid.navPlate(row)
+    local material = UI.Material
+    if type(material) == "table" and type(material.wash) == "function" then
+        row.wash = material.wash(row, { token = "wash.select", fade = true,
+            layer = "BACKGROUND", sublevel = 0, shown = false })
+    end
+    row.accent = grid.rule(row, { layer = "BACKGROUND", sublevel = 1,
+        token = "select.mark", pixels = 3, axis = "w",
+        points = { { "TOPLEFT" }, { "BOTTOMLEFT" } } })
+    if row.accent then call(row.accent, "Hide") end
+    -- text.mid at rest; the selected row's word is text.hi (paintNavRow).
+    row.text = UI.Label(row, {
+        font = "body", color = "text.mid",
+        point = { { "LEFT", row, "LEFT", rowHeight, 0 },
+            { "RIGHT", row, "RIGHT", -NAV_INSET, 0 } },
+    })
+    if row.text then row.text:SetResolver(entry.text) end
+    -- The section's mark (UI.SectionMark). A row whose mark draws on neither arm loses
+    -- the picture and keeps the row: the label is what carries the meaning, so nothing
+    -- here depends on the texture landing.
+    local mark, drawn = UI.SectionMark(row, entry.id, { size = rowHeight - 8,
+        point = { "LEFT", row, "LEFT", 4, 0 } })
+    if drawn then row.iconTexture = mark end
+    -- NO BADGE IS BUILT HERE. A row's badge is a count or a state its SECTION owns, and a
+    -- badge built now would render the muted glyph on all thirteen rows for the whole
+    -- time no section has anything to say — thirteen frames and a row of dashes, both of
+    -- them noise.
+    return row
+end
+
+-- The sidebar's flow in NAV order: a hidden section's row is put by and off the screen,
+-- a shown one built where it has none, and a group header goes while none of its rows
+-- shows. Everything is then placed again (placeNavFoot).
+function grid.navFlow(win)
+    local hidden = grid.nav.hidden()
+    local flow, header = {}, nil
+    for i = 1, #NAV do
+        local entry = NAV[i]
+        local id = entry.id
+        if entry.group then
+            header = win.navGroups[entry.group]
+            if header ~= nil then header._navEmpty = true end
+        elseif win._navEligible[id] then
+            local row = win.navRows[id] or win._navSpare[id]
+            if hidden[id] then
+                if row ~= nil then
+                    navHoverLeave(row)
+                    call(row, "Hide")
+                    win.navRows[id], win._navSpare[id] = nil, row
+                end
+            else
+                row = row or grid.navRow(win, entry)
+                if row ~= nil then
+                    win.navRows[id], win._navSpare[id] = row, nil
+                    call(row, "Show")
+                    if header ~= nil and header._navEmpty and not NAV_FOOT[id] then
+                        header._navEmpty = nil
+                        flow[#flow + 1] = { frame = header, group = true, x = header._navX }
+                    end
+                    flow[#flow + 1] = { frame = row, foot = NAV_FOOT[id] }
+                end
+            end
+        end
+    end
+    win._navFlow = flow
+    for _, frame in pairs(win.navGroups) do
+        call(frame, (sidebarExpanded(win) and not win._navHeadersAway and not frame._navEmpty)
+            and "Show" or "Hide")
+    end
+    win._navFlowEnd, win._navHeaderSlot, win._navFootPlaced = 0, nil, nil
+    placeNavFoot(win)
+end
+
 local function buildSidebar(win)
     local pad = themeSpace("sm", 4)
     win.sidebar = UI.Frame(win, {
@@ -3199,86 +3515,34 @@ local function buildSidebar(win)
     if not win.sidebar then return end
     win.sidebar.surface = grid.surface(win.sidebar, "chrome")
     win.navRows, win.navGroups, win._navFlow = {}, {}, {}
+    win._navEligible, win._navSpare = {}, {}
     local rowHeight = themeRow("nav", 24)
     -- Where a row's icon sits, and so where a group header's word starts: the header
     -- names the rows under it, and hung four units left of their icons it read as a
     -- separate column.
     local iconInset = 4
-    local offset = pad
     for i = 1, #NAV do
         local entry = NAV[i]
         if entry.group then
             -- AT THE FOOT OF ITS SLOT, `xs` over the first row it names: a header is a
             -- caption for the rows below it, and anchored at the slot's top it sat
-            -- flush under the row above and read as that row's caption.
+            -- flush under the row above and read as that row's caption (placeNavFoot).
             local header = UI.Label(win.sidebar, {
                 font = "small", color = "text.low",
                 point = { "BOTTOMLEFT", win.sidebar, "TOPLEFT", pad + iconInset,
-                    -(offset + rowHeight - themeSpace("xs", 2)) },
+                    -(pad + rowHeight - themeSpace("xs", 2)) },
             })
             if header then
                 header:SetResolver(entry.text)
+                header._navX = pad + iconInset
                 win.navGroups[entry.group] = header
-                win._navFlow[#win._navFlow + 1] = { frame = header, group = true,
-                    x = pad + iconInset }
             end
-            offset = offset + rowHeight
         elseif SECTION_SET[entry.id] and grid.navShown(entry.id) then
             -- An optional row no file registered has no row at all.
-            -- Not a kit press, whose own hover ground would draw a second shape.
-            local row = UI.Frame(win.sidebar, {
-                kind = "Button", height = rowHeight, width = UI.WINDOW_NAV_ROW_WIDTH,
-                point = { "TOPLEFT", win.sidebar, "TOPLEFT", pad, -offset },
-            })
-            if row then
-                row._window, row._navText, row._navId = win, entry.text, entry.id
-                call(row, "EnableMouse", true)
-                call(row, "RegisterForClicks", "LeftButtonUp")
-                call(row, "SetScript", "OnClick", function()
-                    if win._section ~= entry.id then grid.sound("tab") end
-                    win:Select(entry.id, true)
-                end)
-                local hook = type(row.HookScript) == "function" and "HookScript"
-                    or "SetScript"
-                call(row, hook, "OnEnter", navHoverEnter)
-                call(row, hook, "OnLeave", navHoverLeave)
-                -- On the row itself, not a child frame (see cueTexture), in one layer.
-                row.fill = grid.navPlate(row)
-                local material = UI.Material
-                if type(material) == "table" and type(material.wash) == "function" then
-                    row.wash = material.wash(row, { token = "wash.select", fade = true,
-                        layer = "BACKGROUND", sublevel = 0, shown = false })
-                end
-                row.accent = grid.rule(row, { layer = "BACKGROUND", sublevel = 1,
-                    token = "select.mark", pixels = 3, axis = "w",
-                    points = { { "TOPLEFT" }, { "BOTTOMLEFT" } } })
-                if row.accent then call(row.accent, "Hide") end
-                -- text.mid at rest; the selected row's word is text.hi (paintNavRow).
-                row.text = UI.Label(row, {
-                    font = "body", color = "text.mid",
-                    point = { { "LEFT", row, "LEFT", rowHeight, 0 },
-                        { "RIGHT", row, "RIGHT", -NAV_INSET, 0 } },
-                })
-                if row.text then row.text:SetResolver(entry.text) end
-                -- The section's mark (UI.SectionMark). A row whose mark draws on
-                -- neither arm loses the picture and keeps the row: the label is what
-                -- carries the meaning, so nothing here depends on the texture landing.
-                local mark, drawn = UI.SectionMark(row, entry.id, { size = rowHeight - 8,
-                    point = { "LEFT", row, "LEFT", 4, 0 } })
-                if drawn then row.iconTexture = mark end
-                -- NO BADGE IS BUILT HERE. A row's badge is a count or a state its
-                -- SECTION owns, and a badge built now would render the muted glyph
-                -- on all thirteen rows for the whole time no section has anything to
-                -- say — thirteen frames and a row of dashes, both of them noise.
-                win.navRows[entry.id] = row
-                win._navFlow[#win._navFlow + 1] = { frame = row, foot = NAV_FOOT[entry.id] }
-            end
-            -- A foot row takes no slot in the flow (placeNavFoot places it).
-            if not NAV_FOOT[entry.id] then offset = offset + rowHeight end
+            win._navEligible[entry.id] = true
         end
     end
-    win._navFlowEnd, win._navHeaderSlot = offset, rowHeight
-    placeNavFoot(win)
+    grid.navFlow(win)
     local hook = type(win.sidebar.HookScript) == "function" and "HookScript" or "SetScript"
     call(win.sidebar, hook, "OnSizeChanged", function(_, _, height)
         placeNavFoot(win, height)
@@ -3421,7 +3685,8 @@ grid.SETTINGS_TABS = {
     { id = "auction", page = "auction",
       groups = { "scan", "share", "house", "sell", "auctioning", "highlight", "deals" } },
     { id = "locks", page = "locks", groups = { "locks" } },
-    { id = "help", groups = { "help" } },
+    { id = "sections", page = "sections", groups = { "sections" } },
+    { id = "help", groups = { "help", "news" } },
 }
 
 -- The groups whose rows are drawn from the registry, each with its heading.
@@ -5367,12 +5632,13 @@ function grid.lock.layout(section, panel, width)
     return y
 end
 
--- A switch of this group (Preferences.lua `bags.lockEnabled`, `bags.lockReturn`) as a
--- registry row, painted and written as every row is, with no label: the tab's word names it.
-function grid.lock.switch(section, panel, id)
+-- A switch of this group (Preferences.lua `bags.lockEnabled`, `bags.lockReturn`), or of
+-- the tab `tab`, as a registry row, painted and written as every row is, with no label: the
+-- tab's word names it.
+function grid.lock.switch(section, panel, id, tab)
     local def = grid.prefs.ask("PreferenceInfo", id)
     if type(def) ~= "table" or def.kind ~= "toggle" then return nil end
-    local row = { id = id, def = def, panel = panel, section = section, tab = "locks",
+    local row = { id = id, def = def, panel = panel, section = section, tab = tab or "locks",
         indent = 0 }
     row.check = checkRow(panel, def.text, false, function(on) grid.prefs.write(row, on) end)
     if row.check == nil then return nil end
@@ -5421,6 +5687,83 @@ function grid.lock.build(section, canvas)
     end
     grid.lock.paint(panel)
     return panel
+end
+
+-- THE SECTIONS TAB (Retail and WoW Forever): the section the window opens on, then a switch
+-- for each section the sidebar can show, Settings aside, in the sidebar's order. Registry
+-- rows of their own page (Preferences.lua "sections"), so Restore defaults puts them back.
+grid.navTab = {}
+
+function grid.navTab.build(section, canvas)
+    if BBB.FIRST_OPEN ~= true then return nil end
+    local panel = UI.Frame(canvas, {})
+    if panel == nil then return nil end
+    panel.open = UI.Dropdown(panel, {
+        dynamic = true, width = grid.hidden.WIDTH, height = grid.controlHeight(),
+        onSelect = function(id) grid.prefs.ask("SetPreference", "nav.open", id) end,
+    })
+    if panel.open == nil then
+        call(panel, "Hide")
+        return nil
+    end
+    panel.openLabel = rowLabel(panel, TEXT.navOpen)
+    panel.shownLabel = rowLabel(panel, TEXT.navShown)
+    grid.prefs.addLabel(section, "sections", panel.openLabel)
+    grid.prefs.addLabel(section, "sections", panel.shownLabel)
+    panel.rows = {}
+    for i = 1, #NAV do
+        local id = NAV[i].id
+        if grid.nav.IDS[id] then
+            local row = grid.lock.switch(section, panel, "nav." .. id, "sections")
+            if row ~= nil then panel.rows[#panel.rows + 1] = row end
+        end
+    end
+    function panel:ContentHeight()
+        return grid.navTab.layout(section, self, settingsWidth(section))
+    end
+    grid.navTab.paint(panel)
+    return panel
+end
+
+-- The choice in force and what it may be: where the player left it, or a shown section.
+function grid.navTab.paint(panel)
+    panel.open:SetItems(grid.nav.choices(false),
+        grid.prefs.ask("Preference", "nav.open") or grid.nav.LAST)
+end
+
+-- The choice on the tab's first row; the switches under it from the control column, in as
+-- many columns as fit, each as wide as the widest words, read down then across.
+function grid.navTab.layout(section, panel, width)
+    local gapY, gapX = themeSpace("sm", 4), themeSpace("lg", 12)
+    local rowH = grid.controlHeight()
+    local column = labelColumn(section)
+    local room = math.max(width - column, UI.WINDOW_HIT_TARGET)
+    local wide = math.min(grid.hidden.WIDTH, room)
+    if panel._wide ~= wide then
+        panel._wide = wide
+        call(panel.open, "SetWidth", wide)
+    end
+    local y = layoutRow(panel, panel.openLabel, panel.open, column, 0) + gapY
+    local shown, colW = {}, 0
+    for i = 1, #panel.rows do
+        local row = panel.rows[i]
+        if row.shown then
+            shown[#shown + 1] = row
+            colW = math.max(colW, row.check:Measure())
+        end
+    end
+    colW = math.min(colW, room)
+    local cols = math.max(1, math.floor((room + gapX) / (colW + gapX)))
+    local lines = math.ceil(#shown / cols)
+    placeAt(panel.shownLabel, "LEFT", panel, 0, y + rowH / 2)
+    for i = 1, #shown do
+        local check = shown[i].check
+        local across, down = math.floor((i - 1) / lines), (i - 1) % lines
+        call(check, "SetWidth", colW)
+        placeAt(check, "LEFT", panel, column + across * (colW + gapX),
+            y + down * (rowH + gapY) + rowH / 2)
+    end
+    return y + lines * rowH + math.max(lines - 1, 0) * gapY
 end
 
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
@@ -5691,6 +6034,37 @@ function grid.buildReportRow(help)
     press:SetWords(TEXT.feedbackAddress)
     help.report = press
     help.reportLabel = rowLabel(help, TEXT.report)
+end
+
+-- WHAT'S NEW, on the Help tab (Retail and WoW Forever): the newest release's lines, as
+-- /bbb new prints them (Core.lua BBB:WhatsNew), each resolved when it is drawn.
+grid.news = {}
+
+function grid.news.build(section, canvas)
+    if BBB.FIRST_OPEN ~= true or type(BBB.WhatsNew) ~= "function" then return nil end
+    local ok, version, lines = pcall(BBB.WhatsNew, BBB)
+    if not ok or version == nil then return nil end
+    local panel = titledPanel(canvas, function()
+        return BBB.FormatLabel("UI_SETTINGS_NEWS", "What's new in %s", version)
+    end)
+    if panel == nil then return nil end
+    panel.lines = {}
+    for i = 1, #lines do
+        panel.lines[i] = sentence(panel, function()
+            local _, now = BBB:WhatsNew()
+            return now and now[i] or ""
+        end, "text.mid", "body")
+    end
+    function panel:ContentHeight()
+        local width, gap = settingsWidth(section), themeSpace("sm", 4)
+        local y = grid.groupHead(self)
+        for i = 1, #self.lines do
+            if i > 1 then y = y + gap end
+            y = y + placeBlock(self.lines[i], self, 0, y, width)
+        end
+        return y
+    end
+    return panel
 end
 
 -- The Auction house window group: where the lists open at the auction house (the mount
@@ -6256,7 +6630,7 @@ function grid.prefs.tabRoom(section)
     return width
 end
 
--- The bar's tabs in order, the Locked items tab only where its group was built.
+-- The bar's tabs in order, the Locked items and Sections tabs only where their groups were built.
 function grid.prefs.tabSpecs(section)
     local tabs = {
         { id = "general", key = "UI_SETTINGS_TAB_GENERAL", fallback = "General" },
@@ -6265,6 +6639,9 @@ function grid.prefs.tabSpecs(section)
     }
     if section.locks ~= nil then
         tabs[#tabs + 1] = { id = "locks", key = "UI_SETTINGS_ITEM_LOCK", fallback = "Locked items" }
+    end
+    if section.sections ~= nil then
+        tabs[#tabs + 1] = { id = "sections", key = "UI_SETTINGS_TAB_SECTIONS", fallback = "Sections" }
     end
     tabs[#tabs + 1] = { id = "help", key = "UI_SETTINGS_TAB_HELP", fallback = "Help" }
     return tabs
@@ -6338,6 +6715,7 @@ function grid.prefs.sync(section)
     grid.prefs.showGroups(section)
     grid.prefs.paintRestore(section)
     grid.prefs.layTabs(section)
+    UI.SectionPress(section.auctioning and section.auctioning.rules, "auctioning")
     return moved
 end
 
@@ -6351,6 +6729,7 @@ grid.prefs.OWN = {
     ["window.dock"] = function(section) return section.dock and section.dock.group end,
     ["vendor.gain"] = function(section) return section.vendor and section.vendor.gain end,
     ["watch.deals.profit"] = function(section) return section.deals and section.deals.gain end,
+    ["nav.open"] = function(section) return section.sections and section.sections.open end,
 }
 
 -- The control the page gives registry entry `id`, or nil.
@@ -6475,6 +6854,30 @@ function grid.prefs.register()
         reset = function(self) return self:ResetWatchDealsMinProfit() == true end,
         atDefault = function(self) return select(2, self:WatchDealsMinProfit()) == true end,
     })
+    -- The Sections tab's (Retail and WoW Forever): a switch for each section the sidebar can
+    -- show, Settings aside, and the section the window opens on.
+    for i = 1, #NAV do
+        local id = NAV[i].id
+        if grid.nav.IDS[id] then
+            BBB:RegisterPreference({
+                id = "nav." .. id, page = "sections", group = "sections", kind = "toggle",
+                default = true, label = TEXT.navShown, text = NAV[i].text,
+                offered = function()
+                    return BBB.FIRST_OPEN == true and grid.nav.keepable(id) and grid.navShown(id)
+                end,
+                read = function() return not UI.SectionHidden(id) end,
+                write = function(_, on) return grid.nav.setShown(id, on) end,
+            })
+        end
+    end
+    BBB:RegisterPreference({
+        id = "nav.open", page = "sections", group = "sections", kind = "choice",
+        default = grid.nav.LAST, label = TEXT.navOpen,
+        offered = function() return BBB.FIRST_OPEN == true end,
+        choices = function() return grid.nav.choices(true) end,
+        read = function() return grid.nav.opening() or grid.nav.LAST end,
+        write = function(_, id) return grid.nav.setOpen(id) end,
+    })
 end
 
 if type(BBB.RegisterPreference) == "function" then grid.prefs.register() end
@@ -6528,7 +6931,7 @@ local function buildSettings(win, host)
     section.header, section.page, section.tabRow = header, page, tabRow
     -- The page opens on General; the tab chosen since is the window's for the session.
     section.tab = grid.prefs.tabOf(win._settingsTab) ~= nil and win._settingsTab or "general"
-    section.tabLabels = { general = {}, game = {}, auction = {}, locks = {}, help = {} }
+    section.tabLabels = { general = {}, game = {}, auction = {}, locks = {}, sections = {}, help = {} }
     section.prefRows, section.prefById, section.tabOffered = {}, {}, {}
     -- The scroll frame shows its canvas through a window the size of the stack; asked
     -- to clip, so a canvas taller than the card is cut inside the card's edge on every
@@ -6684,6 +7087,7 @@ local function buildSettings(win, host)
     end
     section.auctioning = auctioning
     section.locks = grid.lock.build(section, canvas)
+    section.sections = grid.navTab.build(section, canvas)
 
     -- ── The Vendor group: the least profit before the vendor's panel names an item.
     local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor) or nil
@@ -6753,6 +7157,7 @@ local function buildSettings(win, host)
         help.themeNotes = sentence(help, nil, "text.low")
     end
     section.help = help
+    section.news = grid.news.build(section, canvas)
 
     -- Each group is MEASURED by the stack: its height is whatever its rows take at the
     -- width the section is laid out at.
@@ -7079,6 +7484,12 @@ local function buildWindow()
     function win:Select(id, player)
         local wanted = SECTION_SET[id] and id or DEFAULT_SECTION
         local previous = self._section
+        -- A hidden section is never opened: the window stays where it is, or, with none open
+        -- or that one hidden too, takes the next the sidebar shows.
+        if UI.SectionHidden(wanted) then
+            wanted = (previous ~= nil and SECTION_SET[previous] and not UI.SectionHidden(previous))
+                and previous or grid.nav.after(wanted) or "settings"
+        end
         if previous ~= nil and previous ~= wanted then
             local leaving = sectionRecord(self, previous, false)
             if leaving ~= nil then deactivateSection(leaving) end
@@ -7253,6 +7664,7 @@ local function buildWindow()
         if panel.deals then grid.deals.paint(self, panel.deals) end
         if panel.auctioning then grid.hidden.paint(panel.auctioning) end
         if panel.locks then grid.lock.paint(panel.locks) end
+        if panel.sections then grid.navTab.paint(panel.sections) end
         -- The reset press follows the mount in force: a window to move, or none.
         if panel.dockReset then
             call(panel.dockReset, dockIsWindow() and "Show" or "Hide")
@@ -7334,10 +7746,14 @@ local function buildWindow()
     -- states whether Escape works, which is this registration's answer.
     registerEscape()
     -- An optional section whose row this window did not build (its file stood it down) is not
-    -- restored: the window opens on its default instead.
-    local restored = UI.WindowState().section
+    -- restored: the window opens on its default instead. The section the player chose to open
+    -- on comes first, and a hidden one gives way to the next (win:Select).
+    local restored = grid.nav.opening() or UI.WindowState().section
     local nav = NAV_BY_ID[restored]
-    if type(nav) == "table" and nav.optional and win:NavRow(restored) == nil then restored = DEFAULT_SECTION end
+    if type(nav) == "table" and nav.optional and win:NavRow(restored) == nil
+        and not UI.SectionHidden(restored) then
+        restored = DEFAULT_SECTION
+    end
     win:Select(restored)
     return win
 end
@@ -7588,6 +8004,10 @@ function BBB:ToggleUIWindow()
     if window == nil then return false end
     local shown = call(window, "IsShown")
     if shown == true then return self:HideUIWindow() end
+    -- The window's own open (the key, the minimap button, a bare /bbb) lands on the section
+    -- the player chose to open on, where they chose one.
+    local open = grid.nav.opening()
+    if open ~= nil and window._section ~= open then pcall(window.Select, window, open) end
     return self:ShowUIWindow()
 end
 

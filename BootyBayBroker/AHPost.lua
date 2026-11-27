@@ -1958,7 +1958,12 @@ end
 --- button, so its number is in its own sentence.
 function BBB:AHPostDiffText(diff)
     if type(diff) ~= "table" then return nil end
-    if diff.kind == "shortfall" then
+    if diff.kind == "shortfall" and type(diff.kept) == "string" then
+        -- The bags hold the whole post; a held leveling route needs some of it.
+        return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", diff.kept,
+            BBB.FormatLabel("AH_POST_DIFF_SHORTFALL", "post %d instead of %d", diff.now or 0,
+                diff.was or 0))
+    elseif diff.kind == "shortfall" then
         -- On the item paths every press lists one stack, so "post 8 instead of 24" read
         -- as a press cut to a third: the sentence says what the bags hold of what is left
         -- and what this press lists. A commodity lists all it can in one call, which
@@ -5007,6 +5012,53 @@ local function currentPlanSequence(self)
     return state.planSequence
 end
 
+-- The stacks the held leveling routes keep (Leveling.lua, WoW Forever), read once a derive,
+-- or nil.
+function steps.keptStacks(self)
+    if not callable(self.LevelingKeptStacks) then return nil end
+    local ok, walk = pcall(self.LevelingKeptStacks, self)
+    if ok and type(walk) == "table" and type(walk.surplus) == "table" then return walk end
+    return nil
+end
+
+-- What the held leveling routes still need of `itemId`, 0 for none.
+function steps.keepNeed(self, itemId)
+    if not callable(self.LevelingKeepCount) then return 0 end
+    local ok, need = pcall(self.LevelingKeepCount, self, itemId)
+    return ok and type(need) == "number" and need or 0
+end
+
+-- What a row may offer of a group: what the plan does not hold, and of a plain item a held
+-- leveling route needs, only what is carried past that need; with no reading of the kept
+-- stacks the need comes off the total, so no unit it covers is ever offered.
+function steps.keepFree(self, keep, group, held)
+    if group.kind ~= nil or group.variant ~= nil then return group.total - held end
+    local surplus = keep and keep.surplus[group.itemId] or nil
+    if type(surplus) ~= "number" then
+        local need = steps.keepNeed(self, group.itemId)
+        if need < 1 then return group.total - held end
+        surplus = math.max(0, group.total - need)
+    end
+    return math.min(group.total, surplus) - held
+end
+
+-- What a row may offer of `total` carried, `held` of them the plan's, read now: the bags are
+-- walked for the keep only where a held route needs the row's item at all.
+function steps.keptFree(self, row, total, held)
+    if row.kind ~= nil or row.variant ~= nil or steps.keepNeed(self, row.itemId) < 1 then
+        return total - held
+    end
+    return steps.keepFree(self, steps.keptStacks(self), { total = total, itemId = row.itemId }, held)
+end
+
+-- Why a press lists fewer of a bag row's item than it carries: the keep's own clause.
+function steps.keepText(self, row)
+    if not callable(self.LevelingKeepText) then return nil end
+    local ok, text = pcall(self.LevelingKeepText, self, row.itemId)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
+end
+
 -- On Retail and WoW Forever a bag row its own reading left aged (armed_stale, behind its
 -- refresh) or blocked only because an undercut met a lowest whose owner went unread is priced
 -- again from that reading as a ready row is (syncLocalRows).
@@ -5075,9 +5127,10 @@ local function syncLocalRows(self)
     end
     local modern = self:AHPostGeneration() == "modern"
     local locals = {}
+    local keep = steps.keptStacks(self)
     for _, key in ipairs(order) do
         local group = groups[key]
-        local free = group.total - (holds[key] or 0)
+        local free = steps.keepFree(self, keep, group, holds[key] or 0)
         if free > 0 and not steps.hiddenIn(hidden, key) then
             local uid = LOCAL_UID_PREFIX .. key
             local row = previous[uid]
@@ -6599,10 +6652,13 @@ rowGates = function(self, row)
             setState(self, row, "blocked", "client_refused")
             return false
         end
-        local have = anchor.total - (planHolds()[row.identity] or 0)
+        local holds = planHolds()[row.identity] or 0
+        local have = steps.keptFree(self, row, anchor.total, holds)
+        if have < 0 then have = 0 end
         row.have = have
         if have < action.stackSize then
             setState(self, row, "blocked", "qty_short")
+            if have < anchor.total - holds then row.sentence = steps.keepText(self, row) or row.sentence end
             return false
         end
         local key = identityKey(row.itemId, row.variant)
@@ -6612,8 +6668,12 @@ rowGates = function(self, row)
         row.reservedUnits = reserve
         return true
     end
-    -- What the bags hold for this task, less what its operation keeps back.
+    -- What the bags hold for this task, less what its operation keeps back and what a held
+    -- leveling route still needs.
     row.have = postableUnits(row, anchor.total)
+    local routeFree = steps.keptFree(self, row, anchor.total, 0)
+    local routeKept = routeFree < row.have
+    if routeKept then row.have = routeFree > 0 and routeFree or 0 end
     -- What the task still owes, and so what its next stack is: a task that listed
     -- part of itself this visit needs no more than that part, from the bags or the cap
     -- (the press lists no more either, `steps.checkBags`).
@@ -6666,7 +6726,10 @@ rowGates = function(self, row)
     local free = row.have - held
     if free < stack then
         setState(self, row, "deferred", held > 0 and "reserved" or "not_priced")
-        if held == 0 then setState(self, row, "blocked", "qty_short") end
+        if held == 0 then
+            setState(self, row, "blocked", "qty_short")
+            if routeKept then row.sentence = steps.keepText(self, row) or row.sentence end
+        end
         return false
     end
     local reserve = wanted
@@ -8686,17 +8749,28 @@ function steps.checkBags(self, row, opts, press)
     -- NOW: a plan task wins its own quantity at the click as it did at the sizing. A
     -- task-list row may post only what its operation does not keep back, read NOW too.
     local available = anchor.total
+    -- What a held leveling route needs is never posted by any row, whatever it showed: a row
+    -- the keep holds back says so, in the keep's own clause.
+    local kept = nil
     if localRow then
-        available = available - (planHolds()[row.identity] or 0)
+        local held = planHolds()[row.identity] or 0
+        available = steps.keptFree(self, row, anchor.total, held)
+        if available < anchor.total - held then kept = steps.keepText(self, row) end
         if available < 0 then available = 0 end
     else
         available = postableUnits(row, available)
+        local routeFree = steps.keptFree(self, row, anchor.total, 0)
+        if routeFree < available then
+            available = routeFree > 0 and routeFree or 0
+            kept = steps.keepText(self, row)
+        end
     end
     -- A press of several single items lists the count the bar drew it at, read live here
     -- (steps.severalCount): bags that hold fewer are a smaller press, never a difference.
     if steps.several(row) then
         if available < 1 then
             setState(self, row, "blocked", "qty_short")
+            if kept then row.sentence = kept end
             return false, "qty_short"
         end
         -- What the bags hold now is what the next paint draws, whatever this press finds.
@@ -8737,6 +8811,7 @@ function steps.checkBags(self, row, opts, press)
         -- hold), and a difference offering "post 0" is a press that could list nothing.
         if reduced < 1 then
             setState(self, row, "blocked", "qty_short")
+            if kept then row.sentence = kept end
             return false, "qty_short"
         end
         -- The reduced post is the figure the difference NAMED, never a fresh read of
@@ -8744,7 +8819,7 @@ function steps.checkBags(self, row, opts, press)
         -- drawn and confirmed on its own press.
         if not accepts(row, opts, "shortfall", wanted, reduced) then
             return stopWithDiff(self, row, "shortfall", wanted, reduced,
-                { have = available, left = left, commodity = commodity == true })
+                { have = available, left = left, commodity = commodity == true, kept = kept })
         end
         stackSize = reduced
         -- ONE stack of the reduced figure on BOTH lanes, so prepare's
@@ -9207,6 +9282,9 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
             stop = anchorReason or "item_absent"
         elseif postableUnits(row, anchor.total) < held.quantity then
             stop = "qty_short"
+        elseif steps.keptFree(self, row, anchor.total,
+            bagRow and (planHolds()[row.identity] or 0) or 0) < held.quantity then
+            stop, stopSentence = "qty_short", steps.keepText(self, row)
         elseif pending ~= nil then
             pending.bagsBefore = anchor.total
         end

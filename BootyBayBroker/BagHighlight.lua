@@ -346,11 +346,45 @@ local function countKey(itemId, link)
     return link
 end
 
+-- The stacks the held leveling routes keep (Leveling.lua, WoW Forever), read now, or nil.
+local function keptStacks()
+    if not callable(BBB.LevelingKeptStacks) then return nil end
+    local ok, walk = pcall(BBB.LevelingKeptStacks, BBB)
+    if ok and type(walk) == "table" and type(walk.kept) == "table" then return walk end
+    return nil
+end
+
+local function keptAt(walk, bag, slot)
+    local row = walk and walk.kept[bag]
+    return type(row) == "table" and row[slot] or nil
+end
+
+local function foreverClient()
+    local getVersion = BBB.GetGameVersion
+    if not callable(getVersion) then return false end
+    local ok, version = pcall(getVersion, BBB)
+    return ok and version == "forever"
+end
+
+-- A profession tool or fishing pole on WoW Forever (Bag space's own list): never marked.
+local function isTool(itemId, forever)
+    if not forever then return false end
+    local tools = BBB.BAG_SPACE_TOOL_IDS
+    if type(tools) == "table" and tools[itemId] then return true end
+    local items = rawget(_G, "C_Item")
+    local instant = type(items) == "table" and rawget(items, "GetItemInfoInstant")
+        or rawget(_G, "GetItemInfoInstant")
+    if not callable(instant) then return false end
+    local ok, _, _, _, _, _, classId, subclassId = pcall(instant, itemId)
+    return ok and BBB.PlainValue(classId) == 2 and BBB.PlainValue(subclassId) == 20
+end
+
 -- What the carried bags hold in stacks that can be listed: how many of each, by countKey,
 -- into `counts`, with each such slot's key into `slotKeys` and a link's item id into
 -- `keyItems` where those are given. `memo` is BBB:SlotNeverListable's. A stack the
--- player locked (BBB.Containers.playerHeld) is neither counted nor keyed.
-local function carriedCounts(counts, memo, slotKeys, keyItems)
+-- player locked (BBB.Containers.playerHeld) is neither counted nor keyed, nor a tool, nor a
+-- stack a held leveling route keeps, whose item id goes into `kept` by slot where given.
+local function carriedCounts(counts, memo, slotKeys, keyItems, kept)
     local containers = BBB.Containers
     if type(containers) ~= "table" or not callable(containers.carriedBags)
         or not callable(containers.numSlots) or not callable(containers.slotItem)
@@ -358,6 +392,7 @@ local function carriedCounts(counts, memo, slotKeys, keyItems)
         return counts
     end
     local playerHeld = callable(containers.playerHeld) and containers.playerHeld or nil
+    local walk, forever = keptStacks(), foreverClient()
     for _, bag in ipairs(containers.carriedBags()) do
         local okSlots, slots = pcall(containers.numSlots, bag)
         slots = okSlots and tonumber(slots) or 0
@@ -369,7 +404,10 @@ local function carriedCounts(counts, memo, slotKeys, keyItems)
             itemId = ok and whole(tonumber(BBB.PlainValue(itemId)), 1, 2 ^ 31 - 1) or nil
             stack = itemId and tonumber(BBB.PlainValue(stack)) or nil
             stack = stack and stack == stack and whole(math.floor(stack), 1, MAX_STACK) or nil
-            if itemId and stack and not (playerHeld and playerHeld(bag, slot))
+            local keptId = itemId and keptAt(walk, bag, slot)
+            if keptId and kept then kept[slotIndex(bag, slot)] = keptId end
+            if itemId and stack and not keptId and not (playerHeld and playerHeld(bag, slot))
+                and not isTool(itemId, forever)
                 and not BBB:SlotNeverListable(bag, slot, itemId, isBound, memo) then
                 local key = countKey(itemId, link)
                 counts[key] = (counts[key] or 0) + stack
@@ -413,21 +451,25 @@ function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count)
             return false
         end
         local containers = self.Containers
-        if type(bag) == "number" and type(slot) == "number" and type(containers) == "table"
+        local named = type(bag) == "number" and type(slot) == "number"
+        if named and type(containers) == "table"
             and callable(containers.playerHeld) and containers.playerHeld(bag, slot) then
             return false
         end
         local id = tonumber(itemId)
+        if id and isTool(id, foreverClient()) then return false end
         local key = id and countKey(id, link)
         if count == nil then
             -- The slot's own key where it holds this item, so a caller with no link asks
             -- about the stack it named.
-            local slotKeys, keyItems = {}, {}
-            local counts = carriedCounts({}, memo, slotKeys, keyItems)
-            local held = type(bag) == "number" and type(slot) == "number"
-                and slotKeys[slotIndex(bag, slot)] or nil
+            local slotKeys, keyItems, kept = {}, {}, {}
+            local counts = carriedCounts({}, memo, slotKeys, keyItems, kept)
+            if named and kept[slotIndex(bag, slot)] ~= nil then return false end
+            local held = named and slotKeys[slotIndex(bag, slot)] or nil
             if held ~= nil and (held == id or keyItems[held] == id) then key = held end
             count = counts[key]
+        elseif named and keptAt(keptStacks(), bag, slot) ~= nil then
+            return false
         end
         return measure(profile, id, type(key) == "string" and key or nil, count)
     end)
@@ -868,8 +910,9 @@ end
 -- setting moves, and a second at most: a source can also close by the clock.
 local advice = {
     -- What the carried bags hold in stacks that can be listed (carriedCounts), and whether
-    -- that stands for the bags as they are.
-    counts = {}, slotKeys = {}, keyItems = {}, listable = {}, walked = false,
+    -- that stands for the bags as they are and for what the leveling routes keep (`serial`).
+    counts = {}, slotKeys = {}, keyItems = {}, listable = {}, kept = {}, walked = false,
+    serial = nil,
     -- true once a bag change empties `walked`, false where nothing can say so.
     listening = nil,
     -- The last answer: its slot, key, count and when, by the frame clock.
@@ -947,13 +990,22 @@ function advice.measure(self, id, bag, slot, key, count)
     return "vendor"
 end
 
+-- What the held leveling routes keep moves with no bag event: a paint or the switch.
+function advice.keepSerial(self)
+    if not callable(self.LevelingKeepSerial) then return nil end
+    local ok, serial = pcall(self.LevelingKeepSerial, self)
+    return ok and serial or nil
+end
+
 function advice.judge(self, id, bag, slot)
     advice.listen()
-    if not advice.walked then
+    local serial = advice.keepSerial(self)
+    if not advice.walked or advice.serial ~= serial then
         carriedCounts(emptied(advice.counts), emptied(advice.listable),
-            emptied(advice.slotKeys), emptied(advice.keyItems))
-        advice.walked = advice.listening == true
+            emptied(advice.slotKeys), emptied(advice.keyItems), emptied(advice.kept))
+        advice.walked, advice.serial, advice.at = advice.listening == true, serial, nil
     end
+    if advice.kept[slotIndex(bag, slot)] == id then return "keep" end
     local key = advice.slotKeys[slotIndex(bag, slot)]
     if key == nil or (key ~= id and advice.keyItems[key] ~= id) then return nil end
     local count = advice.counts[key]
@@ -970,7 +1022,8 @@ function advice.judge(self, id, bag, slot)
 end
 
 --- What the item tooltip says of the stack in (bag, slot) of the carried bags while it
---- shows `itemId`: "auction", "vendor" or nil (above). A word and nothing else: the
+--- shows `itemId`: "auction", "vendor", "keep" where a held leveling route keeps the stack
+--- (BBB:LevelingKeepCount says how many), or nil (above). A word and nothing else: the
 --- figures are BBB:StackSaleFigures' and BBB:AuctionOverVendor's to give.
 function BBB:StackSellAdvice(itemId, bag, slot)
     local id = whole(tonumber(itemId), 1, 2 ^ 31 - 1)

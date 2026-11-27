@@ -2022,6 +2022,33 @@ end
 
 local ITEM_PARTS = { "bags", "bank", "auctions", "mail" }
 
+--- This character's carried and banked counts by item id, read as the items block reads them
+--- (`characterParts`): `{ [itemId] = count }` and whether a bank reading stands behind them,
+--- or nil where the client cannot name the character or read its bags; then what its last
+--- readings of its own auctions and its mailbox hold, `{ [itemId] = count }`, and when the
+--- mailbox was last read (nil for never). Reads no price.
+function BBB:DashboardHeldCounts()
+    local key = currentKey()
+    if key == nil then return nil end
+    local roster = rosterTable()
+    local entry = type(roster) == "table" and roster[key] or nil
+    local parts = characterParts({ key = key, current = true,
+        roster = type(entry) == "table" and entry or nil })
+    if parts.bags == nil and parts.bank == nil then return nil end
+    local counts, away = {}, {}
+    for _, pair in ipairs({ { counts, parts.bags }, { counts, parts.bank },
+        { away, parts.auctions }, { away, parts.mail } }) do
+        local into = pair[1]
+        for _, row in ipairs(pair[2] and pair[2].rows or {}) do
+            local id, n = row[1], row[2]
+            if id ~= nil and type(n) == "number" then
+                into[id] = math.min((into[id] or 0) + n, MAX_COUNT)
+            end
+        end
+    end
+    return counts, parts.bank ~= nil, away, parts.mail and parts.mail.at or nil
+end
+
 -- The rows one part contributes to a value: `{ itemId, count, isBound }`.
 local function partCounts(part, reading, into)
     for _, row in ipairs(reading.rows or {}) do

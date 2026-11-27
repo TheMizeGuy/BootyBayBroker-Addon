@@ -303,6 +303,7 @@ local function runListeners(self, list, event, ...)
             local ok, err = pcall(fn, self, event, ...)
             if not ok then
                 local faultKey = event .. "/" .. method
+                if BBB.NoteFault then BBB.NoteFault("event", err, faultKey) end
                 if not self._eventListenerFaults[faultKey] then
                     self._eventListenerFaults[faultKey] = true
                     self:Print(BBB.FormatLabel("CMD_FAULT_LISTENER",

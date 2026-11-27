@@ -29,7 +29,7 @@ F.DIFF_WORDS = { slot_changed = true, count_changed = true, combine_changed = tr
     left_out = true, identity_unreadable = true }
 
 -- The left-out reasons in the order a tie is listed.
-F.OUT_ORDER = { "player_locked", "quest", "bound", "kept", "tool", "unpriced", "no_value",
+F.OUT_ORDER = { "player_locked", "quest", "bound", "kept", "route", "tool", "unpriced", "no_value",
     "opens", "quality", "refundable", "equipment_set", "locked", "loading", "unreadable" }
 
 function F.callable(value) return type(value) == "function" end
@@ -172,6 +172,17 @@ F.CLEARED = { item_changed = F.TEXT.cleared, qty_changed = F.TEXT.cleared,
     identity_unprovable = F.TEXT.cleared, price_changed = F.TEXT.clearedPrice,
     player_locked = F.TEXT.held }
 
+-- Why a pick was let go: a stack a held leveling route now needs says the keep's own clause.
+function F.clearedText(diff)
+    local reason = type(diff) == "table" and diff.reason or ""
+    local frozen = type(diff) == "table" and diff.frozen or nil
+    if type(frozen) == "table" and diff.leftOut == "route" and F.callable(BBB.LevelingKeepText) then
+        local ok, text = pcall(BBB.LevelingKeepText, BBB, frozen.itemId)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    return (F.CLEARED[reason] or F.TEXT.cleared)()
+end
+
 -- Whether a pick names a stack the player locked since it was made: a repaint lets it go (the
 -- press's own commit refuses it either way).
 function F.heldPick(frozen)
@@ -200,6 +211,9 @@ F.OUT_WORDS = {
     end,
     bound = function(n) return BBB.FormatLabel("BAG_SPACE_OUT_BOUND", "%d bound", n) end,
     kept = function(n) return BBB.FormatLabel("BAG_SPACE_OUT_KEPT", "%d kept", n) end,
+    route = function(n)
+        return BBB.FormatLabel("BAG_SPACE_OUT_ROUTE", "%d your leveling routes need", n)
+    end,
     unpriced = function(n)
         return BBB.FormatLabel("BAG_SPACE_OUT_UNPRICED", "%d with no price to judge by", n)
     end,
@@ -586,7 +600,11 @@ function F.revalidate(ctx)
     F.standDown = nil
     local frozen = type(ctx) == "table" and ctx.frozen or nil
     local ok, diff = shared.revalidate(frozen, ctx)
-    if not ok then return false, diff end
+    if not ok then
+        -- A stack a held leveling route now needs: the next paint lets the pick go, saying so.
+        if type(diff) == "table" and diff.leftOut == "route" then F.requestPaint() end
+        return false, diff
+    end
     local prepared, word, refusal = BBB:BagSpacePrepare(frozen)
     if prepared == nil then
         if F.DIFF_WORDS[word] and type(refusal) == "table" then
@@ -843,8 +861,7 @@ function F.paint()
         local ok, diff = false, { reason = "player_locked" }
         if not F.heldPick(F.selected) then ok, diff = shared.revalidate(F.selected) end
         if not ok then
-            local fn = F.CLEARED[type(diff) == "table" and diff.reason or ""] or F.TEXT.cleared
-            F.clearSelection(fn())
+            F.clearSelection(F.clearedText(diff))
         elseif moved then
             -- The press moved under the pointer: armed from now again.
             F.arm(F.selected)

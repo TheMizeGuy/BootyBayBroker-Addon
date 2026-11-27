@@ -1631,9 +1631,14 @@ local function setAsideLowListings(rows, prices, key, envelope)
         if levelPassFinish ~= finishNow then return end
         local clock = rawget(_G, "debugprofilestop")
         if type(clock) ~= "function" then clock = nil end
-        local startedAt = clock and clock()
+        local startedAt = clock and BBB.PlainValue(clock())
+        if type(startedAt) ~= "number" then clock = nil end
         local budgetMs = BBB.StoredBound(BBB.SCAN_WORK_BUDGET_MS, 2)
-        local overdue = clock and function() return clock() - startedAt >= budgetMs end
+        -- A reading the client hands back as a secret ends the slice.
+        local overdue = clock and function()
+            local now = BBB.PlainValue(clock())
+            return type(now) ~= "number" or now - startedAt >= budgetMs
+        end
         local rowBudget = 4 * math.max(1, BBB.StoredBound(BBB.SCAN_ROWS_PER_TICK, 500))
         if pass:step(rowBudget, overdue) then return settle() end
         if not BBB.ClientAfter(0, turn) then finishNow() end
@@ -1693,6 +1698,11 @@ end
 -- A summary packer a sweep that keeps no rows drives in its own bounded turns; its chunks
 -- reach `store` as opts.summaryPacked.
 records.newSummaryPacker = newSummaryPacker
+
+-- Whether the level pass a store started still reads its rows (setAsideLowListings).
+function records.levelPassPending()
+    return levelPassFinish ~= nil
+end
 
 -- ── The Retail own scan's truth rule ────────────────────────────────────────
 -- One figure per item id describes an item only where its listings do not differ by item

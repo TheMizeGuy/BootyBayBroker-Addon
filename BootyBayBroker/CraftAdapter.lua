@@ -286,7 +286,7 @@ local inCombat = ActionKit.inCombat
 
 local function frameClock()
     local ok, value = guarded(_G.GetTime)
-    if ok and type(value) == "number" then return value end
+    if ok and type(BBB.PlainValue(value)) == "number" then return value end
     return nil
 end
 
@@ -2155,6 +2155,8 @@ local confirm = { button = nil, reason = nil, batch = nil, panel = nil, prepared
 -- whatever the other last resolved. The plan lane's `confirm` above is a third.
 local DEFAULT_LOCAL_LANE = "recipes"
 local localConfirms = {}
+-- Defined with the press that opens a profession's window, further down this file.
+local withdrawOpen
 
 local function localRecord(lane)
     if type(lane) ~= "string" or lane == "" then lane = DEFAULT_LOCAL_LANE end
@@ -2260,14 +2262,85 @@ local function pressSeam(record)
     return answer
 end
 
+-- A press given hooks (`BBB:CraftLocalPressHooks`) follows the batch its own click opened
+-- (`record.serial`): its wait lasts while the adapter's window for that batch is open, and
+-- it settles on the adapter's own answer once the window closes, so a long batch never
+-- reads as an outcome nobody saw. Answers whether it settled.
+local function settleFollowed(record)
+    local press, serial = record.button, record.serial
+    if press == nil or serial == nil or not callable(press.Settle)
+        or not callable(press.Phase) then
+        return false
+    end
+    local okPhase, phase = pcall(press.Phase, press)
+    if not okPhase or (phase ~= "pending" and phase ~= "blizzard_confirm") then return false end
+    if pending ~= nil and pending.serial == serial then BBB:CraftObserve() end
+    if pending ~= nil and pending.serial == serial then return false end
+    record.serial = nil
+    local kept = batchOutcomes[serial]
+    local result = kept and kept.result or "unknown"
+    local code = kept and kept.reasonCode or nil
+    if result == "failed" then setReasonText(record, BBB:CraftRefusalText(code)) end
+    pcall(press.Settle, press, result, code)
+    local hooks = record.hooks
+    if hooks ~= nil and callable(hooks.settled) then pcall(hooks.settled, result, code) end
+    return true
+end
+
+-- Whether the press stands inside the settle time of taking the window-opening press's place.
+-- A swap the frame clock could not date (`false`), or a now it cannot read, is still settling.
+local function swapSettling(record)
+    local at, now = record.swapAt, frameClock()
+    if at == nil then return false end
+    if at == false or now == nil then return true end
+    return now - at < (tonumber(UI.CONFIRM_SETTLE_SECONDS) or 0)
+end
+
+-- What a following press's click would craft, as one value, for the widget's stood rule: a
+-- press with hooks acts only once its recipe, count, limit and window have stood on screen.
+local function pressFigures(record, ctx)
+    local request = record.hooks ~= nil and type(ctx) == "table" and ctx.request or nil
+    if type(request) ~= "table" then return nil end
+    return table.concat({ tostring(request.key), tostring(request.qty), tostring(request.castLimit),
+        tostring(request.profession) }, "|")
+end
+
+local function followWatching(record)
+    if record.serial == nil then return false end
+    if pending ~= nil and pending.serial == record.serial and not windowLapsed() then
+        return true
+    end
+    return settleFollowed(record)
+end
+
+-- A press with hooks asks its surface last, inside the click and ahead of anything queued or
+-- made, whether what the press was armed from still stands (`hooks.check`); false, or a raise,
+-- stops the click there with the family's changed-input stop.
+local function hooksHold(record)
+    local hooks = record.hooks
+    if hooks == nil or not callable(hooks.check) then return true end
+    local ok, holds = pcall(hooks.check)
+    return ok and holds ~= false
+end
+
 -- The press's `perform`. A refusal the client attributed to this call is the ladder's
 -- `refused_by_client`, so the widget degrades the family and the press is rebuilt as
 -- the guided row (the adapter has already latched); every other refusal is the
--- craft's own word, said on the reason line before the widget renders the stop.
+-- craft's own word, said on the reason line before the widget renders the stop. A press
+-- with hooks runs its `before` inside the click ahead of the commit, and its `after`
+-- once the commit opened a batch.
 local function performFor(record)
+    local hooks = record.hooks
+    if hooks ~= nil and callable(hooks.before) then pcall(hooks.before) end
+    record.serial = nil
+    local opened = batchSerial
     local result = pressSeam(record)
     if type(result) ~= "table" then return false, "no_perform" end
     if result.ok then
+        if hooks ~= nil and batchSerial > opened then
+            record.serial = batchSerial
+            if callable(hooks.after) then pcall(hooks.after, batchSerial, record.prepared) end
+        end
         setReasonText(record, nil)
         return true
     end
@@ -2324,6 +2397,9 @@ local function buildPress(record, panel, spec)
         revalidate = function(ctx)
             local request = ctx and ctx.request or {}
             local resolved, reason, diff = revalidate(BBB, request)
+            if resolved ~= nil and not hooksHold(record) then
+                resolved, reason, diff = nil, "revalidation_diff", nil
+            end
             if resolved ~= nil then
                 record.prepared = resolved
                 return true
@@ -2336,6 +2412,12 @@ local function buildPress(record, panel, spec)
         end,
         perform = function() return performFor(record) end,
         outcome = outcomeFor(record),
+        -- A press that follows its own batch waits while it runs (`followWatching`).
+        stillWatching = function() return followWatching(record) end,
+        -- Drawn not ready while it settles where the window-opening press stood, and a
+        -- following press while what it would craft has not stood (`pressFigures`).
+        drawSettle = function() return record.hooks ~= nil or swapSettling(record) end,
+        figuresOf = function(ctx) return pressFigures(record, ctx) end,
         -- Heard twice over: the Enable press moving the family UP (the player's decision
         -- to spend another call, which lifts the session latch as `/bbb craft reset`
         -- does), and a client refusal moving it back DOWN, which does not.
@@ -2414,7 +2496,11 @@ remountConfirm = function(record)
     panel[spec.buttonKey] = fresh
     reanchor(record.reason, "BOTTOMRIGHT", fresh, "BOTTOMLEFT", -8, 0)
     reanchor(record.batch, "BOTTOMRIGHT", fresh, "TOPRIGHT", 0, 4)
-    if bar ~= nil and callable(bar.SetPrimary) then
+    local hooks = record.hooks
+    if hooks ~= nil and callable(hooks.place) then
+        if bar ~= nil and callable(fresh.AttachActionBar) then pcall(fresh.AttachActionBar, fresh, bar) end
+        if not record.openShown then pcall(hooks.place, fresh) end
+    elseif bar ~= nil and callable(bar.SetPrimary) then
         local slot = type(bar.slots) == "table" and bar.slots.primary or nil
         if slot ~= nil and callable(fresh.SetParent) then
             pcall(fresh.SetParent, fresh, slot)
@@ -2510,10 +2596,16 @@ function BBB:CraftArmLocalConfirm(request, lane)
         if callable(record.button.Disarm) then pcall(record.button.Disarm, record.button) end
         return false, reason, diff
     end
+    -- The press stands in its own place again where the window-opening press stood.
+    withdrawOpen(record)
     if not callable(record.button.SetContext) then return false end
+    -- A press with hooks re-reads its whole input inside the click (the craft's own check, then
+    -- `hooks.check`), so no age of its arm proves anything more.
     local armed = pcall(record.button.SetContext, record.button, {
         request = asLocal(request),
         asOf = frameClock(),
+        shownAt = swapSettling(record) and record.swapAt or nil,
+        freshnessFromRevalidate = record.hooks ~= nil,
     })
     return armed and true or false
 end
@@ -2525,6 +2617,7 @@ function BBB:CraftDisarmLocalConfirm(lane)
     record.prepared = nil
     setReasonText(record, nil)
     setBatchText(record, nil)
+    withdrawOpen(record)
     if record.button == nil or not callable(record.button.Disarm) then
         return false
     end
@@ -2535,6 +2628,281 @@ end
 --- A local affordance itself (the Recipes tab's by default), for the frame walk and
 --- for the suite.
 function BBB:CraftLocalConfirmButton(lane) return localRecord(lane).button end
+
+--- A local lane's press moved on screen: from any state a click could craft from (armed, a stop it
+--- drew, stale) it takes no click until it has stood where it now stands the settle time, drawn not
+--- ready meanwhile, its context and a stop's words kept. Answers whether it was held.
+function BBB:CraftLocalPressMoved(lane)
+    local press = localRecord(lane).button
+    if press == nil or not callable(press.Dwell) then return false end
+    local ok, held = pcall(press.Dwell, press)
+    return ok and held == true
+end
+
+--- Give a local lane's press four things of its own: `hooks.check()`, asked inside the click
+--- after the craft's own check, whose false stops the click there; `hooks.before()`, run inside
+--- the click ahead of the commit; `hooks.after(serial, prepared)`, once the commit opened
+--- batch `serial`; and `hooks.settled(result, code)`, once that batch's press settled
+--- on the adapter's answer. A lane with hooks follows its own batch (`followWatching`).
+function BBB:CraftLocalPressHooks(lane, hooks)
+    localRecord(lane).hooks = type(hooks) == "table" and hooks or nil
+    return true
+end
+
+--- Settle a following lane's press where the batch its click opened has closed, from
+--- what the adapter settled on. Reads only; answers whether it settled.
+function BBB:CraftSettleLocalPress(lane)
+    return settleFollowed(localRecord(lane))
+end
+
+-- ── The press that opens a profession's window ──────────────────────────────
+-- On Retail and WoW Forever a local press whose profession window is not open gives its
+-- place to this one: a click opens that window through the client's own call, and the
+-- craft press comes back with the next arm (`withdrawOpen`). One a lane, built in the bar
+-- the craft press stands in.
+
+-- Whether that press is offered, read at each offer. Ships off until its in-client steps are
+-- read: off, a surface says what the refusal's line says, as on a client that opens no window.
+if BBB.CRAFT_OPEN_PRESS_ENABLED == nil then BBB.CRAFT_OPEN_PRESS_ENABLED = false end
+
+-- The client's call that opens a profession's window, or nil where this client has none
+-- or is neither Retail nor WoW Forever.
+local function openCall()
+    if not callable(BBB.GetGameVersion) then return nil end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    if not ok or (version ~= "retail" and version ~= "forever") then return nil end
+    local ns = rawget(_G, "C_TradeSkillUI")
+    if type(ns) ~= "table" or not callable(ns.OpenTradeSkill) then return nil end
+    return ns.OpenTradeSkill
+end
+
+-- The skill line the game names this character's profession by: its own answer for the
+-- slot named `name` or holding `lineId`; nil where no slot of this character's is it.
+local function professionLine(name, lineId)
+    local list, info = rawget(_G, "GetProfessions"), rawget(_G, "GetProfessionInfo")
+    if callable(list) and callable(info) then
+        local slots = { pcall(list) }
+        -- Slots past an empty one: the read leaves holes, so the walk is bounded, not `#`.
+        for i = 2, 13 do
+            local index = BBB.PlainValue(slots[i])
+            if type(index) == "number" then
+                local ok, pname, _, _, _, _, _, skillLine = pcall(info, index)
+                pname, skillLine = BBB.PlainValue(pname), BBB.PlainValue(skillLine)
+                if ok and positiveInt(skillLine) ~= nil
+                    and ((name ~= nil and pname == name) or skillLine == lineId) then
+                    return skillLine
+                end
+            end
+        end
+    end
+    return nil
+end
+
+--- Whether a press can open a profession's window on this client.
+function BBB:CraftCanOpenProfession()
+    return openCall() ~= nil
+end
+
+--- Open this character's profession `name` (its skill line `lineId` where the caller has
+--- one) from the player's own click. Answers true, or false and `in_combat`,
+--- `adapter_unsupported` or `client_refused`.
+function BBB:CraftOpenProfession(name, lineId)
+    local open = openCall()
+    if open == nil then return false, "adapter_unsupported" end
+    if inCombat("closed") then return false, "in_combat" end
+    local line = professionLine(name, lineId)
+    if line == nil then return false, "adapter_unsupported" end
+    local ok, answered = pcall(open, line)
+    if not ok or BBB.PlainValue(answered) == false then return false, "client_refused" end
+    return true
+end
+
+local function openWords(record)
+    return BBB.FormatLabel("CRAFT_OPEN_PROFESSION", "Open %s", record.openName or "")
+end
+
+local function onOpenClick(record)
+    local press = record.open
+    local ok, opened, why = pcall(BBB.CraftOpenProfession, BBB, record.openName,
+        record.openLine)
+    if ok and opened then return end
+    if press == nil then return end
+    if why == "in_combat" then
+        press:SetReason("IN_COMBAT")
+    else
+        press:SetReason("CRAFT_BLOCKED_HOUSE_CLOSED", function()
+            return BBB:CraftRefusalText("house_closed")
+        end)
+    end
+end
+
+-- A fight greys the press and its end gives it back while it is still offered.
+local function onOpenEvent(record, event)
+    local press = record.open
+    if press == nil then return end
+    if event == "PLAYER_REGEN_DISABLED" then
+        press:SetReason("IN_COMBAT")
+    elseif event == "PLAYER_REGEN_ENABLED" and record.openName ~= nil then
+        press:SetReason(nil)
+    end
+end
+
+-- Where a lane's press stands: a surface that places its own (`hooks.place`, a press beside
+-- others) is handed the press to show; every other press is its bar's primary.
+local function showInPlace(record, press)
+    local hooks = record.hooks
+    if hooks ~= nil and callable(hooks.place) then
+        pcall(hooks.place, press)
+        return
+    end
+    local bar = record.bar
+    if bar == nil or not callable(bar.SetPrimary) or bar:Primary() == press then return end
+    if press ~= nil and callable(press.SetParent) and type(bar.slots) == "table" then
+        pcall(press.SetParent, press, bar.slots.primary)
+    end
+    pcall(bar.SetPrimary, bar, press)
+end
+
+local function openPress(record)
+    if record.open ~= nil then return record.open end
+    local craft = record.button
+    local bar = record.bar
+    if bar == nil and craft ~= nil and callable(craft.ActionBar) then
+        local ok, held = pcall(craft.ActionBar, craft)
+        if ok and type(held) == "table" then bar = held end
+    end
+    local parent = craft ~= nil and callable(craft.GetParent) and craft:GetParent() or nil
+    -- A press its surface places (`hooks.place`) stands where the surface puts it, so a second
+    -- place of a lane, the Leveling step banner's, needs no bar of its own.
+    local placed = record.hooks ~= nil and callable(record.hooks.place) and parent ~= nil
+    if type(bar) ~= "table" or type(bar.slots) ~= "table" then
+        if not placed then return nil end
+        bar = nil
+    end
+    if not callable(UI.Button) then return nil end
+    local ok, press = pcall(UI.Button, parent or bar.slots.primary, { kind = "primary",
+        width = (record.spec and record.spec.width) or 120,
+        onClick = function() onOpenClick(record) end })
+    if not ok or type(press) ~= "table" then return nil end
+    if callable(press.Hide) then pcall(press.Hide, press) end
+    press._hintFn = function()
+        return BBB.FormatLabel("CRAFT_OPEN_PROFESSION_HINT", "Opens your %s window.",
+            record.openName or "")
+    end
+    if callable(press.SetScript) and callable(press.RegisterEvent) then
+        pcall(press.SetScript, press, "OnEvent", function(_, event) onOpenEvent(record, event) end)
+        pcall(press.RegisterEvent, press, "PLAYER_REGEN_DISABLED")
+        pcall(press.RegisterEvent, press, "PLAYER_REGEN_ENABLED")
+    end
+    record.open, record.bar = press, bar
+    -- A primary's slot holds one width for both presses.
+    if bar ~= nil and callable(bar.Primary) and bar:Primary() == craft
+        and callable(bar.SetPrimaryFamily) then
+        pcall(bar.SetPrimaryFamily, bar, { craft, press })
+    end
+    return press
+end
+
+withdrawOpen = function(record)
+    record.openName, record.openLine = nil, nil
+    if record.open == nil or not record.openShown then return false end
+    record.openShown = false
+    -- The craft press now stands where the player just clicked: it takes no click until it
+    -- has stood there the settle time (`ctx.shownAt`), drawn not ready meanwhile.
+    record.swapAt = frameClock() or false
+    showInPlace(record, record.button)
+    return true
+end
+
+--- Build a lane's window-opening press, hidden, in the bar its craft press stands in, so
+--- the bar holds one place for both. Answers the press, or nil.
+function BBB:CraftOpenPress(lane)
+    if BBB.CRAFT_OPEN_PRESS_ENABLED ~= true then return nil end
+    return openPress(localRecord(lane))
+end
+
+--- Put the press that opens profession `name` (skill line `lineId`, where known) in a
+--- lane's craft press's place, greyed in a fight. Answers whether it stands; false where
+--- this client opens no window.
+function BBB:CraftOfferOpen(lane, name, lineId)
+    if BBB.CRAFT_OPEN_PRESS_ENABLED ~= true then return false end
+    if openCall() == nil or type(name) ~= "string" or name == "" then return false end
+    -- Only a profession this character has: a window the game names no line of is not one.
+    if professionLine(name, lineId) == nil then return false end
+    local record = localRecord(lane)
+    local press = openPress(record)
+    if press == nil then return false end
+    local bar = record.bar
+    local moved = record.openName ~= name or not record.openShown
+    record.openName, record.openLine = name, positiveInt(lineId)
+    if moved then
+        press:SetUntrusted(openWords(record))
+        if bar ~= nil and callable(bar.Primary) and bar:Primary() == record.button
+            and callable(bar.SetPrimaryFamily) then
+            pcall(bar.SetPrimaryFamily, bar, { record.button, press })
+        end
+    end
+    if moved then
+        record.openShown = true
+        showInPlace(record, press)
+    end
+    if inCombat("closed") then press:SetReason("IN_COMBAT") else press:SetReason(nil) end
+    -- The press says what the refusal's line would have.
+    setReasonText(record, nil)
+    return true
+end
+
+--- A lane's window-opening press, for the frame walk and the suite.
+function BBB:CraftOpenButton(lane) return localRecord(lane).open end
+
+-- ── The stop of a batch at its step's end ───────────────────────────────────
+-- The game's own stop of its repeat ends a batch after the cast in hand. Only a batch a
+-- following press opened is ever stopped (`BBB:CraftStopBatch`), never one the player
+-- started in the game's window. A stop the game refuses is not tried again this session.
+
+local stopRefused = false
+
+local function stopCall()
+    local ns = rawget(_G, "C_TradeSkillUI")
+    if type(ns) == "table" and callable(ns.StopRecipeRepeat) then
+        return ns.StopRecipeRepeat, "C_TradeSkillUI.StopRecipeRepeat"
+    end
+    if callable(_G.StopTradeSkillRepeat) then
+        return _G.StopTradeSkillRepeat, "StopTradeSkillRepeat"
+    end
+    return nil, nil
+end
+
+--- Whether a batch can be stopped on this client this session.
+function BBB:CraftCanStopBatch()
+    return not stopRefused and stopCall() ~= nil
+end
+
+--- Stop batch `serial` where it still runs, casts `spellId` and was opened by a
+--- following press's click. Answers true, or false and `no_batch`,
+--- `adapter_unsupported` or `client_refused`.
+function BBB:CraftStopBatch(serial, spellId)
+    if pending == nil or serial == nil or pending.serial ~= serial or windowLapsed() then
+        return false, "no_batch"
+    end
+    if spellId ~= nil and pending.spellId ~= spellId then return false, "no_batch" end
+    local followed = false
+    for _, record in pairs(localConfirms) do
+        if record.hooks ~= nil and record.serial == serial then followed = true end
+    end
+    if not followed then return false, "no_batch" end
+    local stop, name = stopCall()
+    if stop == nil or stopRefused then return false, "adapter_unsupported" end
+    local token = ActionKit.armCall(self, nil, name)
+    local ok = pcall(stop)
+    local refused = refusalVerdict(self, token)
+    if callable(self.DisarmWorkflowAction) then pcall(self.DisarmWorkflowAction, self, token) end
+    if not ok or refused ~= nil then
+        stopRefused = true
+        return false, "client_refused"
+    end
+    return true
+end
 
 --- Drop the affordance's context. Called when the pane clears, so a button standing
 --- over a cleared pane cannot commit a row the player can no longer see.

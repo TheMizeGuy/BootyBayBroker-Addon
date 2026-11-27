@@ -765,6 +765,18 @@ function TEXT.stock(count)
     return BBB.FormatLabel("SHOP_STOCK_HAVE", "you already have %d here", count)
 end
 
+-- Units bought and not yet received (Bought.lua): display beside the stock, never a count
+-- Buy next reads, since the line's own bought count already holds what it bought.
+function TEXT.inMail(count)
+    return BBB.FormatLabel("SHOP_IN_MAIL", "%d in the mail", count)
+end
+
+function TEXT.stockLine(stock, coming)
+    if (coming or 0) <= 0 then return TEXT.stock(stock) end
+    if (stock or 0) <= 0 then return TEXT.inMail(coming) end
+    return TEXT.stock(stock) .. " · " .. TEXT.inMail(coming)
+end
+
 -- The DISPLAYED remaining, and the only line the stock offset reaches. `%d of %d`
 -- above it is the lane's own accounting; this is the player's own view of what is
 -- left to buy after the reduction they pressed. Only the first may fire a completion.
@@ -6458,7 +6470,8 @@ local function paintIdentity(detail, task, action, itemId)
     -- None in the bags says nothing: "you already have 0" beside a bought count read
     -- as a second, contradicting progress figure.
     figures.stock = stockCount(task)
-    if figures.stock ~= nil and figures.stock > 0 then
+    figures.coming = task.suffix == nil and tonumber(ask("BoughtComing", itemId)) or 0
+    if (figures.stock ~= nil and figures.stock > 0) or figures.coming > 0 then
         setResolver(detail.stock, own.FIGURE_TEXT.stock)
     end
 end
@@ -6699,7 +6712,7 @@ own.figures = {}
 own.FIGURE_TEXT = {
     quantity = function() return TEXT.quantity(own.figures.done, own.figures.wanted) end,
     remaining = function() return TEXT.remaining(own.figures.remaining) end,
-    stock = function() return TEXT.stock(own.figures.stock) end,
+    stock = function() return TEXT.stockLine(own.figures.stock, own.figures.coming) end,
     quoteServer = function()
         local f = own.figures
         return TEXT.quoteServer(f.quoteQuantity, f.quoteTotal, f.quoteSeconds)
@@ -8771,6 +8784,13 @@ ensureListener()
 -- raises on a second registration.
 if type(BBB.RegisterReadOnlySurface) == "function" then
     pcall(BBB.RegisterReadOnlySurface, BBB, "shopping")
+end
+
+-- What is coming in the mail moved: the stock line says it, while a mount shows.
+if type(BBB.BoughtWatch) == "function" then
+    pcall(BBB.BoughtWatch, BBB, function()
+        if anyViewVisible() then scheduleRefresh() end
+    end)
 end
 
 -- The Watch tab's two switches are the Settings page's own cells: a change made on either

@@ -672,7 +672,7 @@ F.ITEM = { key = "item", titleId = "ITEM", cell = "item", flex = true,
     minWidth = UI.MARKET_ITEM_FLOOR }
 F.ITEM_COMPACT = { key = "item", titleId = "ITEM", cell = "item", flex = true, minWidth = 104 }
 F.BUYOUT = { key = "buyout", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
-    cell = "money", hint = TEXT.colBuyoutHint }
+    cell = "money", hint = TEXT.colBuyoutHint, required = true }
 F.MARKET = { key = "market", titleKey = "MARKET_COL_MARKET", titleFallback = "Market value",
     cell = "money", dropOrder = 1, hint = TEXT.colMarketHint }
 F.AUCTIONS = { key = "auctions", titleKey = "MARKET_COL_AUCTIONS", titleFallback = "Auctions",
@@ -681,14 +681,15 @@ F.AUCTIONS = { key = "auctions", titleKey = "MARKET_COL_AUCTIONS", titleFallback
 -- a room too narrow for it takes the compact rows and their sublines instead. Its
 -- `minWidth` is what the rows say now (F.refreshPhrases), never less.
 F.UPDATED = { key = "updated", titleKey = "MARKET_COL_UPDATED", titleFallback = "Updated",
-    cell = "text", lead = true, sample = F.widestPhrase, color = "text.low" }
+    cell = "text", lead = true, sample = F.widestPhrase, color = "text.low", required = true }
 F.UPDATED_LEAST = { key = "updated", titleKey = "MARKET_COL_UPDATED", titleFallback = "Updated",
-    cell = "text", sample = function(measure) return F.widestOf(F.UPD.least, measure) end }
+    cell = "text", sample = function(measure) return F.widestOf(F.UPD.least, measure) end,
+    required = true }
 F.PRICE = { key = "price", titleKey = "MARKET_COL_PRICE", titleFallback = "Price",
-    cell = "money", hint = TEXT.colPriceHint }
+    cell = "money", hint = TEXT.colPriceHint, required = true }
 -- Every row led by a min buyout from one source: the Price column says which figure.
 F.PRICE_BUYOUT = { key = "price", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
-    cell = "money", hint = TEXT.colBuyoutHint }
+    cell = "money", hint = TEXT.colBuyoutHint, required = true }
 F.AUCTIONS_COMPACT = { key = "auctions", titleKey = "MARKET_COL_AUCTIONS",
     titleFallback = "Auctions", cell = "num", sample = "9,999", dropOrder = 1 }
 
@@ -775,6 +776,13 @@ function F.hasColumn(view, key)
         if column.key == key then return true end
     end
     return false
+end
+
+-- Whether the mount can order by `key`: its column is in the set and the player did not hide it.
+function F.sortable(view, key)
+    if not F.hasColumn(view, key) then return false end
+    local hidden = UI.ListColumnHidden
+    return not (type(hidden) == "function" and view.list ~= nil and hidden(view.list, key))
 end
 
 -- Whether an open source can fill the Market value and the Auctions columns: the open
@@ -1148,7 +1156,7 @@ function F.build(container, host)
     view.empty = F.emptyModel()
     local list = UI.List(root, {
         emptyState = view.empty, selectionMode = "single",
-        height = 240, width = 600, follow = false, stateFill = true,
+        height = 240, width = 600, follow = false, stateFill = true, columnsId = "market",
         onSelectionChanged = function(announced) F.onSelect(view, announced) end,
         -- A right-click picks its row, then opens the row menu at the pointer.
         onContext = function(id) F.onContext(view, id) end,
@@ -1232,9 +1240,9 @@ function F.sortOn(view, key, dir)
         key = across[key]
         if key == F.DEFAULT_SORT.key then dir = F.DEFAULT_SORT.dir end
     end
-    if F.hasColumn(view, key) then return key, dir end
+    if F.sortable(view, key) then return key, dir end
     local fallback = F.DEFAULT_SORT
-    if not F.hasColumn(view, fallback.key) then fallback = F.FALLBACK_SORT end
+    if not F.sortable(view, fallback.key) then fallback = F.FALLBACK_SORT end
     return (across and across[fallback.key]) or fallback.key, fallback.dir
 end
 
@@ -3102,9 +3110,10 @@ function F.targetList()
     return name
 end
 
--- Whether the window can bring section `id` up: its registered section.
+-- Whether the window can bring section `id` up: its registered section, not one the player hid.
 function F.canGo(id)
     return type(UI.Section) == "function" and UI.Section(id) ~= nil
+        and not (type(UI.SectionHidden) == "function" and UI.SectionHidden(id))
 end
 
 -- Where the auction house's dock holds the section, straight to its tab (UI.ShowSection).
@@ -5038,6 +5047,7 @@ end
 --- through ends (UI/Window.lua's OnShow and combat end): the seam is taken off BBB at
 --- load, so only these frames can reach it.
 function UI.MarketWarm()
+    if type(UI.SectionHidden) == "function" and UI.SectionHidden("market") then return end
     if type(market.warm) == "function" then market.warm() end
 end
 

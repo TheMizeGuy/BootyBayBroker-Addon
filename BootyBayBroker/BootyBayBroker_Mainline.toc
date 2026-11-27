@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.81.5
+## Version: 0.82.4
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -59,6 +59,9 @@ ItemSuffixData_Camelot.lua [AllowLoadGameType camelot]
 ItemSuffixes.lua [AllowLoadGameType camelot]
 Mail.lua
 MailHistory.lua
+# Retail and WoW Forever only: what this character bought at the auction house and has not
+# received yet, and the shopping lines the Leveling route wrote.
+Bought.lua
 Inventory.lua
 OwnedAuctions.lua
 Professions.lua
@@ -190,13 +193,14 @@ CraftOverlayClassic.lua
 CraftOverlayModern.lua
 # WoW Forever only: the profession leveling route (camelot alone loads these). The data,
 # then the reader over it, the arithmetic, what the game's own windows have shown, the
-# model that joins them, and the Crafting tab that draws it.
+# model that joins them, the Crafting tab that draws it and the step banner beside the game.
 LevelingData_Camelot.lua [AllowLoadGameType camelot]
 LevelingBook.lua [AllowLoadGameType camelot]
 LevelingSolver.lua [AllowLoadGameType camelot]
 LevelingObserve.lua [AllowLoadGameType camelot]
 Leveling.lua [AllowLoadGameType camelot]
 LevelingView.lua [AllowLoadGameType camelot]
+LevelingBanner.lua [AllowLoadGameType camelot]
 # WoW Forever only: where a profession's trainer stands, from the Ferryman addon where it is
 # installed, and the trip there handed to it.
 FerrymanLink.lua [AllowLoadGameType camelot]
@@ -236,6 +240,8 @@ DestroyAdapter.lua
 # Retail and WoW Forever only: the Destroy page's own list and its press.
 DestroyLocal.lua
 DestroyPress.lua
+# Retail and WoW Forever only: the Ledger's Holdings view, what held stock cost and brings now.
+LedgerHoldings.lua
 ItemFlow.lua
 LiveSlots.lua
 PasteImport.lua

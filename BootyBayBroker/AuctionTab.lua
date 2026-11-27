@@ -2361,6 +2361,7 @@ local function reportTabClickFault(err)
     local faults = type(BBB._eventListenerFaults) == "table" and BBB._eventListenerFaults
         or tabClickFaults
     local key = TAB_CLICK_HOOK .. "/" .. TAB_CLICK_HANDLER
+    if type(BBB.NoteFault) == "function" then BBB.NoteFault("event", err, key) end
     if faults[key] then return end
     faults[key] = true
     if type(BBB.Print) ~= "function" or type(BBB.FormatLabel) ~= "function" then return end

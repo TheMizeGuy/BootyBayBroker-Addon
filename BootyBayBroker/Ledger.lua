@@ -2934,6 +2934,132 @@ function BBB:LedgerSummary(filter)
     return out
 end
 
+-- What the item-flow record says left this character's bags with no money (assigned with that
+-- store's helpers, below).
+local flowLeaves
+
+--- Each item this character's rows trade, by the average-cost method over every row the file
+--- holds, never ranged, in time order: a purchase adds its units at its price; units that left
+--- by a recorded way take the running average with them, which the units left keep. A sale
+--- books what it brought after the house's cut less their cost; a removal the item-flow record
+--- holds (salvaged, opened, handed in, destroyed, mailed or traded away) and a mail the Ledger
+--- sent with one item in it book nothing. Units past those on record book nothing. A purchase
+--- with no price (one rebuilt from the mail history) adds no units, so what it bought stays
+--- without a cost. Reads no price. `since`, where given, also counts each item's units bought
+--- after it. `{ items = { [itemId] = { itemId, itemName, units, cost, bought, boughtSince, left,
+--- auction, realised, sales, unmatched } }, realised, sales, unmatched }` in integer copper,
+--- `auction` true where a row bought the item at the auction house; nil where no store reads.
+--- A row with no item id takes the id another row of its item carries.
+function BBB:LedgerCostBasis(since)
+    local summary = self:LedgerSummary()
+    if type(summary) ~= "table" then return nil end
+    local rows, live = summary.rows, BBB.KeptOwner()
+    local idOf, events, mailed = {}, {}, {}
+    for i = 1, #rows do
+        local row = rows[i]
+        if row.itemId ~= nil and row.itemKey ~= nil and idOf[row.itemKey] == nil then
+            idOf[row.itemKey] = row.itemId
+        end
+        -- Another character's rows in this file (a copied folder) are not this one's stock.
+        if live == nil or BBB.KeptStanding(row.character, live) == "mine" then
+            events[#events + 1] = { at = row.at, seq = i, row = row }
+        end
+    end
+    for i = 1, #events do
+        local row = events[i].row
+        local id = row.itemId or (row.itemKey ~= nil and idOf[row.itemKey]) or nil
+        if row.kind == "mail_sent_observed" and id ~= nil then
+            mailed[#mailed + 1] = { id = id, at = row.at }
+        end
+    end
+    -- The item-flow record notes, stack by stack, a mail the Ledger's own row counts whole.
+    local function sentByLedger(record)
+        if record.via ~= "mail" then return false end
+        for i = 1, #mailed do
+            if mailed[i].id == record.itemId and math.abs(mailed[i].at - record.at) <= 30 then
+                return true
+            end
+        end
+        return false
+    end
+    local flow = flowLeaves(self, live) or {}
+    for i = 1, #flow do
+        if not sentByLedger(flow[i]) then
+            events[#events + 1] = { at = flow[i].at, seq = #rows + i, flow = flow[i] }
+        end
+    end
+    table.sort(events, function(a, b)
+        if a.at ~= b.at then return a.at < b.at end
+        return a.seq < b.seq
+    end)
+    local out = { items = {}, realised = 0, sales = 0, unmatched = 0 }
+    -- `qty` leaving `item` at its running average: the units and their cost that left.
+    local function leave(item, qty)
+        local matched = qty < item.units and qty or item.units
+        if matched <= 0 then return 0, 0 end
+        local cost = item.cost
+        if matched < item.units then cost = math.floor(item.cost * matched / item.units + 0.5) end
+        item.units, item.cost = item.units - matched, item.cost - cost
+        return matched, cost
+    end
+    for p = 1, #events do
+        local event = events[p]
+        local row = event.row
+        local id, qty
+        if row == nil then
+            id, qty = event.flow.itemId, event.flow.qty
+        else
+            id = row.itemId or (row.itemKey ~= nil and idOf[row.itemKey]) or nil
+            qty = tonumber(row.qty) or 0
+        end
+        if row == nil or row.kind == "mail_sent_observed" then
+            local item = id ~= nil and out.items[id] or nil
+            if item ~= nil and qty > 0 then item.left = item.left + (leave(item, qty)) end
+        else
+            local bought = row.purchase > 0
+            local unpriced = row.buyer and not bought
+                and (row.kind == "sale_invoice_observed" or row.kind == RC.KIND)
+            if id ~= nil and qty > 0 and (bought or unpriced or row.sale > 0) then
+                local item = out.items[id]
+                if item == nil then
+                    item = { itemId = id, units = 0, cost = 0, bought = 0, boughtSince = 0,
+                        left = 0, realised = 0, sales = 0, unmatched = 0 }
+                    out.items[id] = item
+                end
+                item.itemName = item.itemName or row.itemName
+                if bought or unpriced then
+                    if bought then
+                        item.units = item.units + qty
+                        item.cost = item.cost + row.purchase
+                        item.bought = item.bought + qty
+                        if since ~= nil and row.at > since then
+                            item.boughtSince = item.boughtSince + qty
+                        end
+                    end
+                    if row.kind ~= "vendor_purchase_observed" then item.auction = true end
+                else
+                    -- The deposit a sale's mail brings back was the post's, so it is left out.
+                    local brought = row.sale
+                    if row.kind == "sale_invoice_observed" then brought = brought - row.fee end
+                    local matched, cost = leave(item, qty)
+                    if matched > 0 then
+                        if matched < qty then brought = math.floor(brought * matched / qty + 0.5) end
+                        item.realised = item.realised + brought - cost
+                        item.sales = item.sales + 1
+                        out.realised = out.realised + brought - cost
+                        out.sales = out.sales + 1
+                    end
+                    if matched < qty then
+                        item.unmatched = item.unmatched + qty - matched
+                        out.unmatched = out.unmatched + qty - matched
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 -- The rows the helper may read: above the watermark and the capture floor, under an active
 -- grant (BBB._introspect.LedgerDrainSet). A VIEW mirroring the helper's own drain gates,
 -- never a watermark advance.
@@ -3604,6 +3730,24 @@ function BBB:RecordItemFlowObservation(kind, details)
         IF.merges[mergeKey] = row
     end
     return true
+end
+
+-- This character's item-flow rows that say units left its bags with no money: salvaged, opened,
+-- handed in, destroyed, or given away by mail or trade. The store keeps a row only until the
+-- desktop app collects it, so a removal older than that is one no record names.
+flowLeaves = function(self, live)
+    local store = IF.peek(self)
+    if store == nil then return nil end
+    local out = {}
+    for i = 1, #store.rows do
+        local record = IF.decode(store, store.rows[i])
+        if record ~= nil and (record.kind == "item_removed_observed"
+            or record.kind == "item_given_observed")
+            and (live == nil or BBB.KeptStanding(record.character, live) == "mine") then
+            out[#out + 1] = record
+        end
+    end
+    return out
 end
 
 -- The current generation's item rows, decoded, oldest first (BBB._introspect.ItemFlowRows).

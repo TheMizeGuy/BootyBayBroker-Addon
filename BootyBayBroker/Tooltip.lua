@@ -1474,7 +1474,7 @@ local function auctionsText(fields, row)
     return BBB.FormatLabel("TOOLTIP_AUCTIONS", "%s auctions", groupedWhole(n))
 end
 
--- "auction", "vendor" or nil for the bag slot the tooltip was filled from; nil off one.
+-- "auction", "vendor", "keep" or nil for the bag slot the tooltip was filled from; nil off one.
 local function sellAdvice(tooltip, itemId, slotOf)
     if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") then return nil end
     local containers = BBB.Containers
@@ -1485,8 +1485,20 @@ local function sellAdvice(tooltip, itemId, slotOf)
     local slot = readableInteger(rawSlot, 1, MAX_SLOT_INDEX)
     if not (bag and slot) then return nil end
     local ok, word = pcall(BBB.StackSellAdvice, BBB, itemId, bag, slot)
-    if ok and (word == "auction" or word == "vendor") then return word end
+    if ok and (word == "auction" or word == "vendor" or word == "keep") then return word end
     return nil
+end
+
+-- What the held leveling routes need of the item, in the sell word's place, or nil
+-- (Leveling.lua, WoW Forever).
+local function keepText(itemId)
+    if type(BBB.LevelingKeepCount) ~= "function" then return nil end
+    local ok, count, name = pcall(BBB.LevelingKeepCount, BBB, itemId)
+    if not ok or type(count) ~= "number" or count < 1 then return nil end
+    if type(name) == "string" and name ~= "" then
+        return BBB.FormatLabel("TOOLTIP_KEEP_ROUTE", "%s route needs %s", name, groupedWhole(count))
+    end
+    return BBB.FormatLabel("TOOLTIP_KEEP_ROUTES", "Leveling routes need %s", groupedWhole(count))
 end
 
 -- The game's padlock, written inline before the player's lock where the client draws it.
@@ -1522,9 +1534,15 @@ local function heldLine(tooltip, slotOf)
     return BBB.ItemLockMark(label("TOOLTIP_ITEM_LOCK", "Locked"))
 end
 
-local function addSellLine(tooltip, word)
-    local text = word == "auction" and label("TOOLTIP_SELL_AUCTION", "Auction it")
-        or label("TOOLTIP_SELL_VENDOR", "Vendor it")
+local function addSellLine(tooltip, word, itemId)
+    local text
+    if word == "keep" then
+        text = keepText(itemId)
+        if text == nil then return end
+    else
+        text = word == "auction" and label("TOOLTIP_SELL_AUCTION", "Auction it")
+            or label("TOOLTIP_SELL_VENDOR", "Vendor it")
+    end
     local r, g, b = layout.wordColor()
     tooltip:AddLine(layout.block .. text, r, g, b)
 end
@@ -1747,7 +1765,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- still ends on its date and the word never trails it.
     if showSell then
         local word = sellAdvice(tooltip, itemId, slotOf)
-        if word then addSellLine(tooltip, word) end
+        if word then addSellLine(tooltip, word, itemId) end
     end
     if not twoSources then
         -- The block's one age row dates the delivered row only where that row leads.

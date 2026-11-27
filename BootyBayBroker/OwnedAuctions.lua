@@ -302,6 +302,7 @@ end
 -- `self`, not the BBB upvalue (they coincide only because Core registers BBB as the
 -- AceAddon object), and a next action for the player.
 local function reportOwnerFault(self, err)
+    if type(BBB.NoteFault) == "function" then BBB.NoteFault("data", err, "owner list read") end
     if readFaultReported or type(self.Print) ~= "function" then return end
     readFaultReported = true
     self:Print(BBB.FormatLabel("CMD_FAULT_OWNER_READ",
@@ -394,7 +395,7 @@ local function frameNow()
     local get = _G.GetTime
     if type(get) ~= "function" then return nil end
     local ok, value = pcall(get)
-    value = ok and tonumber(value) or nil
+    value = ok and tonumber(BBB.PlainValue(value)) or nil
     if value == nil or value ~= value or value == math.huge or value == -math.huge then
         return nil
     end

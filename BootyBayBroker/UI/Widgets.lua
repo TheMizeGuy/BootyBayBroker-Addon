@@ -5985,7 +5985,8 @@ end
 -- and as the menu closes, Escape in a box closing the menu; `kind = "gap"`, a strip of
 -- space between groups. A check, a radio and a press with `keepOpen` leave the menu open,
 -- and every row reads its `checked` again after them. `quality` draws a check's or a
--- radio's words in that item quality's ink.
+-- radio's words in that item quality's ink. `hint`, a function answering words, is the
+-- row's hover under its own words, read as the pointer comes.
 UI.MENU_MIN_WIDTH = 140
 UI.MENU_MAX_WIDTH = 320
 UI.MENU_BOX_SIZE = 14
@@ -6231,6 +6232,7 @@ end
 function ctl.bindMenuRow(frame, row, entry, inset, edge)
     local kind = entry.kind
     row._entry = entry
+    row._hintFn = type(entry.hint) == "function" and entry.hint or nil
     row._quality = (kind == "check" or kind == "radio") and tonumber(entry.quality) or nil
     row._restPlain = kind == "title" and "text.head" or "text.hi"
     ctl.bindChoice(row, 1, nil, nil, false, false)
@@ -8816,10 +8818,11 @@ function UI.StateView(parent, opts)
             if center then
                 local titleW = 0
                 if titled then
-                    -- Whole units and one to spare, as the kit's other measured widths:
-                    -- a title set to its exact fractional measure can be cut by a face
-                    -- that draws a hair wider. A title too long is cut at the block's edge.
-                    titleW = math.ceil(UI.TextWidth(self.title, 0)) + 1
+                    -- Whole units and the room a wider face takes (UI.FaceRoom): a title set
+                    -- to its measure is cut by a client that draws its own face wider. A
+                    -- title too long is cut at the block's edge.
+                    local words = UI.TextWidth(self.title, 0)
+                    titleW = math.ceil(words) + UI.FaceRoom(words)
                     local room = blockW and blockW - (glyphShown and slot + gap or 0)
                     if room and titleW > room then titleW = room end
                 end

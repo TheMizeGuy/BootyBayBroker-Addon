@@ -190,6 +190,9 @@ local function reportFault(self, faultKey, err)
     -- and `|` would draw a coloured, clickable link. Keying on the sanitized form also
     -- bounds every stored key. Unguarded: this print is the only sign the bridge broke.
     faultKey = BBB.SafeEcho(faultKey)
+    if type(BBB.NoteFault) == "function" then
+        BBB.NoteFault("data", scrubFault(err), "AppData " .. faultKey)
+    end
     local faults = self._loadDataFaults
     if faults[faultKey] then return end
     local named = 0

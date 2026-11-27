@@ -1224,6 +1224,10 @@ local function goTo(row)
         BBB:TasksViewRefresh()
         return false
     end
+    -- A section the player hid is neither opened nor acted on (the bar greys its press).
+    if type(UI.SectionReachable) == "function" and not UI.SectionReachable(row.section) then
+        return false
+    end
     if not openSection(row.section) then return false end
     local select = SELECT[row.kind]
     if select then pcall(select, row) end
@@ -1291,6 +1295,7 @@ local function paintBarNow()
             or (row.state == "blocked" and row.cause == "task_expired")
         if type(go.SetKind) == "function" then go:SetKind(quiet and "secondary" or "primary") end
         go:Refresh()
+        if type(UI.SectionPress) == "function" then UI.SectionPress(go, row.section) end
         bar:SetPrimary(go)
     else
         bar:SetPrimary(nil)
@@ -1642,19 +1647,24 @@ local function layoutEmpty()
         local row, rowW = {}, 0
         for i = 1, #routes.presses do
             local press = routes.presses[i]
-            local w = call(press, "FitWidth")
-            if type(w) ~= "number" then w = 140 end
-            call(press, "SetWidth", w)
-            local need = (#row > 0) and (rowW + sm + w) or w
-            if #row > 0 and need > room then
-                rows[#rows + 1] = { presses = row, width = rowW }
-                row = {}
-                need = w
+            local open = type(UI.SectionReachable) ~= "function"
+                or UI.SectionReachable(press._sectionId)
+            call(press, open and "Show" or "Hide")
+            local w = open and call(press, "FitWidth") or nil
+            if open and type(w) ~= "number" then w = 140 end
+            if open then
+                call(press, "SetWidth", w)
+                local need = (#row > 0) and (rowW + sm + w) or w
+                if #row > 0 and need > room then
+                    rows[#rows + 1] = { presses = row, width = rowW }
+                    row = {}
+                    need = w
+                end
+                row[#row + 1] = { press = press, width = w }
+                rowW = need
+                local h = call(press, "GetHeight")
+                if type(h) == "number" and h > pressH then pressH = h end
             end
-            row[#row + 1] = { press = press, width = w }
-            rowW = need
-            local h = call(press, "GetHeight")
-            if type(h) == "number" and h > pressH then pressH = h end
         end
         if #row > 0 then rows[#rows + 1] = { presses = row, width = rowW } end
         if pressH <= 0 then pressH = 22 end
@@ -1701,6 +1711,9 @@ local function layoutEmpty()
         end
     end
     if routes == nil then return end
+    -- The line over the presses goes with the last of them.
+    call(routes.caption, #rows > 0 and "Show" or "Hide")
+    if #rows == 0 then return end
     y = y + lg
     call(routes.caption, "ClearAllPoints")
     call(routes.caption, "SetPoint", "TOP", panel, "TOP", 0, -y)
@@ -2122,6 +2135,7 @@ local function buildEmpty(parent)
         })
         if press then
             press:SetWords(function() return goToText(sectionId) end)
+            press._sectionId = sectionId
             routes.presses[#routes.presses + 1] = press
             -- A HANDLE per press, so the frame walk reaches each caption.
             panel["route" .. i] = press

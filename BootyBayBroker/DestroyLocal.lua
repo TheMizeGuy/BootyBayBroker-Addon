@@ -23,7 +23,7 @@ BBB.DestroyLocal = D
 BBB.DESTROY_LOCAL_HELD = { "rare", "epic", "trinket", "use", "equip", "enchant", "item_set", "worn" }
 -- Why a stack is left out.
 BBB.DESTROY_LOCAL_OUT = { "player_locked", "unread", "locked", "quest", "equipment_set", "kept", "skipped", "tool",
-    "cosmetic", "refundable", "refused", "short", "class", "quality", "count" }
+    "cosmetic", "refundable", "refused", "short", "class", "quality", "count", "route" }
 
 -- Each method, the spell that does it and the least stack it takes.
 D.METHODS = {
@@ -121,6 +121,7 @@ function D.judge(piece, wornLevel)
     local method = methodOf(piece)
     if method == nil then return "out", "class" end
     if identityUnread(piece) then return "out", "unread" end
+    if piece.route then return "out", "route" end
     if method ~= "disenchant" then
         if piece.locked == nil or piece.quest == nil or piece.kept == nil or piece.skipped == nil
             or piece.refundable == nil then
@@ -333,6 +334,17 @@ function D.newMemo(methods)
     return { known = known, gear = BBB.BoundGear.newMemo(), figures = {} }
 end
 
+-- Whether a held leveling route keeps the stack (Leveling.lua, WoW Forever), read once a walk.
+function D.routeKept(bag, slot, memo)
+    if memo.keep == nil then
+        local ok, walk = false, nil
+        if callable(BBB.LevelingKeptStacks) then ok, walk = pcall(BBB.LevelingKeptStacks, BBB) end
+        memo.keep = ok and type(walk) == "table" and type(walk.kept) == "table" and walk or false
+    end
+    local row = memo.keep and memo.keep.kept[bag]
+    return type(row) == "table" and row[slot] ~= nil
+end
+
 --- The facts the rule judges for one carried slot, or nil for an empty slot; and the worn
 --- read to judge it with.
 function D.piece(api, bag, slot, memo)
@@ -354,6 +366,7 @@ function D.piece(api, bag, slot, memo)
     piece.count = number(record.count)
     piece.locked = flag(record.locked)
     piece.playerHeld = BBB.Containers.playerHeld(bag, slot)
+    piece.route = D.routeKept(bag, slot, memo)
     piece.name = nameOf(piece.link)
     local location = locationAt(bag, slot)
     piece.guid = guidAt(location)
