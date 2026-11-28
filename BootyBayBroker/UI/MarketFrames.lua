@@ -2634,6 +2634,11 @@ function F.paintBand(view)
     local held = F.listsHolding(id)
     local onward = held ~= nil or (view.refused and F.SHOPPING_REMEDY[refusal.code] == true)
     F.call(band.primary, "SetWords", onward and TEXT.showShopping or TEXT.add)
+    if onward and type(UI.SectionPress) == "function" then
+        UI.SectionPress(band.primary, "shopping")
+    else
+        F.call(band.primary, "SetReason", nil)
+    end
     F.shown(band.primary, true)
     local carried = F.itemCounts(id) > 0 and F.canGo("auctioning")
     F.shown(band.auctioning, carried)
@@ -3077,8 +3082,10 @@ function F.onPrimary(view)
     F.addToList(view, id)
 end
 
--- Shopping, open on the item's own line on the list that holds it.
+-- Shopping, open on the item's own line on the list that holds it. A Shopping the player hid
+-- is neither opened nor has a line picked in it.
 function F.showInShopping(view, held)
+    if not F.canGo("shopping") then return end
     if held ~= nil and held.key ~= nil then
         F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
         F.ask("ShoppingSelect", held.key)
@@ -4265,7 +4272,7 @@ function F.menuEntries(view, id)
         view.menuAdd.text = target ~= nil and TEXT.menuAddTo(target) or TEXT.add
         entries[#entries + 1] = view.menuAdd
     end
-    if held ~= nil then entries[#entries + 1] = view.menuShop end
+    if held ~= nil and F.canGo("shopping") then entries[#entries + 1] = view.menuShop end
     if F.itemCounts(id) > 0 and F.canGo("auctioning") then
         entries[#entries + 1] = view.menuGo
     end

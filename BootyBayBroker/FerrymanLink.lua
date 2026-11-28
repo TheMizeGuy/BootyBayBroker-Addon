@@ -4,13 +4,19 @@
 -- through the global table it publishes, answers the nearest trainer of the profession.
 -- From the player's click a trip goes to Ferryman where it takes one, else the game's own
 -- map pin is set. Ferryman absent, not ready, or answering nothing whole, its calls here
--- answer nil. Nothing here runs at load, on an event or on a timer.
+-- answer nil. Nothing here runs at load or on an event, and on a timer only a click's trip,
+-- handed over two frames after this addon's stop of the one it repeats.
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
 
 -- Ferryman tells the trips it is handed apart by this.
 local SOURCE = "bbb"
+-- The one state of a trip Ferryman still reports once it is over (a trip that ended reports
+-- none, and one waiting on a death goes on once the player is alive), and the sources of a trip
+-- the player started, which no addon's Go replaces.
+local OVER = { failed = true }
+local PLAYERS = { hand = true, pin = true, restore = true, corpse = true }
 -- A name or zone longer than this is not one.
 local NAME_BYTES = 120
 local ID_MAX = 2 ^ 31
@@ -247,16 +253,88 @@ function BBB:LearnPlaceOffered(professionKey, service, rankAt)
     return ferryman("Trainer") ~= nil and skillLineOf(professionKey) ~= nil
 end
 
+-- The last trip Ferryman answered true for and the frame it was handed in, and the Go that
+-- waits for the frame after this addon's stop.
+local trips = { last = nil, at = nil, later = nil }
+
+-- The frame's clock, the same all through a frame; nil where the client gives none.
+local function frameTime()
+    local clock = BBB.PlainValue(rawget(_G, "GetTime"))
+    if not callable(clock) then return nil end
+    local ok, t = pcall(clock)
+    t = ok and BBB.PlainValue(t) or nil
+    if type(t) ~= "number" then return nil end
+    return t
+end
+
+local function sameCall(a, b)
+    return a ~= nil and a.map == b.map and a.x == b.x and a.y == b.y and a.title == b.title
+end
+
+local function hand(go, call)
+    local ok, taken = pcall(go, call.map, call.x, call.y, call.title, SOURCE)
+    taken = ok and BBB.PlainValue(taken) == true
+    if taken then trips.last, trips.at = call, frameTime() end
+    return taken
+end
+
+-- Ferryman applies the last trip call of a frame alone, on a zero-delay timer of its own, so a
+-- Go sent before its stop is applied would take the stop's place and, as the same call again,
+-- start nothing.
+local function handLater()
+    local call, go = trips.later, ferryman("Go")
+    trips.later = nil
+    if call ~= nil and go ~= nil then hand(go, call) end
+end
+
+-- The client runs two zero-delay timers in no promised order, so the frame after the stop may
+-- run this before Ferryman's own: the Go waits one frame more.
+local function waitForStop()
+    local after = clientCall("C_Timer", "After")
+    if after == nil or not pcall(after, 0, handLater) then handLater() end
+end
+
+-- Ferryman answers a source's same Go as the trip it had until that source stops, so a press
+-- that repeats this addon's last trip once it is over (arrived, ended by the player, failed or
+-- another addon's in its place) stops the source and hands `call` over two frames later.
+-- Never in the frame of this addon's own Go, nor over a trip the player started, whose Go is
+-- refused.
+local function restart(call)
+    if not sameCall(trips.last, call) then return false end
+    local now = frameTime()
+    if now == nil or now == trips.at then return false end
+    local read, stop, after = ferryman("Trip"), ferryman("Stop"), clientCall("C_Timer", "After")
+    if read == nil or stop == nil or after == nil then return false end
+    local ok, trip = pcall(read)
+    trip = ok and BBB.PlainValue(trip) or nil
+    if type(trip) == "table" then
+        local from = field(trip, "source")
+        if PLAYERS[from] or (from == SOURCE and not OVER[field(trip, "state")]) then return false end
+    end
+    local okStop, stopped = pcall(stop, SOURCE)
+    if not (okStop and BBB.PlainValue(stopped) == true) then return false end
+    trips.later = call
+    if pcall(after, 0, waitForStop) then return true end
+    trips.later = nil
+    return false
+end
+
 --- Hand a trip to `place` (a TrainerPlace answer) to Ferryman, titled `title` (none for an
 --- empty one, as a guard's point has). Only from the player's click. Answers true where Ferryman took it, false where it refused or
---- failed, nil where it offers no trip.
+--- failed, nil where it offers no trip. The same trip again once the one it started is over is
+--- handed over two frames after this addon's stop of it, and answered true.
 function BBB:TravelTo(place, title)
     local go = ferryman("Go")
     if go == nil then return nil end
     place = placeOf(place)
     if place == nil then return false end
-    local ok, taken = pcall(go, place.uiMapID, place.x, place.y, said(title), SOURCE)
-    return ok and BBB.PlainValue(taken) == true
+    local call = { map = place.uiMapID, x = place.x, y = place.y, title = said(title) }
+    if trips.later ~= nil then
+        trips.later = call
+        return true
+    end
+    if restart(call) then return true end
+    return hand(go, call)
 end
 
 local function grouped(n)

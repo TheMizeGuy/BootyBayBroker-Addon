@@ -499,12 +499,13 @@ local function readBuyback()
                 local okId, id = guarded(byId, index)
                 if okId then entry.itemId = positive(id) end
             end
-            -- Kept only where it names a WoW Forever version: the sale is judged on it. A
-            -- readable link naming none makes the entry a plain item.
             local okLink, link = guarded(_G.GetBuybackItemLink, index)
             link = okLink and readable(link) or nil
-            if link and linkPriceVariant(BBB, entry.itemId or tonumber(link:match("item:(%d+)")),
-                link) then
+            -- The item it names, for a buyback whose sale no row or record holds.
+            entry.linkId = link and tonumber(link:match("item:(%d+)")) or nil
+            -- Kept only where it names a WoW Forever version: the sale is judged on it. A
+            -- readable link naming none makes the entry a plain item.
+            if link and linkPriceVariant(BBB, entry.itemId or entry.linkId, link) then
                 entry.link = link
             elseif link then
                 entry.plain = true
@@ -709,8 +710,10 @@ local function recordSale(self, sale)
         while #session > BUYBACK_WINDOW do table.remove(session, 1) end
     end
     if visit ~= nil then
-        -- Named as the version its link names, as the warning about it is.
+        -- Named as the version its link names, as the warning about it is. `version` is that
+        -- version's id, else the stack's own, as writeRow stores a row's.
         local made = { index = index, itemId = sale.itemId, variant = sale.variant or 0,
+            version = linkPriceVariant(self, sale.itemId, sale.link) or sale.variant or 0,
             qty = sale.qty, total = sale.total, bound = sale.bound, quality = sale.quality,
             name = linkName(sale.link) or sale.name, entryName = sale.entryName }
         visit.sales[#visit.sales + 1] = made
@@ -851,6 +854,12 @@ local function unqueueBoughtBack()
     end
 end
 
+-- A buyback at the open visit of a sale made elsewhere (an earlier visit, or before a /reload):
+-- the list to sell leaves the item out for the rest of the visit (sell.boughtBackHere).
+local function keepBoughtBack(key)
+    if visit ~= nil then visit.backKeys[key] = true end
+end
+
 -- `made` is the visit that sold the row, where it is not this one.
 local function flagBoughtBack(store, index, made)
     local row = unpackRow(store.rows[index])
@@ -860,14 +869,19 @@ local function flagBoughtBack(store, index, made)
     listeners.generation = listeners.generation + 1
     if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
     made = made or visit
+    local here = false
     if made ~= nil then
         -- That visit's own sale of the row stops counting as sold, and its warning stops
         -- asking for a buyback that already happened.
         for _, sale in ipairs(made.sales) do
-            if sale.index == index then sale.boughtBack = true end
+            if sale.index == index then
+                sale.boughtBack = true
+                here = made == visit
+            end
         end
         unqueueBoughtBack()
     end
+    if not here then keepBoughtBack(row.itemId .. ":" .. row.variant) end
     return true
 end
 
@@ -879,6 +893,10 @@ end
 -- session books the purchase back; one of an inherited sale books nothing, since the
 -- session that made the sale booked it and this one cannot tell it was not already.
 local function markBoughtBack(self, entry)
+    -- The version the entry's own link names is the one bought back, however its sale was named.
+    local id = entry.itemId or entry.linkId
+    local named = id ~= nil and linkPriceVariant(self, id, entry.link) or nil
+    if named ~= nil then keepBoughtBack(id .. ":" .. named) end
     local store = historyStore(false)
     if store == nil then return false end
     for i = #session, 1, -1 do
@@ -914,6 +932,7 @@ local function markBoughtBack(self, entry)
             if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
                 sale.boughtBack = true
                 if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
+                keepBoughtBack(sale.itemId .. ":" .. sale.version)
                 unqueueBoughtBack()
                 bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
                     entry.qty, entry.price)
@@ -924,6 +943,9 @@ local function markBoughtBack(self, entry)
     if takeFrom(inherited, entry) then
         local index = newestRowFor(store, entry)
         if index ~= nil then return flagBoughtBack(store, index) end
+        -- A sale from before the /reload that the history could not keep: nothing to flag, and
+        -- still the player's to keep at this visit.
+        if id ~= nil then keepBoughtBack(id .. ":" .. (named or 0)) end
     end
     return false
 end
@@ -1298,7 +1320,7 @@ local function openVisit(self)
         buyback = readBuyback(), pending = {}, expected = {}, proved = {}, candidates = {},
         left = {},
         sales = {}, warnings = {}, unsaid = unsaid, proceeds = 0, recorded = 0, buybackCost = 0,
-        boughtBack = 0, unconfirmed = 0, unrecorded = 0,
+        boughtBack = 0, unconfirmed = 0, unrecorded = 0, backKeys = {},
         locks = itemLock.carried(), heldLeft = {},
     }
     itemLock.listen()
@@ -2283,17 +2305,20 @@ function sell.netsUnder(figure, limit, bps)
     return figure == nil or figure * (10000 - bps) < limit * 10000
 end
 
--- Whether the player bought this item (and version) back at the open visit: theirs to keep
--- for the visit, so no list offers it again.
+-- Whether the player bought this item (and version) back at the open visit, whichever visit
+-- or session sold it: theirs to keep for the visit, so no list offers it again.
 function sell.boughtBackHere(slot, memo)
     if memo.back == nil then
         memo.back = {}
-        for _, sale in ipairs(visit ~= nil and visit.open and visit.sales or {}) do
-            if sale.boughtBack then memo.back[sale.itemId .. ":" .. (sale.variant or 0)] = true end
+        local open = visit ~= nil and visit.open and visit or nil
+        for _, sale in ipairs(open and open.sales or {}) do
+            if sale.boughtBack then memo.back[sale.itemId .. ":" .. sale.version] = true end
         end
+        for key in pairs(open and open.backKeys or {}) do memo.back[key] = true end
     end
     if next(memo.back) == nil then return false end
-    local variant = slot.variant
+    -- The version its link names, as each sale's is; the stack's own only where it names none.
+    local variant = slotVariant(slot) or slot.variant
     if variant == nil then
         local parse = BBB.Containers and BBB.Containers.ParseItemLink
         local ok, parsed = false, nil

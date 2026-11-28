@@ -636,10 +636,18 @@ local function armRest(self)
     end
 end
 
+-- A cancel's own expectation, never an expiry's: an expiry is a background fact.
+local function cancelOwed()
+    for _, why in pairs(asker.cancelled) do
+        if why ~= "expired" then return true end
+    end
+    return false
+end
+
 -- A follow-up ask a read's contradiction armed waits for the run's rest too, unless a
 -- cancel's own expectation is what it confirms.
 local function heldForRest(self)
-    if next(asker.cancelled) ~= nil or not posting(frameNow()) then return false end
+    if cancelOwed() or not posting(frameNow()) then return false end
     armRest(self)
     return true
 end
@@ -668,6 +676,7 @@ local function armSettle(self)
             end
         end
         asker.settleArmed = false
+        if heldForRest(self) then return end
         ask(self, "settle", false)
     end
     asker.settleArmed = true
@@ -1105,19 +1114,23 @@ function BBB:OnOwnedAuctionChanged(event, auctionID)
         asker.removalSeen = true
         if id then
             forgetId(asker.created, asker.createdOrder, id)
+            local cancelMarked = asker.cancelled[id] == true
             rememberId(asker.cancelled, asker.cancelledOrder, id)
+            -- An expiry of the same id never takes back a cancel's own mark.
+            if asker.cancelled[id] and not cancelMarked then
+                asker.cancelled[id] = event == "AUCTION_CANCELED" or "expired"
+            end
         end
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" and id then
         rememberId(asker.created, asker.createdOrder, id)
     end
     -- A new expectation earns its own confirms and tail.
     if id then asker.confirms, asker.tails = 0, 0 end
-    -- A listing the posting run created is read once the run rests; on Retail and WoW Forever
-    -- one no post of the run waits on (the player's own in the game's Sell tab) is read now.
-    if event == "AUCTION_HOUSE_AUCTION_CREATED" and self:OwnedAuctionsRunCreated(id)
-        and heldForRest(self) then
-        return
-    end
+    -- A change is read once the posting run rests; on Retail and WoW Forever a listing no post
+    -- of the run waits on (the player's own in the game's Sell tab) is read now.
+    local foreign = event == "AUCTION_HOUSE_AUCTION_CREATED"
+        and not self:OwnedAuctionsRunCreated(id)
+    if not foreign and heldForRest(self) then return end
     armSettle(self)
     local now = frameNow()
     if asker.lastAskAt ~= nil and now ~= nil
@@ -1127,7 +1140,10 @@ function BBB:OnOwnedAuctionChanged(event, auctionID)
     local gen = asker.gen
     local reason = type(event) == "string" and event or "change"
     local function go()
-        if gen == asker.gen then ask(self, reason, false) end
+        if gen ~= asker.gen then return end
+        -- A run that started since the change holds it too.
+        if not foreign and heldForRest(self) then return end
+        ask(self, reason, false)
     end
     if not BBB.ClientAfter(0, go) then go() end
 end

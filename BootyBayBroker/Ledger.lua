@@ -2949,7 +2949,8 @@ local flowLeaves
 --- after it. `{ items = { [itemId] = { itemId, itemName, units, cost, bought, boughtSince, left,
 --- auction, realised, sales, unmatched } }, realised, sales, unmatched }` in integer copper,
 --- `auction` true where a row bought the item at the auction house; nil where no store reads.
---- A row with no item id takes the id another row of its item carries.
+--- A row with no item id takes the id another row of its item carries, and none where two ids
+--- share its name (Retail's quality tiers); a craft's name is the recipe's.
 function BBB:LedgerCostBasis(since)
     local summary = self:LedgerSummary()
     if type(summary) ~= "table" then return nil end
@@ -2957,8 +2958,13 @@ function BBB:LedgerCostBasis(since)
     local idOf, events, mailed = {}, {}, {}
     for i = 1, #rows do
         local row = rows[i]
-        if row.itemId ~= nil and row.itemKey ~= nil and idOf[row.itemKey] == nil then
-            idOf[row.itemKey] = row.itemId
+        if row.itemId ~= nil and row.itemKey ~= nil and row.kind ~= "craft_observed" then
+            local held = idOf[row.itemKey]
+            if held == nil then
+                idOf[row.itemKey] = row.itemId
+            elseif held ~= row.itemId then
+                idOf[row.itemKey] = false
+            end
         end
         -- Another character's rows in this file (a copied folder) are not this one's stock.
         if live == nil or BBB.KeptStanding(row.character, live) == "mine" then

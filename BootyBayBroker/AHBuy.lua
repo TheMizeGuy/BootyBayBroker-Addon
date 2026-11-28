@@ -1593,7 +1593,9 @@ end
 -- `began`: per item, the lowest unit price a press started buying a cheap part at, for the
 -- session (a stale low price only adds a question). `cut`: the lines whose fill was cut this
 -- visit, since a line is cut once a visit and its rest is one fill, held to `began` by check 8c.
-local fillStep = { began = {}, cut = {} }
+-- `parts`: the lines whose last first press started buying a cheap part; only the client's
+-- confirmation of that purchase cuts the line, since a part that bought nothing used no cut.
+local fillStep = { began = {}, cut = {}, parts = {} }
 
 -- The part of `solved` under its step, or nil where the fill has no step or line `uid` was
 -- cut this visit.
@@ -1633,6 +1635,7 @@ function fillStep.beganFor(itemId)
 end
 
 function fillStep.note(self, request)
+    if request.taskUid ~= nil then fillStep.parts[request.taskUid] = nil end
     local shown = request.shownFill
     if request.lane ~= "local" or type(shown) ~= "table"
         or (tonumber(shown.restQuantity) or 0) < 1 then
@@ -1645,7 +1648,16 @@ function fillStep.note(self, request)
     local before = fillStep.beganFor(itemId)
     if before == nil or unit < before then fillStep.began[itemId] = unit end
     -- A line's cut is kept only while the house's close can end it.
-    if fillStep.hearsClose() then fillStep.cut[request.taskUid] = true end
+    if fillStep.hearsClose() then fillStep.parts[request.taskUid] = true end
+end
+
+-- A purchase the client confirmed in its window: where it was a line's cheap part, the line is
+-- cut for the rest of the visit.
+function fillStep.bought(row)
+    local uid = row.taskUid
+    if row.lane ~= "local" or uid == nil or not fillStep.parts[uid] then return end
+    fillStep.parts[uid] = nil
+    fillStep.cut[uid] = true
 end
 
 -- Whether the house's close is heard, on one frame of the lane's own made at most once (the
@@ -1657,7 +1669,9 @@ function fillStep.hearsClose()
         if callable(_G.CreateFrame) then ok, frame = pcall(_G.CreateFrame, "Frame") end
         if ok and type(frame) == "table" and callable(frame.RegisterEvent)
             and callable(frame.SetScript)
-            and pcall(frame.SetScript, frame, "OnEvent", function() fillStep.cut = {} end) then
+            and pcall(frame.SetScript, frame, "OnEvent", function()
+                fillStep.cut, fillStep.parts = {}, {}
+            end) then
             fillStep.frame = frame
             fillStep.listening = pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_CLOSED")
         end
@@ -3038,6 +3052,7 @@ settleAttempt = function(self)
                 row.quotedCopper, row.totalCopper = row.totalCopper, charged
             end
         end
+        fillStep.bought(row)
         bookConfirmed(self, row)
     elseif outcome == "failed" then
         -- A call the game refused sent nothing: a deal's press bought nothing.

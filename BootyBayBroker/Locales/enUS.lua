@@ -7149,10 +7149,8 @@ L["WAYLAID_FAVOR_HELD"] = "%s: %d"
 -- A To learn row's hover, Recipes tab, and its learn cost's source: the recipe item that
 -- teaches it is already in the character's bags, so learning it costs nothing. One clause.
 L["CRAFT_LEARN_HELD"] = "In your bags"
--- Crafting, Recipes tab, WoW Forever: the two chips on the To learn view's own row over its
--- list: the recipes the character's skill reaches (as To learn has always listed), or every
+-- Crafting, Recipes tab, WoW Forever: the third chip beside Known and To learn, listing every
 -- recipe of each profession's book. Short.
-L["CRAFT_LEARN_REACH"] = "In reach"
 L["CRAFT_LEARN_ALL"] = "All"
 -- The All view's Status cell: where a recipe stands for this character. _SKILL's %d is the
 -- skill it is learned at; _GATED a recipe item whose own requirement the character does not

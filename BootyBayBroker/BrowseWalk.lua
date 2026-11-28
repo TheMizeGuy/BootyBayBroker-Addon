@@ -92,7 +92,7 @@ local PRESS_FAMILIES = { buy = true, post = true, cancel = true }
 -- How each ending leaves the store: true keeps what was read (whole only for "finished"),
 -- false keeps nothing of the pass.
 local KEEPS = { finished = true, closed = true, timeout = true, bound = true,
-    cancelled = true, combat = true, disabled = true,
+    cancelled = true, combat = true, disabled = true, free = true,
     replaced = false, raced = false, interleaved = false, failed = false }
 BBB.AH_WALK_ENDINGS = {}
 for word in pairs(KEEPS) do BBB.AH_WALK_ENDINGS[#BBB.AH_WALK_ENDINGS + 1] = word end
@@ -844,7 +844,7 @@ local function readTurn(self, w)
 end
 
 -- The stops that need no message: the switch, the lane, the house, the bounds, a list
--- replaced.
+-- replaced, the allowance free again.
 local function endWord(self, w, now)
     if BBB.AH_WALK_ENABLED == false then return "disabled" end
     -- The lane the walk began under, read again each step: a revocation keeps nothing.
@@ -854,6 +854,12 @@ local function endWord(self, w, now)
     if now - w.startedAt >= capped(BBB.AH_WALK_MAX_SECONDS, PAGE_SCAN_MAX_SECONDS) then
         return "bound"
     end
+    -- The walk stands in for a spent allowance alone (BrowseWalkOffered's "free"): once it
+    -- refills, the whole-market scan is the press's again. A list read whole has nothing
+    -- left to ask, so it finishes as itself.
+    if w.full then return nil end
+    local wait = ask(self, "ReplicateThrottleWait")
+    if type(wait) ~= "number" or wait <= 0 then return "free" end
     return nil
 end
 

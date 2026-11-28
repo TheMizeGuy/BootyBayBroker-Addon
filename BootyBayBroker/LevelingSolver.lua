@@ -393,7 +393,11 @@ local function prepare(instance)
                 if not (isNum(own) and own >= 0) then own = sell end
                 if own < sell then own = sell end
                 if buy and own > buy then own = buy end
-                P.items[id] = { buy = buy, sell = sell, have = have, own = own }
+                -- Units the bags hold toward the route's own purchases (the page's `kept`): they
+                -- stand in for purchases alone, never for a making.
+                local kept = raw.kept
+                if not (isNum(kept) and kept > 0) then kept = 0 end
+                P.items[id] = { buy = buy, sell = sell, have = have, own = own, kept = kept }
             end
         end
     end
@@ -457,13 +461,15 @@ local function prepare(instance)
             P.producers[item] = list
         end
     end
-    local heldItems = {}
+    local heldItems, keptItems = {}, {}
     for id, it in pairs(P.items) do
         itemSet[id] = true
         if it.have > 0 then heldItems[#heldItems + 1] = id end
+        if it.kept > 0 then keptItems[#keptItems + 1] = id end
     end
     sort(heldItems)
-    P.heldItems = heldItems
+    sort(keptItems)
+    P.heldItems, P.keptItems = heldItems, keptItems
     local order = {}
     for id in pairs(itemSet) do order[#order + 1] = id end
     sort(order)
@@ -856,6 +862,26 @@ local function drawMade(W, item, u)
     queue.head = i
 end
 
+-- What a point did for an item, for the page's whole casts: the units it drew from stock,
+-- bought, or made, by maker id.
+local function noteAcq(W, item, kind, u, maker)
+    local acq = W.pointAcq[W.cur]
+    if not acq then
+        acq = {}
+        W.pointAcq[W.cur] = acq
+    end
+    local a = acq[item]
+    if not a then
+        a = { stock = 0, buy = 0, make = 0 }
+        acq[item] = a
+    end
+    a[kind] = a[kind] + u
+    if maker then
+        a.makers = a.makers or {}
+        a.makers[maker] = (a.makers[maker] or 0) + u
+    end
+end
+
 local take
 take = function(W, item, d, s, path, q)
     local st = W.detail and statOf(W, item)
@@ -875,7 +901,10 @@ take = function(W, item, d, s, path, q)
         end
         local over = W.surplus[item]
         if over then W.surplus[item] = over * stays end
-        if st then drawMade(W, item, u) end
+        if st then
+            drawMade(W, item, u)
+            noteAcq(W, item, "stock", u)
+        end
         d = d - u
         if d == 0 then return true end
     end
@@ -891,6 +920,7 @@ take = function(W, item, d, s, path, q)
         if st then
             st.fromStock = st.fromStock + u
             st.spent = st.spent + c
+            noteAcq(W, item, "stock", u)
         end
         d = d - u
         if d == 0 then
@@ -904,12 +934,38 @@ take = function(W, item, d, s, path, q)
         return false
     end
     if kind == "buy" then
-        local c = d * unit
-        W.spend = W.spend + c
-        W.charge = W.charge + c
+        -- Units kept for the route's purchases stand in for them first, at what using one gives up,
+        -- as a held unit; written as the point's purchase, so the page's play takes them where the
+        -- walk bought, as it takes the mail.
+        local kp = W.kept[item]
+        local fromKept = 0
+        if kp and kp > 0 then
+            fromKept = kp < d and kp or d
+            W.kept[item] = kp - fromKept
+            local c = fromKept * W.P.items[item].own
+            W.spend = W.spend + c
+            W.charge = W.charge + c
+            if st then
+                st.fromStock = st.fromStock + fromKept
+                st.spent = st.spent + c
+                noteAcq(W, item, "buy", fromKept)
+            end
+            d = d - fromKept
+        end
+        if d > 0 or fromKept == 0 then
+            local c = d * unit
+            W.spend = W.spend + c
+            W.charge = W.charge + c
+            if st then
+                st.bought = st.bought + d
+                st.spent = st.spent + c
+                st.lastUnit = unit
+                addMargin(W, item, q)
+                noteAcq(W, item, "buy", d)
+            end
+            return true
+        end
         if st then
-            st.bought = st.bought + d
-            st.spent = st.spent + c
             st.lastUnit = unit
             addMargin(W, item, q)
         end
@@ -925,6 +981,7 @@ take = function(W, item, d, s, path, q)
         W.curEffort = W.curEffort + n * maker.effort
         st.made = st.made + d
         st.lastUnit = money
+        noteAcq(W, item, "make", d, maker.id)
         local key = maker.index .. ":" .. item
         local mk = W.makes[key]
         if not mk then
@@ -1043,7 +1100,8 @@ end
 
 local function snapshot(W, k)
     return {
-        k = k, made = copyTable(W.made), held = copyTable(W.held), firstUse = copyTable(W.firstUse),
+        k = k, made = copyTable(W.made), held = copyTable(W.held), kept = copyTable(W.kept),
+        firstUse = copyTable(W.firstUse),
         oneOffUse = copyTable(W.oneOffUse), cost = copyTable(W.cost), surplus = copyTable(W.surplus),
         spend = W.spend, fees = W.fees, effort = W.effort, points = W.points,
     }
@@ -1077,7 +1135,7 @@ local function walk(P, assign, detail, draws, base, x0, saves, sameOpen, cd)
     local snap = base and x0 and x0 > CHECKPOINT and base.key == key
         and base.saves[floor((x0 - 1) / CHECKPOINT) * CHECKPOINT]
     if snap then
-        W.made, W.held = copyTable(snap.made), copyTable(snap.held)
+        W.made, W.held, W.kept = copyTable(snap.made), copyTable(snap.held), copyTable(snap.kept)
         W.firstUse, W.oneOffUse = copyTable(snap.firstUse), copyTable(snap.oneOffUse)
         W.cost, W.surplus = copyTable(snap.cost), copyTable(snap.surplus)
         W.spend, W.fees, W.effort, W.points = snap.spend, snap.fees, snap.effort, snap.points
@@ -1086,15 +1144,19 @@ local function walk(P, assign, detail, draws, base, x0, saves, sameOpen, cd)
             for c = CHECKPOINT, snap.k, CHECKPOINT do saves[c] = base.saves[c] end
         end
     else
-        W.made, W.held, W.firstUse, W.oneOffUse, W.cost, W.surplus = {}, {}, {}, {}, {}, {}
+        W.made, W.held, W.kept, W.firstUse, W.oneOffUse, W.cost, W.surplus = {}, {}, {}, {}, {}, {}, {}
         for i = 1, #P.heldItems do
             local id = P.heldItems[i]
             W.held[id] = P.items[id].have
         end
+        for i = 1, #P.keptItems do
+            local id = P.keptItems[i]
+            W.kept[id] = P.items[id].kept
+        end
     end
     if detail then
         W.useOrder, W.oneOffOrder, W.stats, W.makes, W.makeOrder = {}, {}, {}, {}, {}
-        W.pointCharge, W.pointRecoup, W.pointMakes, W.queue = {}, {}, {}, {}
+        W.pointCharge, W.pointRecoup, W.pointMakes, W.queue, W.pointAcq = {}, {}, {}, {}, {}
         W.coef, W.coefItems, W.pointEffort, W.pointX, W.pointT = {}, {}, {}, {}, {}
     end
     local skill = P.skill
@@ -2059,10 +2121,14 @@ end
 local function playRoute(P, assign, cd, decide, rand)
     local skill0, target, boost = P.skill, P.target, P.boost
     local skill = skill0
-    local made, held, used, keys = {}, {}, {}, {}
+    local made, held, kept, used, keys = {}, {}, {}, {}, {}
     for i = 1, #P.heldItems do
         local id = P.heldItems[i]
         held[id] = P.items[id].have
+    end
+    for i = 1, #P.keptItems do
+        local id = P.keptItems[i]
+        kept[id] = P.items[id].kept
     end
     local spend = 0
     local function use(r)
@@ -2091,6 +2157,13 @@ local function playRoute(P, assign, cd, decide, rand)
             local kind, unit, maker = decide(item, skill, path)
             if not kind then return false end
             if kind == "buy" then
+                -- Units kept for the route's purchases stand in for them first, as in `take`.
+                local kp = kept[item] or 0
+                if kp > 0 then
+                    local u = kp < need and kp or need
+                    kept[item], need = kp - u, need - u
+                    spend = spend + u * P.items[item].own
+                end
                 spend = spend + need * unit
             else
                 path[#path + 1] = maker
@@ -2348,7 +2421,7 @@ local function finish(P, assign, W, quick)
         local step = {
             recipe = cd.id, from = skill, to = skill + 1, points = 1, crafts = 1, effort = W.pointEffort[0] or 0,
             marginal = 0, makes = makes, chanceFrom = cd.p0, chanceTo = cd.p0, cooldown = true,
-            craftVar = 0, sided = true,
+            craftVar = 0, sided = true, byPoint = { { skill = skill, crafts = 1, acq = W.pointAcq[0] } },
         }
         raw[#raw + 1] = { step, (W.pointCharge[0] or 0) - (W.pointRecoup[0] or 0) }
         route.steps[1] = copyOpaque(step, cd.raw)
@@ -2367,8 +2440,11 @@ local function finish(P, assign, W, quick)
             local crafts, own, marginal, effort = 0, 0, 0, 0
             local craftVar, sided = 0, false
             local makes, makeAt = nil, nil
+            -- What each point did, for the page's whole casts.
+            local byPoint = {}
             for x = k, j do
                 local xn = W.pointX[x] or 0
+                byPoint[#byPoint + 1] = { skill = skill + x - 1, crafts = xn, acq = W.pointAcq[x] }
                 local inv = rec.inv[x - rec.klo + 1]
                 crafts = crafts + xn
                 -- The spread of the point's crafts: its draw's, scaled with them.
@@ -2400,7 +2476,7 @@ local function finish(P, assign, W, quick)
             end
             local step = {
                 recipe = rec.id, from = from, to = to, points = points, crafts = crafts, effort = effort,
-                craftVar = craftVar, sided = sided or nil,
+                craftVar = craftVar, sided = sided or nil, byPoint = byPoint,
                 marginal = roundCopper(marginal), makes = makes,
                 chanceFrom = chance(from, rec.yellow, rec.grey, P.boost),
                 chanceTo = chance(to - 1, rec.yellow, rec.grey, P.boost),
@@ -3133,6 +3209,28 @@ local function paired(P, base, m, c)
     return cand
 end
 
+-- Whether a recipe uses an item.
+local function consumes(rec, item)
+    for j = 1, #rec.reagents do
+        if rec.reagents[j].item == item then return true end
+    end
+    return false
+end
+
+-- The runs `user` and the `maker` run right after it in the other order, the maker's points
+-- first; nil where a recipe does not serve a point it would take.
+local function makerFirst(P, base, user, maker)
+    local cand = {}
+    for x = 1, P.N do cand[x] = base[x] end
+    local split = user.a + maker.b - maker.a + 1
+    for x = user.a, maker.b do
+        local rec = x < split and maker.rec or user.rec
+        if not serves(rec, x) then return nil end
+        cand[x] = rec
+    end
+    return cand
+end
+
 -- After a compound step, every point takes the single recipe change the walk prefers; then
 -- each point on a recipe sharing a held, made or maker-sourced item may move to another
 -- point, the point it leaves taking its best other recipe (stock that runs out at one
@@ -3203,10 +3301,13 @@ local function settleKick(P, sub)
 end
 
 -- The walk-judged search, then on routes short enough its compound steps: open, close or
--- swap a fee recipe, pay for a one-off or stop paying for one, or start a maker feeding a
--- consumer, each followed by single-point changes and relocations judged by the walk. A
--- route can need a different fee recipe and its held-stock points moved at once, which no
--- single change, and no surrogate price for the held item, reaches.
+-- swap a fee recipe, pay for a one-off or stop paying for one, start a maker feeding a
+-- consumer, or put a maker's span before the span next to it that uses its product, each
+-- followed by single-point changes and relocations judged by the walk. A route can need a
+-- different fee recipe and its held-stock points moved at once, which no single change, and
+-- no surrogate price for the held item, reaches; a maker the order-free surrogate put after
+-- its product's user makes what nothing uses, and only the rebalancing after the two change
+-- places shows what it saves.
 local function polish(P, pool)
     descend(P, pool)
     if not pool.best or P.N > FINE_POINTS or stopped(P) then return end
@@ -3256,6 +3357,13 @@ local function polish(P, pool)
                 end
             end
         end
+        local runs = runsOf(base, P.N)
+        for i = 1, #runs - 1 do
+            local user, maker = runs[i], runs[i + 1]
+            if user.rec and maker.rec and maker.rec.output and consumes(user.rec, maker.rec.output.item) then
+                steps[#steps + 1] = { user, maker, before = true }
+            end
+        end
         -- Every step is walked once, and the cheapest are settled first while work remains.
         local subs = {}
         for i = 1, #steps do
@@ -3263,7 +3371,9 @@ local function polish(P, pool)
             if searchWork(P) >= P.kickEnd or stopped(P) then break end
             local step = steps[i]
             local cand
-            if step.pair then
+            if step.before then
+                cand = makerFirst(P, base, step[1], step[2])
+            elseif step.pair then
                 cand = paired(P, base, step[1], step[2])
             else
                 cand = kicked(P, base, step[1], step[2], step[3], step[4])
@@ -4193,29 +4303,51 @@ end
 
 BBB.LevelingSolver = { chance = chance, solve = solve, evaluate = evaluate }
 
--- Whole casts enough for a step of `points` points from skill `from`, played as a player plays
--- them: before the j-th craft the side casts it still lacks, in the order given (a maker before
--- the maker that takes its product: castOrder), then the craft; each cast counts its chance at the
--- skill it is cast at (the step's first plus the whole points made so far), and the play stops at
--- the cast that reaches the step's end, once the step has crafted its own recipe: its first craft
--- is always cast, after all the side casts it takes. By the j-th craft a side has cast ceil(per *
--- j), the walk's own rate, but, given `stock`, none for units of its product the stock on hand
--- when the step began covers: no more than what the j crafts take (`takes`, one craft's) and the
--- casts after it in the order take, less the stock and what those casts make of the same item,
--- in whole casts, and that many where nothing sells the product (`sold` false), so a line never
--- lists one; and none while the skill is under its maker's learn skill (`from`). A cast that
--- finishes a point before the last carries the part of itself past that point to the next skill
--- at its own chance there, so a step with no side casts takes its expected crafts rounded up.
--- `chanceAt(s)` is the step recipe's chance, `sides[i] = { per = casts a craft, chance =
--- function(s), from, item, yield, takes, sold }` (`item` the product, `yield` a cast's units,
--- `takes` what a cast takes); `start` the points the step begins with (below 0 where a cast
--- before it fell short of its own); `fixed` the crafts the step always takes, all of them (a
--- cooldown recipe's one cast). Answers the crafts, each side's casts and the points reached past
--- the step's end.
-function BBB.LevelingSolver.wholeCasts(from, points, chanceAt, sides, start, fixed, takes, stock)
-    local acc, crafts, made, target = start or 0, 0, {}, {}
-    for i = 1, #sides do made[i] = 0 end
+-- The page's whole casts for one step of `points` points from skill `from`, played craft by craft
+-- as the walk sourced its points (`o.walk`: the step's points as `finish` reports them, `{ skill,
+-- acq = { [item] = { stock, buy, make, makers = { [id] = units } } } }`). Each cast gathers its
+-- reagents in one order (`orderOf`): those with no way in but the stock first, then one whose makers
+-- take another before that other. A reagent comes from the units the step made and has not used,
+-- then the stock on hand (`o.onHand(item)`: the whole units held, made by earlier steps or in the
+-- bags, and the units bought and still in the mail), then what the walk did for it at the skill the
+-- play stands at (the step's first where it stands below it), read again before every cast: its
+-- purchase where it bought more than it made, else its most used maker that can be cast, its
+-- purchase, its other makers; then what the walk's other points did for it, the span's own first,
+-- the nearest first; then a purchase where it sells (`o.sold`); then the mail's units; then a
+-- maker of the book that can be cast (`o.makersOf`, `o.maker`); else it is short. Nothing is bought that
+-- nothing sells. A maker one of whose own reagents would go short is tried, put back, and kept for
+-- the end of that list: the next way in that gives the units whole is taken instead. Each cast
+-- counts its chance at the skill it is cast at, and one that finishes a point before the step's
+-- last carries the part of itself past that point to the next skill at its own chance there; a
+-- maker learned at the step's first skill can be cast from the step's start. The play stops at the
+-- cast that reaches the end once the step has crafted its own recipe, and starts nothing after it:
+-- what it gathered for a craft never cast goes back (drawn units to the stock, bought ones unbought,
+-- made ones left over). `fixed` is a cooldown recipe's crafts, all of them; `start` the points the
+-- step begins with. `o.maker(id)` answers `{ item, yield, reagents = { { item, qty } }, chance =
+-- function(s), from }`; one with no item or no yield above 0 is never cast. Answers `{ crafts, casts =
+-- { [id] = n }, over, drawn, mail, bought, made, taken, left, short }` (each of the last seven by
+-- item; `left` the units made and not taken, the step's own product among them). Where its trials reach
+-- the play's cap of casts, it plays again with none (`o.plain`), and answers `capped` where that too is
+-- cut. It appends each event to `o.trace` where one is given: a cast names the skill it was chosen at,
+-- which its feeders' casts may have passed, and whether one of its reagents went short.
+function BBB.LevelingSolver.wholeCasts(o)
+    local PLAY_DEPTH, PLAY_CASTS = 6, 200000
+    local from, points, fixed, trace, trials = o.from, o.points, o.fixed, o.trace, not o.plain
+    local last = from + (points > 1 and points - 1 or 0)
+    local acc, crafts, guard, shorts = o.start or 0, 0, 0, 0
+    local out = { casts = {}, drawn = {}, mail = {}, bought = {}, made = {}, taken = {}, short = {} }
+    local pool, held, mail, bySkill = {}, {}, {}, {}
+    for _, p in ipairs(o.walk or {}) do bySkill[p.skill] = p end
+    local function add(t, item, n) t[item] = (t[item] or 0) + n end
+    local function less(t, item, n)
+        local v = (t[item] or 0) - n
+        t[item] = v > REL and v or nil
+    end
+    local function note(e) if trace then trace[#trace + 1] = e end end
     local function reached() return not fixed and acc >= points - REL end
+    local function halt() return crafts > 0 and reached() end
+    local function skillNow() return from + floor(acc + REL) end
+    local function noPoint() return 0 end
     local function cast(chanceOf)
         local done = floor(acc + REL)
         local c = chanceOf(from + done)
@@ -4226,41 +4358,386 @@ function BBB.LevelingSolver.wholeCasts(from, points, chanceAt, sides, start, fix
             acc = acc + c
         end
     end
-    while (crafts == 0 or not reached()) and (not fixed or crafts < fixed) do
-        local before = acc
-        local j = crafts + 1
-        local skill = from + floor(acc + REL)
-        -- The casts each side wants by then, the sides that take its product counted first.
-        for i = #sides, 1, -1 do
-            local side = sides[i]
-            local want = ceilOf(side.per * j - REL)
-            if stock ~= nil and side.item ~= nil then
-                local units = (takes and takes[side.item] or 0) * j - (stock[side.item] or 0)
-                for s = i + 1, #sides do
-                    local later = sides[s]
-                    if later.takes then units = units + (later.takes[side.item] or 0) * target[s] end
-                    if later.item == side.item then units = units - (later.yield or 1) * target[s] end
+    local function stockOf(item)
+        if held[item] == nil then
+            local h, m
+            if o.onHand ~= nil then h, m = o.onHand(item) end
+            held[item], mail[item] = h or 0, m or 0
+        end
+    end
+    local function sold(item) return o.sold ~= nil and o.sold(item) == true end
+    local function makerOf(id) return id ~= nil and o.maker ~= nil and o.maker(id) or nil end
+    local function makes(m) return m ~= nil and m.item ~= nil and (m.yield or 0) > REL end
+    -- A maker that can be cast at s: learned by then or by the step's first skill, not on the path
+    -- of casts it would feed, and within the play's depth.
+    local function castable(id, s, path)
+        local m = makerOf(id)
+        if not makes(m) or (m.from or 0) > (s > from and s or from) or #path > PLAY_DEPTH then return nil end
+        for i = 1, #path do
+            if path[i] == id then return nil end
+        end
+        return m
+    end
+    local function reagentOf(g)
+        local item, qty = g.item or g[1], g.qty or g[2]
+        if item == nil or (qty or 0) <= REL then return nil end
+        return item, qty
+    end
+    -- Whether a maker's own reagents can go short: one of them nothing sells.
+    local function couldShort(m)
+        for _, g in ipairs(m.reagents or {}) do
+            local item = reagentOf(g)
+            if item ~= nil and not sold(item) then return true end
+        end
+        return false
+    end
+    -- The whole play's state, for a trial put back; `restore` takes it back.
+    local OUTS = { "casts", "drawn", "mail", "bought", "made", "taken", "short" }
+    local function copyOf(t)
+        local c = {}
+        for k, v in pairs(t) do c[k] = v end
+        return c
+    end
+    local function playState()
+        local sn = { acc, shorts, copyOf(pool), copyOf(held), copyOf(mail), trace and #trace or 0 }
+        for i, k in ipairs(OUTS) do sn[6 + i] = copyOf(out[k]) end
+        return sn
+    end
+    local function restore(sn)
+        acc, shorts, pool, held, mail = sn[1], sn[2], sn[3], sn[4], sn[5]
+        for i = trace and #trace or 0, sn[6] + 1, -1 do trace[i] = nil end
+        for i, k in ipairs(OUTS) do out[k] = sn[6 + i] end
+    end
+    -- The makers named for an item: the walk's, at any of its points, then the book's.
+    local named = {}
+    local function makersNamed(item)
+        if named[item] == nil then
+            local ids, seen = {}, {}
+            local function put(id) if not seen[id] then seen[id], ids[#ids + 1] = true, id end end
+            for _, p in ipairs(o.walk or {}) do
+                for id in pairs(p.acq and p.acq[item] and p.acq[item].makers or {}) do put(id) end
+            end
+            for _, id in ipairs(o.makersOf and o.makersOf(item) or {}) do put(id) end
+            named[item] = ids
+        end
+        return named[item]
+    end
+    -- Whether making an item takes another, directly or through the makers of its reagents.
+    local function takes(item, target, depth, visited)
+        if depth > PLAY_DEPTH or visited[item] then return false end
+        visited[item] = true
+        for _, id in ipairs(makersNamed(item)) do
+            local m = makerOf(id)
+            for _, g in ipairs(m and m.reagents or {}) do
+                local gi = reagentOf(g)
+                if gi == target or (gi ~= nil and takes(gi, target, depth + 1, visited)) then return true end
+            end
+        end
+        return false
+    end
+    -- One list of reagents in the order a cast gathers them: those nothing sells and no maker named
+    -- for them makes inside the step first, so they take the stock before a maker of another can;
+    -- then one whose makers take another before that other.
+    local orders = {}
+    local function orderOf(key, list)
+        if orders[key] then return orders[key] end
+        local ordered, rest = {}, {}
+        for _, g in ipairs(list or {}) do
+            local item, qty = reagentOf(g)
+            if item ~= nil then
+                local alone = not sold(item)
+                for _, id in ipairs(alone and makersNamed(item) or {}) do
+                    local m = makerOf(id)
+                    if makes(m) and (m.from or 0) <= last then alone = false end
                 end
-                local cover = units > REL and ceilOf(units / (side.yield or 1) - REL) or 0
-                if side.sold == false or cover < want then want = cover end
-            end
-            if side.from ~= nil and skill < side.from then want = made[i] end
-            if want < made[i] then want = made[i] end
-            target[i] = want
-        end
-        for i = 1, #sides do
-            while made[i] < target[i] and (crafts == 0 or not reached()) do
-                made[i] = made[i] + 1
-                cast(sides[i].chance)
+                local into = alone and ordered or rest
+                into[#into + 1] = { item, qty }
             end
         end
-        if crafts > 0 and reached() then break end
-        crafts = j
-        cast(chanceAt)
+        while #rest > 0 do
+            local pick = 1
+            for i = 1, #rest do
+                local fed = false
+                for k = 1, #rest do
+                    if k ~= i and takes(rest[k][1], rest[i][1], 1, {}) then fed = true end
+                end
+                if not fed then
+                    pick = i
+                    break
+                end
+            end
+            ordered[#ordered + 1] = table.remove(rest, pick)
+        end
+        orders[key] = ordered
+        return ordered
+    end
+    -- What the walk's point at ps did for the item, offered to `try(kind, id, how)` until it takes one:
+    -- its purchase first where it bought more than it made, else its most used maker that can be cast
+    -- at s and was not tried, its purchase, its other makers. Answers whether one was taken.
+    local function pointOffer(ps, item, s, path, how, try, tried)
+        local a = bySkill[ps] and bySkill[ps].acq and bySkill[ps].acq[item]
+        if not a then return false end
+        local ids = {}
+        for id, u in pairs(a.makers or {}) do
+            if (u or 0) > REL and not tried[id] and castable(id, s, path) then ids[#ids + 1] = id end
+        end
+        sort(ids, function(x, y)
+            if abs(a.makers[x] - a.makers[y]) > REL then return a.makers[x] > a.makers[y] end
+            return x < y
+        end)
+        local buys = (a.buy or 0) > REL and sold(item)
+        if buys and a.buy > (a.make or 0) + REL and try("buy", nil, how) then return true end
+        if ids[1] ~= nil and try("make", ids[1], how) then return true end
+        if buys and try("buy", nil, how) then return true end
+        for i = 2, #ids do
+            if try("make", ids[i], how) then return true end
+        end
+        return false
+    end
+    -- The walk's points that made or bought an item, grouped by the makers and purchase they name: a
+    -- later point of a group could offer nothing its first did not.
+    local groups = {}
+    local function groupsOf(item)
+        local gs = groups[item]
+        if gs == nil then
+            gs = {}
+            local bySign = {}
+            for _, p in ipairs(o.walk or {}) do
+                local a = p.acq and p.acq[item]
+                if a and ((a.make or 0) > REL or (a.buy or 0) > REL) then
+                    local ids = {}
+                    for id, u in pairs(a.makers or {}) do
+                        if (u or 0) > REL then ids[#ids + 1] = tostring(id) end
+                    end
+                    sort(ids)
+                    local sign = concat(ids, ",") .. (((a.buy or 0) > REL and sold(item)) and "+" or "")
+                    local g = bySign[sign]
+                    if g == nil then
+                        g = {}
+                        bySign[sign], gs[#gs + 1] = g, g
+                    end
+                    g[#g + 1] = p.skill
+                end
+            end
+            groups[item] = gs
+        end
+        return gs
+    end
+    -- The walk's other points to read for an item from ps: of each group its point the span's own
+    -- first, then the nearest to ps, the lower first; the groups in that order of their points.
+    local function nearestOf(item, ps)
+        local function before(x, y)
+            local ox, oy = x >= from and x <= last, y >= from and y <= last
+            if ox ~= oy then return ox end
+            if abs(x - ps) ~= abs(y - ps) then return abs(x - ps) < abs(y - ps) end
+            return x < y
+        end
+        local list = {}
+        for _, g in ipairs(groupsOf(item)) do
+            local best
+            for _, k in ipairs(g) do
+                if k ~= ps and (best == nil or before(k, best)) then best = k end
+            end
+            if best ~= nil then list[#list + 1] = best end
+        end
+        sort(list, before)
+        return list
+    end
+    local function release(hands)
+        for i = #hands, 1, -1 do
+            local item, n, src = hands[i][1], hands[i][2], hands[i][3]
+            if src == "pool" then
+                pool[item] = (pool[item] or 0) + n
+            elseif src == "drawn" then
+                held[item] = held[item] + n
+                less(out.drawn, item, n)
+            elseif src == "mail" then
+                mail[item] = mail[item] + n
+                less(out.mail, item, n)
+            elseif src == "bought" then
+                less(out.bought, item, n)
+            else
+                less(out.short, item, n)
+                shorts = shorts - 1
+            end
+            note({ "back", item, n, src })
+        end
+    end
+    local function use(hands)
+        for i = 1, #hands do add(out.taken, hands[i][1], hands[i][2]) end
+    end
+    local gather
+    -- One cast of a maker for `need` units of an item, its reagents gathered first; answers the units it
+    -- puts in `hands`, or false where the play halts first.
+    local function makeOne(item, id, m, how, s, path, hands, need)
+        if halt() then return false end
+        local sub, ok, before = {}, true, shorts
+        path[#path + 1] = id
+        for _, g in ipairs(orderOf(id, m.reagents)) do
+            if not gather(g[1], g[2], path, sub) then
+                ok = false
+                break
+            end
+        end
+        path[#path] = nil
+        if not ok or halt() then
+            release(sub)
+            return false
+        end
+        use(sub)
+        local at = skillNow()
+        cast(m.chance or noPoint)
+        out.casts[id] = (out.casts[id] or 0) + 1
+        add(out.made, item, m.yield)
+        note({ "cast", id, at, item, m.yield, how, s, shorts > before or nil })
+        local u = m.yield < need and m.yield or need
+        hands[#hands + 1] = { item, u, "pool" }
+        if m.yield > u then pool[item] = (pool[item] or 0) + m.yield - u end
+        return u
+    end
+    -- Gathers `qty` of an item into `hands` for one cast; false where the play halts first.
+    gather = function(item, qty, path, hands)
+        if halt() then return false end
+        local need = qty
+        local function fromPool()
+            local p = pool[item] or 0
+            if p > REL then
+                local u = p < need and p or need
+                pool[item] = p - u
+                need = need - u
+                hands[#hands + 1] = { item, u, "pool" }
+            end
+        end
+        fromPool()
+        if need > REL then
+            stockOf(item)
+            local h = held[item]
+            if h > REL then
+                local u = h < need and h or need
+                held[item] = h - u
+                need = need - u
+                add(out.drawn, item, u)
+                hands[#hands + 1] = { item, u, "drawn" }
+                note({ "draw", item, u, skillNow() })
+            end
+        end
+        while need > REL do
+            if halt() then return false end
+            -- A feeder's cast can leave units of this very item.
+            fromPool()
+            if need <= REL then break end
+            guard = guard + 1
+            if guard > PLAY_CASTS then
+                out.capped = true
+                return false
+            end
+            local s = skillNow()
+            if s < from then s = from end
+            local done, halted, kept, tried = false, false, nil, {}
+            local function try(kind, id, how)
+                if done or (kind == "make" and tried[id]) then return done end
+                if kind ~= "make" then
+                    local m = mail[item]
+                    if m > REL then
+                        local u = m < need and m or need
+                        mail[item] = m - u
+                        need = need - u
+                        add(out.mail, item, u)
+                        hands[#hands + 1] = { item, u, "mail" }
+                        note({ "mail", item, u, s, how })
+                    end
+                    if kind == "buy" and need > REL then
+                        add(out.bought, item, need)
+                        hands[#hands + 1] = { item, need, "bought" }
+                        note({ "buy", item, need, s, how })
+                        need = 0
+                    end
+                    done = true
+                    return true
+                end
+                tried[id] = true
+                local m = makerOf(id)
+                local sn = trials and couldShort(m) and playState() or nil
+                local before, mark = shorts, #hands
+                local u = makeOne(item, id, m, how, s, path, hands, need)
+                if sn ~= nil and shorts > before then
+                    -- It went short: keep the first such trial whole, put it back, try the next.
+                    if kept == nil then
+                        kept = { playState(), {}, {}, u }
+                        for i = sn[6] + 1, trace and #trace or 0 do kept[2][#kept[2] + 1] = trace[i] end
+                        for i = mark + 1, #hands do kept[3][#kept[3] + 1] = hands[i] end
+                    end
+                    restore(sn)
+                    for i = #hands, mark + 1, -1 do hands[i] = nil end
+                    return false
+                end
+                if u == false then halted = true else need = need - u end
+                done = true
+                return true
+            end
+            if not pointOffer(s, item, s, path, nil, try, tried) then
+                for _, ps in ipairs(nearestOf(item, s)) do
+                    if pointOffer(ps, item, s, path, "nearest", try, tried) then break end
+                end
+            end
+            if not done and sold(item) then try("buy", nil, "sold") end
+            if not done and mail[item] > REL then try("mail", nil, "mail") end
+            for _, id in ipairs(not done and o.makersOf and o.makersOf(item) or {}) do
+                if not tried[id] and castable(id, s, path) and try("make", id, "book") then break end
+            end
+            if not done and kept ~= nil then
+                restore(kept[1])
+                for _, e in ipairs(kept[2]) do note(e) end
+                for _, h in ipairs(kept[3]) do hands[#hands + 1] = h end
+                if kept[4] == false then halted = true else need = need - kept[4] end
+            elseif not done then
+                add(out.short, item, need)
+                hands[#hands + 1] = { item, need, "short" }
+                note({ "short", item, need, s })
+                shorts = shorts + 1
+                need = 0
+            end
+            if halted then return false end
+        end
+        return true
+    end
+    local output = o.output
+    if output ~= nil and (output.item == nil or (output.qty or 0) <= REL) then output = nil end
+    local order = orderOf("craft", o.reagents)
+    while (crafts == 0 or not reached()) and (not fixed or crafts < fixed) and not out.capped do
+        local before = acc
+        local hands, ok = {}, true
+        for _, g in ipairs(order) do
+            if not gather(g[1], g[2], { o.recipe }, hands) then
+                ok = false
+                break
+            end
+        end
+        if not ok or halt() then
+            release(hands)
+            break
+        end
+        use(hands)
+        local at = skillNow()
+        cast(o.chanceAt)
+        crafts = crafts + 1
+        note({ "craft", o.recipe, at })
+        if output then
+            add(out.made, output.item, output.qty)
+            pool[output.item] = (pool[output.item] or 0) + output.qty
+        end
         -- A craft and its side casts that give no point never reach the end.
         if not fixed and acc <= before + REL then break end
     end
-    return crafts, made, acc - points
+    if out.capped and trials then
+        for i = trace and #trace or 0, 1, -1 do trace[i] = nil end
+        return BBB.LevelingSolver.wholeCasts(setmetatable({ plain = true }, { __index = o }))
+    end
+    out.crafts, out.over, out.left = crafts, acc - points, {}
+    for item, n in pairs(pool) do
+        if n > REL then out.left[item] = n end
+    end
+    return out
 end
 
 -- The order a player casts a step's side crafts in: a maker before the maker that takes its

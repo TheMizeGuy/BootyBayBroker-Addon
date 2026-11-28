@@ -8851,23 +8851,31 @@ function chooser.build(tabRow, container, height)
     return drop
 end
 
--- The Recipes tab's Known / To learn chips, right of the tabs and left of the chooser, on
--- a client that lists recipes to learn (Retail and WoW Forever): a view, never a setting.
+-- The Recipes tab's Known / To learn chips, and All where the book says how each recipe is
+-- taught (WoW Forever), right of the tabs and left of the chooser, on a client that lists
+-- recipes to learn (Retail and WoW Forever): a view, never a setting.
 function view.buildLearnChips(tabRow, container, height)
     if not callable(UI.ChipGroup) or not callable(BBB.CraftLearnOffered) then return nil end
     local ok, offered = pcall(BBB.CraftLearnOffered, BBB)
     if not ok or offered ~= true then return nil end
+    local specs = {
+        { id = "known", key = "CRAFT_LEARN_KNOWN", fallback = "Known" },
+        { id = "learn", key = "CRAFT_LEARN_TO_LEARN", fallback = "To learn" },
+    }
+    if view.learnBook(BBB) then
+        specs[3] = { id = "all", key = "CRAFT_LEARN_ALL", fallback = "All" }
+    end
     -- Held by the row's own parent: they stand in the tab row or on a row of their own
     -- under it (`view.placeLearnChips`).
     local chips = UI.ChipGroup(call(tabRow, "GetParent") or tabRow, {
-        height = height, selected = view.learnOn and "learn" or "known",
+        height = height, selected = not view.learnOn and "known"
+            or (view.learnAll and specs[3] ~= nil and "all") or "learn",
         point = { "LEFT", view.tabs or tabRow, view.tabs and "RIGHT" or "LEFT",
             themeSpace("md", 8), 0 },
-        chips = {
-            { id = "known", key = "CRAFT_LEARN_KNOWN", fallback = "Known" },
-            { id = "learn", key = "CRAFT_LEARN_TO_LEARN", fallback = "To learn" },
-        },
-        onSelect = function(id) BBB:SetCraftBomLearn(id == "learn") end,
+        chips = specs,
+        onSelect = function(id)
+            BBB:SetCraftBomLearn(id == "learn" or id == "all", id == "all")
+        end,
     })
     if chips == nil then return nil end
     container.learnChips, view.learnChips = chips, chips
@@ -8882,16 +8890,23 @@ function view.paintLearnChips()
     if chips == nil then return end
     view.learnChipsShown = view.tab == "recipes" and view.chipsFit ~= false
     setShown(chips, view.learnChipsShown)
+    -- Chips put away hold no place for the pointer.
+    if not view.learnChipsShown then view.watchLearnChips(false) end
     view.showLearnRow()
-    chips:Select(view.learnOn and "learn" or "known", true)
+    chips:Select(view.learnChipId(chips), true)
     view.paintLearnFilters()
 end
 
--- The To learn view's own row over its list (WoW Forever): In reach (the recipes the skill
--- reaches) or All (every recipe of each profession's book); the filters, how a recipe is
--- taught and whether its product binds when picked up; and how many rows they hide where
--- that has room. Its controls run on to a second line where one cannot hold them. Built only
--- where the book says how each recipe is taught.
+-- The chip the view stands on: Known, To learn, or All where the chips offer it.
+function view.learnChipId(chips)
+    if not view.learnOn then return "known" end
+    return (view.learnAll == true and chips:Chip("all") ~= nil) and "all" or "learn"
+end
+
+-- The To learn and All views' own row over their list (WoW Forever): the filters, how a
+-- recipe is taught and whether its product binds when picked up; and how many rows they hide
+-- where that has room. Its controls run on to a second line where one cannot hold them.
+-- Built only where the book says how each recipe is taught.
 function view.buildLearnFilters(host, pane, height)
     if not view.learnBook(BBB) or not callable(UI.ChipGroup) or not callable(UI.CheckBox) then
         return nil
@@ -8899,17 +8914,6 @@ function view.buildLearnFilters(host, pane, height)
     local row = UI.Frame(host, { height = height })
     if row == nil then return nil end
     row.line, row.lines = height, 1
-    row.scope = UI.ChipGroup(row, {
-        height = height, selected = view.learnAll and "all" or "reach",
-        point = { "TOPLEFT", row, "TOPLEFT", 0, 0 },
-        chips = {
-            { id = "reach", key = "CRAFT_LEARN_REACH", fallback = "In reach" },
-            { id = "all", key = "CRAFT_LEARN_ALL", fallback = "All" },
-        },
-        onSelect = function(id)
-            if id ~= nil then BBB:SetCraftBomLearn(true, id == "all") end
-        end,
-    })
     row.source = UI.ChipGroup(row, {
         height = height, selected = view.learnFilter.source or "any",
         point = { "TOPLEFT", row, "TOPLEFT", 0, 0 },
@@ -8957,14 +8961,13 @@ function view.paintLearnFilters()
         if pane ~= nil and callable(pane.Reflow) then pcall(pane.Reflow, pane) end
     end
     if not shown then return end
-    if row.scope ~= nil then row.scope:Select(view.learnAll and "all" or "reach", true) end
     if row.source ~= nil then row.source:Select(view.learnFilter.source or "any", true) end
     if row.bound ~= nil then row.bound:SetChecked(view.learnFilter.bound == true) end
     view.layLearnFilters()
 end
 
--- Left to right the scope, the source chips and the box, a control the line cannot hold
--- starting the next; the hidden count at the last line's right end only where it has room.
+-- Left to right the source chips and the box, a control the line cannot hold starting the
+-- next; the hidden count at the last line's right end only where it has room.
 -- A change in the lines reflows the pane once.
 function view.layLearnFilters()
     local row = view.learnFilters
@@ -8972,7 +8975,7 @@ function view.layLearnFilters()
     local width = tonumber(call(row, "GetWidth")) or 0
     local gap, lineGap = themeSpace("md", 8), themeSpace("sm", 4)
     local lines, x = 1, 0
-    for _, control in ipairs({ row.scope, row.source, row.bound }) do
+    for _, control in ipairs({ row.source, row.bound }) do
         local w = callable(control.Width) and control:Width() or tonumber(call(control, "GetWidth")) or 0
         if x > 0 and width > 0 and x + gap + w > width then lines, x = lines + 1, 0 end
         if x > 0 then x = x + gap end
@@ -9001,8 +9004,9 @@ function view.layLearnFilters()
 end
 
 -- Where the chips stand: beside the tabs, or on a row of their own under them at the
--- Recipes pane's top where the chooser could not stand whole beside them (as the Vendor
--- section's range chips take one). The chooser follows whatever stands left of it.
+-- Recipes pane's top where the chooser could not stand whole beside them, or All could not
+-- stand beside the search box's one word (as the Vendor section's range chips take one).
+-- The chooser follows whatever stands left of it.
 function view.placeLearnChips(place)
     local chips, row = view.learnChips, view.learnRow
     if chips == nil then return end
@@ -9021,6 +9025,30 @@ function view.placeLearnChips(place)
     chooser.anchor(view.learnChipsShown and place ~= "row" and chips or view.tabs)
 end
 
+-- A chip's press can bring the chooser into the row or take it away, which would move the
+-- chips between the tab row and their own row under the pointer: while it rests on them they
+-- keep their place, and they are laid again once it has left them.
+function view.holdLearnPlace(place)
+    local held = view.learnPlace
+    local over = held ~= nil and place ~= held and view.learnChipsShown == true
+        and BBB.PlainValue(call(view.learnChips, "IsMouseOver")) == true
+    view.watchLearnChips(over)
+    return over and held or place
+end
+
+-- While a place is held for the pointer, one script a frame looks for it to leave the chips.
+function view.watchLearnChips(on)
+    local chips = view.learnChips
+    if chips == nil or (chips.watching == true) == (on == true) then return end
+    chips.watching = on == true or nil
+    call(chips, "SetScript", "OnUpdate", on and function(self)
+        if BBB.PlainValue(call(self, "IsMouseOver")) ~= true then
+            view.watchLearnChips(false)
+            scheduleRefresh()
+        end
+    end or nil)
+end
+
 function view.showLearnRow()
     local row = view.learnRow
     if row == nil then return end
@@ -9032,8 +9060,9 @@ function view.showLearnRow()
     if pane ~= nil and callable(pane.Reflow) then pcall(pane.Reflow, pane) end
 end
 
--- Whether the row has room for the chips beside the search box's one word. While they are
--- away the To learn view waits, and the tab lists the known recipes; it returns with them.
+-- Whether the chips stand, beside the search box's one word or on a row of their own. While
+-- they are away the To learn view waits, and the tab lists the known recipes; it returns
+-- with them.
 function view.fitLearnChips(fits)
     if view.chipsFit == fits then return end
     view.chipsFit = fits
@@ -9831,9 +9860,15 @@ local function paintSearchBoxes()
         local need = chooser.wanted and chooser.need() or nil
         if view.tab == "recipes" then
             local beside = room - chipsRoom >= floor
-            view.fitLearnChips(beside)
-            view.placeLearnChips((beside and need ~= nil and room - chipsRoom - gap - floor < need
-                and room - gap - floor >= need) and "row" or "beside")
+            -- Where All alone would cost the box its one word, the chips take a row of their
+            -- own: they give way only where Known and To learn could not stand beside it.
+            local all = view.learnChips:Chip("all")
+            local own = not beside and all ~= nil
+                and room - chipsRoom + (tonumber(call(all, "GetWidth")) or 0) >= floor
+            view.fitLearnChips(beside or own)
+            view.placeLearnChips(view.holdLearnPlace((own or (beside and need ~= nil
+                and room - chipsRoom - gap - floor < need and room - gap - floor >= need))
+                and "row" or "beside"))
         end
         if view.learnChipsShown and view.learnPlace ~= "row" then
             room = room - chipsRoom

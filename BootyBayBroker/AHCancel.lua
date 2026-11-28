@@ -1388,12 +1388,11 @@ local function awaitGate(self, run)
     end
 end
 
--- `chained` is true when this step follows one of the run's own resolved items, and
--- false for the first search of a run: a gate already shut when the player starts the
--- scan is the contention spec 03 §9.2 step 3a reads as `unavailable`, while a gate
--- shut between two of the sweep's own searches is that sweep's own round trip.
-sweepNext = function(self, chained)
-    if not scan or not scan.running then return end
+-- One step of the sweep: the listings this visit's readings resolve, then one search.
+-- Answers true, and the next step's `chained`, where the step's listing was resolved
+-- before it returned and the next step is the caller's to take.
+local function sweepStep(self, chained)
+    if not scan or not scan.running then return false end
     -- An item this visit already read, recently enough, is resolved from that reading
     -- with no search (a second listing of the item, or a Rescan between cancels). A run of
     -- such listings is resolved in one pass and the queue built once after it.
@@ -1448,7 +1447,7 @@ sweepNext = function(self, chained)
         resolveItem(self, work, nil, nil, true)
         scan.index = scan.index + 1
         pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, scan.index)
-        return sweepNext(self, chained)
+        return true, chained
     end
     scan.searched = scan.searched + 1
     -- When this search went out, and which one it is, so the section can tell a
@@ -1461,7 +1460,7 @@ sweepNext = function(self, chained)
     -- refusal path would otherwise be taken twice — once inside the callback, once
     -- by the caller reading the return — and the row would be counted, queued and
     -- cursor-advanced twice for one search.
-    local handled = false
+    local handled, asking, answered = false, true, false
     local started = self:AHSearch({
         itemId = work.row.itemId,
         -- The listing's variant goes with its id, so the search's one identity rule
@@ -1538,16 +1537,37 @@ sweepNext = function(self, chained)
             end
             scan.index = scan.index + 1
             pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, scan.index)
-            sweepNext(self, true)
+            -- An answer inside the call that asked (a refusal before any client call, a
+            -- cached answer) leaves the next listing to sweepNext's loop: taking it from
+            -- here nests a call a listing, past PUC Lua's C-call limit on a long run.
+            if asking then
+                answered = true
+            else
+                sweepNext(self, true)
+            end
         end,
     })
+    asking = false
+    if answered then return true, true end
     if not started and not handled then
         handled = true
         scan.searchAt = nil
         resolveItem(self, work, nil, nil, true)
         scan.index = scan.index + 1
         pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, scan.index)
-        sweepNext(self, true)
+        return true, true
+    end
+    return false
+end
+
+-- `chained` is true when this step follows one of the run's own resolved items, and
+-- false for the first search of a run: a gate already shut when the player starts the
+-- scan is the contention spec 03 §9.2 step 3a reads as `unavailable`, while a gate
+-- shut between two of the sweep's own searches is that sweep's own round trip.
+sweepNext = function(self, chained)
+    local run, again = scan, true
+    while again and scan == run do
+        again, chained = sweepStep(self, chained)
     end
 end
 
