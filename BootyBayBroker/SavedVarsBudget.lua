@@ -27,8 +27,10 @@
 --      drop SAVES a slot;
 --   6. the re-creatable caches, same saves-a-slot rule: `global.pageScan` (the Scan tab's
 --      page-by-page readings, oldest market first), `global.peerPrices` (oldest received
---      first), the dashboard's roll-ups and item snapshots, then `global.auctioningTerms`
---      (oldest market first);
+--      first), the dashboard's roll-ups and item snapshots, `global.auctioningTerms`
+--      (oldest market first), `global.trainerFees` (the fees other characters saw, the line
+--      read longest ago first), then `global.recipesKnown` (each character's copy of its
+--      known recipes, the oldest copy first);
 --   7. a STANDALONE install's sweep summaries (`global.localScanPrices`), oldest first,
 --      same rule, last because nothing of them was ever uploaded.
 -- Then it STOPS. Characters, locations, the Black Market, workflow receipts, the post
@@ -360,6 +362,42 @@ local function ladder(root, locale)
     end
     table.sort(terms, byStampThenKey)
     for _, entry in ipairs(terms) do caches[#caches + 1] = entry end
+    -- Then a trainer's fees other characters saw, the line read longest ago first.
+    local fees = {}
+    local sides = rawget(global, "trainerFees")
+    if type(sides) == "table" then
+        for _, lines in next, sides do
+            if type(lines) == "table" then
+                for key, value in next, lines do
+                    if type(value) == "string" then
+                        local newest = 0
+                        for at in (value .. ","):gmatch(":(%d+),") do
+                            local n = tonumber(at)
+                            if n ~= nil and n > newest then newest = n end
+                        end
+                        fees[#fees + 1] = { parent = lines, key = key, kind = "cache",
+                            store = "trainerFees", stamp = newest }
+                    end
+                end
+            end
+        end
+    end
+    table.sort(fees, byStampThenKey)
+    for _, entry in ipairs(fees) do caches[#caches + 1] = entry end
+    -- Last of the caches: each character's copy of its known recipes, the copy written
+    -- longest ago first, since another character's comes back only at its own next login.
+    local copies = {}
+    local known = rawget(global, "recipesKnown")
+    if type(known) == "table" then
+        for key, copy in next, known do
+            if type(copy) == "table" then
+                copies[#copies + 1] = { parent = known, key = key, kind = "cache",
+                    store = "recipesKnown", stamp = readingStamp(copy) }
+            end
+        end
+    end
+    table.sort(copies, byStampThenKey)
+    for _, entry in ipairs(copies) do caches[#caches + 1] = entry end
 
     -- Rung 7: a standalone install's sweep summaries by `scannedAt`, oldest first
     -- (shape "summary": only the banked count).

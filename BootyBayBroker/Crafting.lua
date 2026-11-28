@@ -3359,7 +3359,8 @@ BOM_COLUMNS.unsorted = { sold = true }
 BOM_COLUMNS.firstSort = { profit = "desc", makes = "desc", short = "desc" }
 -- The Known list's column of crosses (Retail and WoW Forever): each row's own Hide, a press laid
 -- over its cell (`view.bindHideCross`). Last, with no caption, nothing to sort by, and in no
--- declared set: it is added only where it costs no other column its place (`view.bomPlace`).
+-- declared set: it is added only where it costs no other column its place, nor a name or a
+-- Status sentence a word (`view.bomPlace`).
 view.HIDE_COLUMN = { key = "hide", cell = "num", width = 20, sortable = false, required = true }
 -- The set a list of one profession (`several` false) or of several lays; without the
 -- Status sentence (`withoutStatus`), which `view.bomFit` hands a list too narrow for it;
@@ -3447,29 +3448,62 @@ function view.bomFit(provider, width, crossed)
     return view.layRank(provider, declared, 1)
 end
 
---- What the widest recipe name the provider's last fill wrote takes across its column: its
---- words past the item's icon, once per fill; nil where nothing can measure.
-function view.nameNeed(provider)
+--- What the widest string the provider's last fill wrote in column `key` takes across it, to
+--- the next whole unit, plus `pad`: measured once per fill and key; nil where nothing can measure.
+function view.wordsNeed(provider, key, pad)
     local fill = provider.fill
     if type(fill) ~= "table" then return nil end
-    if fill.nameNeed ~= nil then return fill.nameNeed or nil end
-    local probe, cache = view.ageProbe, provider.cache
-    fill.nameNeed = false
-    if probe == nil or not callable(UI.TextWidth) or cache == nil then return nil end
-    local most, measured = 0, {}
-    for index = 1, tonumber(fill.count) or 0 do
-        local text = cache:Get(index, "recipe")
-        if type(text) == "string" and not measured[text] then
-            measured[text] = true
-            probe:SetUntrusted(text)
-            local width = UI.TextWidth(probe, 0)
-            if width > most then most = width end
+    fill.widest = fill.widest or {}
+    local most = fill.widest[key]
+    if most == nil then
+        local probe, cache = view.ageProbe, provider.cache
+        most = 0
+        if probe ~= nil and callable(UI.TextWidth) and cache ~= nil then
+            local measured = {}
+            for index = 1, tonumber(fill.count) or 0 do
+                local text = cache:Get(index, key)
+                if type(text) == "string" and not measured[text] then
+                    measured[text] = true
+                    probe:SetUntrusted(text)
+                    local width = UI.TextWidth(probe, 0)
+                    if width > most then most = width end
+                end
+            end
+            probe:Clear()
+        end
+        fill.widest[key] = most
+    end
+    if most <= 0 then return nil end
+    return math.ceil(most) + pad
+end
+
+--- What the widest recipe name takes across its column: its words past the item's icon.
+function view.nameNeed(provider)
+    return view.wordsNeed(provider, "recipe", view.nameInset(BOM_COLUMNS[1]) + 1)
+end
+
+--- How much of the Known list's words its Recipe and Status columns show now: each shown
+--- column's width up to what its widest string takes (a name past the item's icon).
+function view.wordsHeld(list, provider)
+    local held = {}
+    local needs = { recipe = view.wordsNeed(provider, "recipe", view.nameInset(BOM_COLUMNS[1])),
+        short = view.wordsNeed(provider, "short", 0) }
+    for key, need in pairs(needs) do
+        if call(list, "ColumnShown", key) == true then
+            local width = tonumber(call(list, "ColumnWidth", key)) or 0
+            held[key] = need ~= nil and math.min(width, need) or width
         end
     end
-    probe:Clear()
-    if most <= 0 then return nil end
-    fill.nameNeed = math.ceil(most) + view.nameInset(BOM_COLUMNS[1]) + 1
-    return fill.nameNeed
+    return held
+end
+
+--- Whether the list still shows every word `view.wordsHeld` read in `held`.
+function view.wordsKept(list, provider, held)
+    local now = view.wordsHeld(list, provider)
+    for key, width in pairs(held) do
+        if now[key] == nil or now[key] < width - 0.01 then return false end
+    end
+    return true
 end
 
 -- Whether every recipe name stands whole in the list's Recipe column.
@@ -3625,8 +3659,10 @@ end
 
 --- THE COLUMN OF CROSSES' PLACE. The first to give way: the Known list takes its set with the
 --- crosses last, laid and with the Sold per day column placed as the set without them is, only
---- where every column it shows without them still stands, in the same money form. The detail's
---- Hide does the same work wherever they do not. Answers whether the Sold per day column stands.
+--- where every column it shows without them still stands, in the same money form, and every
+--- recipe name and Status sentence keeps every word it shows without them (`view.wordsKept`).
+--- The detail's Hide does the same work wherever they do not. Answers whether the Sold per day
+--- column stands.
 function view.bomPlace(list, provider, width)
     local bare = provider.columns
     local sold = view.bomSoldFit(list, provider)
@@ -3643,11 +3679,12 @@ function view.bomPlace(list, provider, width)
         return table.concat(keys, ",")
     end
     local without, tight = standing(), call(list, "MoneyTight")
+    local words = view.wordsHeld(list, provider)
     provider.columns = crossed
     call(list, "SetProvider", provider)
     local stood = view.bomSoldFit(list, provider)
     if call(list, "ColumnShown", "hide") == true and call(list, "MoneyTight") == tight
-        and standing() == without then
+        and standing() == without and view.wordsKept(list, provider, words) then
         return stood
     end
     provider.columns = bare
@@ -5794,10 +5831,11 @@ local function buildBomDetail(parent)
     -- One more than the money lines, for the estimate where its column is away, one for
     -- where a trainer stands on a client that can say it (`view.paintWhere`), one for a
     -- To learn row's recipe item press where the book teaches by item (`view.paintLearnShop`),
-    -- and on Retail and WoW Forever one for a recipe's cooldown (`view.paintCooldownLine`) and
-    -- one for the press that clears its typed prices (`view.paintTypedRow`).
+    -- and on Retail and WoW Forever one for a recipe's cooldown (`view.paintCooldownLine`), one
+    -- for the press that clears its typed prices (`view.paintTypedRow`) and one for who else
+    -- knows a To learn row's recipe (`view.paintKnownBy`).
     for index = 1, DETAIL.FIGURE_ROWS + (callable(BBB.TrainerPlace) and 2 or 1)
-        + (view.learnBook(BBB) and 1 or 0) + (BBB.FIRST_OPEN == true and 2 or 0) do
+        + (view.learnBook(BBB) and 1 or 0) + (BBB.FIRST_OPEN == true and 3 or 0) do
         local row = figureLine(host, PANE.MONEY_HEIGHT, PANE.NAME_WIDTH)
         row.sourceHover = PANE.lineHover(row.line, row.source)
         panel.figures[index] = row
@@ -6911,6 +6949,46 @@ function view.fitWhere(where)
     return 1
 end
 
+-- ── Who else knows a To learn row's recipe (Retail and WoW Forever) ─────────
+-- One muted line on a figure row of its own in the selected To learn row's detail: the other
+-- characters of this account and realm that know the recipe (CraftQueue.lua's
+-- BBB:CraftKnownBy), two names and how many more, each the client's own text bounded and
+-- stripped of its escapes; nothing where nobody else does. No price, sort, filter or decision
+-- reads it.
+view.KNOWN_BY_NAME_BYTES = 48
+
+function view.knownByText(self, row)
+    if not row.learnRow or BBB.FIRST_OPEN ~= true or not callable(self.CraftKnownBy) then return nil end
+    local ok, names = pcall(self.CraftKnownBy, self, row.key)
+    if not ok or type(names) ~= "table" then return nil end
+    local shown = {}
+    for _, name in ipairs(names) do
+        if #shown >= 2 then break end
+        local safe = type(name) == "string" and BBB.SafeEcho(name, view.KNOWN_BY_NAME_BYTES) or ""
+        if safe ~= "" then shown[#shown + 1] = safe end
+    end
+    if #shown == 0 then return nil end
+    local text = table.concat(shown, ", ")
+    if #names > #shown then text = ("%s +%d"):format(text, #names - #shown) end
+    return text
+end
+
+-- On the first figure row no other line of the detail took.
+function view.paintKnownBy(self, panel, row)
+    local text = view.knownByText(self, row)
+    if text == nil then return end
+    for index = 1, #panel.figures do
+        local line = panel.figures[index]
+        if call(line.line, "IsShown") ~= true then
+            if line.name then line.name:SetUntrusted(label("CRAFT_LEARN_KNOWN_BY", "Known by")) end
+            if line.value then line.value:SetUntrusted(nil) end
+            if line.source then line.source:SetUntrusted(text) end
+            setShown(line.line, true)
+            return
+        end
+    end
+end
+
 -- The selected row's estimate in its detail, once, in the figure row after its own, where
 -- the list's Sold per day column is away. `panel.soldLine` holds that row while it says it.
 function view.paintSoldLine(self, panel, row, slot)
@@ -7008,6 +7086,7 @@ local function paintBomDetail(self, rows)
     slot = view.paintWhere(self, panel, row, slot)
     view.paintSoldLine(self, panel, row, slot)
     view.paintCooldownLine(self, panel, row, slot + (panel.soldLine ~= nil and 1 or 0))
+    view.paintKnownBy(self, panel, row)
     local entries = detailEntries(self, row, crafts)
     local laid = {}
     for index = 1, #panel.figures do laid[#laid + 1] = panel.figures[index] end
@@ -9097,7 +9176,7 @@ function view.buildFilterRow(pane, host, height)
     row.floorLabel = UI.Label(row, { font = "small", color = "text.mid" })
     if row.floorLabel ~= nil then row.floorLabel:SetResolver(words) end
     row.floor = UI.MoneyInput(row, { width = 110, height = height,
-        onEnter = function() view.commitFloor(BBB) end,
+        onEnter = function() view.filterClick(row.floor, view.commitFloor) end,
         onChange = function() view.offerFloorEnds(BBB) end,
         onMode = function() scheduleRefresh() end })
     if row.floor ~= nil then
@@ -9105,7 +9184,9 @@ function view.buildFilterRow(pane, host, height)
         row.floor.echo = nil
         -- An empty box is no floor: no example amount stands in it.
         if row.floor.placeholder ~= nil then row.floor.placeholder:Clear() end
-        call(row.floor, "HookScript", "OnEditFocusLost", function() view.commitFloor(BBB) end)
+        call(row.floor, "HookScript", "OnEditFocusLost", function()
+            view.filterClick(row.floor, view.commitFloor)
+        end)
         if callable(UI.AttachTooltip) then
             UI.AttachTooltip(row.floor, { captionFn = words, bodyFn = function()
                 return label("CRAFT_BOM_MIN_PROFIT_HINT", "Recipes making less per craft leave the list.")
@@ -9116,14 +9197,16 @@ function view.buildFilterRow(pane, host, height)
     -- view.FLOOR_STEPS a press.
     if callable(UI.IconButton) then
         row.floorDown = UI.IconButton(row, { kind = "secondary", glyph = "minus", size = height,
-            glyphSize = 12, onClick = function() view.stepFloor(BBB, -1) end })
+            glyphSize = 12,
+            onClick = function() view.filterClick(row.floorDown, view.stepFloor, -1) end })
         row.floorUp = UI.IconButton(row, { kind = "secondary", glyph = "plus", size = height,
-            glyphSize = 12, onClick = function() view.stepFloor(BBB, 1) end })
+            glyphSize = 12,
+            onClick = function() view.filterClick(row.floorUp, view.stepFloor, 1) end })
     end
     row.under = UI.Button(row, { kind = "ghost", fit = true, height = height,
-        onClick = function() BBB:SetCraftBomFloor(nil) end })
+        onClick = function() view.filterClick(row.under, BBB.SetCraftBomFloor, nil) end })
     row.hidden = UI.Button(row, { kind = "ghost", fit = true, height = height,
-        onClick = function() BBB:ShowCraftBomHidden() end })
+        onClick = function() view.filterClick(row.hidden, BBB.ShowCraftBomHidden) end })
     if callable(UI.AttachTooltip) then
         if row.under ~= nil then
             UI.AttachTooltip(row.under, { captionFn = words, bodyFn = function()
@@ -9142,6 +9225,16 @@ function view.buildFilterRow(pane, host, height)
     pane:Add(row, { height = height })
     call(row, "SetScript", "OnSizeChanged", function() view.layFilterRow() end)
     return row
+end
+
+-- A click of the player's on the strip, `action(BBB, arg)`: what it changes is laid around the
+-- control clicked (`view.layFilterRow`). One inside another (the box let go by a step) hands the
+-- outer one back.
+function view.filterClick(control, action, arg)
+    local outer = view.filterClicked
+    view.filterClicked = control
+    action(BBB, arg)
+    view.filterClicked = outer
 end
 
 -- Min profit's fixed steps past none, in copper: 10s, 50s, 1g, 2g, 5g, 10g, 20g, 50g.
@@ -9230,8 +9323,6 @@ function view.paintFilterRow(self)
         local floor = self:CraftBomFloor()
         if box:GetCopper() ~= floor or box:IsValid() ~= true then box:SetCopper(floor) end
     end
-    setShown(row.under, (view.recipeUnder or 0) > 0)
-    setShown(row.hidden, (view.recipeHidden or 0) > 0)
     view.offerFloorEnds(self)
     view.layFilterRow()
 end
@@ -9249,45 +9340,138 @@ function view.filterWords(row, press, short)
     return BBB.FormatLabel("CRAFT_BOM_HIDDEN", "%d hidden · Show all", count)
 end
 
+-- The strip's states, widest first: whether the floor's minus and plus and its words stand, and
+-- what each count press says (its whole words, its short ones, or nothing). Words give way
+-- before a control: the presses say less (each one's hover says its whole words), then the
+-- floor's words go (the box's hover names it), then the minus and plus; the hidden recipes'
+-- press, the only way back to one, is the last to leave. The box stays.
+view.FILTER_LADDER = {
+    { ends = true, named = true, under = "whole", hidden = "whole" },
+    { ends = true, named = true, under = "short", hidden = "short" },
+    { ends = true, under = "short", hidden = "short" },
+    { under = "short", hidden = "short" },
+    { hidden = "short" },
+    {},
+}
+
+-- While the pointer rests on the strip, the presses' states from the edge of what stays where
+-- it stands: the under press gives way first, and the hidden recipes' press, which stood in the
+-- same room before, never leaves.
+view.FILTER_HELD = {
+    { under = "whole", hidden = "whole" },
+    { under = "short", hidden = "whole" },
+    { under = "short", hidden = "short" },
+    { hidden = "short" },
+    {},
+}
+
 -- The row from its left: the floor's words, its box between the stepper's minus and plus,
--- then each count press that is up. Where the row cannot hold them all the presses say their
--- counts alone, then the floor's words step away; the box's hover still names it.
+-- then each count press the paint offers, in the first state of `view.FILTER_LADDER` the row
+-- holds; the box's hover still names the floor and each press's hover says its whole words.
+-- NOTHING MOVES UNDER THE POINTER: while it is anywhere on the strip, the strip is laid again
+-- only for a change the player's own click on it made (`view.filterClicked`), and then only
+-- right of the control clicked, which keeps its place with everything left of it; else once
+-- the pointer has left the strip (`view.watchFilterRow`).
 function view.layFilterRow()
     local row = view.filterRow
     if row == nil or not callable(UI.TextWidth) then return end
+    local clicked = view.filterClicked
     local width = tonumber(call(row, "GetWidth")) or 0
+    local laid = row.laid
+    local over = laid ~= nil and laid.width == width and call(row, "IsVisible") == true
+        and BBB.PlainValue(call(row, "IsMouseOver")) == true
+    view.watchFilterRow(row, over)
+    if over and clicked == nil then return end
     local gap, small = themeSpace("md", 8), themeSpace("sm", 4)
     local words = row.floorLabel ~= nil and math.ceil(UI.TextWidth(row.floorLabel, 0) or 0) or 0
     local box = row.floor ~= nil and (UI.MoneyInputWidth(row.floor, 110) or 110) or 0
     local xs = themeSpace("xs", 2)
     local stepped = row.floorDown ~= nil and row.floorUp ~= nil
     local ends = stepped and 2 * ((tonumber(call(row.floorDown, "GetWidth")) or 0) + xs) or 0
-    local presses = {}
-    for _, press in ipairs({ row.under, row.hidden }) do
-        if press ~= nil and call(press, "IsShown") == true then presses[#presses + 1] = press end
-    end
-    local function need(short, named)
-        local total = box + ends + (named and words + small or 0)
-        for _, press in ipairs(presses) do
-            press:SetWords(function() return view.filterWords(row, press, short) end)
-            total = total + gap + press:FitWidth()
+    local offered = { under = row.under ~= nil and (view.recipeUnder or 0) > 0,
+        hidden = row.hidden ~= nil and (view.recipeHidden or 0) > 0 }
+    local presses = { { key = "under", press = row.under }, { key = "hidden", press = row.hidden } }
+    -- Where each press laid from `from` on in `state` ends, each press's words set to it;
+    -- `after`, the press the laying starts past (the ones before it are left as they stand).
+    local function pressesNeed(state, from, after)
+        local x, past = from, after == nil
+        for _, each in ipairs(presses) do
+            local say, press = offered[each.key] and state[each.key] or nil, each.press
+            if past and say ~= nil then
+                local short = say == "short"
+                press:SetWords(function() return view.filterWords(row, press, short) end)
+                x = x + gap + press:FitWidth()
+            end
+            past = past or press == after
         end
-        return total
+        return x
     end
-    local short, named = false, words > 0
-    if width > 0 and need(false, named) > width then
-        short = true
-        if need(true, named) > width then named = false end
+    -- Lay them so, noting where each shown one ends in `rights`.
+    local function layPresses(state, from, after, rights)
+        local x, past = from, after == nil
+        for _, each in ipairs(presses) do
+            local press = each.press
+            if past then
+                local up = offered[each.key] and state[each.key] ~= nil
+                setShown(press, up)
+                rights[press] = nil
+                if up then
+                    call(press, "ClearAllPoints")
+                    call(press, "SetPoint", "LEFT", row, "LEFT", x + gap, 0)
+                    x = x + gap + (tonumber(call(press, "GetWidth")) or 0)
+                    rights[press] = x
+                end
+            elseif press == after and not offered[each.key] then
+                setShown(press, false)
+            end
+            past = past or press == after
+        end
     end
-    need(short, named)
+    if over then
+        -- The press clicked keeps its place, and those left of it; a press gone leaves its room.
+        local after = (clicked == row.under or clicked == row.hidden) and clicked or nil
+        local from = after ~= nil and laid.rights[after] or laid.edge
+        if from == nil then return end
+        local chosen = view.FILTER_HELD[#view.FILTER_HELD]
+        for _, state in ipairs(view.FILTER_HELD) do
+            if pressesNeed(state, from, after) <= width then
+                chosen = state
+                break
+            end
+        end
+        pressesNeed(chosen, from, after)
+        layPresses(chosen, from, after, laid.rights)
+        return
+    end
+    -- What the row takes in `state`, each press's words set to it.
+    local function need(state)
+        local left = box + (state.ends and ends or 0)
+            + (state.named and words > 0 and words + small or 0)
+        return pressesNeed(state, left)
+    end
+    local ladder = view.FILTER_LADDER
+    local chosen = ladder[1]
+    if width > 0 then
+        chosen = ladder[#ladder]
+        for _, state in ipairs(ladder) do
+            if need(state) <= width then
+                chosen = state
+                break
+            end
+        end
+    end
+    need(chosen)
+    local named, stands = chosen.named == true and words > 0, stepped and chosen.ends == true
     setShown(row.floorLabel, named)
+    setShown(row.floorDown, stands)
+    setShown(row.floorUp, stands)
     local x = 0
     if named then
         call(row.floorLabel, "ClearAllPoints")
         call(row.floorLabel, "SetPoint", "LEFT", row, "LEFT", 0, 0)
         x = words + small
     end
-    if stepped then
+    if stands then
         call(row.floorDown, "ClearAllPoints")
         call(row.floorDown, "SetPoint", "LEFT", row, "LEFT", x, 0)
         x = x + ends / 2
@@ -9298,16 +9482,23 @@ function view.layFilterRow()
         call(row.floor, "SetWidth", box)
         x = x + box
     end
-    if stepped then
+    if stands then
         call(row.floorUp, "ClearAllPoints")
         call(row.floorUp, "SetPoint", "LEFT", row, "LEFT", x + xs, 0)
         x = x + ends / 2
     end
-    for _, press in ipairs(presses) do
-        call(press, "ClearAllPoints")
-        call(press, "SetPoint", "LEFT", row, "LEFT", x + gap, 0)
-        x = x + gap + (tonumber(call(press, "GetWidth")) or 0)
-    end
+    row.laid = { width = width, edge = x, rights = {} }
+    layPresses(chosen, x, nil, row.laid.rights)
+end
+
+-- While a layout of the strip is owed to the pointer resting on it, one script a frame looks
+-- for the pointer to leave the strip, then lays it again; none runs otherwise.
+function view.watchFilterRow(row, on)
+    if (row.watching == true) == (on == true) then return end
+    row.watching = on == true or nil
+    call(row, "SetScript", "OnUpdate", on and function(self)
+        if BBB.PlainValue(call(self, "IsMouseOver")) ~= true then view.layFilterRow() end
+    end or nil)
 end
 
 -- The player's own press on a Recipes head is the one write of the order the list opens on,

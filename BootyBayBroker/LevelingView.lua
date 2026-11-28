@@ -344,14 +344,15 @@ function V.favorText(n)
     return BBB.FormatLabel("CRAFT_LEVEL_FAVOR_COST", "%s Merchant's Favor", count(n))
 end
 
--- Where a trainer's fee was seen, and how long ago.
-function W.seen(at)
+-- Where a trainer's fee was seen, and how long ago; `shared` where another character saw it.
+function W.seen(at, shared)
     local age = nil
     if callable(BBB.ScanAgeText) then
         local ok, text = pcall(BBB.ScanAgeText, BBB, at)
         if ok and type(text) == "string" and text ~= "" then age = text end
     end
     if age == nil then return nil end
+    if shared then return BBB.FormatLabel("TRAINER_FEE_SEEN_BY_OTHER", "seen by another character · %s", age) end
     return BBB.FormatLabel("CRAFT_LEVEL_SEEN_AT_TRAINER", "seen at a trainer · %s", age)
 end
 
@@ -505,7 +506,7 @@ end
 
 -- ── The Status marks ────────────────────────────────────────────────────────
 -- One per row, the first that applies: Train rank, Needs tool, Learn (seen, or a guess), Buy
--- recipe, Place station, Known; a gap row's muted mark has no word. "Ready" is the Queue
+-- recipe, Place station, Cooldown, Known; a gap row's muted mark has no word. "Ready" is the Queue
 -- tab's word for a craft the bags cover, so a known step here says Known, the current one
 -- included.
 local MARK = {
@@ -523,6 +524,9 @@ local MARK = {
         word = function() return label("CRAFT_LEVEL_MARK_TOOL", "Needs tool") end },
     known = { state = "muted",
         word = function() return label("CRAFT_LEVEL_MARK_KNOWN", "Known") end },
+    -- A cooldown recipe's one cast, in the Recipes tab's word for a recipe cooldown.
+    cooldown = { state = "info",
+        word = function() return label("CRAFT_COOLDOWN", "Cooldown") end },
 }
 
 local function atRankCeiling(vm)
@@ -549,6 +553,7 @@ local function markOf(vm, step)
             return mark
         end
     end
+    if step.cooldown then return "cooldown" end
     if step.known then return "known" end
     return "unseen"
 end
@@ -796,7 +801,7 @@ local function hoverFor(vm, step)
         put("text", BBB.FormatLabel("CRAFT_LEVEL_HOW_TRAINER", "Learn it from a %s trainer from skill %d.",
             name, whole(learn.skill)))
         -- A fee is shown only beside where it was seen.
-        local seen = W.seen(learn.at)
+        local seen = W.seen(learn.at, learn.shared)
         if vm.figures and type(learn.fee) == "number" and seen ~= nil then
             put("pair", label("CRAFT_LEVEL_FEE", "Fee"), inlineMoney(learn.fee))
             put("age", seen)
@@ -3003,7 +3008,7 @@ local function detailLines(vm, step)
     if not trainerLearn then V.addWhere(out, vm, step) end
     if type(learn) == "table" and learn.kind == "trainer" and learn.seen then
         -- A fee is shown only beside where it was seen.
-        local seen = W.seen(learn.at)
+        local seen = W.seen(learn.at, learn.shared)
         add(BBB.FormatLabel("CRAFT_LEVEL_LEARN_TRAINER", "Learn at a trainer from skill %d", whole(learn.skill)),
             (figures and seen ~= nil) and tonumber(learn.fee) or nil, seen)
     elseif type(learn) == "table" and learn.kind == "trainer" then
@@ -3073,6 +3078,10 @@ local function detailLines(vm, step)
         end
         local text = BBB.FormatLabel("CRAFT_LEVEL_MAKE_FIRST", "Make %s first", name)
         local crafts = W.aboutCrafts(side.queueCrafts)
+        -- Whole casts can make more than the step takes: what is over, said once.
+        if whole(side.left) > 0 then
+            crafts = BBB.FormatLabel("CRAFT_LEVEL_MAKE_LEFT", "%s · %d left over", crafts, whole(side.left))
+        end
         local other = safe(side.lineName, M.NAME_BYTES)
         if type(side.use) == "table" then
             -- The game's own conversion, made by the item's own Use.

@@ -431,6 +431,7 @@ local STORE_REPAIRS = {
     "MailAllowRepairRealmKey",      -- MailAdapter.lua: the recipient allow-list
     "WarehouseRepairRealmKey",      -- Warehouse.lua: this character's rules
     "CraftSchematicsRepairStamps",  -- CraftSchematics.lua: the recency stamps
+    "CraftKnownMirror",             -- CraftQueue.lua: this character's copy of its known recipes
     "ScanStoreRepairRealmKey",      -- ScanPrices.lua: the own scan's local store, by its id key
 }
 

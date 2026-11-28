@@ -8,9 +8,10 @@
 -- It only reads, save what follows the Leveling page's Craft press: the batch it started is
 -- stopped at its step's end, and the crafts it put on the craft queue for a step go off it
 -- once that step is done. It never selects, filters or buys at a trainer and never
--- crafts; a trainer is read as the player's own filter shows it. No timer and no chat
--- line: every read happens inside an event on one private frame. `BootyBayBrokerCharDB.leveling` is a
--- per-character cache nothing uploads, exports or hands to the desktop app.
+-- crafts; a trainer is read as the player's own filter shows it. No timer: every read
+-- happens inside an event on one private frame, and its one chat line says that the step a
+-- craft was for ran out (`RUN`). `BootyBayBrokerCharDB.leveling` is a per-character cache
+-- nothing uploads, exports or hands to the desktop app.
 
 local _, BBB = ...
 
@@ -737,6 +738,162 @@ local function mergedTrainer(previous, entries)
     return table.concat(out, ",")
 end
 
+-- ── A trainer's fee another character saw ───────────────────────────────────
+-- `global.trainerFees`, by the character's side and book line: each recipe a profession
+-- trainer listed to any of this account's characters, `spell:skill:fee:at`, the highest fee
+-- seen (a standing's discount only lowers one) and when it was read, newest first. Read only
+-- where this character's own trainer lists hold nothing of the spell, so a fee this character
+-- sees itself replaces it here, and named as another character's wherever its fee shows. A
+-- gated row is this character's alone and never kept. Kept on this computer; re-creatable;
+-- under the per-character lists' own caps, the oldest reading and the line read longest ago
+-- going first.
+local FEES = { VERSION = 1, SIDES = { Alliance = true, Horde = true }, ENTRY_BYTES = 33, parses = 0,
+    parsed = {}, parsedCount = 0 }
+
+function FEES.side()
+    local read = global("UnitFactionGroup")
+    if read == nil then return nil end
+    local ok, side = pcall(read, "player")
+    side = ok and text(side) or nil
+    return side ~= nil and FEES.SIDES[side] and side or nil
+end
+
+-- The store, created only by a write; nil where it holds a shape this build did not write.
+function FEES.store(create)
+    local g = BBB.db and BBB.db.global
+    if type(g) ~= "table" then return nil end
+    local store = g.trainerFees
+    if store == nil then
+        if not create then return nil end
+        store = { v = FEES.VERSION }
+        g.trainerFees = store
+    end
+    if type(store) ~= "table" or store.v ~= FEES.VERSION then return nil end
+    return store
+end
+
+-- One stored line read whole, `{ list, bySpell }`, or nil; kept per stored string, the cache
+-- started again past a handful, and shared: read it, never change it.
+function FEES.parse(value)
+    if type(value) ~= "string" or value == "" or #value > TRAINER_CEILING * FEES.ENTRY_BYTES then
+        return nil
+    end
+    local cached = FEES.parsed[value]
+    if cached ~= nil then return cached or nil end
+    if FEES.parsedCount >= LINES_CEILING * 2 then FEES.parsed, FEES.parsedCount = {}, 0 end
+    FEES.parsedCount = FEES.parsedCount + 1
+    FEES.parsed[value] = FEES.read(value) or false
+    return FEES.parsed[value] or nil
+end
+
+function FEES.read(value)
+    FEES.parses = FEES.parses + 1
+    local list, bySpell = {}, {}
+    for token in (value .. ","):gmatch("([^,]*),") do
+        local spell, skill, fee, at = token:match("^(%d+):(%d+):(%d+):(%d+)$")
+        spell, skill = whole(tonumber(spell), 1, SPELL_MAX), whole(tonumber(skill), 0, SKILL_MAX)
+        fee, at = whole(tonumber(fee), 0, FEE_MAX), whole(tonumber(at), 1, EPOCH_MAX)
+        if spell == nil or skill == nil or fee == nil or at == nil or bySpell[spell] ~= nil then return nil end
+        local entry = { spell = spell, skill = skill, fee = fee, at = at }
+        list[#list + 1] = entry
+        bySpell[spell] = entry
+    end
+    if #list > TRAINER_CEILING then return nil end
+    return { list = list, bySpell = bySpell }
+end
+
+-- The newest reading a line holds, for the line cap: 0 where none reads.
+function FEES.age(value)
+    local newest = 0
+    for _, e in ipairs((FEES.parse(value) or {}).list or {}) do
+        if e.at > newest then newest = e.at end
+    end
+    return newest
+end
+
+-- Merge one read of a line, `rows` its services, into the side's `lines`. Answers whether written.
+function FEES.merge(lines, lineId, rows, now)
+    local stored = lines[lineId]
+    local held = stored ~= nil and FEES.parse(stored) or nil
+    if stored ~= nil and held == nil then return false end
+    local bySpell, list = {}, {}
+    for _, e in ipairs(held and held.list or {}) do
+        bySpell[e.spell] = { spell = e.spell, skill = e.skill, fee = e.fee, at = e.at }
+    end
+    for _, row in ipairs(rows) do
+        if row.gated ~= true then
+            local e = bySpell[row.spell]
+            if e == nil or row.fee >= e.fee then
+                bySpell[row.spell] = { spell = row.spell, skill = row.skill, fee = row.fee, at = now }
+            end
+        end
+    end
+    for _, e in pairs(bySpell) do list[#list + 1] = e end
+    table.sort(list, function(a, b)
+        if a.at ~= b.at then return a.at > b.at end
+        return a.spell < b.spell
+    end)
+    local out = {}
+    for index = 1, math.min(#list, maxTrainer()) do
+        local e = list[index]
+        out[index] = cell(e.spell) .. ":" .. cell(e.skill) .. ":" .. cell(e.fee) .. ":" .. cell(e.at)
+    end
+    if #out == 0 then return false end
+    lines[lineId] = table.concat(out, ",")
+    -- Past the line cap the line read longest ago goes; never the one just written.
+    while true do
+        local count, victim, victimAge = 0, nil, nil
+        for key, value in pairs(lines) do
+            local id = lineKey(key)
+            if id ~= nil and FEES.parse(value) ~= nil then
+                count = count + 1
+                local age = FEES.age(value)
+                if id ~= lineId and (victim == nil or age < victimAge or (age == victimAge and id < victim)) then
+                    victim, victimAge = id, age
+                end
+            end
+        end
+        if count <= maxLines() or victim == nil then break end
+        lines[victim] = nil
+    end
+    return true
+end
+
+-- One trainer read, its rows by line, kept for this side.
+function FEES.record(byLine, order, now)
+    local side = FEES.side()
+    if side == nil then return end
+    local store = FEES.store(true)
+    if store == nil then return end
+    if store[side] == nil then store[side] = {} end
+    local lines = store[side]
+    if type(lines) ~= "table" then return end
+    for _, lineId in ipairs(order) do FEES.merge(lines, lineId, byLine[lineId], now) end
+end
+
+--- What another character of this side saw a trainer ask for a recipe this character's own
+--- trainer lists hold nothing of, gated or not: `skill, fee, at`, or nil.
+function BBB:LevelingTrainerFeeSeenElsewhere(spellId)
+    local spell = whole(tonumber(spellId), 1, SPELL_MAX)
+    if spell == nil then return nil end
+    for key, value in pairs(part(BBB.LevelingStore(false), "trainer") or {}) do
+        local parsed = lineKey(key) ~= nil and parseTrainer(value) or nil
+        if parsed ~= nil and parsed.bySpell[spell] ~= nil then return nil end
+    end
+    local _, lineId = bookRecipe(spell)
+    local side = lineId ~= nil and FEES.side() or nil
+    local store = side ~= nil and FEES.store(false) or nil
+    local lines = store ~= nil and store[side] or nil
+    local held = type(lines) == "table" and FEES.parse(lines[lineId]) or nil
+    local entry = held ~= nil and held.bySpell[spell] or nil
+    if entry == nil then return nil end
+    return entry.skill, entry.fee, entry.at
+end
+
+if type(BBB._seams) == "table" then
+    BBB._seams.TrainerFeesParses = function() return FEES.parses end
+end
+
 -- ── Where each trainer stands ───────────────────────────────────────────────
 -- Per trainer, by its npc id: `at:map:x:y:line:listed:gated:ranks:name`, read at its own
 -- window. `map` is the player's map there and `x`, `y` the player's place on it in
@@ -1035,6 +1192,7 @@ local function readTrainer(self)
         end
     end
     PLACE.record(store, now, order[1], byLine[order[1]], services, full)
+    pcall(FEES.record, byLine, order, now)
     announceRanked(told)
     return written
 end
@@ -2276,6 +2434,293 @@ function BBB:LevelingTakeQueued(lineId, keep)
     return taken
 end
 
+-- ── The step that ran out ───────────────────────────────────────────────────
+-- One chat line where a craft of a held route's current step, or of what that step makes
+-- first, leaves the carried bags without what one more craft of the step takes while the
+-- step still owes points. It is read at the bags' first settle after the craft's success,
+-- and where that craft could have given the step's last point only once the point had time
+-- to land, so a step's natural end says nothing; a judgment that would come more than
+-- LATE_SECONDS after the craft is dropped. Said once a step for the session, by its key, in
+-- memory, and told again only once the step changes. Never while the Leveling page or the step
+-- banner shows that step, which say it already. It reads no price, writes nothing and moves
+-- nothing.
+local RUN = { armed = {}, said = {}, frame = nil, heard = false, LINE_CHARS = 100, NAME_CHARS = 8,
+    SLOTS_MAX = 400, QTY_MAX = 1000, LATE_SECONDS = 30 }
+
+-- What a book recipe makes, and how many a craft.
+function RUN.output(recipe)
+    local o = type(recipe) == "table" and recipe.output or nil
+    if type(o) ~= "table" then return nil end
+    return whole(o.item or o[1], 1, ITEM_MAX), whole(o.qty or o[2], 1, RUN.QTY_MAX)
+end
+
+-- What the step makes first, by the item made: a painted step's own side crafts (none where
+-- it lists none), else the recipes of its profession this character knows that make one of
+-- its materials, outside the recipes the player left out and the items bought ready-made.
+function RUN.makers(self, lineId, book, r, step, painted)
+    local out = {}
+    if painted then
+        for _, side in ipairs(type(step.sideCrafts) == "table" and step.sideCrafts or {}) do
+            local spell = type(side) == "table" and not side.convert and whole(side.recipe, 1, SPELL_MAX) or nil
+            local made = spell and bookRecipe(spell) or nil
+            local item = made and RUN.output(made) or nil
+            if item ~= nil and out[item] == nil then out[item] = { spell = spell, recipe = made } end
+        end
+        return out
+    end
+    local name = lineName(lineId)
+    if name == nil then return out end
+    local wanted, known, struck, ready = {}, {}, {}, {}
+    for _, g in ipairs(type(r.reagents) == "table" and r.reagents or {}) do
+        if type(g) == "table" then wanted[g.item or g[1]] = true end
+    end
+    for _, entry in ipairs(ask(self.CraftKnownRecipes, self, name) or {}) do
+        if type(entry) == "table" and type(entry.key) == "string" then known[entry.key] = true end
+    end
+    for _, id in ipairs(ask(self.LevelingStruck, self, lineId) or {}) do struck[id] = true end
+    for _, id in ipairs(ask(self.LevelingBuyReady, self, lineId) or {}) do ready[id] = true end
+    for _, made in ipairs(type(book.recipes) == "table" and book.recipes or {}) do
+        local item = RUN.output(made)
+        local spell = type(made) == "table" and whole(made.spell, 1, SPELL_MAX) or nil
+        if item ~= nil and spell ~= nil and wanted[item] and out[item] == nil and not ready[item]
+            and not struck[spell] and known["s:" .. cell(spell)] then
+            out[item] = { spell = spell, recipe = made }
+        end
+    end
+    return out
+end
+
+-- The current step of the route held for a line, as the step banner reads it: never a solve,
+-- a walk or a price. Nil for no route held, a gap or a step the book does not carry.
+function RUN.step(self, lineId)
+    if self:LevelingHeld(lineId) == nil then return nil end
+    local route = ask(self.LevelingBannerRoute, self, lineId)
+    local steps = type(route) == "table" and route.state == "route" and route.steps or nil
+    local step = type(steps) == "table" and steps[1] or nil
+    if type(step) ~= "table" or step.gap or not step.current or type(step.key) ~= "string" then return nil end
+    local recipe, to = whole(step.recipe, 1, SPELL_MAX), whole(step.to, 1, SKILL_MAX)
+    local book = bookLine(lineId)
+    local r = recipe and book and type(book.bySpell) == "table" and book.bySpell[recipe] or nil
+    if type(r) ~= "table" or to == nil then return nil end
+    return { key = step.key, to = to, recipe = recipe, book = r,
+        makers = RUN.makers(self, lineId, book, r, step, route.painted == true) }
+end
+
+function RUN.makes(run, spell)
+    for _, m in pairs(run.makers) do
+        if m.spell == spell then return true end
+    end
+    return false
+end
+
+-- What the carried bags hold of each item, or nil where a slot cannot be read plainly.
+function RUN.carried()
+    local C = BBB.Containers
+    if type(C) ~= "table" or not callable(C.readApi) or not callable(C.slotCountOf)
+        or not callable(C.readSlot) then
+        return nil
+    end
+    local reader = ask(C.readApi)
+    if reader == nil then return nil end
+    local bags = ask(BBB.CraftCarriedBags, BBB)
+    local out, scratch = {}, {}
+    for _, bag in ipairs(type(bags) == "table" and bags or { 0 }) do
+        local slots = whole(ask(C.slotCountOf, reader, bag), 0, RUN.SLOTS_MAX)
+        if slots == nil then return nil end
+        for slot = 1, slots do
+            local ok, stack, unreadable = pcall(C.readSlot, reader, bag, slot, scratch, true)
+            if not ok or unreadable then return nil end
+            local id = type(stack) == "table" and whole(stack.itemId, 1, ITEM_MAX) or nil
+            local count = id and whole(stack.count, 0, CRAFTS_MAX) or nil
+            if count ~= nil and count > 0 then out[id] = (out[id] or 0) + count end
+        end
+    end
+    return out
+end
+
+-- The material one more craft of the step lacks most, where it lacks any (a material the step
+-- makes first counts what the bags could make of it, one level down, and then its own material
+-- is the one lacking); false where the bags hold enough; nil where they cannot be read.
+function RUN.short(self, run)
+    local carried = RUN.carried()
+    if carried == nil then return nil end
+    local haveOf = {}
+    local function have(item)
+        if haveOf[item] == nil then
+            local bags = carried[item] or 0
+            local n = finite(ask(self.CraftMaterialCount, self, "i:" .. cell(item), bags)) or bags
+            haveOf[item] = math.max(n, bags)
+        end
+        return haveOf[item]
+    end
+    local need, order = {}, {}
+    local function add(list, times)
+        for _, g in ipairs(type(list) == "table" and list or {}) do
+            local item = type(g) == "table" and whole(g.item or g[1], 1, ITEM_MAX) or nil
+            local qty = item and whole(g.qty or g[2], 1, RUN.QTY_MAX) or nil
+            if qty == nil then return false end
+            if need[item] == nil then order[#order + 1] = item end
+            need[item] = (need[item] or 0) + qty * times
+        end
+        return true
+    end
+    if not add(run.book.reagents, 1) or #order == 0 then return nil end
+    local own = {}
+    for i, item in ipairs(order) do own[i] = item end
+    for _, item in ipairs(own) do
+        local m, per = run.makers[item], nil
+        if m ~= nil then _, per = RUN.output(m.recipe) end
+        if per ~= nil and have(item) < need[item] then
+            local crafts = math.ceil((need[item] - have(item)) / per)
+            need[item] = have(item)
+            if not add(m.recipe.reagents, crafts) then return nil end
+        end
+    end
+    local pick, gap = nil, 0
+    for _, item in ipairs(order) do
+        local missing = need[item] - have(item)
+        if missing > gap or (missing == gap and missing > 0 and (need[item] > need[pick]
+            or (need[item] == need[pick] and item < pick))) then
+            pick, gap = item, missing
+        end
+    end
+    return pick or false
+end
+
+-- A name the client gave, as plain text a chat line may carry, or nil.
+function RUN.name(value)
+    value = text(value)
+    if value ~= nil and callable(BBB.SafeEcho) then value = BBB.SafeEcho(value, 240) end
+    if value == nil or value == "" then return nil end
+    return value
+end
+
+function RUN.itemName(itemId)
+    local byId = api("C_Item", "GetItemNameByID")
+    local name = byId and RUN.name(ask(byId, itemId)) or nil
+    if name ~= nil then return name end
+    local info = api("C_Item", "GetItemInfo") or global("GetItemInfo")
+    return info and RUN.name(ask(info, itemId)) or nil
+end
+
+function RUN.chars(s)
+    local _, count = s:gsub("[^\128-\191]", "")
+    return count
+end
+
+-- `s` held to `n` characters, the last of them an ellipsis.
+function RUN.cut(s, n)
+    if RUN.chars(s) <= n then return s end
+    local out = {}
+    for ch in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        if #out >= n - 1 then break end
+        out[#out + 1] = ch
+    end
+    return table.concat(out) .. "…"
+end
+
+-- The line, the recipe's name and then the material's cut where a long pair of names would
+-- take it past the chat budget; nil where a name cannot be read.
+function RUN.text(itemId, recipe)
+    local item, name = RUN.itemName(itemId), RUN.name(spellName(recipe))
+    if item == nil or name == nil or not callable(BBB.FormatLabel) then return nil end
+    local function build()
+        return BBB.FormatLabel("CRAFT_LEVEL_RAN_OUT_CHAT", "Not enough %s for %s.", item, name)
+    end
+    local line = build()
+    local over = RUN.chars(line) - RUN.LINE_CHARS
+    if over > 0 then
+        name = RUN.cut(name, math.max(RUN.NAME_CHARS, RUN.chars(name) - over))
+        line = build()
+        over = RUN.chars(line) - RUN.LINE_CHARS
+    end
+    if over > 0 then
+        item = RUN.cut(item, math.max(RUN.NAME_CHARS, RUN.chars(item) - over))
+        line = build()
+    end
+    if RUN.chars(line) > RUN.LINE_CHARS then return nil end
+    return line
+end
+
+-- Whether the Leveling page or the step banner shows this step on screen now.
+function RUN.shown(self, lineId, key)
+    if ask(self.LevelingPageShows, self, lineId) == true then return true end
+    local ui = BBB.UI
+    local read = type(ui) == "table" and ui.LevelingBannerShows or nil
+    if not callable(read) then return false end
+    local ok, line, shownKey = pcall(read)
+    return ok and line == lineId and shownKey == key
+end
+
+-- The step read again at the settle: answers whether a line was said.
+function RUN.judge(self, lineId, key)
+    local run = RUN.step(self, lineId)
+    if run == nil or run.key ~= key then return false end
+    local item = RUN.short(self, run)
+    if not item or RUN.said[lineId] == key then return false end
+    if RUN.shown(self, lineId, key) then
+        RUN.said[lineId] = key
+        return false
+    end
+    local line = RUN.text(item, run.recipe)
+    if line == nil or not callable(self.Print) then return false end
+    RUN.said[lineId] = key
+    pcall(self.Print, self, line)
+    return true
+end
+
+function RUN.listen(on)
+    local frame = RUN.frame
+    if frame == nil or RUN.heard == on then return end
+    local method = on and frame.RegisterEvent or frame.UnregisterEvent
+    if callable(method) and pcall(method, frame, "BAG_UPDATE_DELAYED") then RUN.heard = on end
+end
+
+-- The player's craft of a book recipe succeeded: each held route whose current step it is,
+-- or makes something for, waits for the bags.
+function RUN.onCast(self, spellId)
+    local spell = whole(spellId, 1, SPELL_MAX)
+    local held = spell and bookRecipe(spell) and part(BBB.LevelingStore(false), "held") or nil
+    if held == nil then return end
+    local lines = {}
+    for key in pairs(held) do
+        local id = lineKey(key)
+        if id ~= nil then lines[#lines + 1] = id end
+    end
+    table.sort(lines)
+    for _, lineId in ipairs(lines) do
+        local run = RUN.step(self, lineId)
+        if run ~= nil and (spell == run.recipe or RUN.makes(run, spell)) then
+            -- A step that changed since the line was said is told afresh.
+            if RUN.said[lineId] ~= nil and RUN.said[lineId] ~= run.key then RUN.said[lineId] = nil end
+            run.at = frameNow()
+            RUN.armed[lineId] = run
+        end
+    end
+    RUN.listen(next(RUN.armed) ~= nil)
+end
+
+-- Every event this file hears while a step waits; `settled` the bags' own. One line a turn.
+function RUN.check(self, settled)
+    local now, told = frameNow(), false
+    for lineId, run in pairs(RUN.armed) do
+        if settled then run.bags = true end
+        local skill, maxRank = self:LevelingSkill(lineId)
+        -- A craft that could have given the step's last point waits for that point to land.
+        local landing = skill ~= nil and skill < run.to and skill + 1 >= run.to
+            and (now == nil or run.at == nil or now - run.at <= OUTCOME_SECONDS)
+        if now ~= nil and run.at ~= nil and now - run.at > RUN.LATE_SECONDS then
+            RUN.armed[lineId] = nil
+        elseif skill == nil or skill >= run.to or (run.bags and not landing) then
+            RUN.armed[lineId] = nil
+            if skill ~= nil and maxRank ~= nil and skill < run.to and skill < maxRank and not told then
+                told = RUN.judge(self, lineId, run.key)
+            end
+        end
+    end
+    RUN.listen(next(RUN.armed) ~= nil)
+end
+
 -- ── The private frame ───────────────────────────────────────────────────────
 
 local function isPlayer(unit) return readable(unit) == "player" end
@@ -2316,6 +2761,7 @@ local HANDLERS = {
             planLane = ok and answer == true
         end
         if not planLane then QUEUED.counted(spellId) end
+        pcall(RUN.onCast, BBB, spellId)
     end,
     -- Any failure or interruption ends the watch: a stop is made only in a batch that ran on.
     UNIT_SPELLCAST_FAILED = function(unit, guid, spellId)
@@ -2330,6 +2776,8 @@ local HANDLERS = {
     end,
     MERCHANT_SHOW = function() FAVOR.read() end,
     MERCHANT_UPDATE = function() FAVOR.read() end,
+    -- Heard only while a step waits for the bags (`RUN.listen`); the wait is read below.
+    BAG_UPDATE_DELAYED = function() end,
 }
 
 local UNIT_EVENTS = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_SUCCEEDED",
@@ -2364,7 +2812,9 @@ do
             local fine = pcall(settle, BBB, false)
             if fine then fine = pcall(handler, ...) end
             if not fine then cast, pending = nil, nil end
+            if next(RUN.armed) ~= nil then pcall(RUN.check, BBB, event == "BAG_UPDATE_DELAYED") end
         end)
+        RUN.frame = frame
         for _, event in ipairs(UNIT_EVENTS) do
             if callable(frame.RegisterUnitEvent) then
                 pcall(frame.RegisterUnitEvent, frame, event, "player")

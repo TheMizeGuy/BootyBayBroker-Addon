@@ -138,7 +138,7 @@ local function bookSource(p, entry, carried)
     local how
     if learn.kind == "trainer" then
         how = { kind = "trainer", skill = entry.from, seen = learn.seen == true,
-            fee = learn.fee, at = learn.at }
+            fee = learn.fee, at = learn.at, shared = learn.shared == true or nil }
     elseif learn.kind == "scroll" then
         how = itemLearn(entry.from, learn.item, carried, learn.bop)
     end
@@ -251,7 +251,8 @@ function BBB:CraftLearnCost(learn, memo)
     if learn.kind == "trainer" then
         local fee = learn.seen == true and whole(learn.fee, 0) or nil
         if fee == nil then return nil end
-        return { copper = fee, basis = "trainer", at = whole(learn.at, 1) }
+        return { copper = fee, basis = "trainer", at = whole(learn.at, 1),
+            shared = learn.shared == true or nil }
     end
     if learn.kind == "item" and learn.held == true then return { copper = 0, basis = "held" } end
     if learn.kind == "item" and whole(learn.item, 1) ~= nil then

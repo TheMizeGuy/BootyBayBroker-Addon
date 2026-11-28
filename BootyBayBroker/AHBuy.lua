@@ -723,6 +723,9 @@ local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
         eligible = eligible,
         ownUnits = ownUnits,
         aboveCapUnits = aboveCap,
+        -- The units the fill walked, cheapest first, so a fill's step reads this solve's own
+        -- reading of the rows and no second one.
+        ladder = units,
     }
 end
 
@@ -1583,12 +1586,94 @@ local function rowUnitCopper(row)
     return total / count
 end
 
+-- A FILL'S STEP: the first listing of the fill, cheapest first, priced at least the player's
+-- bait percent over the fill's first unit and reached by the fill. A press buys the units under
+-- it; the rest is the next press's own fill, shown before it. A bait is not passed here: its
+-- cheap units are the part. Off with the bait switch, and where the rule does not load.
+-- `began`: per item, the lowest unit price a press started buying a cheap part at, for the
+-- session (a stale low price only adds a question). `cut`: the lines whose fill was cut this
+-- visit, since a line is cut once a visit and its rest is one fill, held to `began` by check 8c.
+local fillStep = { began = {}, cut = {} }
+
+-- The part of `solved` under its step, or nil where the fill has no step or line `uid` was
+-- cut this visit.
+function fillStep.part(self, solved, uid)
+    if uid ~= nil and fillStep.cut[uid] then return nil end
+    local okPercent, percent = guarded(self.BaitPercent, self)
+    percent = okPercent and tonumber(percent) or nil
+    local ladder = type(solved) == "table" and solved.ladder or nil
+    local wanted = type(solved) == "table" and tonumber(solved.quantity) or nil
+    if percent == nil or percent < 1 or wanted == nil or type(ladder) ~= "table"
+        or ladder[1] == nil then
+        return nil
+    end
+    local first = ladder[1].unit
+    local step = productSafe(first, 100 + percent) and first * (100 + percent) or nil
+    local left, took, total, top = wanted, 0, 0, 0
+    for _, entry in ipairs(ladder) do
+        if left <= 0 then return nil end
+        -- A price the step cannot be compared with exactly is past it.
+        local past = not productSafe(entry.unit, 100)
+            or (step == nil and entry.unit > first)
+            or (step ~= nil and entry.unit * 100 >= step)
+        if past then
+            if took < 1 then return nil end
+            return { quantity = took, totalCopper = total, marginalUnitCopper = top,
+                restQuantity = wanted - took, restUnitCopper = entry.unit }
+        end
+        local take = math.min(entry.quantity, left)
+        took, total, top, left = took + take, total + entry.unit * take, entry.unit, left - take
+    end
+    return nil
+end
+
+-- The lowest unit price this session's presses started buying item `itemId`'s cheap part at.
+function fillStep.beganFor(itemId)
+    return itemId ~= nil and fillStep.began[itemId] or nil
+end
+
+function fillStep.note(self, request)
+    local shown = request.shownFill
+    if request.lane ~= "local" or type(shown) ~= "table"
+        or (tonumber(shown.restQuantity) or 0) < 1 then
+        return
+    end
+    local unit = tonumber(shown.cheapestUnitCopper)
+    local okLine, line = guarded(self.ShoppingLocalLine, self, request.taskUid)
+    local itemId = okLine and type(line) == "table" and tonumber(line.itemId) or nil
+    if unit == nil or unit < 1 or itemId == nil then return end
+    local before = fillStep.beganFor(itemId)
+    if before == nil or unit < before then fillStep.began[itemId] = unit end
+    -- A line's cut is kept only while the house's close can end it.
+    if fillStep.hearsClose() then fillStep.cut[request.taskUid] = true end
+end
+
+-- Whether the house's close is heard, on one frame of the lane's own made at most once (the
+-- fan-out would re-register events other files bind bare); the close ends the visit's cuts.
+function fillStep.hearsClose()
+    if fillStep.frame == nil then
+        fillStep.frame = false
+        local ok, frame = false, nil
+        if callable(_G.CreateFrame) then ok, frame = pcall(_G.CreateFrame, "Frame") end
+        if ok and type(frame) == "table" and callable(frame.RegisterEvent)
+            and callable(frame.SetScript)
+            and pcall(frame.SetScript, frame, "OnEvent", function() fillStep.cut = {} end) then
+            fillStep.frame = frame
+            fillStep.listening = pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_CLOSED")
+        end
+    end
+    return fillStep.listening == true
+end
+
 --- The fill a first press asks for on a line of the player's own list with no max price
 --- (Retail and WoW Forever), over the commodity rows the client holds: the cheapest units
---- other sellers list, as many as the line still wants and the remaining shown allows.
+--- other sellers list, as many as the line still wants and the remaining shown allows, and
+--- of those only the units under the fill's step where it has one (`fillStep`).
 --- Arithmetic over the client's response, never a query. `request` is `{ taskUid, row,
 --- shownRemaining? }`; answers `{ quantity, totalCopper, marginalUnitCopper,
---- cheapestUnitCopper }`, or nil and the solve's refusal.
+--- cheapestUnitCopper }`, with `restQuantity` and `restUnitCopper` (the units the fill
+--- takes past its step and the price they start from) where the press stops at one, or nil
+--- and the solve's refusal.
 function BBB:AHBuyFill(request)
     if type(request) ~= "table" or not updatedClient(self) then return nil, "client_error" end
     local row = request.row
@@ -1611,9 +1696,16 @@ function BBB:AHBuyFill(request)
     local solved, why, detail = solveCommodityFill(self, itemId, math.huge, math.floor(bound),
         nil)
     if not solved then return nil, why, detail end
-    return { quantity = solved.quantity, totalCopper = solved.totalCopper,
+    local fill = { quantity = solved.quantity, totalCopper = solved.totalCopper,
         marginalUnitCopper = solved.marginalUnitCopper,
         cheapestUnitCopper = solved.cheapestUnitCopper }
+    local part = fillStep.part(self, solved, request.taskUid)
+    if part ~= nil then
+        fill.quantity, fill.totalCopper = part.quantity, part.totalCopper
+        fill.marginalUnitCopper = part.marginalUnitCopper
+        fill.restQuantity, fill.restUnitCopper = part.restQuantity, part.restUnitCopper
+    end
+    return fill
 end
 
 -- What such a line buys under, read at L3: a standing purchase's own offer and ceiling,
@@ -1783,6 +1875,7 @@ localInputs = function(self, request, uid)
         -- A fill the press showed, on a line with no max price: its total and quantity.
         ceiling = ceiling,
         fillQuantity = fillQuantity,
+        fillBegan = ceiling ~= nil and fillStep.beganFor(tonumber(line.itemId)) or nil,
     }
 end
 
@@ -2151,16 +2244,22 @@ sharedChecks = function(self, request, uid, row, inputs)
             }
         end
         -- A fill the press shows with nothing held for the item: its dearest unit against
-        -- its cheapest, asked before the first press, answered by a yes naming both.
+        -- its cheapest, or against the price this session's presses started buying the item's
+        -- cheap part at (`fillStep`), asked before the first press, answered by a yes naming
+        -- both.
         if offered and heldCopper == nil and fill ~= nil and inputs.ceiling ~= nil
             and standingFrozenQuantity(uid) == nil then
             local cheapest = tonumber(fill.cheapestUnitCopper)
+            local began = tonumber(inputs.fillBegan)
+            local fromBegan = began ~= nil and (cheapest == nil or began < cheapest)
+            if fromBegan then cheapest = began end
             if cheapest ~= nil and productSafe(cheapest, multiple)
                 and capCopper > cheapest * multiple
                 and not (given and given.kind ~= "held" and given.held == cheapest
                     and given.cap == capCopper) then
                 return nil, "cap_over_held", { capCopper = capCopper, heldCopper = cheapest,
-                    multiple = multiple, offer = true, fill = true, spread = true }
+                    multiple = multiple, offer = true, fill = true, spread = true,
+                    began = fromBegan or nil }
             end
         end
         if not offered and heldCopper == nil and request.held ~= nil
@@ -4055,6 +4154,7 @@ function BBB:AHBuyCommit(request)
     local calls = buyCalls
     request.committing = true
     local ok, why, detail = commitPress(self, request)
+    if ok then fillStep.note(self, request) end
     local pressed = request.unprovenPressed
     request.committing, request.unprovenPressed = nil, nil
     if pressed and buyCalls == calls and callable(self.WatchDealUnprovenReleased) then

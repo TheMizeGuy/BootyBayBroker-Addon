@@ -3016,6 +3016,20 @@ end
 -- before it, since a player may never have run those; an entry no client reads any more is
 -- dropped.
 BBB.WHATS_NEW = {
+    { version = "0.82.6", lines = {
+        { forever = true, text = function()
+            return BBB.LocaleLabel("WHATS_NEW_SIDE_POINTS",
+                "Leveling: a step that makes its own materials counts the points those crafts give.")
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_LADDER_STEP",
+                "Shopping buys the cheaper listings first and shows what the rest costs.")
+        end },
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_KNOWN_BY",
+                "To learn names your other characters that already know a recipe.")
+        end },
+    } },
     { version = "0.82.2", lines = {
         { forever = true, text = function()
             return BBB.LocaleLabel("WHATS_NEW_STEP_BANNER",

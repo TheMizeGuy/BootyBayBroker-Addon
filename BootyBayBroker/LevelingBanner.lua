@@ -925,6 +925,12 @@ function UI.LevelingBannerFrame()
     return F.frame
 end
 
+--- The profession and the key of the current step the banner shows on screen now, or nil.
+function UI.LevelingBannerShows()
+    if F.frame == nil or not F.visible() or F.view ~= 1 then return nil end
+    return F.line, F.currentKey
+end
+
 --- `/bbb step`: the banner shown, or hidden where it stands, through its Settings switch.
 --- Answers whether it moved.
 function BBB.LevelingBannerToggle()

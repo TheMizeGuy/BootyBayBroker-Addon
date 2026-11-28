@@ -91,6 +91,51 @@ local M = { auction = { buyout = true, market = true }, reads = setmetatable({},
 -- The worn slots a tool is looked for in: the paper doll's nineteen.
 M.WORN_SLOTS = 19
 
+-- The play that turns a step's expected crafts into whole casts enough for its points, and the
+-- order a player casts a step's side crafts in.
+M.wholeCasts = BBB.LevelingSolver and BBB.LevelingSolver.wholeCasts
+M.castOrder = BBB.LevelingSolver and BBB.LevelingSolver.castOrder
+
+-- The route's whole stock as its lines draw it: the units its earlier steps made first, then the
+-- bags `haveFor(item)` counts and the units bought and still in the mail. The plans and M.rows
+-- keep this one account, so the stock a plan's side casts count on is what its lines then draw.
+function M.stockOf(haveFor)
+    return { haveFor = haveFor, made = {}, bag = {}, bags = {}, mail = {}, start = {} }
+end
+
+-- What is left in the bags and the mail of an item, read once.
+function M.stockBag(st, item)
+    if st.start[item] == nil then
+        local n = floor((tonumber(st.haveFor(item)) or 0) + EPS)
+        st.bags[item], st.mail[item] = n > 0 and n or 0, M.coming(item)
+        st.start[item] = st.bags[item] + st.mail[item]
+        st.bag[item] = st.start[item]
+    end
+    return st.bag[item]
+end
+
+-- The whole units of an item on hand now: made by earlier steps, and in the bags or the mail.
+function M.stockOn(st, item)
+    return (st.made[item] or 0) + M.stockBag(st, item)
+end
+
+-- A line of `count` drawn: the made units first, then the bags. Answers what it took of each
+-- and what is still short.
+function M.stockDraw(st, item, count)
+    local made, bag = st.made[item] or 0, M.stockBag(st, item)
+    local fromMade = count < made and count or made
+    local fromBag = count - fromMade
+    if fromBag > bag then fromBag = bag end
+    st.made[item], st.bag[item] = made - fromMade, bag - fromBag
+    return fromMade, fromBag, count - fromMade - fromBag
+end
+
+-- What a step leaves for those after it: its product and what its side crafts make past its lines.
+function M.stockLeave(st, plan)
+    if plan.output then st.made[plan.output.item] = (st.made[plan.output.item] or 0) + plan.output.qty end
+    for item, n in pairs(plan.left or {}) do st.made[item] = (st.made[item] or 0) + n end
+end
+
 -- The route's pace: what a second of casting is charged, in copper, under each word.
 -- Cheapest charges nothing, so its share of the surplus is none and what a vendor pays still
 -- only covers a product's own cost; it trades no money for fewer steps either. Balanced is
@@ -454,6 +499,32 @@ local function hold(c, lineId, spans, endSkill, pricing, options)
         -- Too long to store: an older route must not come back after a reload.
         if not (ok and written == true) then pcall(BBB.LevelingSetHeld, BBB, lineId, nil) end
     end
+end
+
+-- A cooldown cast the held route still names where the walk no longer casts it (cast, its
+-- cooldown running again, or no longer to be made): the held route becomes the route the walk
+-- walked, so the page shows that route and its next paint walks the same.
+function M.spendCasts(c, ctx, eval)
+    local held, bySpell = c.held, ctx.line and ctx.line.bySpell
+    if type(held) ~= "table" or type(bySpell) ~= "table" or type(eval) ~= "table" then return end
+    local cast = type(eval.cooldown) == "table" and eval.cooldown.recipe or nil
+    local spent = false
+    for _, span in ipairs(held) do
+        local book = bySpell[span.recipe]
+        if book ~= nil and book.cooldown ~= nil and span.to > ctx.skill and span.recipe ~= cast then spent = true end
+    end
+    if not spent then return end
+    local out = {}
+    for _, span in ipairs(held) do
+        local book = bySpell[span.recipe]
+        if span.to <= ctx.skill and not (book ~= nil and book.cooldown ~= nil) then
+            out[#out + 1] = { recipe = span.recipe, from = span.from, to = span.to }
+        end
+    end
+    for _, step in ipairs(eval.steps or {}) do
+        if not step.gap then out[#out + 1] = { recipe = step.recipe, from = step.from, to = step.to } end
+    end
+    hold(c, ctx.lineId, out, c.heldEnd, c.heldPricing, c.heldOptions)
 end
 
 -- The held spans, read from the store with the end, the pricing and the options they were
@@ -838,6 +909,14 @@ local function learnState(ctx, r)
     if ctx.visitFull and ctx.trainerTop ~= nil and from <= ctx.trainerTop then
         return "not_at_trainer"
     end
+    -- A fee another character of this side saw a trainer ask counts as seen, and says whose.
+    local sSkill, sFee, sAt = nil, nil, nil
+    if not ctx.preview then sSkill, sFee, sAt = ask(BBB.LevelingTrainerFeeSeenElsewhere, BBB, spell) end
+    sSkill, sFee = whole(tonumber(sSkill), 0), whole(tonumber(sFee), 0)
+    if sSkill ~= nil and sFee ~= nil then
+        return "trainer", sSkill > 1 and sSkill or 1, ctx.priced and sFee or 0,
+            { kind = "trainer", seen = true, skill = sSkill, fee = sFee, at = sAt, shared = true }
+    end
     return "unseen", from, 0, { kind = "trainer", seen = false, skill = from }
 end
 
@@ -851,7 +930,7 @@ local function recipeState(ctx, r)
         local made = r.output and (r.output.item or r.output[1]) or nil
         if made ~= nil and opts.buy[made] then return "buy_ready" end
     end
-    if r.cooldown ~= nil then return "cooldown" end
+    if r.cooldown ~= nil and not ctx.known[r.spell] then return "cooldown" end
     if r.place ~= nil then return "place" end
     if ctx.mismatched[r.spell] then return "mismatch" end
     return learnState(ctx, r)
@@ -940,6 +1019,27 @@ function M.toolOf(ctx, category)
     return st or nil
 end
 
+-- Whether a known cooldown recipe may be cast once now: "ready" where this character's
+-- stored reading (Professions.lua's) says its cooldown has ended and the skill is below the
+-- rank trained, "waiting" where it has not ended, "ceiling" at the rank's ceiling, where no
+-- point comes, and "unread" where nothing was read. Read once a paint, with no client call
+-- but the server clock.
+function M.cooldownOf(ctx, spell)
+    if ctx.cooldowns == nil then
+        local ok, read = false, nil
+        if callable(BBB.ProfessionCooldowns) then ok, read = pcall(BBB.ProfessionCooldowns, BBB) end
+        ctx.cooldowns = ok and type(read) == "table" and read or {}
+        local okNow, now = false, nil
+        if callable(BBB.ServerNow) then okNow, now = pcall(BBB.ServerNow, BBB) end
+        ctx.cooldownNow = okNow and tonumber(M.plain(now)) or nil
+    end
+    local at = tonumber(ctx.cooldowns[spell])
+    if at == nil or ctx.cooldownNow == nil then return "unread" end
+    if at > ctx.cooldownNow then return "waiting" end
+    if ctx.maxRank ~= nil and ctx.skill >= ctx.maxRank then return "ceiling" end
+    return "ready"
+end
+
 -- The solver's instance for the line, priced through the paint's memo or (`priced`
 -- false) with every item free, for counts with no figure. `ctx.info[spell]` keeps what
 -- the view needs per recipe; `instance.states` names every book recipe's state.
@@ -982,6 +1082,11 @@ local function buildInstance(ctx)
                     oneOffs[tool.key] = { fee = tool.fee }
                     ctx.oneOffSig[tool.key] = tool.sig
                 end
+            end
+            -- A known cooldown recipe: cast once at the skill where its reading says it is ready.
+            if r.cooldown ~= nil then
+                rec.cooldown = M.cooldownOf(ctx, r.spell)
+                if rec.cooldown ~= "ready" then states[r.spell] = "cooldown" end
             end
             recipes[#recipes + 1] = rec
             -- The view's measure of a recipe's time, at CAST_COPPER whatever the pace.
@@ -1027,7 +1132,7 @@ end
 function M.keepOf(recipes, items)
     local keep = KEEP
     for _, rec in ipairs(recipes) do
-        local out = not M.outside[rec.state] and rec.output or nil
+        local out = not M.outside[rec.state] and rec.cooldown == nil and rec.output or nil
         local vend = out and items[out.item] and out.qty * items[out.item].sell or 0
         if vend > 0 and keep * vend > KEEP_OF_EFFORT * rec.effort then
             keep = KEEP_OF_EFFORT * rec.effort / vend
@@ -1076,7 +1181,8 @@ function M.greenBars(ctx, recipes, items)
     -- How many recipes give each point without being green.
     local step = {}
     for _, rec in ipairs(recipes) do
-        local at = firstOf(rec, rec.from > skill and rec.from or skill)
+        -- A cooldown recipe gives a point once at most: it leaves no other recipe's point green.
+        local at = rec.cooldown == nil and firstOf(rec, rec.from > skill and rec.from or skill) or nil
         local stop = M.greenAt(rec.yellow, rec.grey)
         if stop > target then stop = target end
         if at ~= nil and at < stop then
@@ -1122,6 +1228,7 @@ local function signatures(ctx, instance)
         local from = rec.state == "known" and "" or rec.from
         local learn = ctx.info[rec.id] and ctx.info[rec.id].learn
         local how = learn and learn.sig or (rec.state .. ":" .. rec.fee)
+        if rec.cooldown ~= nil then how = how .. ":" .. rec.cooldown end
         parts[#parts + 1] = rec.id .. ":" .. how .. ":" .. from
         if learn and learn.held then bags[#bags + 1] = "r" .. learn.item end
     end
@@ -1550,6 +1657,37 @@ end
 
 -- ── The walk's own figures per row ──────────────────────────────────────────
 
+-- The book recipe that makes a side craft: this line's, else another profession's or the game's
+-- own conversion, as the route took it in.
+function M.makerOf(ctx, recipe)
+    local info = ctx.info[recipe]
+    local bySpell = type(ctx.line.bySpell) == "table" and ctx.line.bySpell or {}
+    return (info and info.book) or bySpell[recipe]
+end
+
+-- What one cast of a recipe takes, by item.
+function M.takesOf(r)
+    local takes = {}
+    for _, g in ipairs(r and r.reagents or {}) do
+        local item = g.item or g[1]
+        takes[item] = (takes[item] or 0) + (g.qty or g[2])
+    end
+    return takes
+end
+
+-- A step's side crafts in the order a player casts them (LevelingSolver.castOrder): a maker
+-- before the maker that takes its product, ties in the walk's order.
+function M.inCastOrder(ctx, sides)
+    if #sides < 2 or M.castOrder == nil then return sides end
+    local spec = {}
+    for i, side in ipairs(sides) do
+        spec[i] = { item = side.item, takes = M.takesOf(M.makerOf(ctx, side.recipe)) }
+    end
+    local out = {}
+    for k, i in ipairs(M.castOrder(spec)) do out[k] = sides[i] end
+    return out
+end
+
 -- Each display span's share of the walk step it lies in: the step's cost and its side
 -- crafts split by expected crafts, the cost's rounding on the last piece, so the pieces
 -- add up to the step and the steps with the fees to the net. The runner-up is the whole
@@ -1584,7 +1722,14 @@ local function piecesOf(ctx, spans, eval)
                 for _, mk in ipairs(es.makes or {}) do
                     sides[#sides + 1] = { recipe = mk.recipe, item = mk.item, crafts = mk.crafts * share }
                 end
-                out[m.k] = { cost = cost, sides = sides, step = es, last = i == #members }
+                sides = M.inCastOrder(ctx, sides)
+                -- Where side casts or a cooldown cast share its points, the walk's crafts.
+                local crafts, var
+                if es.sided then
+                    crafts, var = (tonumber(es.crafts) or 0) * share, (tonumber(es.craftVar) or 0) * share
+                end
+                out[m.k] = { cost = cost, sides = sides, step = es, last = i == #members, crafts = crafts,
+                    var = var }
             end
         end
     end
@@ -1609,9 +1754,10 @@ local function piecesOf(ctx, spans, eval)
 end
 
 -- What one display span takes from the bags or buys, in expected units: the recipe's own
--- reagents, less what its side crafts make of them, plus what those side crafts take (the
--- deepest maker last in the solver's order, so it is undone first). `{ { item, qty } }` in
--- the recipe's order, then the side crafts' new items; nothing for an item made in full.
+-- reagents, less what its side crafts make of them, plus what those side crafts take (walked
+-- back from the order they are cast in, so a maker's product is undone before its feeder's).
+-- `{ { item, qty } }` in the recipe's order, then the side crafts' new items; nothing for an
+-- item made in full. Then what the side crafts make past what the span takes, by item.
 local function rawNeeds(ctx, r, crafts, sides)
     local qty, order = {}, {}
     local function add(item, n)
@@ -1632,11 +1778,15 @@ local function rawNeeds(ctx, r, crafts, sides)
             for _, g in ipairs(maker.reagents) do add(g.item or g[1], (g.qty or g[2]) * side.crafts) end
         end
     end
-    local out = {}
+    local out, left = {}, {}
     for _, item in ipairs(order) do
-        if qty[item] > EPS then out[#out + 1] = { item = item, qty = qty[item] } end
+        if qty[item] > EPS then
+            out[#out + 1] = { item = item, qty = qty[item] }
+        elseif qty[item] < -EPS then
+            left[item] = -qty[item]
+        end
     end
-    return out
+    return out, left
 end
 
 local function queueCap()
@@ -1688,25 +1838,17 @@ end
 -- what the bags and earlier steps left for it, what is short), and one row per item the
 -- steps take from the bags or buy, then one for each unheld recipe item, station item and
 -- tool the route pays for, never one that binds when picked up. A line draws on the units an
--- earlier step made before the bags, as the walk does, so a row's `have` is the bag units
--- the route takes and its `buy` the lines' shorts; its margin is the walk's own for the item
--- at nine runs in ten, which the bags past the route's need cover first. The page's rows and
+-- earlier step made before the bags, as the walk does, through the account the plans drew on
+-- (M.stockOf), so a row's `have` is the bag units the route takes and its `buy` the lines'
+-- shorts; its margin is the walk's own for the item at nine runs in ten, which the bags past the
+-- route's need cover first. The page's rows and
 -- Shop missing's list are both this. Units bought and still in the mail count as held: a
 -- row's `coming` is how many there are, its `fromMail` how many of its `have` they are.
 -- With `last`, only the display steps up to that one are walked, and a margin is the walk's
 -- over them: each step's units bought vary as its crafts do.
 function M.rows(c, haveFor, carried, last)
-    local start, bag, made, used, buy, order, lines = {}, {}, {}, {}, {}, {}, {}
-    local bags, mail, spread = {}, {}, {}
-    local function held(item)
-        if start[item] == nil then
-            local n = floor((tonumber(haveFor(item)) or 0) + EPS)
-            bags[item], mail[item] = n > 0 and n or 0, M.coming(item)
-            start[item] = bags[item] + mail[item]
-            bag[item] = start[item]
-        end
-        return bag[item]
-    end
+    local st = M.stockOf(haveFor)
+    local used, buy, order, lines, spread = {}, {}, {}, {}, {}
     for k in ipairs(c.display or {}) do
         if last ~= nil and k > last then break end
         local plan = c.plans and c.plans[k]
@@ -1714,14 +1856,11 @@ function M.rows(c, haveFor, carried, last)
             local out = {}
             for i, need in ipairs(plan.needs) do
                 local item, count = need.item, need.qty
-                local fromBag, pool = held(item), made[item] or 0
-                local have = fromBag + pool
+                local pool = st.made[item] or 0
+                local have = M.stockBag(st, item) + pool
                 -- A craft draws on the bags alone: what of the line they hold, never the mail.
-                local inBags = bags[item] - (used[item] or 0)
-                local fromMade = count < pool and count or pool
-                if fromBag > count - fromMade then fromBag = count - fromMade end
-                local short = count - fromBag - fromMade
-                bag[item], made[item] = bag[item] - fromBag, pool - fromMade
+                local inBags = st.bags[item] - (used[item] or 0)
+                local fromMade, fromBag, short = M.stockDraw(st, item, count)
                 if used[item] == nil then
                     used[item], buy[item] = 0, 0
                     order[#order + 1] = item
@@ -1738,11 +1877,10 @@ function M.rows(c, haveFor, carried, last)
                     carried = (inBags > 0 and inBags or 0) + pool }
             end
             lines[k] = out
-            if plan.output then
-                made[plan.output.item] = (made[plan.output.item] or 0) + plan.output.qty
-            end
+            M.stockLeave(st, plan)
         end
     end
+    local start, bags, mail = st.start, st.bags, st.mail
     local rows, seen = {}, {}
     local walked = c.eval and c.eval.items or {}
     for _, item in ipairs(order) do
@@ -1897,7 +2035,9 @@ function M.paceModel(ctx, c, lib, vm)
     local text = heldText(spans, ctx.target, "b", "")
     local key = tostring(c.walkKey) .. "|" .. text
     if c.paceKey ~= key then
-        local walked = #spans > 0 and lib.evaluate(ctx.instance, spans, true) or nil
+        -- Walked under Balanced's own instance: what a route makes on the way for its points
+        -- turns on what its casting is charged, so this is Balanced's money as its page says it.
+        local walked = #spans > 0 and lib.evaluate(M.balancedInstance(ctx, ctx.instance), spans, true) or nil
         c.paceKey, c.paceWalk = key, type(walked) == "table" and walked or false
     end
     local w = c.paceWalk
@@ -1907,7 +2047,7 @@ function M.paceModel(ctx, c, lib, vm)
     vm.pace = { pace = opts.pace, net = vm.totals.net, seconds = vm.totals.seconds,
         balancedNet = w.totals.net + (tonumber(vm.totals.ranks) or 0)
             - M.madeFees(ctx, spans, w).total,
-        balancedSeconds = M.walkSeconds(ctx, w),
+        balancedSeconds = M.walkSeconds({ instance = { rate = CAST_COPPER }, info = ctx.info }, w),
         same = heldText(trimmed(c.held or {}, ctx.skill, ctx.target), ctx.target, "b", "") == text }
 end
 
@@ -1988,30 +2128,60 @@ function M.rankInto(ctx, rank, ceiling, priced, acc)
     return fee
 end
 
--- One display span's whole counts: the crafts the page says it takes (its expected crafts
--- rounded, never under its points), the whole side crafts those need, rounded up, and what
--- all of them take from the bags or buy, each rounded up to whole units (`needs` in
--- rawNeeds' order, `use` by item). The step's lines and the stock carried past it are these.
-local function planOf(ctx, span, piece)
+-- A side craft's chance of a point at s: its own recipe's where it is of this line, none where
+-- another profession or the game's own conversion makes it.
+function M.sideChance(ctx, recipe, s)
+    local info = ctx.info[recipe]
+    if info == nil or info.maker ~= nil or info.state == "convert" or info.book == nil then return 0 end
+    return chanceOf(s, info.book)
+end
+
+-- One display span's whole counts: the crafts the page says it takes and the side crafts they
+-- need, whole casts enough for its points (M.wholeCasts: its side crafts in the order they are
+-- cast, each cast at its chance where it is cast, the play stopping at the cast that reaches the
+-- span's end once its recipe has crafted once), and what all of them take from the bags or buy,
+-- each rounded up to whole units (`needs` in rawNeeds' order, `use` by item), with what the side
+-- crafts make past it (`left` by item). Stock first: a side craft is cast only for units the whole
+-- stock on hand when the span begins (`stock`, M.stockOf's account: what earlier steps made, then
+-- the bags) does not cover, for all of them where nothing sells its product, and never under its
+-- maker's learn skill. `start` is what a cooldown cast just before it left of its own point. The
+-- step's lines and the stock carried past it are these.
+local function planOf(ctx, span, piece, start, stock)
     local r = ctx.info[span.recipe].book
     local crafts, var = stepCrafts(r, span.from, span.to)
-    local shown = roundHalf(crafts)
-    if shown < span.to - span.from then shown = span.to - span.from end
-    local scale = crafts > 0 and shown / crafts or 1
+    -- A point takes a craft at least, unless side casts or a cooldown cast share its points.
+    local least = span.to - span.from
+    if piece.crafts ~= nil then crafts, var, least = piece.crafts, piece.var, 1 end
+    local cast = piece.step ~= nil and piece.step.cooldown == true
+    local items = ctx.instance.items
+    local play, onHand = {}, {}
+    for i, side in ipairs(piece.sides) do
+        local maker, info = M.makerOf(ctx, side.recipe), ctx.info[side.recipe]
+        local out = maker and maker.output
+        play[i] = { per = crafts > 0 and side.crafts / crafts or 0,
+            chance = function(s) return M.sideChance(ctx, side.recipe, s) end,
+            from = info and info.from or nil, item = side.item, yield = out and (out.qty or out[2]) or 1,
+            takes = M.takesOf(maker), sold = items[side.item] ~= nil and items[side.item].buy ~= nil }
+        if stock ~= nil then onHand[side.item] = M.stockOn(stock, side.item) end
+    end
+    local shown, made, over = M.wholeCasts(span.from, span.to - span.from,
+        function(s) return chanceOf(s, r) end, play, start, cast and 1 or nil, M.takesOf(r),
+        stock ~= nil and onHand or nil)
     local sides = {}
     for i, side in ipairs(piece.sides) do
-        local n = ceilOf(side.crafts * scale)
-        sides[i] = { recipe = side.recipe, item = side.item, crafts = n < 1 and 1 or n }
+        sides[i] = { recipe = side.recipe, item = side.item, crafts = made[i] }
     end
     local needs, use = {}, {}
-    for i, need in ipairs(rawNeeds(ctx, r, shown, sides)) do
+    local raw, left = rawNeeds(ctx, r, shown, sides)
+    for i, need in ipairs(raw) do
         local n = ceilOf(need.qty)
         needs[i], use[need.item] = { item = need.item, qty = n }, n
     end
+    for item, n in pairs(left) do left[item] = floor(n + EPS) end
     local output = r.output and { item = r.output.item or r.output[1],
         qty = (r.output.qty or r.output[2]) * shown } or nil
     return { crafts = crafts, var = var, shown = shown, sides = sides, needs = needs, use = use,
-        output = output }
+        output = output, least = least, left = left, over = cast and over or nil }
 end
 
 -- The tools one display step needs that this character holds none of, its recipe's and its
@@ -2224,9 +2394,15 @@ local function routeModel(ctx, c, eval, totals)
     local spans = c.display
     local items = ctx.instance.items
     local pieces = piecesOf(ctx, spans, eval)
-    local plans = {}
+    local function haveFor(item) return items[item] and items[item].have or 0 end
+    local plans, owed, account = {}, nil, M.stockOf(haveFor)
     for k, span in ipairs(spans) do
-        if not span.gap then plans[k] = planOf(ctx, span, pieces[k] or { sides = {} }) end
+        if not span.gap then
+            local plan = planOf(ctx, span, pieces[k] or { sides = {} }, owed, account)
+            plans[k], owed = plan, plan.over
+            for _, need in ipairs(plan.needs) do M.stockDraw(account, need.item, need.qty) end
+            M.stockLeave(account, plan)
+        end
     end
     c.plans = plans
     local steps, learned, stationed = {}, {}, {}
@@ -2255,17 +2431,12 @@ local function routeModel(ctx, c, eval, totals)
             -- detail is this many crafts' worth, so its lines multiply out.
             local crafts, var, shown = plan.crafts, plan.var, plan.shown
             local points = span.to - span.from
+            local least = plan.least or points
             local crafts90 = ceilOf(crafts + Z90 * sqrt(var))
-            if crafts90 < points then crafts90 = points end
+            if crafts90 < least then crafts90 = least end
+            if crafts90 < shown then crafts90 = shown end
             local cFrom, cTo = chanceOf(span.from, r), chanceOf(span.to - 1, r)
-            local queue
-            if var <= 0 then
-                queue = points
-            else
-                queue = roundHalf(crafts)
-                if queue > crafts90 then queue = crafts90 end
-                if queue < 1 then queue = 1 end
-            end
+            local queue = shown
             if queue > queueCap() then queue = queueCap() end
             step = {
                 key = "s:" .. span.recipe .. ":" .. span.to, from = span.from, to = span.to,
@@ -2274,6 +2445,7 @@ local function routeModel(ctx, c, eval, totals)
                 craftsShown = shown, queueCrafts = queue, chanceFrom = cFrom, chanceTo = cTo,
                 longShot = cTo <= LEVELING_LONG_SHOT, known = info.state == "known",
                 cost = priced and piece.cost and piece.cost - (madeFees[k] or 0) or nil, marks = {},
+                cooldown = piece.step and piece.step.cooldown or nil,
             }
             if step.longShot and cTo > 0 then step.longShotCrafts = roundHalf(1 / cTo) end
             step.seconds = M.secondsOf(ctx, crafts, info, piece.sides)
@@ -2302,7 +2474,7 @@ local function routeModel(ctx, c, eval, totals)
                 learned[span.recipe] = true
                 if learn.kind == "trainer" then
                     step.learn = { kind = "trainer", seen = learn.seen, skill = learn.skill,
-                        fee = priced and learn.fee or nil, at = learn.at }
+                        fee = priced and learn.fee or nil, at = learn.at, shared = learn.shared }
                     step.marks[#step.marks + 1] = "learn"
                     if not learn.seen then
                         unseenFees[span.recipe] = true
@@ -2335,8 +2507,15 @@ local function routeModel(ctx, c, eval, totals)
                     figure = priced and station.figure or nil, at = k }
                 if station.figure then figures[#figures + 1] = station.figure end
             end
+            -- The side crafts the step casts: one the stock before it covers is not made.
+            local sidesMade = {}
+            for i, side in ipairs(piece.sides) do
+                if plan.sides[i].crafts > 0 then sidesMade[#sidesMade + 1] = { side = side, i = i } end
+            end
+            local castSides = {}
+            for j, m in ipairs(sidesMade) do castSides[j] = m.side end
             -- The tools it needs and the character holds none of.
-            local tools, toolsMade = M.stepTools(ctx, r, piece.sides, span, steps, eval, priced, toolAcc)
+            local tools, toolsMade = M.stepTools(ctx, r, castSides, span, steps, eval, priced, toolAcc)
             if tools ~= nil then
                 step.tools = tools
                 step.marks[#step.marks + 1] = "tool"
@@ -2344,16 +2523,19 @@ local function routeModel(ctx, c, eval, totals)
             step.toolsMade = toolsMade
             -- What to make first for this step, in the order to make it: whole crafts,
             -- enough for the crafts shown.
-            if #piece.sides > 0 then
+            if #sidesMade > 0 then
                 step.sideCrafts = {}
-                for i, side in ipairs(piece.sides) do
+                for _, m in ipairs(sidesMade) do
+                    local side, i = m.side, m.i
                     local sideInfo = ctx.info[side.recipe]
                     local n = plan.sides[i].crafts
                     if n > queueCap() then n = queueCap() end
                     -- Buyable where a figure prices the item: then the player may buy it
                     -- ready-made instead.
+                    local left = plan.left[side.item]
                     local entry = { recipe = side.recipe, item = side.item,
                         name = spellName(side.recipe), crafts = side.crafts, queueCrafts = n,
+                        left = left ~= nil and left > 0 and left or nil,
                         known = sideInfo ~= nil and sideInfo.state == "known",
                         buyable = priced and items[side.item] ~= nil and items[side.item].buy ~= nil }
                     -- Made in another profession, which the line names; or the game's own
@@ -2436,8 +2618,7 @@ local function routeModel(ctx, c, eval, totals)
         vm.toolsUnpriced = { steps = toolAcc.unpriced, items = toolAcc.items }
     end
     c.extras, c.figures, c.except = extras, ctx.figures, ctx.pricing.except
-    local walked = M.rows(c, function(item) return items[item] and items[item].have or 0 end,
-        ctx.carried)
+    local walked = M.rows(c, haveFor, ctx.carried)
     for k, step in ipairs(steps) do
         if walked.lines[k] then
             step.materials = {}
@@ -3384,6 +3565,7 @@ local function buildModel(ctx, c, lib)
     ctx.unpriced, ctx.mine = c.leftOut and c.leftOut.bands or nil, c.leftOut and c.leftOut.mine or nil
     ctx.gated = c.leftOut and c.leftOut.gated or nil
     c.heldSkill = ctx.skill
+    M.spendCasts(c, ctx, eval)
     -- A quiet build's route held is the page's, which may start below the skill.
     c.display = displaySpans(trimmed(c.held, ctx.skill), ctx.skill, ctx.target, ctx.ceilings)
     c.paintHeld = c.heldText
@@ -4554,6 +4736,11 @@ function BBB:LevelingOnScreen(fn)
     return true
 end
 
+--- Whether the Leveling page shows profession `lineId` on screen now, as the view answers.
+function BBB:LevelingPageShows(lineId)
+    return S.probe ~= nil and onScreen(lineId)
+end
+
 --- The job running now, a fresh solve or the full walk the route's figures wait for: its
 --- profession, the work done, the work cap (a walk has none) and "solve" or "walk"; nil
 --- when none, as while a walk of a forced span runs.
@@ -4731,6 +4918,9 @@ function M.keepPainted(c, line, lineId, name, need, skill)
             if plan.output then
                 made[plan.output.item] = (made[plan.output.item] or 0)
                     + floor(plan.output.qty * share + EPS)
+            end
+            for item, n in pairs(plan.left or {}) do
+                made[item] = (made[item] or 0) + floor(n * share + EPS)
             end
         end
     end

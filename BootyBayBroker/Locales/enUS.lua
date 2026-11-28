@@ -3367,10 +3367,19 @@ L["SHOP_ACK_OFFER_OVER_BUYOUT_WHY"] = "this listing is over %d times your in-gam
 L["SHOP_ACK_FILL_OVER_MARKET_WHY"] = "up to %s each, over %d times your in-game market value."
 L["SHOP_ACK_FILL_OVER_BUYOUT_WHY"] = "up to %s each, over %d times your in-game min buyout."
 L["SHOP_ACK_FILL_SPREAD_WHY"] = "up to %s each, over %d times the cheapest listed."
+-- The same, where an earlier press this session bought the item's cheaper units and stopped
+-- before dearer ones: the first %s is the dearest unit of this fill, %d the multiple (3), and
+-- the second %s the unit price that buying started at (an amount of gold, silver and copper).
+L["SHOP_ACK_FILL_SPREAD_FROM_WHY"] = "up to %s each, over %d times the %s you started buying it at."
 -- On the action bar's context line, after the same fill's quantity and total, before the
 -- first press, where the fill spans more than one price: %s is its dearest unit. A few
 -- words, in lower case.
 L["SHOP_FILL_UP_TO"] = "up to %s each"
+-- In its place where the press buys only the line's cheaper units, the next listing costing
+-- at least the player's bait percent more: %d is how many more the line would take past
+-- them and %s the unit price those start from (the next press shows them). A few words, in
+-- lower case.
+L["SHOP_FILL_REST"] = "%d more from %s"
 -- The commodity two-stage's own line: the modern house charges for a QUOTE the server
 -- returns, so the player reads this line and its money before the second press.
 -- "quoted" rather than "buying": nothing has been bought yet. Between the two presses the
@@ -6789,6 +6798,7 @@ L["CRAFT_LEVEL_SOLVING_COMBAT"] = "Paused in combat."
 -- and the sentences after a press, which name what went on the queue ahead of the step.
 L["CRAFT_LEVEL_MAKE_FIRST"] = "Make %s first"
 L["CRAFT_LEVEL_MAKE_FIRST_LEARN"] = "%s · learn it first"
+L["CRAFT_LEVEL_MAKE_LEFT"] = "%s · %d left over"
 L["CRAFT_LEVEL_MAKE_WITH"] = "%s · with %s"
 L["CRAFT_LEVEL_MAKE_FROM"] = "from %s %s"
 L["CRAFT_LEVEL_QUEUE_HINT_FIRST"] = "Anything it needs crafted first is queued before it."
@@ -8031,6 +8041,11 @@ L["WHATS_NEW_LEVELING_OPTIONS"] = "Leveling: leave a recipe out, or buy a materi
 -- WoW Forever alone: the step banner (LevelingBanner.lua). "Leveling" as above; "/bbb step" is
 -- typed as it stands.
 L["WHATS_NEW_STEP_BANNER"] = "Leveling: /bbb step keeps your current step on a small banner."
+-- Addon 0.82.5. The first is WoW Forever's alone ("Leveling" as above); "Shopping" and "To learn"
+-- are the section's and the view's own names (UI_NAV_SHOPPING, CRAFT_LEARN_TO_LEARN).
+L["WHATS_NEW_SIDE_POINTS"] = "Leveling: a step that makes its own materials counts the points those crafts give."
+L["WHATS_NEW_LADDER_STEP"] = "Shopping buys the cheaper listings first and shows what the rest costs."
+L["WHATS_NEW_KNOWN_BY"] = "To learn names your other characters that already know a recipe."
 
 -- The Leveling route's step banner (LevelingBanner.lua, WoW Forever): its Settings switch
 -- and its hover, the /bbb step help row, the hovers of its two arrows, and the same switch as
@@ -8041,6 +8056,21 @@ L["CMD_HELP_MEANING_STEP"] = "your leveling route's current step on a banner"
 L["CRAFT_LEVEL_BANNER_PREV"] = "Previous step"
 L["CRAFT_LEVEL_BANNER_NEXT"] = "Next step"
 L["CRAFT_LEVEL_BANNER_CHECK"] = "Step banner"
+-- The one chat line of the Leveling route (LevelingObserve.lua, WoW Forever), said once when
+-- a craft of the current step leaves the bags without what one more craft takes: the first
+-- `%s` is the material, the second the step's recipe, both the client's own names. No
+-- figure. Keep it to one chat row: the two names may run to 76 characters together.
+L["CRAFT_LEVEL_RAN_OUT_CHAT"] = "Not enough %s for %s."
+-- The Recipes tab's To learn detail (Crafting.lua, Retail and WoW Forever): the name cell of
+-- the line naming this account's other characters on this realm that already know the
+-- selected recipe; their names follow it in the line's next cell. A short label, as
+-- "Trainer fee" is.
+L["CRAFT_LEARN_KNOWN_BY"] = "Known by"
+-- A trainer's fee another of this account's characters saw (LevelingObserve.lua, WoW Forever),
+-- wherever the fee shows: the Leveling page's step detail and the Recipes tab's To learn detail,
+-- in place of where this character saw it. `%s` is how long ago it was read ("2 h ago").
+L["TRAINER_FEE_SEEN_BY_OTHER"] = "seen by another character · %s"
+L["TRAINER_FEE_BY_OTHER"] = "seen by another character"
 
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────

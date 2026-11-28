@@ -5,7 +5,8 @@
 -- Price reads live here, at the quote tier only (`BBB:ItemUnitValue`), so the view stays off the price fence's allowlist.
 -- Stores in BootyBayBrokerCharDB, never read by the helper: `craftQueue` and `craftTyped`
 -- are player-authored (a write past a cap is refused, never evicted); `craftKnown` is
--- re-creatable, rebuilt from walks of this character's own windows only.
+-- re-creatable, rebuilt from walks of this character's own windows only, and copied into the
+-- account-wide `recipesKnown` on Retail and WoW Forever (below), which the helper never reads.
 -- When no market source is open the paint shows no figure at all, vendor ones included.
 
 local _, BBB = ...
@@ -665,6 +666,180 @@ local function withoutKeys(text, drop)
     return table.concat(out, ",")
 end
 
+-- ── This account's other characters ─────────────────────────────────────────
+-- `global.recipesKnown` (Retail and WoW Forever): each character's copy of its own index,
+-- written wherever the index is and by the identity pass, under the character's key once the
+-- game names it, so another character's To learn view can say who already knows a recipe.
+-- Kept on this computer: nothing uploads, exports, draws or shares it. Re-creatable: a
+-- character's copy comes back at its next login. Past the characters' cap the copy written
+-- longest ago goes, never this character's; a copy holds the index's lines in name order to
+-- the line ceiling and its keys to the key bytes a character, cut at a key, less a line of a
+-- profession the game no longer names.
+local KNOWN_BY = { CHARACTERS = 20, LINES = 24, CHARS = 20000, VERSION = 1, KEY_BYTES = 160 }
+
+function KNOWN_BY.cap(name, ceiling)
+    return math.min(cap(name, ceiling), ceiling)
+end
+
+function KNOWN_BY.offered()
+    local read = BBB.GetGameVersion
+    if not callable(read) then return false end
+    local ok, version = pcall(read, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
+-- This character's key, `<REGION>/<Realm>/<Name>`, or nil while the game names none.
+function KNOWN_BY.who()
+    if not callable(BBB.KnownCharacterKey) then return nil end
+    local ok, key = pcall(BBB.KnownCharacterKey, BBB)
+    key = ok and BBB.PlainValue(key) or nil
+    if type(key) ~= "string" or #key > KNOWN_BY.KEY_BYTES or key:find("[|\r\n]")
+        or not key:find("^[^/]+/[^/]+/.") then
+        return nil
+    end
+    return key
+end
+
+-- The store, created only by a write; nil where it holds a shape this build did not write.
+function KNOWN_BY.store(create)
+    local g = BBB.db and BBB.db.global
+    if type(g) ~= "table" then return nil end
+    local store = g.recipesKnown
+    if store == nil then
+        if not create then return nil end
+        store = { v = KNOWN_BY.VERSION }
+        g.recipesKnown = store
+    end
+    if type(store) ~= "table" or store.v ~= KNOWN_BY.VERSION then return nil end
+    return store
+end
+
+-- This character's index as its copy holds it: `{ [line] = keys }` and how many lines.
+function KNOWN_BY.copy()
+    local known = storedKnown() or {}
+    -- A line the game named and no longer names is a profession dropped, as the readers read it.
+    local held = heldProfessions()
+    local names = {}
+    for line, entry in pairs(known) do
+        if validLine(line) and type(entry) == "table" and type(entry.keys) == "string"
+            and not (held ~= nil and entry.held == true and not held[line]) then
+            names[#names + 1] = line
+        end
+    end
+    table.sort(names)
+    local limit = KNOWN_BY.cap("RECIPES_KNOWN_MAX_CHARS", KNOWN_BY.CHARS)
+    local most = KNOWN_BY.cap("RECIPES_KNOWN_MAX_LINES", KNOWN_BY.LINES)
+    local out, count, used = {}, 0, 0
+    for _, line in ipairs(names) do
+        if count >= most or used >= limit then break end
+        local tokens, marker = {}, nil
+        for token in known[line].keys:gmatch("[^,]+") do
+            if token:sub(1, 1) == ">" then
+                marker = token
+            elseif validKey(token:match("^%*(.+)$") or token) then
+                local cost = #token + 1 + (marker and #marker + 1 or 0)
+                if used + cost > limit then
+                    used = limit
+                    break
+                end
+                if marker then tokens[#tokens + 1], marker = marker, nil end
+                tokens[#tokens + 1] = token
+                used = used + cost
+            end
+        end
+        if #tokens > 0 then
+            out[line] = table.concat(tokens, ",")
+            count = count + 1
+        end
+    end
+    return out, count
+end
+
+-- Past the characters' cap, the copy written longest ago goes; never `keep`.
+function KNOWN_BY.evict(store, keep)
+    local limit = KNOWN_BY.cap("RECIPES_KNOWN_MAX_CHARACTERS", KNOWN_BY.CHARACTERS)
+    while true do
+        local n, oldest, oldestAt = 0, nil, nil
+        for key, entry in pairs(store) do
+            if type(key) == "string" and type(entry) == "table" then
+                n = n + 1
+                local at = positiveInt(entry.at) or 0
+                if key ~= keep and (oldest == nil or at < oldestAt or (at == oldestAt and key < oldest)) then
+                    oldest, oldestAt = key, at
+                end
+            end
+        end
+        if n <= limit or oldest == nil then return end
+        store[oldest] = nil
+    end
+end
+
+-- Write this character's copy as its index stands. Answers whether the copy was written.
+function KNOWN_BY.mirror()
+    if not KNOWN_BY.offered() then return false end
+    local who = KNOWN_BY.who()
+    if who == nil then return false end
+    local lines, count = KNOWN_BY.copy()
+    local store = KNOWN_BY.store(count > 0)
+    if store == nil then return false end
+    if count == 0 then
+        store[who] = nil
+        return true
+    end
+    local entry = { at = now() }
+    for line, keys in pairs(lines) do entry[line] = keys end
+    store[who] = entry
+    KNOWN_BY.evict(store, who)
+    return true
+end
+
+-- Whether a copy lists recipe `key`, marked as cast on a target or not.
+function KNOWN_BY.lists(entry, key)
+    for line, keys in pairs(entry) do
+        if line ~= "at" and type(keys) == "string" then
+            local padded = "," .. keys .. ","
+            if padded:find("," .. key .. ",", 1, true) or padded:find(",*" .. key .. ",", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+--- The other characters of this character's region and realm whose copy lists recipe `key`:
+--- their names, newest copy first. Never the character logged in; empty where nobody else
+--- does, on the Classic manifests, or where the store cannot be read.
+function BBB:CraftKnownBy(key)
+    local out = {}
+    if not validKey(key) or not KNOWN_BY.offered() then return out end
+    local who = KNOWN_BY.who()
+    local store = who and KNOWN_BY.store(false) or nil
+    if store == nil then return out end
+    local region, realm = who:match("^([^/]+)/([^/]+)/")
+    local found = {}
+    for other, entry in pairs(store) do
+        if type(other) == "string" and other ~= who and type(entry) == "table" then
+            local r, m, name = other:match("^([^/]+)/([^/]+)/(.+)$")
+            if r == region and m == realm and KNOWN_BY.lists(entry, key) then
+                found[#found + 1] = { name = name, at = positiveInt(entry.at) or 0 }
+            end
+        end
+    end
+    table.sort(found, function(a, b)
+        if a.at ~= b.at then return a.at > b.at end
+        return a.name < b.name
+    end)
+    for index, f in ipairs(found) do out[index] = f.name end
+    return out
+end
+
+--- The identity pass's hook (IdentityRepair.lua): this character's copy written once the game
+--- names it. Answers how many copies it wrote.
+function BBB:CraftKnownMirror()
+    local ok, wrote = pcall(KNOWN_BY.mirror)
+    return (ok and wrote) and 1 or 0
+end
+
 -- Record one line's keys. A walk that ran to the end over a view listing everything the
 -- line holds (`complete`, from `authoritative`) replaces the line's index; the modern
 -- window's (`heal`) also takes the keys it filed off every other line, since a recipe has
@@ -813,6 +988,7 @@ local function writeKnown(line, rows, complete, child, heal)
         table.remove(lines, oldest)
     end
     forgetUnlisted(typedBefore)
+    pcall(KNOWN_BY.mirror)
     return true
 end
 
@@ -1180,7 +1356,10 @@ function BBB:CraftEnsureLive(restart)
         local answered, enchanting = BBB.ClientCallAll(rawget(_G, "CraftIsEnchanting"))
         if not answered or (enchanting ~= true and enchanting ~= 1) then
             local store = answered and name ~= nil and storedKnown() or nil
-            if store ~= nil then store[name] = nil end
+            if store ~= nil then
+                store[name] = nil
+                pcall(KNOWN_BY.mirror)
+            end
             return live.rows
         end
     end
@@ -1631,6 +1810,12 @@ function BBB:CraftFigureText(figure, still)
         if type(figure.at) == "number" and figure.at > 0 and callable(self.ScanAgeText) then
             local ok, text = pcall(self.ScanAgeText, self, figure.at)
             if ok and type(text) == "string" and text ~= "" then age = text end
+        end
+        if figure.basis == "trainer" and figure.shared then
+            if age ~= nil then
+                return BBB.FormatLabel("TRAINER_FEE_SEEN_BY_OTHER", "seen by another character · %s", age)
+            end
+            return label("TRAINER_FEE_BY_OTHER", "seen by another character")
         end
         if figure.basis == "trainer" then
             if age ~= nil then

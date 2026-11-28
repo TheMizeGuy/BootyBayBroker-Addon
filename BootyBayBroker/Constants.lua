@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.82.4"
+BBB.PACKAGE_VERSION = "0.82.6"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -2178,6 +2178,14 @@ BBB.CRAFT_QUEUE_MAX_QTY = 1000
 -- character caps the professions store already ships.
 BBB.CRAFT_KNOWN_MAX_LINES = BBB.PROFESSIONS_MAX_SKILL_LINES
 BBB.CRAFT_KNOWN_MAX_CHARS = BBB.PROFESSIONS_MAX_RECIPE_CHARS
+
+-- Re-creatable, account-wide, Retail and WoW Forever: each character's copy of that index
+-- (`global.recipesKnown`, CraftQueue.lua), for the To learn view of the account's other
+-- characters. At most this many characters, and a character's lines and key bytes at the
+-- professions store's own per-character caps; CraftQueue.lua holds each to a ceiling of its own.
+BBB.RECIPES_KNOWN_MAX_CHARACTERS = 20
+BBB.RECIPES_KNOWN_MAX_LINES = BBB.PROFESSIONS_MAX_SKILL_LINES
+BBB.RECIPES_KNOWN_MAX_CHARS = BBB.PROFESSIONS_MAX_RECIPE_CHARS
 
 -- Re-creatable, per character: what a merchant charges for the reagents it sells,
 -- recorded at MERCHANT_SHOW (`BootyBayBrokerCharDB.vendorPrices`, VendorHistory.lua).

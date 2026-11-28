@@ -826,9 +826,15 @@ end
 
 -- The same check over a fill a line with no max price shows: its dearest unit, named, over
 -- the item's own figure (the editor's market line shows it with its source and age), or
--- with nothing held over the fill's cheapest unit.
-function TEXT.fillOverHeld(multiple, basis, cap, spread)
+-- with nothing held over the fill's cheapest unit, or over `began`, the price this session's
+-- buying of the item's cheap part started at.
+function TEXT.fillOverHeld(multiple, basis, cap, spread, began)
     local price = moneyText(cap) or ""
+    if spread and began then
+        return BBB.FormatLabel("SHOP_ACK_FILL_SPREAD_FROM_WHY",
+            "up to %s each, over %d times the %s you started buying it at.", price, multiple,
+            moneyText(began) or "")
+    end
     if spread then
         return BBB.FormatLabel("SHOP_ACK_FILL_SPREAD_WHY",
             "up to %s each, over %d times the cheapest listed.", price, multiple)
@@ -844,6 +850,12 @@ end
 -- The fill's dearest unit on the context line, where the fill spans more than one price.
 function TEXT.fillUpTo(copper)
     return BBB.FormatLabel("SHOP_FILL_UP_TO", "up to %s each", moneyText(copper) or "")
+end
+
+-- In its place where the press stops at the fill's step (AHBuy.lua's fillStep): how many
+-- more the line takes past it, and the price they start from.
+function TEXT.fillRest(count, copper)
+    return BBB.FormatLabel("SHOP_FILL_REST", "%d more from %s", count, moneyText(copper) or "")
 end
 
 -- The same check's question where nothing prices the item: the max price alone, on its
@@ -4416,6 +4428,9 @@ local function noteAckPrompt(taskUid, row, kind, refusal)
         -- is held for the item, so its cheapest unit is the figure named.
         fill = type(refusal) == "table" and refusal.fill == true or nil,
         spread = type(refusal) == "table" and refusal.spread == true or nil,
+        -- Where that cheapest unit is the price the item's buying started at this session.
+        began = type(refusal) == "table" and refusal.began == true
+            and tonumber(refusal.heldCopper) or nil,
     }
     if kind == ACK.capOverHeld and type(refusal) == "table" then
         ackPrompt.held = { basis = refusal.basis, source = refusal.source,
@@ -7427,12 +7442,16 @@ function own.paintBody(view)
                         tonumber(quote.totalCopper), task)
                 elseif type(ctx) == "table" and type(ctx.request) == "table"
                     and type(ctx.request.shownFill) == "table" then
-                    -- A line with no max price: how many, for how much, and the dearest
-                    -- unit where the fill spans more than one price.
+                    -- A line with no max price: how many, for how much, and what the rest
+                    -- costs from where the press stops at a step, else the dearest unit
+                    -- where the fill spans more than one price.
                     local fill = ctx.request.shownFill
                     local top = tonumber(fill.marginalUnitCopper)
+                    local rest, from = tonumber(fill.restQuantity), tonumber(fill.restUnitCopper)
                     local note = nil
-                    if top ~= nil and top ~= tonumber(fill.cheapestUnitCopper) then
+                    if rest ~= nil and rest > 0 and from ~= nil then
+                        note = function() return TEXT.fillRest(rest, from) end
+                    elseif top ~= nil and top ~= tonumber(fill.cheapestUnitCopper) then
                         note = function() return TEXT.fillUpTo(top) end
                     end
                     paintContext(bar, itemId, tonumber(fill.quantity), nil,

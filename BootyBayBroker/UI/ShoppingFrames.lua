@@ -395,8 +395,8 @@ local function ackQuestion(prompt)
     if prompt.kind == ACK.capOverHeld and prompt.fill then
         local multiple = prompt.multiple or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
         local basis = type(prompt.held) == "table" and prompt.held.basis or nil
-        local cap, spread = prompt.capCopper, prompt.spread == true
-        return function() return TEXT.fillOverHeld(multiple, basis, cap, spread) end
+        local cap, spread, began = prompt.capCopper, prompt.spread == true, prompt.began
+        return function() return TEXT.fillOverHeld(multiple, basis, cap, spread, began) end
     end
     if prompt.kind == ACK.capOverHeld then
         local held, figure = prompt.heldCopper, prompt.held
