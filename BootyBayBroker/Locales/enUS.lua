@@ -7775,9 +7775,11 @@ L["CMD_STATUS_FARM_FILE"] = "addon's file %s"
 L["CMD_STATUS_FARM_FILE_UNDATED"] = "addon's file"
 L["CMD_STATUS_FARM_NONE"] = "none"
 -- After a row: how many of the off list's lines were left out as unreadable, and the word
--- (a code, as it stands) for why a delivered copy was refused.
+-- (a code, as it stands) for why a delivered copy was refused. HELD: the file that came with
+-- the addon is not used because the off list turns that part off, and nothing was delivered.
 L["CMD_STATUS_FARM_DROPPED"] = "%s · dropped: %d"
 L["CMD_STATUS_FARM_REFUSED"] = "%s · refused: %s"
+L["CMD_STATUS_FARM_HELD"] = "%s · held back by the off list"
 -- The page's filters: one kind of row shown at a time or every kind (a route counts as
 -- mining), the zone filter's first choice, the character filter (on by default) and the basis
 -- switch (the Market's own two words).

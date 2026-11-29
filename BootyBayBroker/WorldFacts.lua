@@ -7,7 +7,8 @@
 --
 -- Reads only. Every handler runs inside a client event on a private frame registered while
 -- the lane is armed (BBB:WorldFactsArmed); nothing is timed, opened, closed, bought or
--- clicked, and nothing is drawn or printed. Every client function is reached through
+-- clicked, and nothing is drawn or printed. A window's facts are held in memory from its
+-- opening and written at its close only where the character still stands where it was read. Every client function is reached through
 -- S.READS, one list a test holds, and every answer passes BBB.PlainValue before any
 -- operator: a secret costs the datum or the record, never an error.
 --
@@ -44,6 +45,13 @@ local S = {
     MAX_DAY = 65535,
     DAY_SECONDS = 86400,
     CELL_YARDS = 10,
+    -- Yards a character may stand from where a window was read when it closes: an NPC answers
+    -- within about five yards and each body's reach, so one who never left it is closer than
+    -- this even where walking off closed the window, while a boat or a zeppelin carries the
+    -- character farther within seconds.
+    STILL_YARDS = 15,
+    -- Windows held open at once; past it the oldest is let go.
+    MAX_HELD = 4,
     U32 = 4294967295,
     I32_MIN = -2147483648,
     I32_MAX = 2147483647,
@@ -85,7 +93,8 @@ local S = {
     EVENTS = {
         "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "TRAINER_SHOW", "MERCHANT_SHOW",
         "MERCHANT_UPDATE", "MERCHANT_CLOSED", "MAIL_SHOW", "PET_STABLE_SHOW", "CONFIRM_BINDER",
-        "GOSSIP_SHOW",
+        "GOSSIP_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "TRAINER_CLOSED", "MAIL_CLOSED",
+        "PET_STABLE_CLOSED", "GOSSIP_CLOSED",
     },
     -- Every client function and table this file reads, and nothing else.
     READS = {
@@ -102,6 +111,7 @@ local S = {
 
     -- Session state: never saved.
     merchant = nil,
+    held = {},
     seen = nil,
     written = nil,
     refusals = {},
@@ -266,10 +276,10 @@ function S.faction()
     return type(word) == "string" and S.FACTION_WORDS[word] or "unknown"
 end
 
--- Whether the character is not on what `name` asks about: an answer of exactly false, or
--- a client with no such call and so no such state. A 1, a nil, a raise or a secret refuses.
+-- Whether the character is not on what `name` asks about: an answer of exactly false. A
+-- client with no such call cannot tell, and refuses as a 1, a nil, a raise or a secret does.
 function S.notOn(name)
-    if S.fn(name) == nil then return true end
+    if S.fn(name) == nil then return false end
     return S.first(name, "player") == false
 end
 
@@ -467,8 +477,9 @@ end
 
 -- ── Observing a window ──────────────────────────────────────────────────────
 
--- One place record for the window in front of the character, serving `services`.
-function S.observe(services)
+-- One place record for the window in front of the character, serving `services`, held until
+-- the window's close event `close` (of interaction type `kind`, where named).
+function S.observe(services, close, kind)
     local who = S.who()
     if who == nil then return S.refuse("no_npc") end
     local place = S.readPlace()
@@ -485,12 +496,78 @@ function S.observe(services)
         details.trainerType = trainerType
         if trainerType == "class" then details.classId = detail else details.skillLine = detail end
     end
-    local ok, stored = pcall(S.write, BBB, details)
-    if ok and stored == true then S.recorded = S.recorded + 1 end
-    return ok and stored == true
+    local npc = S.npcOf(who)
+    S.hold({ close = close, kind = kind, npc = npc,
+        key = ("%s|%s|%s|%s"):format(close, tostring(kind), tostring(S.servicesMask(services)), npc),
+        details = details })
+    return true
 end
 
-function S.one(service) return S.observe({ [service] = true }) end
+function S.one(service, close, kind) return S.observe({ [service] = true }, close, kind) end
+
+-- An observation waits for its window's close, held by that close, its kind, its services and its
+-- NPC: the same again replaces it, and it never shares the store with another NPC's.
+function S.hold(item)
+    local kept = {}
+    for _, held in ipairs(S.held) do
+        if held.npc == item.npc and held.key ~= item.key then kept[#kept + 1] = held end
+    end
+    kept[#kept + 1] = item
+    while #kept > S.MAX_HELD do table.remove(kept, 1) end
+    S.held = kept
+end
+
+-- One NPC or mailbox of `S.who`, as one string.
+function S.npcOf(who)
+    return who and (who.objectKind .. ":" .. who.id) or nil
+end
+
+-- A window opening at another NPC, or at one the client cannot name, lets go of every fact and
+-- stock still held for the last: their windows are gone, and only their own close writes them.
+function S.opened()
+    local npc = S.npcOf(S.who())
+    local kept = {}
+    for _, held in ipairs(S.held) do
+        if npc ~= nil and held.npc == npc then kept[#kept + 1] = held end
+    end
+    S.held = kept
+    if S.merchant ~= nil and "creature:" .. S.merchant.id ~= npc then S.merchant = nil end
+end
+
+-- Whether `now`, read at a window's close, stands within STILL_YARDS of `first`, read at its
+-- opening, on the same continent.
+function S.still(first, now)
+    if now == nil or first == nil or now.continent ~= first.continent then return false end
+    local dy, dx = now.posY - first.posY, now.posX - first.posX
+    return dy * dy + dx * dx <= S.STILL_YARDS * S.STILL_YARDS
+end
+
+-- A window's close: each observation held for it is written where the character still stands
+-- where it was read, and dropped where it does not; a vendor's stock follows its window.
+function S.release(close, kind)
+    kind = S.int(kind, 0, S.I32_MAX)
+    local held, kept, here = S.held, {}, nil
+    S.held = {}
+    for _, item in ipairs(held) do
+        if item.close == close and (item.kind == nil or item.kind == kind) then
+            if here == nil then here = S.readPlace() or false end
+            if here and S.still(item.details.place, here) then
+                item.details.day = S.today() or item.details.day
+                local ok, stored = pcall(S.write, BBB, item.details)
+                if ok and stored == true then S.recorded = S.recorded + 1 end
+            else
+                S.refuse("moved")
+            end
+        else
+            kept[#kept + 1] = item
+        end
+    end
+    for _, item in ipairs(kept) do S.held[#S.held + 1] = item end
+    if close == "MERCHANT_CLOSED" then
+        if here == nil and S.merchant ~= nil then here = S.readPlace() or false end
+        S.flushStock(here)
+    end
+end
 
 -- One item a vendor offers: its units, whether its supply is limited and whether it costs
 -- something other than money. Never its price, never a count of a limited supply.
@@ -542,11 +619,11 @@ function S.readStock()
     return items
 end
 
--- MERCHANT_SHOW: the vendor's place now, and its stock once the first update after the show
--- has had its read (the fuller read wins) or the window closes.
+-- MERCHANT_SHOW: the vendor's place now, and its stock read now and at each update (the fuller
+-- read wins), both written when the window closes.
 function S.onMerchantShow()
     S.merchant = nil
-    S.one("vendor")
+    S.one("vendor", "MERCHANT_CLOSED")
     local who = S.who()
     if who == nil or who.objectKind ~= "creature" then return end
     local place = S.readPlace()
@@ -557,11 +634,13 @@ function S.onMerchantShow()
 end
 
 -- The stock is written on the day it is written, so a window open across midnight never
--- writes a day older than the store's newest.
-function S.flushStock()
+-- writes a day older than the store's newest, and only where `here`, read at the close, still
+-- stands where the stock was read.
+function S.flushStock(here)
     local pending = S.merchant
     S.merchant = nil
     if pending == nil or #pending.items == 0 then return end
+    if not (here and S.still(pending.place, here)) then return S.refuse("moved") end
     local ok, stored = pcall(BBB.RecordWorldFact, BBB, {
         kind = "stock", day = S.today() or pending.day, id = pending.id, place = pending.place,
         items = pending.items,
@@ -574,7 +653,6 @@ function S.onMerchantUpdate()
     if pending == nil then return end
     local again = S.readStock()
     if again ~= nil and #again > #pending.items then pending.items = again end
-    S.flushStock()
 end
 
 -- ── The store ───────────────────────────────────────────────────────────────
@@ -1061,20 +1139,26 @@ end
 S.HANDLERS = {
     PLAYER_INTERACTION_MANAGER_FRAME_SHOW = function(kind)
         local service = S.interactionService(kind)
-        if service then S.one(service) end
+        if service then
+            S.one(service, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", S.int(kind, 0, S.I32_MAX))
+        end
     end,
-    TRAINER_SHOW = function() S.one("trainer") end,
+    TRAINER_SHOW = function() S.one("trainer", "TRAINER_CLOSED") end,
     MERCHANT_SHOW = function() S.onMerchantShow() end,
     MERCHANT_UPDATE = function() S.onMerchantUpdate() end,
-    MERCHANT_CLOSED = function() S.flushStock() end,
-    MAIL_SHOW = function() S.one("mailbox") end,
-    PET_STABLE_SHOW = function() S.one("stable") end,
-    CONFIRM_BINDER = function() S.one("innkeeper") end,
+    MAIL_SHOW = function() S.one("mailbox", "MAIL_CLOSED") end,
+    PET_STABLE_SHOW = function() S.one("stable", "PET_STABLE_CLOSED") end,
+    -- The binder's question has no close of its own: the talk window it is asked from has.
+    CONFIRM_BINDER = function() S.one("innkeeper", "GOSSIP_CLOSED") end,
     GOSSIP_SHOW = function()
         local services = S.gossipServices()
-        if services then S.observe(services) end
+        if services then S.observe(services, "GOSSIP_CLOSED") end
     end,
 }
+for _, close in ipairs({ "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "TRAINER_CLOSED", "MERCHANT_CLOSED",
+    "MAIL_CLOSED", "PET_STABLE_CLOSED", "GOSSIP_CLOSED" }) do
+    S.HANDLERS[close] = function(kind) S.release(close, kind) end
+end
 
 -- The events are registered only while the lane is armed; a disarm forgets a vendor's
 -- stock in flight.
@@ -1091,11 +1175,16 @@ function S.sync()
             pcall(frame.UnregisterEvent, frame, event)
         end
     end
-    if not armed then S.merchant = nil end
+    if not armed then S.merchant, S.held = nil, {} end
 end
+
+-- The events that open a window; the binder's question is asked inside one.
+S.OPENS = { PLAYER_INTERACTION_MANAGER_FRAME_SHOW = true, TRAINER_SHOW = true, MERCHANT_SHOW = true,
+    MAIL_SHOW = true, PET_STABLE_SHOW = true, GOSSIP_SHOW = true }
 
 function S.dispatch(_, event, ...)
     if not S.armed() then return end
+    if S.OPENS[event] then pcall(S.opened) end
     local handler = S.HANDLERS[event]
     if handler then pcall(handler, ...) end
 end
@@ -1125,7 +1214,7 @@ end
 --- session wrote under the normal market and a vendor's stock in flight are taken back.
 function BBB:RetractRulesetWorldFacts()
     if S.guarded(self, "ForeverRulesetHardcore") ~= true then return end
-    S.merchant = nil
+    S.merchant, S.held = nil, {}
     local written = S.written
     S.written = nil
     local store = S.peek()

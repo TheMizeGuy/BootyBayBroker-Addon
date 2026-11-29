@@ -4776,8 +4776,9 @@ local function bomSelectedRow(self, rows)
 end
 
 -- What `crafts` of `row` are short of, as the list API's lines, counted against
--- everything the account holds (a stored stack is fetched, not bought).
-local function rowShortfall(self, row, crafts)
+-- everything the account holds (a stored stack is fetched, not bought), each tier by the
+-- basis the pane priced it with (`memo`, else one on the window's basis).
+local function rowShortfall(self, row, crafts, memo)
     if type(row) ~= "table" or not row.readable or not callable(self.CraftNeeds) then
         return {}
     end
@@ -4799,8 +4800,9 @@ local function rowShortfall(self, row, crafts)
     if next(made) ~= nil and callable(self.CraftMakeRows) then
         rows, covered = self:CraftMakeRows(rows[1].recipe, crafts, sums, carried, stored)
     end
+    if memo == nil and callable(self.CraftQuoteMemo) then memo = self:CraftQuoteMemo(view.basis) end
     local ok, needs = pcall(self.CraftNeeds, self, { rows = rows, carried = carried,
-        stored = stored })
+        stored = stored, memo = memo })
     if not ok or type(needs) ~= "table" then return {} end
     local out = {}
     for _, line in ipairs(needs.lines or {}) do
@@ -4890,11 +4892,11 @@ end
 --- no receipt, no hardware event. Answers whether it added or already had it.
 function BBB:CraftBomShopThis()
     -- Priced as the pane is, so a material its cost made is shopped as its maker's.
-    local rows = self:CraftBomRows(nil,
-        callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis) or nil)
+    local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis) or nil
+    local rows = self:CraftBomRows(nil, memo)
     local row = bomSelectedRow(self, rows)
     if row == nil then return false end
-    local lines = rowShortfall(self, row, bomCraft.qty)
+    local lines = rowShortfall(self, row, bomCraft.qty, memo)
     if #lines == 0 or not callable(self.CraftShopShortfall) then return false end
     local listId, added, sentence = self:CraftShopShortfall(lines)
     local said = shopSaid(self, listId, added, added, sentence)
@@ -7007,6 +7009,38 @@ function view.paintSoldLine(self, panel, row, slot)
     panel.soldLine = line
 end
 
+-- Where the Recipes pane cannot hold its parts, the detail's estimate row gives way before the
+-- bar leaves the pane: the row's hover says it. Decided at the pane's size and the bar's height
+-- and held until one of them moves, so no repaint brings it back and takes it away again.
+function view.holdSoldPlace(pane)
+    if type(pane) ~= "table" or not callable(pane.Reflow) then return end
+    local base = pane.Reflow
+    local function whole(value) return math.floor((tonumber(value) or 0) + 0.5) end
+    local function key(frame)
+        return ("%d:%d:%d"):format(whole(frame:Width()), whole(frame:Height()),
+            whole(view.bomBar ~= nil and call(view.bomBar, "GetHeight") or 0))
+    end
+    pane.Reflow = function(frame)
+        local panel = view.bomDetail
+        local line = panel ~= nil and panel.soldLine or nil
+        if line ~= nil and view.soldAway ~= nil then setShown(line.line, false) end
+        local content = base(frame)
+        if view.soldAway ~= nil and view.soldAway ~= key(frame) then
+            view.soldAway = nil
+            if line ~= nil then
+                setShown(line.line, true)
+                content = base(frame)
+            end
+        end
+        if line ~= nil and view.soldAway == nil and whole(content) > whole(frame:Height()) then
+            view.soldAway = key(frame)
+            setShown(line.line, false)
+            content = base(frame)
+        end
+        return content
+    end
+end
+
 -- A To learn row's payback said on its hover, only where the list's Pays back column gave
 -- way: the cell already says it where it stands.
 function view.learnSaid(row)
@@ -7646,7 +7680,8 @@ NEED_COLUMNS.figureKeys = { age = true, unit = true, shortCost = true }
 local NEED_MONEY = { unit = true, shortCost = true }
 
 --- The Materials tab's rows for a paint: `{ key, itemId, need, bags, bank, alts,
---- short, figure, shortCost }` per material, plus the totals CraftQueue.lua summed.
+--- short, figure, shortCost }` per material, plus the totals CraftQueue.lua summed and what
+--- they were counted from (Shop missing's `view.needsShopLines` counts again from it).
 --- `queueRows` is the paint's own `BBB:CraftQueueViewRows()` reading.
 function BBB:CraftNeedsRows(carried, memo, queueRows)
     local inputs, wanted, made = {}, {}, {}
@@ -7716,7 +7751,8 @@ function BBB:CraftNeedsRows(carried, memo, queueRows)
         if a.itemId ~= b.itemId then return a.itemId < b.itemId end
         return a.key < b.key
     end)
-    return rows, needs
+    return rows, needs, { inputs = inputs, made = made, priced = priced, wanted = wanted,
+        carried = carried, memo = memo }
 end
 
 --- The Materials tab's banner. `queueRows` is the paint's queue reading: a queue that
@@ -7779,18 +7815,15 @@ end
 --- player's own list and nothing else. Answers whether anything was added or was
 --- already there.
 function view.needsShopThis(self)
-    local rows = view.needRows
+    local rows, ask = view.needRows, view.needAsk
     if type(rows) ~= "table" then
-        local queueRows = self:CraftQueueViewRows(self:CraftCarried(), nil)
-        rows = self:CraftNeedsRows(self:CraftCarried(), nil, queueRows)
+        local carried = self:CraftCarried()
+        local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis) or nil
+        local needRows, _, needAsk = self:CraftNeedsRows(carried, memo,
+            self:CraftQueueViewRows(carried, memo))
+        rows, ask = needRows, needAsk
     end
-    local lines = {}
-    for _, row in ipairs(rows or {}) do
-        if (row.short or 0) > 0 then
-            -- The tier "To buy" priced, where a price chose one.
-            lines[#lines + 1] = { itemId = row.pricedId or row.itemId, short = row.short }
-        end
-    end
+    local lines = view.needsShopLines(self, rows, ask)
     if #lines == 0 or not callable(self.CraftShopShortfall) then return false end
     local listId, second, sentence = self:CraftShopShortfall(lines)
     local said = shopSaid(self, listId, second, second, sentence)
@@ -7802,6 +7835,77 @@ function view.needsShopThis(self)
     openShoppingOn(self, listId, lines)
     view.needsSaid = said
     return true
+end
+
+-- What Shop missing lists: what To buy priced. A line To buy counted at its made figure is bought
+-- as its maker's materials, two levels down at most, never as the made item, the makers' crafts
+-- counted with the queue's own so every material's stock is drawn once; any other line, at the
+-- tier To buy priced, as it stands. `ask` is what `BBB:CraftNeedsRows` counted the rows from.
+function view.needsShopLines(self, rows, ask)
+    local lines, pending = {}, {}
+    for _, row in ipairs(type(rows) == "table" and rows or {}) do
+        local short, figure = tonumber(row.short) or 0, row.figure
+        if short > 0 and type(figure) == "table" and figure.basis == "made"
+            and type(figure.recipe) == "table" then
+            pending[#pending + 1] = { id = row.pricedId or row.itemId, figure = figure, units = short }
+        elseif short > 0 then
+            lines[#lines + 1] = { itemId = row.pricedId or row.itemId, short = short }
+        end
+    end
+    if #pending == 0 or type(ask) ~= "table" or not callable(self.CraftNeeds) then return lines end
+    local inputs, made, wanted = {}, {}, {}
+    for index, input in ipairs(ask.inputs or {}) do inputs[index] = input end
+    for id, units in pairs(ask.made or {}) do made[id] = units end
+    for id in pairs(ask.wanted or {}) do wanted[id] = true end
+    local needs = nil
+    for _ = 1, 3 do
+        if #pending == 0 then break end
+        -- Each made line's maker run as often as its units need, its output counted made; what
+        -- that maker's own figure made in turn is the next round's, past what the account holds.
+        local deeper = {}
+        for _, entry in ipairs(pending) do
+            local makes = math.max(1, tonumber(entry.figure.makes) or 1)
+            local runs = math.ceil(entry.units / makes)
+            inputs[#inputs + 1] = { recipe = entry.figure.recipe, crafts = runs }
+            made[entry.id] = (made[entry.id] or 0) + runs * makes
+            for _, reagent in ipairs(entry.figure.recipe.reagents or {}) do
+                wanted[reagent.itemId] = true
+                for _, other in ipairs(type(reagent.alternatives) == "table" and reagent.alternatives
+                    or {}) do
+                    wanted[other] = true
+                end
+            end
+            for _, part in ipairs(type(entry.figure.parts) == "table" and entry.figure.parts or {}) do
+                local inner = type(part) == "table" and part.figure or nil
+                if type(inner) == "table" and inner.basis == "made" and type(inner.recipe) == "table" then
+                    local id = part.pricedId or part.itemId
+                    local owed = deeper[id] or { figure = inner, units = 0 }
+                    owed.units = owed.units + (tonumber(part.qty) or 0) * runs
+                    deeper[id] = owed
+                end
+            end
+        end
+        local stored = callable(self.CraftStoredCounts) and self:CraftStoredCounts(wanted) or {}
+        local ok, counted = pcall(self.CraftNeeds, self, { rows = inputs, carried = ask.carried,
+            stored = stored, memo = ask.memo, made = made, priced = ask.priced })
+        if not ok or type(counted) ~= "table" then return lines end
+        needs, pending = counted, {}
+        for _, line in ipairs(needs.lines or {}) do
+            local id = line.pricedId or line.itemId
+            local inner = deeper[id]
+            if inner ~= nil and (tonumber(line.short) or 0) > 0 then
+                pending[#pending + 1] = { id = id, figure = inner.figure,
+                    units = math.min(line.short, inner.units) }
+            end
+        end
+    end
+    lines = {}
+    for _, line in ipairs(needs ~= nil and needs.lines or {}) do
+        if (tonumber(line.short) or 0) > 0 then
+            lines[#lines + 1] = { itemId = line.pricedId or line.itemId, short = line.short }
+        end
+    end
+    return lines
 end
 
 local function makeNeedsProvider()
@@ -10245,8 +10349,8 @@ function BBB:RefreshCraftingSection()
     -- The Materials tab, likewise only while it is on screen.
     local needTotal, needShort = 0, 0
     if view.tab == "materials" then
-        local needRows, needs = self:CraftNeedsRows(carried, memo, rows)
-        view.needRows = needRows
+        local needRows, needs, needAsk = self:CraftNeedsRows(carried, memo, rows)
+        view.needRows, view.needAsk = needRows, needAsk
         needTotal = #needRows
         for index = 1, #needRows do
             if (needRows[index].short or 0) > 0 then needShort = needShort + 1 end
@@ -10269,7 +10373,7 @@ function BBB:RefreshCraftingSection()
         view.needForm()
         mirrorSelection(view.needList, view.needProvider, needSelection.key, "materials")
     else
-        view.needRows = nil
+        view.needRows, view.needAsk = nil, nil
     end
 
     if view.tab == "queue" and localCount > 0 then
@@ -10834,6 +10938,7 @@ local function buildSection(self, container, win)
         local bar = UI.ActionBar(recipesHost, { family = QUEUE_FAMILY })
         recipesPane.bar, view.bomBar = bar, bar
         view.holdPaneForm(recipesPane, view.bomForm)
+        view.holdSoldPlace(recipesPane)
         if bar ~= nil then
             recipesPane:Add(bar, { measure = true, pin = "bottom" })
             view.followBar(bar, recipesPane)

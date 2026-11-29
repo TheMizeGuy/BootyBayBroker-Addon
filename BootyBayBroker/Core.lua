@@ -581,6 +581,7 @@ local RULESET_RETRACTIONS = {
     "ReleaseRulesetProfessionsIdentity",  -- Professions.lua
     "RetractRulesetSightings",            -- Sightings.lua
     "RetractRulesetWorldFacts",           -- WorldFacts.lua
+    "RetractRulesetFarms",                -- Farms.lua: the page, its routes and marks
 }
 
 function BBB:ResetRulesetIdentity()

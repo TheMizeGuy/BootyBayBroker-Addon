@@ -287,15 +287,32 @@ function F.halted() S.halting = false end
 --- now would take its place, so a press that stopped one asks for the next a frame later.
 function BBB:FarmTripStopWaits() return S.halting == true end
 
--- Past PLAYER_LOGIN the frame hears the loading screen where the routes are offered and
--- nothing where they are not. A screen's start is heard only where its end is.
+-- The frame lets go of every event it may hear.
+F.HEARD = { "PLAYER_LOGIN", "PLAYER_LEAVING_WORLD", "PLAYER_ENTERING_WORLD", "LOADING_SCREEN_DISABLED",
+    "LOADING_SCREEN_ENABLED", "PLAYER_ALIVE", "PLAYER_UNGHOST" }
+function F.deafen()
+    local frame = S.frame
+    if frame == nil then return end
+    for _, event in ipairs(F.HEARD) do pcall(frame.UnregisterEvent, frame, event) end
+    pcall(frame.SetScript, frame, "OnEvent", nil)
+    S.frame = nil
+end
+
+-- Whether a trip Ferryman gives back may still be judged: it reads and stops trips and none
+-- has been judged.
+function F.judging()
+    return not S.resumeJudged and F.tripCall("Trip") ~= nil and F.tripCall("Stop") ~= nil
+end
+
+-- Past PLAYER_LOGIN the frame hears the loading screen where the routes are offered or a trip
+-- given back may still be judged, and nothing otherwise. A screen's start is heard only where
+-- its end is.
 function F.hear(offered)
     local frame = S.frame
     if frame == nil then return end
     pcall(frame.UnregisterEvent, frame, "PLAYER_LOGIN")
-    if not offered then
-        pcall(frame.SetScript, frame, "OnEvent", nil)
-        S.frame = nil
+    if not (offered or F.judging()) then
+        F.deafen()
         return
     end
     pcall(frame.RegisterEvent, frame, "PLAYER_LEAVING_WORLD")
@@ -334,17 +351,25 @@ end
 -- loading screen ends. The first trip it reports after login is judged once: one of the routes'
 -- own source is stopped, since a ride never outlives a reload, and one of the farms' source
 -- where Farms is off, the farm off list takes the page down, or no farm in use stands at its
--- place (BBB:FarmAt). A trip the core hands Ferryman itself ends the judging first.
+-- place (BBB:FarmAt). A trip the core hands Ferryman itself ends the judging first. While the
+-- character is dead Ferryman sets a trip it gives back aside for the run to the body, so the
+-- judge waits until it is alive again.
 function F.resumed()
     if S.resumeJudged then return end
+    if F.dead() then
+        F.awaitAlive()
+        return
+    end
     local read, stop = F.tripCall("Trip"), F.tripCall("Stop")
     if read == nil or stop == nil then return end
     local okTrip, trip = pcall(read)
     trip = okTrip and plain(trip) or nil
     if type(trip) ~= "table" then return end
-    S.resumeJudged = true
     local ok, source, uiMap, x, y = pcall(function() return trip.source, trip.uiMapID, trip.x, trip.y end)
     source = ok and plain(source) or nil
+    -- The run to the body Ferryman set a kept trip aside for: the kept one comes back once alive.
+    if source == "corpse" then return end
+    S.resumeJudged = true
     if source == SOURCE then
         pcall(stop, SOURCE)
     elseif source == FARM then
@@ -353,7 +378,22 @@ function F.resumed()
     end
 end
 
--- Heard through Ferryman's OnChange where it has one, and looked at once at login.
+-- Whether the character is dead or a ghost, by the client's plain answer.
+function F.dead()
+    local dead = global("UnitIsDeadOrGhost")
+    return dead ~= nil and plain(BBB.ClientCall(dead, "player")) == true
+end
+
+-- The frame hears the character come alive again, for the judge.
+function F.awaitAlive()
+    local frame = S.frame
+    if frame == nil then return end
+    pcall(frame.RegisterEvent, frame, "PLAYER_ALIVE")
+    pcall(frame.RegisterEvent, frame, "PLAYER_UNGHOST")
+end
+
+-- Heard through Ferryman's OnChange where it has one, looked at once at login, and again at each
+-- loading screen's end and once alive, where Ferryman gives a trip back without telling.
 function F.watchResume()
     local onChange = F.tripCall("OnChange")
     if onChange ~= nil then pcall(onChange, F.resumed) end
@@ -383,18 +423,26 @@ function F.login()
     for _, fn in ipairs(S.listeners) do pcall(fn, "offered") end
 end
 
--- Whether Farms is switched off (Farms.lua's BBB:FarmsOn), or the farm off list takes the page
--- down (BBB:FarmsWithheld): nothing rides then.
+-- The page's own test (Farms.lua's BBB:FarmsOffered) as it answers now: a Hardcore reading after
+-- login takes the routes down.
+function F.here()
+    local ok, here = pcall(BBB.FarmsOffered, BBB)
+    return ok and here == true
+end
+
+-- Whether Farms is switched off (Farms.lua's BBB:FarmsOn), the farm off list takes the page
+-- down (BBB:FarmsWithheld) or the page's own test answers no: nothing rides then.
 function F.farmsOff()
+    if not F.here() then return true end
     local ok, on = pcall(BBB.FarmsOn, BBB)
     if ok and on == false then return true end
     local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
     return okWithheld and withheld == true
 end
 
---- Whether the farm routes are offered here: WoW Forever, a route in the data and, at
---- PLAYER_LOGIN, a Ferryman with the five calls.
-function BBB:FarmRouteOffered() return S.offered == true end
+--- Whether the farm routes are offered here: WoW Forever off its Hardcore ruleset as it reads
+--- now, a route in the data and, at PLAYER_LOGIN, a Ferryman with the five calls.
+function BBB:FarmRouteOffered() return S.offered == true and F.here() end
 
 --- `fn(what)` hears "offered" once at PLAYER_LOGIN (at once where that has passed),
 --- "ride" whenever a route starts, switches or stops, and "waiting" whenever the word
@@ -402,7 +450,7 @@ function BBB:FarmRouteOffered() return S.offered == true end
 function BBB:FarmRouteListen(fn)
     if not callable(fn) then return false end
     S.listeners[#S.listeners + 1] = fn
-    if S.offered then pcall(fn, "offered") end
+    if BBB:FarmRouteOffered() then pcall(fn, "offered") end
     return true
 end
 
@@ -416,7 +464,7 @@ end
 --- where it has routes, else the last ridden, else the data's lowest map id; nil while
 --- nothing is offered.
 function BBB:FarmRouteZone()
-    if not S.offered then return nil end
+    if not BBB:FarmRouteOffered() then return nil end
     if S.ride ~= nil then return S.ride.route.uiMap end
     local best = plain(BBB.ClientCall(member("C_Map", "GetBestMapForUnit"), "player"))
     if type(best) == "number" and S.zones[best] then return best end
@@ -432,7 +480,7 @@ end
 --- offered.
 function BBB:FarmRouteZones()
     local out = {}
-    if not S.offered then return out end
+    if not BBB:FarmRouteOffered() then return out end
     for uiMap in pairs(S.zones) do out[#out + 1] = uiMap end
     table.sort(out)
     return out
@@ -443,7 +491,7 @@ end
 --- those items in ascending order and its spots as map fractions, x1, y1, x2, y2 and on.
 --- Read only; nil for a zone with none.
 function BBB:FarmRoutes(uiMap)
-    local zone = S.offered and S.zones[uiMap] or nil
+    local zone = BBB:FarmRouteOffered() and S.zones[uiMap] or nil
     if zone == nil then return nil end
     local out = {}
     for i, r in ipairs(zone.routes) do
@@ -1330,7 +1378,7 @@ end
 --- Whether a trip to route `id` of `uiMap` is offered: Ferryman taking trips, the route
 --- offered, and, where it is ridden, its loop far (BBB:FarmRouteWaiting "far" or "away").
 function BBB:FarmRouteDirectionsOffered(uiMap, id)
-    if not (S.offered and S.fm.go ~= nil) then return false end
+    if not (BBB:FarmRouteOffered() and S.fm.go ~= nil) then return false end
     local R = S.ride
     if R ~= nil and R.route.uiMap == uiMap and R.route.id == id then return C.DIRECTED[R.said] == true end
     return F.find(uiMap, id) ~= nil
@@ -1338,7 +1386,7 @@ end
 
 -- Route `id` of zone `uiMap` as offered, or nil.
 function F.find(uiMap, id)
-    local zone = S.offered and S.zones[uiMap] or nil
+    local zone = BBB:FarmRouteOffered() and S.zones[uiMap] or nil
     for _, r in ipairs(zone and zone.routes or {}) do
         if r.id == id then return r end
     end
@@ -1573,13 +1621,20 @@ function BBB:FarmRouteCommand(arg)
     return BBB.LocaleLabel("CMD_ROUTE_IDLE", "No farm route or trip is running.")
 end
 
--- Farms switched off stops what the core started with Ferryman: the route ridden, with its
--- trip, and a farm's trip.
+-- Farms switched off, or the page's own test answering no at a ruleset reset, stops what the
+-- core started with Ferryman: the route ridden, with its trip, and a farm's trip.
+function F.stopAll()
+    BBB:FarmRouteStop()
+    if BBB:FarmTripState() ~= nil then BBB:FarmTripStop() end
+end
 if callable(BBB.OnPreferenceChanged) then
     BBB:OnPreferenceChanged(function(id)
-        if id ~= "farms" or not F.farmsOff() then return end
-        BBB:FarmRouteStop()
-        if BBB:FarmTripState() ~= nil then BBB:FarmTripStop() end
+        if id == "farms" and F.farmsOff() then F.stopAll() end
+    end)
+end
+if callable(BBB.FarmsListen) then
+    BBB:FarmsListen(function(reason)
+        if reason == "ruleset" and not F.here() then F.stopAll() end
     end)
 end
 
@@ -1587,6 +1642,7 @@ end
 -- PLAYER_ENTERING_WORLD ends it where no screen was heard to start, and otherwise starts
 -- the count to SCREEN (an unread clock counting as long past).
 function F.event(_, event)
+    local settled = S.screenEnded
     if event == "PLAYER_LOGIN" then
         F.login()
     elseif event == "PLAYER_LEAVING_WORLD" then
@@ -1594,11 +1650,29 @@ function F.event(_, event)
     elseif event == "LOADING_SCREEN_ENABLED" then
         S.loading, S.screen, S.entered = true, true, nil
     elseif event == "LOADING_SCREEN_DISABLED" then
-        S.loading, S.screen, S.entered = false, false, nil
+        S.loading, S.screen, S.entered, S.screenEnded = false, false, nil, true
     elseif event == "PLAYER_ENTERING_WORLD" then
-        if S.screen then S.entered = now() or -huge else S.loading = false end
+        if S.screen then S.entered = now() or -huge else S.loading, S.screenEnded = false, true end
+    elseif event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
+        if F.dead() then return end
+        pcall(S.frame.UnregisterEvent, S.frame, "PLAYER_ALIVE")
+        pcall(S.frame.UnregisterEvent, S.frame, "PLAYER_UNGHOST")
+    end
+    -- A loading screen's end or the character alive again: a trip given back may stand now.
+    if F.LOOK[event] then
+        F.resumed()
+        -- Ferryman gives a kept trip back at a login's or reload's first screen end alone, and a
+        -- trip it set aside for the run to the body once alive: at a screen's end after that
+        -- first one, with the character alive and no trip of Ferryman's standing, nothing is
+        -- left to judge.
+        if event == "LOADING_SCREEN_DISABLED" and settled and not F.dead() and F.tripSource() == nil then
+            S.resumeJudged = true
+        end
+        if not (S.offered or F.judging()) then F.deafen() end
     end
 end
+F.LOOK = { PLAYER_ENTERING_WORLD = true, LOADING_SCREEN_DISABLED = true, PLAYER_ALIVE = true,
+    PLAYER_UNGHOST = true }
 
 do
     local create = global("CreateFrame")

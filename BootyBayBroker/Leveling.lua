@@ -100,7 +100,7 @@ M.castOrder = BBB.LevelingSolver and BBB.LevelingSolver.castOrder
 -- bags `haveFor(item)` counts and the units bought and still in the mail (`comingFor`, the mail's
 -- own count where absent). The plans and M.rows keep this one account, so the stock a plan's side
 -- casts count on is what its lines then draw. `keptFor`: the bags' units kept for the route's own
--- purchases (M.shownWalk), which a plan draws only where the walk bought, as it draws the mail.
+-- purchases (M.splitWalk), which a plan draws only where the walk bought, as it draws the mail.
 function M.stockOf(haveFor, comingFor, keptFor)
     return { haveFor = haveFor, comingFor = comingFor, keptFor = keptFor, made = {}, bag = {}, bags = {},
         mail = {}, kept = {}, start = {} }
@@ -513,9 +513,17 @@ end
 -- A cooldown cast the held route still names where the walk no longer casts it (cast, its
 -- cooldown running again, or no longer to be made): the held route becomes the route the walk
 -- walked, so the page shows that route and its next paint walks the same.
-function M.spendCasts(c, ctx, eval)
+function M.spendCasts(c, ctx, walkOf)
     local held, bySpell = c.held, ctx.line and ctx.line.bySpell
-    if type(held) ~= "table" or type(bySpell) ~= "table" or type(eval) ~= "table" then return end
+    if type(held) ~= "table" or type(bySpell) ~= "table" then return end
+    local due = false
+    for _, span in ipairs(held) do
+        local book = bySpell[span.recipe]
+        if book ~= nil and book.cooldown ~= nil and span.to > ctx.skill then due = true end
+    end
+    if not due then return end
+    local eval = walkOf()
+    if type(eval) ~= "table" then return end
     local cast = type(eval.cooldown) == "table" and eval.cooldown.recipe or nil
     local spent = false
     for _, span in ipairs(held) do
@@ -1848,7 +1856,7 @@ function M.rows(c, haveFor, carried, last, comingFor)
                     spread[item] = (spread[item] or 0) + per * per * plan.var
                 end
                 out[i] = { item = item, need = count, have = have, short = short,
-                    carried = (inBags > 0 and inBags or 0) + pool }
+                    carried = (inBags > 0 and inBags or 0) + pool, fromBag = fromBag }
             end
             lines[k] = out
             M.stockLeave(st, plan)
@@ -1858,12 +1866,17 @@ function M.rows(c, haveFor, carried, last, comingFor)
     local rows, seen = {}, {}
     local shown = c.shown or c.eval
     local walked = shown and shown.items or {}
+    local sd = {}
+    for _, item in ipairs(order) do
+        local var = tonumber(walked[item] and walked[item].boughtVar) or 0
+        if last ~= nil then var = spread[item] or 0 end
+        sd[item] = var > 0 and sqrt(var) or 0
+    end
+    M.foldHeldMargins(c, order, sd, walked, function(item) return M.stockBag(st, item) end, lines)
     for _, item in ipairs(order) do
         if used[item] + buy[item] > 0 then
             seen[item] = true
-            local var = tonumber(walked[item] and walked[item].boughtVar) or 0
-            if last ~= nil then var = spread[item] or 0 end
-            local margin = var > 0 and ceilOf(Z90 * sqrt(var)) or 0
+            local margin = sd[item] > 0 and ceilOf(Z90 * sd[item]) or 0
             local spare = used[item] + buy[item] + margin - start[item]
             spare = (spare > 0 and spare or 0) - buy[item]
             local row = M.row(c, item, used[item], buy[item], spare > 0 and spare or 0)
@@ -1893,6 +1906,69 @@ function M.rows(c, haveFor, carried, last, comingFor)
     end
     sort(rows, M.rowBefore)
     return { rows = rows, lines = lines }
+end
+
+-- An item the route only makes (the walk with empty bags buys none of it, nor does the walk shown),
+-- drawn from the bags where the walk would make it, carries its margin on the item drawn; the
+-- reagents of a maker a step shown casts for it take that margin instead (where no step shown names
+-- one, the item keeps its own: the player is never told to make it), as a making's falls to its reagents in the walk (spec § 20.7): each reagent's spread
+-- grows by the item's, scaled to what one unit takes, in quadrature where no step draws the reagent
+-- beside the item's units from the bags (their points apart, as the walk would sum them), else added,
+-- never less than the walk's own. A reagent the route draws none of takes it only where the bags
+-- already hold that margin of it; else the item keeps its own. `startOf(item)`: the bags and mail of
+-- an item; `lines`: each step's lines, with what each drew from the bags.
+function M.foldHeldMargins(c, order, sd, walked, startOf, lines)
+    local empty = c.emptyNow
+    if empty == nil then return end
+    local inOrder, makers = {}, {}
+    for _, item in ipairs(order) do inOrder[item] = true end
+    for k in ipairs(c.display or {}) do
+        local plan = c.plans and c.plans[k]
+        for _, side in ipairs(plan and plan.sides or {}) do
+            if side.item ~= nil and makers[side.item] == nil and side.reagents ~= nil then makers[side.item] = side end
+        end
+    end
+    local function apart(item, g)
+        for _, out in pairs(lines or {}) do
+            local fromBags, takes = false, false
+            for _, l in ipairs(out) do
+                if l.item == item and (l.fromBag or 0) > 0 then fromBags = true end
+                if l.item == g then takes = true end
+            end
+            if fromBags and takes then return false end
+        end
+        return true
+    end
+    local function plus(a, b, square)
+        if square then return sqrt(a * a + b * b) end
+        return a + b
+    end
+    local spareSd = {}
+    for _, item in ipairs(order) do
+        local mk, w = makers[item], walked[item]
+        if mk ~= nil and (mk.yield or 0) > 0 and sd[item] > 0 and (empty[item] or 0) == 0
+            and (tonumber(w and w.bought) or 0) <= EPS then
+            local covered = true
+            for _, g in ipairs(mk.reagents) do
+                local gi = g.item or g[1]
+                if not inOrder[gi] then
+                    local add = plus(spareSd[gi] or 0, (g.qty or g[2]) / mk.yield * sd[item], true)
+                    if (tonumber(startOf(gi)) or 0) < ceilOf(Z90 * add) then covered = false end
+                end
+            end
+            if covered then
+                for _, g in ipairs(mk.reagents) do
+                    local gi, f = g.item or g[1], (g.qty or g[2]) / mk.yield
+                    if inOrder[gi] then
+                        sd[gi] = plus(sd[gi], f * sd[item], apart(item, gi))
+                    else
+                        spareSd[gi] = plus(spareSd[gi] or 0, f * sd[item], true)
+                    end
+                end
+                sd[item] = 0
+            end
+        end
+    end
 end
 
 -- Whether the player holds a row's one-off where the craft press counts: a tool by any item
@@ -1938,12 +2014,15 @@ function M.alternate(ctx, rows)
     local memo = ask(BBB.CraftQuoteMemo, BBB, p.all ~= "market" and "market" or nil, flipped)
     if type(memo) ~= "table" then return end
     for _, row in ipairs(rows) do
-        local merchant = row.basis == "vendor"
-        if merchant or M.auction[row.basis] then
-            local other = ask(BBB.CraftQuote, BBB, row.item, memo, merchant)
+        if row.basis == "vendor" or M.auction[row.basis] then
+            -- The figure the other rule prices the item by, a merchant's where it sells for less: an
+            -- auction row whose other rule ends at a merchant carries none, and says so.
+            local other = ask(BBB.CraftQuote, BBB, row.item, memo, true)
             if figureCopper(other) ~= nil and M.auction[other.basis] and other.basis ~= row.basis
                 and other.copper ~= row.figure.copper then
                 row.alt = other
+            elseif row.basis ~= "vendor" and figureCopper(other) ~= nil and other.basis == "vendor" then
+                row.altMerchant = true
             end
         end
     end
@@ -2008,11 +2087,13 @@ function M.paceModel(ctx, c, lib, vm)
     if comp == nil or sig == nil or comp.sig ~= sig then return end
     local spans = trimmed(comp.spans, ctx.skill, ctx.target)
     local text = heldText(spans, ctx.target, "b", "")
-    local key = tostring(c.walkKey) .. "|" .. text
+    -- On the bags as the card reads them: split where the card's walk is.
+    local split = c.shownInstance ~= nil and c.shownInstance ~= ctx.instance
+    local key = tostring(c.walkKey) .. "|" .. (split and tostring(c.splitKey) or "") .. "|" .. text
     if c.paceKey ~= key then
         -- Walked under Balanced's own instance: what a route makes on the way for its points
         -- turns on what its casting is charged, so this is Balanced's money as its page says it.
-        local walked = #spans > 0 and lib.evaluate(M.balancedInstance(ctx, ctx.instance), spans, true) or nil
+        local walked = #spans > 0 and lib.evaluate(M.balancedInstance(ctx, c.shownInstance or ctx.instance), spans, true) or nil
         c.paceKey, c.paceWalk = key, type(walked) == "table" and walked or false
     end
     local w = c.paceWalk
@@ -2212,6 +2293,10 @@ local function planOf(ctx, span, piece, start, stock)
         list[#list + 1] = { recipe = id, item = M.makerSpec(ctx, id).item, crafts = res.casts[id], walk = 0 }
     end
     local sides = M.inCastOrder(ctx, list)
+    for _, side in ipairs(sides) do
+        local spec = M.makerSpec(ctx, side.recipe)
+        if spec ~= nil then side.reagents, side.yield = spec.reagents, spec.yield end
+    end
     -- Each line in the recipe's order, then the side crafts' reagents in theirs, then the rest.
     local needs, use, order, listed = {}, {}, {}, {}
     local function lineOf(item)
@@ -2480,6 +2565,35 @@ function M.auctionOf(ctx, steps)
     return { copper = roundHalf(more), oldest = oldestOf(figures) }
 end
 
+-- What later steps take of each display step's product: an item's makers in the route's order, a
+-- running pool each, a step's use of it going to the earliest maker with units left, so the makers'
+-- shares add up to the later use (no more than they made) and none is claimed twice.
+function M.laterUse(ctx, spans, plans)
+    local out, makers = {}, {}
+    for k, span in ipairs(spans) do
+        local plan = plans[k]
+        if plan ~= nil and not span.gap then
+            for item, n in pairs(plan.use) do
+                local left = n
+                for _, m in ipairs(makers[item] or {}) do
+                    if left <= 0 then break end
+                    local take = m.free < left and m.free or left
+                    m.free, left = m.free - take, left - take
+                    out[m.k] = (out[m.k] or 0) + take
+                end
+            end
+            local info = ctx.info[span.recipe]
+            local r = info and info.book
+            if r ~= nil and r.output then
+                local item = r.output.item or r.output[1]
+                makers[item] = makers[item] or {}
+                makers[item][#makers[item] + 1] = { k = k, free = (r.output.qty or r.output[2]) * plan.shown }
+            end
+        end
+    end
+    return out
+end
+
 -- The route's view model from the held spans and their walk (`eval`, the solver's
 -- answer for them; `totals`, the figures to show for it, else its own): each row's cost
 -- and side crafts are the walk's own.
@@ -2495,6 +2609,7 @@ local function routeModel(ctx, c, eval, totals)
     local plans = M.plansOf(ctx, spans, eval,
         M.stockOf(haveFor, nil, kept and function(item) return kept[item] or 0 end or nil), pieces)
     c.plans = plans
+    local laterOf = M.laterUse(ctx, spans, plans)
     local steps, learned, stationed = {}, {}, {}
     local figures, extras = {}, {}
     local toolAcc = { listed = {}, extras = extras, figures = figures, unpriced = 0, items = {},
@@ -2664,11 +2779,7 @@ local function routeModel(ctx, c, eval, totals)
             if r.output then
                 local item, qty = r.output.item or r.output[1], r.output.qty or r.output[2]
                 local made = qty * shown
-                local later = 0
-                for j = k + 1, #spans do
-                    if plans[j] and plans[j].use[item] then later = later + plans[j].use[item] end
-                end
-                if later > made then later = made end
+                local later = laterOf[k] or 0
                 -- A vendor's pay is the game's own figure and needs no age; the walk counts
                 -- a leftover at no more than buying one costs, so where an item sells for
                 -- less than a vendor pays this line stands above the step's cost.
@@ -2802,12 +2913,15 @@ function M.emptyList(ctx, lib, held)
 end
 
 -- The paint's instance with each item's bags split by `list`: as many as the route would buy of
--- it with empty bags kept for its purchases (`kept`), the rest held (`have`). Answers it, and
--- the kept units by item, or the instance itself and nil where none is kept.
-function M.splitInstance(instance, list)
+-- it with empty bags, less what the mail already brings of it (`comingFor`), kept for its purchases
+-- (`kept`), the rest held (`have`). Answers it, and the kept units by item, or the instance itself
+-- and nil where none is kept.
+function M.splitInstance(instance, list, comingFor)
     local items, kept = {}, nil
     for item, it in pairs(instance.items) do
         local k = it.have > 0 and (list[item] or 0) or 0
+        if k > 0 and comingFor ~= nil then k = k - comingFor(item) end
+        if k < 0 then k = 0 end
         if k > it.have then k = it.have end
         if k > 0 then
             kept = kept or {}
@@ -2824,19 +2938,20 @@ function M.splitInstance(instance, list)
     return inst, kept
 end
 
--- The walk the page shows, lists and queues (spec § 20): what the bags hold of an item counts
--- first toward what the route would buy of it with empty bags (M.emptyList, kept per route, skill
--- and prices and never walked again on a bag event); those units stand in for the walk's purchases
--- alone, and only the bags past them are held stock. Sets `ctx.kept` for the plans' account and
--- answers that walk and its instance; the held walk itself, and the paint's instance, where the bags
--- hold nothing the route would buy. The search, the offers and the forced walks keep the bags whole.
-function M.shownWalk(ctx, c, lib, held, eval, walkKey)
+-- The walk the page shows, lists and queues where the bags hold what the route would buy (spec
+-- § 20): what the bags hold of an item counts first toward what the route would buy of it with empty
+-- bags (M.emptyList, kept per route, skill and prices and never walked again on a bag event); those
+-- units stand in for the walk's purchases alone, and only the bags past them are held stock. Sets
+-- `ctx.kept` for the plans' account and answers that walk and its instance, kept under the walk key;
+-- nil where the bags hold nothing the route would buy, the page then showing the walk with the bags
+-- whole (M.wholeOf). The search, the offers and the forced walks keep the bags whole.
+function M.splitWalk(ctx, c, lib, held, walkKey)
     ctx.kept, c.shownInstance = nil, ctx.instance
     local items, any = ctx.instance.items, false
-    for item, st in pairs(eval.items or {}) do
-        if (tonumber(st.consumed) or 0) > 0 and items[item] ~= nil and items[item].have > 0 then any = true end
+    for _, it in pairs(items) do
+        if it.have > 0 then any = true end
     end
-    if not any then return eval, ctx.instance end
+    if not any then return nil end
     -- The bags' tools and recipe items, which set fees, without their counts of materials, save
     -- those of an item nothing sells, which the walk with empty bags keeps.
     local tools = {}
@@ -2850,16 +2965,39 @@ function M.shownWalk(ctx, c, lib, held, eval, walkKey)
     local key = ctx.sig .. "|" .. concat(tools, ",") .. "|" .. ctx.skill .. "|"
         .. heldText(held, ctx.target, ctx.pricing.mark, ctx.options.mark)
     if c.emptyKey ~= key then c.empty, c.emptyKey = M.emptyList(ctx, lib, held), key end
-    if c.empty == nil then return eval, ctx.instance end
-    if c.splitKey ~= walkKey then
-        local inst, kept = M.splitInstance(ctx.instance, c.empty)
+    c.emptyNow = c.empty
+    if c.empty == nil then return nil end
+    -- The mail counts first toward the route's purchases, so what it brings is in the split's key.
+    local coming = {}
+    for _, item in ipairs(ctx.itemIds or {}) do
+        local it = items[item]
+        if it ~= nil and it.have > 0 and (c.empty[item] or 0) > 0 then
+            local n = M.coming(item)
+            if n > 0 then coming[#coming + 1] = item .. ":" .. n end
+        end
+    end
+    local splitKey = walkKey .. "|" .. concat(coming, ",")
+    if c.splitKey ~= splitKey then
+        local inst, kept = M.splitInstance(ctx.instance, c.empty, M.coming)
         local walked = kept and lib.evaluate(inst, trimmed(held, ctx.skill, ctx.target), true) or nil
         if type(walked) ~= "table" then walked, inst, kept = nil, nil, nil end
-        c.split, c.splitInstance, c.splitKept, c.splitKey = walked, inst, kept, walkKey
+        c.split, c.splitInstance, c.splitKept, c.splitKey = walked, inst, kept, splitKey
     end
-    if c.split == nil then return eval, ctx.instance end
+    if c.split == nil then return nil end
     ctx.kept, c.shownInstance = c.splitKept, c.splitInstance
     return c.split, c.splitInstance
+end
+
+-- The held route walked with the bags whole under walk key `key`, kept under it: the walk shown
+-- where the bags hold nothing the route would buy, else walked only where an offer, a cooldown
+-- cast's rewrite or a forced walk's figures read it. Nil, with the refusal, where it cannot be.
+function M.wholeOf(ctx, c, lib, held, key)
+    if c.wholeKey ~= key then
+        local w, kind, detail = lib.evaluate(ctx.instance, trimmed(held, ctx.skill, ctx.target), true)
+        c.whole, c.wholeKey, c.wholeWhy = type(w) == "table" and w or false, key, { kind, detail }
+    end
+    if c.whole == false then return nil, c.wholeWhy[1], c.wholeWhy[2] end
+    return c.whole
 end
 
 -- The recipes left out for a material no price reaches, that could have given points,
@@ -2973,10 +3111,18 @@ local function stockBinds(walked, items)
     for item, st in pairs(walked.items or {}) do
         if (tonumber(st.fromStock) or 0) > EPS then
             local it = items[item]
-            local have = type(it) == "table" and (tonumber(it.have) or 0) + (tonumber(it.kept) or 0) or 0
+            local free = type(it) == "table" and tonumber(it.have) or 0
+            local kept = type(it) == "table" and tonumber(it.kept) or 0
+            local have = free + kept
             local need = st.fromStock + (tonumber(st.bought) or 0)
             local sd = sqrt(tonumber(st.boughtVar) or 0)
             if have < need + Z90 * sd and have > need - 2 * sd then return true end
+            -- The units kept for purchases stand in for no making: where the free ones alone may run
+            -- out there, the stock binds whatever is kept.
+            if free > 0 and kept > 0 then
+                local freeNeed = st.fromStock - (tonumber(st.fromKept) or 0)
+                if free < freeNeed + Z90 * sd and free > freeNeed - 2 * sd then return true end
+            end
         end
     end
     return false
@@ -3082,36 +3228,50 @@ local function solveOrReprice(ctx, c, lib)
     if c.quiet and not followed then return nil end
     if not followed then c.offer, c.notice = nil, nil end
     local held = followed and trimmed(stored, ctx.skill) or {}
-    local eval, kind, detail
-    if followed then
-        -- The same spans over the same inputs walk the same: the last walk stands.
-        local walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|"
-            .. heldText(held, ctx.target, mark, opts)
-        if c.walkKey == walkKey and c.eval ~= nil then
-            eval = c.eval
-        elseif #held > 0 or c.freshSig == sig then
-            eval, kind, detail = lib.evaluate(instance, trimmed(held, ctx.skill, ctx.target), true)
-            if type(eval) ~= "table" then eval = nil end
+    local function keyOf(spans)
+        return sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(spans, ctx.target, mark, opts)
+    end
+    -- The walk shown: the bags split where they hold what the route would buy, else the bags whole.
+    -- The walk with the bags whole (`eval`) is walked only where it is shown or something reads it,
+    -- and each stands under its walk key: the same spans over the same inputs walk the same.
+    local eval, kind, detail, shown, inst
+    local function showFor(spans)
+        local k = keyOf(spans)
+        shown, inst = M.splitWalk(ctx, c, lib, spans, k)
+        if shown == nil then
+            eval, kind, detail = M.wholeOf(ctx, c, lib, spans, k)
+            shown, inst = eval, instance
         end
     end
+    c.shownInstance, c.emptyNow = nil, nil
+    if followed and (#held > 0 or c.freshSig == sig) then showFor(held) end
     -- A quiet build walks the held route and nothing more: no fresh solve met or owed, no job,
     -- no offer re-priced, and no route held: its shadow reads the one record, the page's.
     if c.quiet then
-        if eval == nil then return nil end
-        c.walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target, mark, opts)
-        local shown, inst = M.shownWalk(ctx, c, lib, held, eval, c.walkKey)
+        if shown == nil then return nil end
+        c.walkKey = keyOf(held)
         return eval, (shownTotals(c, shown, c.walkKey, inst.items)), shown
     end
     local metNow, own = false, false
     if c.fresh ~= nil and c.freshSig == sig and (c.freshNew or not followed) then
         local spans, walked, mine
         if followed then
-            spans, walked, mine = meetFresh(ctx, c, lib, held, eval, kind, detail, bagSig)
+            -- Met against the held route with the bags whole; the split stands for it where that
+            -- walk alone is refused.
+            if eval == nil and shown ~= nil then eval, kind, detail = M.wholeOf(ctx, c, lib, held, keyOf(held)) end
+            spans, walked, mine = meetFresh(ctx, c, lib, held, eval or shown, kind, detail, bagSig)
         else
             spans, walked, mine = adoptFresh(ctx, c, lib, bagSig)
         end
         if spans ~= nil then
-            held, eval, metNow, own = spans, walked, true, mine == true
+            held, metNow, own = spans, true, mine == true
+            -- The route now held walked with the bags whole, kept under its key; then the walk shown.
+            if walked ~= shown then
+                eval = walked
+                c.whole, c.wholeKey, c.wholeWhy = walked or false, keyOf(held), {}
+            end
+            shown, inst = M.splitWalk(ctx, c, lib, held, keyOf(held))
+            if shown == nil then shown, inst = eval, instance end
         end
     end
     -- A fresh solve is owed for inputs no solve has seen, or for a held route that cannot
@@ -3119,18 +3279,19 @@ local function solveOrReprice(ctx, c, lib)
     local key = nil
     if c.freshSig ~= sig then
         key = sig
-    elseif eval == nil then
+    elseif shown == nil then
         key = sig .. "|" .. bagSig .. "|" .. ctx.skill
     end
     local solving = key ~= nil and c.failed ~= key
     if solving then ensureJob(lib, ctx, key, sig, bagSig) end
-    if eval == nil then return nil end
+    if shown == nil then return nil end
     hold(c, ctx.lineId, held, ctx.target, mark, opts)
     -- A standing offer, re-priced here too: it goes once it no longer saves past the margins.
     if c.offer and not metNow then
+        if eval == nil then eval = M.wholeOf(ctx, c, lib, held, keyOf(held)) end
         local spans = trimmed(c.offer.steps, ctx.skill)
         local freshEval = lib.evaluate(instance, trimmed(spans, ctx.skill, ctx.target), true)
-        local offer = type(freshEval) == "table" and offerOf(ctx, eval, freshEval) or nil
+        local offer = eval ~= nil and type(freshEval) == "table" and offerOf(ctx, eval, freshEval) or nil
         if offer ~= nil then
             offer.steps, offer.fresh, offer.held, offer.target = spans, freshEval, held, ctx.target
             offer.pricing, offer.options = mark, opts
@@ -3138,8 +3299,7 @@ local function solveOrReprice(ctx, c, lib)
         c.offer = offer
     end
     if c.notice and c.notice.kind == "replaced" and c.notice.at ~= ctx.skill then c.notice = nil end
-    c.walkKey = sig .. "|" .. bagSig .. "|" .. ctx.skill .. "|" .. heldText(held, ctx.target, mark, opts)
-    local shown, inst = M.shownWalk(ctx, c, lib, held, eval, c.walkKey)
+    c.walkKey = keyOf(held)
     -- A fresh solve's own full walk of the route now held is that route's spread here, unless
     -- the bags split: the walk shown is then another.
     if own and shown == eval then
@@ -3212,7 +3372,7 @@ local function unpricedModel(ctx, c, lib)
     local eval = lib.evaluate(ctx.instance, trimmed(held, ctx.skill, ctx.target), true)
     if type(eval) ~= "table" then return baseModel(ctx, "no_prices") end
     c.display, c.paintHeld = displaySpans(held, ctx.skill, ctx.target, ctx.ceilings), c.heldText
-    c.eval, c.walkKey, c.shown, c.shownInstance, ctx.kept = eval, nil, nil, nil, nil
+    c.eval, c.walkKey, c.shown, c.shownInstance, c.emptyNow, ctx.kept = eval, nil, nil, nil, nil, nil
     local vm = routeModel(ctx, c, eval)
     vm.leftOut = { count = 0, items = {}, trainer = 0 }
     return vm
@@ -3578,14 +3738,23 @@ function M.schedule(c)
     local probe = { kind = "probe", line = line, id = want.id, walkKey = c.walkKey, ctx = at.ctx,
         work = 0, turns = 0 }
     local inst = jobInstance(probe, at.ctx.instance)
-    probe.co = coroutine.create(function() probe.route = lib.evaluate(inst, want.spans, true) end)
+    -- The walk with the bags whole it is measured against, where no paint has walked it.
+    local base = c.wholeKey ~= c.walkKey
+    probe.co = coroutine.create(function()
+        probe.route = lib.evaluate(inst, want.spans, true)
+        if base then probe.base, probe.baseWalked = lib.evaluate(inst, at.held, true), true end
+    end)
     S.job = probe
 end
 
 -- A walk of a forced span ended: its totals under the id it was asked for, or false where it
 -- was refused, while the held walk's key still stands.
 function M.landProbe(job, ok)
-    local done = cacheOf(job.line).probed
+    local c = cacheOf(job.line)
+    if job.baseWalked and c.walkKey == job.walkKey and c.wholeKey ~= job.walkKey then
+        c.whole, c.wholeKey, c.wholeWhy = ok and type(job.base) == "table" and job.base or false, job.walkKey, {}
+    end
+    local done = c.probed
     if done == nil or done.key ~= job.walkKey then return false end
     local route = ok and type(job.route) == "table" and type(job.route.totals) == "table" and job.route or nil
     local t = route and route.totals
@@ -3685,22 +3854,25 @@ end
 
 -- The walks of forced spans for this paint's route: what landed set on the view model (each
 -- runner-up's `exact`, `vm.unused`) and the leftover on the cache, the figures they read under
--- the stamp, and the next walk owed asked. Nothing is walked here.
-function M.probeModel(ctx, c, vm, walk)
+-- the stamp, and the next walk owed asked. Nothing is walked here. Which holding the route leaves
+-- alone is read from the walk shown (`shown`); each forced walk is measured against the walk with
+-- the bags whole, which its own turn walks where no paint has (M.schedule).
+function M.probeModel(ctx, c, vm, shown)
     if vm.state ~= "route" or not vm.figures or c.walkKey == nil then return end
     if c.probed == nil or c.probed.key ~= c.walkKey then c.probed = { key = c.walkKey } end
     local done, held = c.probed, trimmed(c.held or {}, ctx.skill, ctx.target)
+    local walk = c.wholeKey == c.walkKey and c.whole or nil
     local at = { ctx = ctx, walk = walk, held = held, steps = vm.steps }
     c.probeAt = at
     for _, step in ipairs(vm.steps or {}) do
         local runner = step.runnerUp
         local got = type(runner) == "table" and runner.from ~= nil and done[M.runnerId(runner)] or nil
-        if got then runner.exact = M.exactOf(ctx, walk, got, runner) end
+        if got and walk then runner.exact = M.exactOf(ctx, walk, got, runner) end
     end
     local read = {}
-    at.left = M.leftoverWant(ctx, walk, held)
+    at.left = M.leftoverWant(ctx, shown, held)
     local got = at.left and done[at.left.id]
-    if got then
+    if got and walk then
         c.leftover = M.leftoverOf(ctx, c, walk, at.left, got)
         if c.leftover ~= nil then
             local info = ctx.info[c.leftover.recipe]
@@ -3710,9 +3882,9 @@ function M.probeModel(ctx, c, vm, walk)
         end
     end
     if at.left == nil or got ~= nil then
-        at.unused = M.unusedWant(ctx, walk, held, c.leftover and c.leftover.item)
+        at.unused = M.unusedWant(ctx, shown, held, c.leftover and c.leftover.item)
         local un = at.unused and done[at.unused.id]
-        if un then
+        if un and walk then
             vm.unused = M.unusedOf(ctx, walk, at.unused, un)
             if vm.unused ~= nil then read[#read + 1] = vm.unused.recipe end
         end
@@ -3742,7 +3914,7 @@ local function buildModel(ctx, c, lib)
     end
     local eval, totals, shown = solveOrReprice(ctx, c, lib)
     c.leftOut = c.fresh and leftOutOf(ctx, c.fresh) or nil
-    if eval == nil then
+    if shown == nil then
         if c.quiet then return nil end
         -- Also where this end's solve failed and none runs: no other state's words are true
         -- of it, and the next change of what it reads solves again.
@@ -3751,15 +3923,20 @@ local function buildModel(ctx, c, lib)
         c.probe, c.usable = probeOf(ctx, nil), true
         return vm
     end
-    if not c.quiet then M.offerSeen(ctx, c, eval) end
+    -- The walk with the bags whole, walked here only where a reader asks for it.
+    local function wholeWalk()
+        return eval or M.wholeOf(ctx, c, lib, c.held, c.walkKey)
+    end
+    if not c.quiet then M.offerSeen(ctx, c, c.offer ~= nil and wholeWalk() or nil) end
     ctx.unpriced, ctx.mine = c.leftOut and c.leftOut.bands or nil, c.leftOut and c.leftOut.mine or nil
     ctx.gated = c.leftOut and c.leftOut.gated or nil
     c.heldSkill = ctx.skill
-    M.spendCasts(c, ctx, eval)
+    -- A cooldown cast is spent where the walk the page shows no longer casts it.
+    M.spendCasts(c, ctx, function() return shown end)
     -- A quiet build's route held is the page's, which may start below the skill.
     c.display = displaySpans(trimmed(c.held, ctx.skill), ctx.skill, ctx.target, ctx.ceilings)
     c.paintHeld = c.heldText
-    c.eval, c.shown = eval, shown
+    c.eval, c.shown = shown, shown
     local vm = routeModel(ctx, c, shown, totals)
     vm.solving = progressOf(ctx.lineId)
     local out = c.leftOut or {}
@@ -3777,7 +3954,7 @@ local function buildModel(ctx, c, lib)
     if vm.state ~= "route" then
         vm.steps, vm.totals, vm.materials = nil, nil, nil
     end
-    M.probeModel(ctx, c, vm, eval)
+    M.probeModel(ctx, c, vm, shown)
     vm.notice = noticeOf(c)
     if vm.state == "route" then
         vm.tidied = tidiedOf(c)
@@ -3786,7 +3963,7 @@ local function buildModel(ctx, c, lib)
     local m = vm.materials
     if m ~= nil then M.alternate(ctx, m.rows) end
     vm.shop = M.shopOf(ctx, c, vm)
-    c.probe, c.usable = probeOf(ctx, eval), true
+    c.probe, c.usable = probeOf(ctx, shown), true
     return vm
 end
 
@@ -4187,14 +4364,16 @@ function M.overviewPrice(prof, line, memo, carried, lib, key, shape, target)
     -- The memo has read its figures now: one with none to show prices nothing.
     if not figuresUsable(memo) then return out end
     local spans = trimmed(held, skill, target)
-    local eval = lib.evaluate(ctx.instance, spans, true)
-    if type(eval) ~= "table" then return out end
     local sig, bagSig = signatures(ctx, ctx.instance)
     ctx.sig, ctx.bagSig = sig, bagSig
     local walkKey = sig .. "|" .. bagSig .. "|" .. skill .. "|"
         .. heldText(held, target, ctx.pricing.mark, ctx.options.mark)
-    local inst
-    eval, inst = M.shownWalk(ctx, c, lib, held, eval, walkKey)
+    -- As the page shows it, from the walks its own paint keeps where they stand.
+    local eval, inst = M.splitWalk(ctx, c, lib, held, walkKey)
+    if eval == nil then
+        eval, inst = M.wholeOf(ctx, c, lib, held, walkKey), ctx.instance
+        if eval == nil then return out end
+    end
     local totals = shownTotals(c, eval, walkKey, inst.items)
     -- As the page counts it: no tool an earlier step makes, and each rank's seen fee once.
     local made = M.madeFees(ctx, spans, eval)

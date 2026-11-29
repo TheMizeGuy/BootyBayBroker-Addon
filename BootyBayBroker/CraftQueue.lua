@@ -1139,17 +1139,28 @@ local function listSettling()
     return BBB.PlainValue(BBB.ClientCall(api.IsTradeSkillReady)) == false
 end
 
--- The ids heading the modern list, joined ("" for an empty list), or nil where the
--- enumeration cannot be read.
+-- The ids heading the modern list, each with its learned flag, joined ("" for an empty list),
+-- or nil where the enumeration, an id or a flag reads as a secret or cannot be read. Another
+-- player's book of the same profession lists the same ids; only the flags tell them apart.
 local function listHead(count)
     local api = rawget(_G, "C_TradeSkillUI")
     local ids = type(api) == "table" and BBB.ClientCall(api.GetAllRecipeIDs) or nil
     if type(ids) ~= "table" then return nil end
+    local info = callable(api.GetRecipeInfo) and api.GetRecipeInfo or nil
     local parts = {}
     for index = 1, count do
-        local id = BBB.PlainValue(ids[index])
-        if id == nil then break end
-        parts[index] = tostring(id)
+        local held = ids[index]
+        if type(held) == "nil" then break end
+        local id = BBB.PlainValue(held)
+        if id == nil then return nil end
+        local flag = "?"
+        local row = info ~= nil and BBB.ClientCall(info, id) or nil
+        if type(row) == "table" and type(row.learned) ~= "nil" then
+            local learned = BBB.PlainValue(row.learned)
+            if learned == nil then return nil end
+            flag = learned == true and "1" or "0"
+        end
+        parts[index] = tostring(id) .. ":" .. flag
     end
     return table.concat(parts, ",")
 end
@@ -1274,7 +1285,8 @@ local function readWindow(self)
     local read, result = pcall(self.CaptureCraftSchematics, self,
         { limit = window, startIndex = live.cursor, unlearned = room })
     if not read or type(result) ~= "table" or type(result.rows) ~= "table" then
-        live.done = true
+        -- Broken off part way, the walk read only some of the list: it only adds.
+        live.done, live.cut = true, true
         return
     end
     live.rows = live.rows or {}

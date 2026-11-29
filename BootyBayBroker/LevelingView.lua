@@ -950,10 +950,10 @@ end
 -- ── The route's materials ───────────────────────────────────────────────────
 -- One row per item the route buys or takes from the bags, in the model's order: nothing
 -- sorts. Updated drops first, then Priced by; the figures a row multiplies out from (held
--- over needed, spare, each, total) never drop, and the two counts are never cut: where the
--- window is too narrow their captions give way, then the item's name. Priced by stands last, as
--- Status does in the steps above, so Total ends where their Cost does wherever Priced by's
--- words fit Status.
+-- over needed, spare, each, total) never drop, and neither the two counts nor their heads are
+-- cut: where the window is too narrow Have / Need gives way to the page's Have, then Spare's head
+-- (it has no shorter word) and Have's give way to the counts, before the item's name. Priced by stands last, as Status does in the steps
+-- above, so Total ends where their Cost does wherever Priced by's words fit Status.
 V.MAT_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120, sortable = false },
     { key = "have", titleKey = "CRAFT_LEVEL_COL_HAVE_NEED", titleFallback = "Have / Need",
@@ -990,17 +990,37 @@ function V.basisNeed()
     return widest > 0 and (math.ceil(widest) + 2) or nil
 end
 
+-- What a column's head needs across: its words in the face the list draws a caption in, so a
+-- head that stands whole now asks for nothing more; nil where it cannot say.
+function V.headNeed(column)
+    local probe = V.headProbe
+    if probe == nil then return nil end
+    local words
+    if column.titleId ~= nil and callable(UI.ColumnLabel) then
+        words = UI.ColumnLabel(column.titleId)
+    else
+        words = label(column.titleKey, column.titleFallback)
+    end
+    probe:SetUntrusted(words)
+    local width = widthOf(probe)
+    probe:Clear()
+    return width > 0 and math.ceil(width) or nil
+end
+
 -- The set one fill hands the list: Have / Need and Updated at their widest words, Priced by
 -- at its widest word or the steps' Status less the panel's inset, each money column fitted
--- to its largest figure, the item at its longest name. Memoized like the steps' sets.
-function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spareWidth)
+-- to its largest figure, the item at its longest name. `heads`: "full" (nil) holds each count
+-- column's head, "short" holds Have in place of Have / Need, "spare" Have alone, "counts" the
+-- counts alone. Memoized like the steps' sets.
+function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spareWidth, heads)
     local status = nil
     for _, column in ipairs(V.provider and V.provider.columns or {}) do
         if column.key == "status" then status = column.width end
     end
+    heads = heads or "full"
     local key = tostring(haveWidth) .. ":" .. tostring(basisWidth) .. ":" .. tostring(most.each)
         .. ":" .. tostring(most.total) .. ":" .. tostring(status) .. ":" .. tostring(nameWidth)
-        .. ":" .. tostring(ageWidth) .. ":" .. tostring(spareWidth)
+        .. ":" .. tostring(ageWidth) .. ":" .. tostring(spareWidth) .. ":" .. heads
     local held = V.matSets[key]
     if held ~= nil then return held end
     local out = {}
@@ -1012,13 +1032,19 @@ function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spare
             -- give way before a name is cut.
             wider.min = math.min(nameWidth, RECIPE_MAX)
         elseif column.key == "have" and haveWidth ~= nil then
-            -- The counts' own width is the least the column is ever cut to.
-            wider.figure = haveWidth
-            if haveWidth > column.width then wider.width = haveWidth end
+            if heads ~= "full" then
+                wider.titleId, wider.titleKey, wider.titleFallback = "HAVE", nil, nil
+            end
+            -- The counts' own width, and its head's while held, are the least it is ever cut to.
+            local floor = math.max(haveWidth, heads ~= "counts" and V.headNeed(wider) or 0)
+            wider.figure = floor
+            if floor > column.width then wider.width = floor end
         elseif column.key == "spare" and haveWidth ~= nil then
-            -- Measured rows: the widest margin drawn, or none, when nothing holds the column.
-            wider.figure = spareWidth
-            if spareWidth ~= nil and spareWidth > column.width then wider.width = spareWidth end
+            -- Measured rows: the widest margin drawn, or none, and its head.
+            local headHeld = heads == "full" or heads == "short"
+            local floor = math.max(spareWidth or 0, headHeld and V.headNeed(wider) or 0)
+            wider.figure = floor > 0 and floor or nil
+            if floor > column.width then wider.width = floor end
         elseif column.key == "age" and ageWidth ~= nil and ageWidth > column.width then
             wider.width = ageWidth
         elseif column.key == "basis" then
@@ -1033,6 +1059,50 @@ function V.matColumnsFor(haveWidth, basisWidth, most, nameWidth, ageWidth, spare
     end
     V.matSets[key] = out
     return out
+end
+
+-- Whether `set` lays at `width` with each column that never drops, and that the player
+-- has not hidden from `list`, at its floor: the count columns at their heads, every name whole,
+-- the money in the compact form the list takes where the spaced one would cut a column.
+function V.matFits(list, set, width)
+    width = tonumber(width)
+    if width == nil or width <= 0 or not callable(UI.ListDeclaredWidth) then return true end
+    local floors = {}
+    for _, column in ipairs(set) do
+        local hidden = callable(UI.ListColumnHidden) and UI.ListColumnHidden(list, column.key)
+        if (tonumber(column.priority) or 1) <= 1 and not hidden then
+            local floor = {}
+            for k, value in pairs(column) do floor[k] = value end
+            if tonumber(column.figure) ~= nil then floor.width, floor.sample = column.figure, nil end
+            floors[#floors + 1] = floor
+        end
+    end
+    local ok, need = pcall(UI.ListDeclaredWidth, floors, nil, true)
+    return not ok or type(need) ~= "number" or need <= width
+end
+
+-- The set for the materials list at `width`: every head held, Have / Need giving way to Have
+-- where the full heads would cut a name, then Spare's head, which has no shorter word, and Have's
+-- where even that would.
+function V.matSetFor(list, args, width)
+    local set
+    for _, heads in ipairs({ "full", "short", "spare", "counts" }) do
+        set = V.matColumnsFor(args[1], args[2], args[3], args[4], args[5], args[6], heads)
+        if heads == "counts" or V.matFits(list, set, width) then return set end
+    end
+    return set
+end
+
+-- The list laid at a new width: the heads chosen again where that width moves the choice.
+function V.matRelay(list, width)
+    local provider = V.matProvider
+    local args = provider ~= nil and provider.matArgs or nil
+    if args == nil then return end
+    local set = V.matSetFor(list, args, tonumber(width) or call(list, "LaidWidth"))
+    if set ~= provider.columns then
+        provider.columns = set
+        call(list, "SetProvider", provider)
+    end
 end
 
 -- A row's id is its item, which a re-price that reorders the rows keeps.
@@ -1243,7 +1313,9 @@ function V.fillMaterials(provider, vm)
         if oldest > 0 then ageWidth = math.ceil(oldest) + 2 end
         if margin > 0 then spareWidth = math.ceil(margin) + 2 end
     end
-    provider.columns = V.matColumnsFor(haveWidth, V.basisNeed(), most, nameWidth, ageWidth, spareWidth)
+    provider.matArgs = { haveWidth, V.basisNeed(), most, nameWidth, ageWidth, spareWidth }
+    local list = V.pane and V.pane.materials and V.pane.materials.list or nil
+    provider.columns = V.matSetFor(list, provider.matArgs, call(list, "LaidWidth"))
     V.matCount = #rows
 end
 
@@ -1675,7 +1747,10 @@ function V.buildMaterials(kit, pane, host)
         onSelectionChanged = function(list) V.pickMaterial(list) end, headerOpensUp = false,
     })
     V.matListSpec = { height = 0, gap = M.LIST_GAP }
-    if panel.list ~= nil then stack:Add(panel.list, V.matListSpec) end
+    if panel.list ~= nil then
+        stack:Add(panel.list, V.matListSpec)
+        call(panel.list, "HookScript", "OnSizeChanged", function(list, width) V.matRelay(list, width) end)
+    end
     function panel:ContentHeight()
         local rows = V.matCap(pane)
         V.matListSpec.height = rows > 0 and (M.HEADER + rows * M.ROW) or 0
@@ -1800,6 +1875,8 @@ local function build(pane, kit)
     V.matProvider = V.makeMatProvider()
     V.probe = UI.Label(host, { hideOnRefusal = false })
     call(V.probe, "Hide")
+    V.headProbe = UI.Label(host, { font = "small", hideOnRefusal = false })
+    call(V.headProbe, "Hide")
     kit.holdPaneForm(pane, function()
         local summary, detail = pane.summary, pane.detail
         V.tight = kit.paneForm(pane.list, pane.bar, {
@@ -3777,7 +3854,7 @@ function V.paintChips(panel, basis, row)
         lit = row.changed and other or all
         if type(row.alt) ~= "table" and not row.changed then
             grey = other
-            if row.merchant or row.basis == "vendor" then
+            if row.merchant or row.basis == "vendor" or row.altMerchant then
                 why = label("CRAFT_LEVEL_BASIS_MERCHANT", "a merchant sells it for less.")
             elseif type(row.figure) ~= "table" then
                 why = label("CRAFT_LEVEL_BASIS_UNPRICED", "nothing prices it yet.")

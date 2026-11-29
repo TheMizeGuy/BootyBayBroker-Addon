@@ -10,13 +10,14 @@
 -- and units used as soon as they arrive still stop counting; growth anywhere else (a vein, a
 -- craft, the bank, a merchant) is none of it. One entry an item, its units summed and the time
 -- of its oldest purchase kept; past the cap the item whose oldest purchase is oldest goes.
--- Kept in memory and, for a reload, in `BootyBayBrokerCharDB.bought`, each part one short
--- string under a count cap.
+-- Kept in memory and, for a reload, in `BootyBayBrokerCharDB.bought`, each part one string
+-- under a count cap that holds every list two primary professions, Cooking and First Aid can
+-- have bought and written at once.
 
 local _, BBB = ...
 
-local BOUGHT_COMING_MAX = 24
-local BOUGHT_LINES_MAX = 40
+local BOUGHT_COMING_MAX = 160
+local BOUGHT_LINES_MAX = 160
 local BOUGHT_COMING_SECONDS = 30 * 86400
 local STORE_VERSION = 1
 local INT_MAX = 2147483647
@@ -121,9 +122,11 @@ function B.marks()
 end
 
 function B.save()
-    local parts = {}
-    for i, entry in ipairs(B.entries()) do
-        parts[i] = ("%d:%d:%d"):format(entry.item, entry.qty, entry.at)
+    -- Newest first: a reader that stops at a smaller cap, an older build's, keeps the newest.
+    local parts, list = {}, B.entries()
+    for i = #list, 1, -1 do
+        local entry = list[i]
+        parts[#parts + 1] = ("%d:%d:%d"):format(entry.item, entry.qty, entry.at)
     end
     local marks = B.marks()
     local lines = {}

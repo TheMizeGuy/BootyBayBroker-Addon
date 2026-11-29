@@ -5657,6 +5657,9 @@ local function buildGuidedRow(parent, opts)
         if uid ~= nil then
             local holder = armedByTask[uid]
             if holder ~= nil and holder ~= self then return false, "task_held" end
+        end
+        releaseTask(st)
+        if uid ~= nil then
             armedByTask[uid] = self
             st.taskUid = uid
         end

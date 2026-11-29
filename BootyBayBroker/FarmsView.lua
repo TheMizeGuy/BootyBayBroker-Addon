@@ -248,8 +248,9 @@ function W.zone(name)
 end
 
 -- A row's name: "zone · lead item" or "zone · Coin, vendor goods", the band added where two kill
--- areas of one zone share a lead; a mining or herbalism zone's the zone alone (V.names adds its
--- kind where two shown rows would share it); a route's "zone · 9-min route".
+-- areas of one zone share a lead and the centre where they share the band too; a mining or
+-- herbalism zone's the zone alone (V.names adds its kind where two shown rows would share it); a
+-- route's "zone · 9-min route".
 function W.name(row, onArrive)
     local name = row.name or {}
     local zone = W.zone(name.zone)
@@ -267,6 +268,10 @@ function W.name(row, onArrive)
     local text = BBB.FormatLabel("FARMS_NAME", "%s · %s", zone, lead)
     local band = type(name.band) == "table" and W.band(name.band.min, name.band.max) or nil
     if band then text = BBB.FormatLabel("FARMS_NAME_BAND", "%s (%s)", text, band) end
+    local where = type(name.where) == "table" and name.where or nil
+    if where and where.x ~= nil and where.y ~= nil then
+        text = BBB.FormatLabel("FARMS_NAME_COORDS", "%s · %d, %d", text, where.x, where.y)
+    end
     return text
 end
 
@@ -513,7 +518,7 @@ function V.names(rows, onArrive)
                 again[keys[i]] = (again[keys[i]] or 0) + 1
             elseif row.kind == "m" or row.kind == "h" then
                 names[i] = BBB.FormatLabel("FARMS_NAME", "%s · %s", names[i], W.KIND[row.kind]())
-            else
+            elseif not (type(row.name) == "table" and row.name.where ~= nil) then
                 placed[i] = true
             end
         end
@@ -2772,14 +2777,18 @@ V.OFF = {
         onClick = function() BBB:FarmsSetOn(true) end },
 }
 
--- The farm off list taking the page down: the switched-off state with no press to turn it on.
+-- The farm off list taking the page down, or a Hardcore reading after login: the switched-off
+-- state with no press to turn it on.
 V.WITHHELD = { titleResolver = V.OFF.titleResolver, becauseResolver = V.OFF.becauseResolver }
 
+-- Which of three states the page draws is kept: on, off with its Turn on press, or taken down
+-- without it, so a move between the last two redraws it.
 function V.offState()
-    local withheld = BBB:FarmsWithheld()
+    local withheld = BBB:FarmsWithheld() or not BBB:FarmsOffered()
     local off = BBB:FarmsOn() == false or withheld
-    if off == (V.off == true) then return off end
-    V.off = off
+    local state = withheld and "withheld" or (off and "off") or "on"
+    if state == (V.off or "on") then return off end
+    V.off = state
     local win = V.window
     if off then
         pcall(V.clear)
@@ -3003,7 +3012,7 @@ local entry = {
     -- build, so one refused when first read gives the page no row).
     navShown = function()
         local ok, shown = pcall(function()
-            return BBB:FarmsOn() ~= false and not BBB:FarmsWithheld() and BBB:FarmsPageHolds()
+            return BBB:FarmsOffered() and BBB:FarmsOn() ~= false and not BBB:FarmsWithheld() and BBB:FarmsPageHolds()
         end)
         return ok and shown == true
     end,
@@ -3050,11 +3059,12 @@ function V.offer()
     return V.registered
 end
 
---- Whether the Farm routes page is offered on this client: a section of the window, not taken
---- down by the farm off list, and holding something (BBB:FarmsPageHolds). The one test of the
---- Settings Farms row, the help's route row, /bbb route and the page's status row.
+--- Whether the Farm routes page is offered on this client: a section of the window, the page's
+--- own test still answering yes (BBB:FarmsOffered: a Hardcore reading after login takes it
+--- down), not taken down by the farm off list, and holding something (BBB:FarmsPageHolds). The
+--- one test of the Settings Farms row, the help's route row, /bbb route and the page's status row.
 function BBB:FarmsPageOffered()
-    return V.registered == true and not BBB:FarmsWithheld() and BBB:FarmsPageHolds()
+    return V.registered == true and BBB:FarmsOffered() and not BBB:FarmsWithheld() and BBB:FarmsPageHolds()
 end
 
 --- Whether the page holds something to show: the routes offered, or a farm in the yields
@@ -3070,9 +3080,9 @@ BBB:FarmsListen(function(reason, map)
         return
     end
     if not V.registered and reason == "identity" then V.offer() end
-    -- Farms switched either way: what the page led to is forgotten (FarmRoute.lua stops the
-    -- trip) and the page follows at once, shown or not.
-    if reason == "farms" then
+    -- Farms switched either way, or the page's own test answering otherwise: what the page led to
+    -- is forgotten (FarmRoute.lua stops the trip) and the page follows at once, shown or not.
+    if reason == "farms" or reason == "ruleset" then
         V.trip, V.refused, V.pendingRide = nil, nil, nil
         if V.container == nil then return end
         if V.shown then

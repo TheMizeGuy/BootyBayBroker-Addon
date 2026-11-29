@@ -2,7 +2,8 @@
 -- stackable good is the cheapest listing, bait or not (BaitListing.lua). Where it is a
 -- bait, the box takes the first price past it and one line under the Create Auction
 -- button says what was passed; a price the player typed or picked is kept, and the line
--- warns where that price sits at or under the bait. docs/addon-design.md decision 65.
+-- warns where that price sits at or under the bait. docs/addon-design.md decision 65. The
+-- item lock's clause leads the line, and on Retail's item Sell page stands alone.
 -- Read-only toward Blizzard: only `hooksecurefunc` and `HookScript`, no field written on
 -- any Blizzard table, no auction-house search of its own. The one write is
 -- `PriceInput:SetAmount`, and only over a figure Blizzard's own pass or this file put there,
@@ -98,6 +99,9 @@ local state = {
     inPass = false,
     -- The item lock's clause for the slot's stack, leading the line; nil for none.
     held = nil,
+    -- Retail's item Sell page, and the frame the line stands under while it shows.
+    itemFrame = nil,
+    lineOn = nil,
     -- The slot this file looks after, one item put in it: `location` (its ItemLocation),
     -- `box` (what the box holds as far as this file knows), `ours` (that figure is this
     -- file's, the price past a bait) and `player` (the player set the box: never written
@@ -223,6 +227,7 @@ end
 
 local function hideLine()
     local parts = state.line
+    state.lineOn = nil
     if parts then
         hideTip()
         parts.verdict, parts.shown = nil, false
@@ -254,6 +259,7 @@ local function showLine(frame, words, verdict)
     parts.verdict, parts.shown = verdict, true
     call(parts.text, "SetText", words)
     call(holder, "Show")
+    state.lineOn = frame
 end
 
 -- Whether the slot holds a stack the player locked: no price of ours goes over it.
@@ -493,10 +499,25 @@ end
 
 -- ── The hooks ───────────────────────────────────────────────────────────────
 
+-- Retail's item Sell page: the lock's clause alone, under its own Create Auction button.
+local function lookItem()
+    local frame = state.itemFrame
+    if frame == nil or state.broken then return end
+    local ok, words = pcall(heldWords, frame)
+    if ok and words ~= nil then
+        state.held = words
+        if not pcall(showLine, frame, nil, nil) then pcall(hideLine) end
+    elseif rawequal(state.lineOn, frame) then
+        pcall(hideLine)
+    end
+end
+
+-- The commodity page's look, then the item page's, which only one of them can take.
 local function lookNow()
     local frame = state.frame
     if frame == nil or state.broken then return end
     if not pcall(look, frame, false) then pcall(hideLine) end
+    lookItem()
 end
 
 local function lookLater()
@@ -599,6 +620,13 @@ local function install()
     hookScript(frame, "OnShow", lookNow)
     hookScript(frame, "OnHide", hideLine)
     hookScript(host, "OnHide", onHouseHidden)
+    local item = field(host, "ItemSellFrame")
+    if type(item) == "table" and callable(field(item, "SetItem"))
+        and pcall(hook, item, "SetItem", lookItem) then
+        state.itemFrame = item
+        hookScript(item, "OnShow", lookItem)
+        hookScript(item, "OnHide", lookItem)
+    end
     call(state.watcher, "RegisterEvent", "COMMODITY_SEARCH_RESULTS_UPDATED")
     call(state.watcher, "RegisterEvent", "COMMODITY_SEARCH_RESULTS_ADDED")
     return true

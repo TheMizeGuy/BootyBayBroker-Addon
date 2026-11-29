@@ -581,7 +581,7 @@ function F.row(doc, farm, ctx, who)
     return row
 end
 
--- The model's order: gold an hour after the factor, then the band, then the id. A gathering
+-- The model's order: gold an hour after the factor, then the band, then the id by bytes. A gathering
 -- farm's band is its danger alone, so of two tied on gold the one whose creatures fit the
 -- character comes first.
 function F.before(a, b)
@@ -590,7 +590,17 @@ function F.before(a, b)
     local af, bf = a.farm or C.LOOP_BAND, b.farm or C.LOOP_BAND
     if af.lvlMin ~= bf.lvlMin then return af.lvlMin < bf.lvlMin end
     if af.lvlMax ~= bf.lvlMax then return af.lvlMax < bf.lvlMax end
-    return a.id < b.id
+    return F.bytesBefore(a.id, b.id)
+end
+
+-- Whether string `a` comes before `b` byte by byte, the shorter first where one begins the other:
+-- Lua's own string order follows the client's collation, which the order the website holds is not.
+function F.bytesBefore(a, b)
+    for i = 1, math.min(#a, #b) do
+        local x, y = a:byte(i), b:byte(i)
+        if x ~= y then return x < y end
+    end
+    return #a < #b
 end
 
 -- ── Loops ───────────────────────────────────────────────────────────────────
@@ -677,7 +687,8 @@ function F.loop(map, route, ctx, who, need)
     local own, minable = F.minable(yield, need, who)
     local total, oldest, lacked, info = F.hourValue(own, ctx, true)
     local row = { id = ("r:%d:%s"):format(map, route.id), kind = "r", map = map, route = route.id,
-        yield = own, vendor = {}, lap = lap, spots = spots, places = places, info = info, extra = {} }
+        yield = own, every = yield, vendor = {}, lap = lap, spots = spots, places = places, info = info,
+        extra = {} }
     if ctx.figures and not lacked and oldest ~= nil then
         row.copper, row.hour, row.oldest = floor(total + 0.5), total, oldest
     end
@@ -742,6 +753,28 @@ function F.leadOf(row, ctx)
     return best
 end
 
+-- A gathering farm's main drop where its yield lists none (no node kind within the
+-- character's skill): the first item of its largest node kind that lists one, nil where none.
+function F.mainNode(doc, farm)
+    local best, share = nil, -1
+    for _, entry in ipairs(farm.mix) do
+        local node = doc.nodes[entry.id]
+        local first = node ~= nil and node.steady[1] or nil
+        if first ~= nil and entry.pct > share then best, share = first.item, entry.pct end
+    end
+    return best
+end
+
+-- A loop's main drop where it can mine none of its ores: the ore of the most modelled units an
+-- hour, the lower id on a tie; nil where it lists none.
+function F.mostUnits(yield)
+    local best, most = nil, 0
+    for _, id in ipairs(F.ids(yield)) do
+        if yield[id] > most then best, most = id, yield[id] end
+    end
+    return best
+end
+
 -- Every loop the route core offers, zone by zone (BBB:FarmRouteZones, BBB:FarmRoutes), as
 -- rows under the paint's context; none where it offers none.
 function F.loops(doc, ctx, who)
@@ -784,15 +817,25 @@ function F.rank(memo)
     -- zone's mining farm, whose measured figure its hover sets beside the loop's.
     local mining = {}
     for _, row in ipairs(rows) do
-        if row.kind == "k" then row.lead = row.name.lead else row.lead = F.leadOf(row, ctx) end
+        if row.kind == "k" then
+            row.lead = row.name.lead
+        else
+            row.lead = F.leadOf(row, ctx)
+            if row.lead == nil and row.kind == "r" then
+                row.lead = F.mostUnits(row.every)
+            elseif row.lead == nil then
+                row.lead = F.mainNode(doc, row.farm)
+            end
+        end
         if row.kind == "m" then mining[row.map] = row end
     end
     for _, row in ipairs(rows) do
         if row.kind == "r" then row.measuredRow = mining[row.map] or false end
     end
     sort(rows, F.before)
-    -- Two kill areas of one zone under one lead tell themselves apart by their bands.
-    local seen = {}
+    -- Two kill areas of one zone under one lead tell themselves apart by their bands, and where
+    -- the bands are one too, by their centres.
+    local seen, banded = {}, {}
     for _, row in ipairs(rows) do
         if row.kind == "k" then
             local key = row.map .. ":" .. tostring(row.name.lead)
@@ -802,6 +845,13 @@ function F.rank(memo)
     for _, row in ipairs(rows) do
         if row.kind == "k" and seen[row.map .. ":" .. tostring(row.name.lead)] > 1 then
             row.name.band = { min = row.farm.lvlMin, max = row.farm.lvlMax }
+            row.bandKey = row.map .. ":" .. tostring(row.name.lead) .. ":" .. row.farm.lvlMin .. "-" .. row.farm.lvlMax
+            banded[row.bandKey] = (banded[row.bandKey] or 0) + 1
+        end
+    end
+    for _, row in ipairs(rows) do
+        if row.bandKey ~= nil and banded[row.bandKey] > 1 and row.where ~= nil then
+            row.name.where = { x = row.where.x, y = row.where.y }
         end
     end
     return rows, ctx, who, doc
@@ -898,8 +948,10 @@ function F.build(memo)
     if stamp == nil and figured and (prices == "priced" or prices == "vendor_only" or prices == "unavailable") then
         stamp = { vendor = true }
     end
+    -- A table that holds no farm, the empty one beside the addon among them, dates nothing.
+    local dated = farms > 0 and doc or nil
     vm.header = { farms = farms, shown = #vm.rows, loops = loops, stamp = stamp,
-        to = doc and doc.to or nil, generated = doc and doc.generated or nil,
+        to = dated and dated.to or nil, generated = dated and dated.generated or nil,
         realm = ctx.identity.realm, faction = ctx.identity.faction,
         display = F.rule.text(F.shared("GetDisplayRealmName")) }
     F.last = { rows = rows, ctx = ctx, who = who, doc = doc, vm = vm }
@@ -930,7 +982,8 @@ end
 ---             farms the document holds, how many rows show and how many of those are loops;
 ---             `stamp` the oldest auction figure
 ---             among the rows shown ({ at, text }), or { vendor = true } where only
----             vendor value is drawn, or nil; the table's date and when it was made; the realm
+---             vendor value is drawn, or nil; the table's date and when it was made (nil where it
+---             holds no farm); the realm
 ---             and faction the figures are for (nil where unread); `display` the realm as the
 ---             game spells it, for words a player reads (nil where unread)
 ---   rows      the farms and the loops in one order, the model's (gold an hour after the
@@ -943,11 +996,11 @@ end
 ---               mining farms)
 ---     map       the uiMap id
 ---     route     a loop's size, "tight", "medium" or "wide"; nil for a farm
----     name      { zone, lead, band } for a farm: the zone's name from the client (nil while
----               unread), the lead item id (a kill area's first steady item; nil: coin and
+---     name      { zone, lead, band, where } for a farm: the zone's name from the client (nil
+---               while unread), the lead item id (a kill area's first steady item; nil: coin and
 ---               vendor goods, or a gathering farm) and, where two kill areas of one zone share
----               a name, { min, max } to tell them apart; { zone, size } for a loop, `size` its
----               route
+---               a name, { min, max } to tell them apart, and where they share that too, their
+---               centre { x, y }; { zone, size } for a loop, `size` its route
 ---     fit       { min, max } (a kill area's level band, 0 unknown) or { profession = "mining" |
 ---               "herbalism", danger = <level, 0 unknown>, over = true where that danger is
 ---               more than 2 levels above the character's (nil while the level is not read) };
@@ -965,7 +1018,10 @@ end
 ---               figure); nil; a loop's is always "modelled", its figure being a model's
 ---     items     up to three leading item ids, the most units an hour first: a loop's ores
 ---     lead      the item of the most gold an hour at the paint's figures (of the most units
----               where none may be read); nil where its yield lists none
+---               where none may be read); a gathering farm whose yield lists none (no node kind
+---               within the character's skill) its largest node kind's first item, a loop that
+---               can mine none of its ores the ore of the most modelled units an hour; nil where
+---               there is none
 ---     adjPct    the thin-data factor in whole percent (a loop's 100)
 ---     unpriced  true where an item had no figure (a loop's: no auction figure)
 ---     elite     true for a kill area whose readings are elite at ELITE_PCT or more
@@ -1241,6 +1297,16 @@ end
 function BBB:FarmsOffered()
     if F.shared("GetGameVersion") ~= "forever" then return false end
     return F.shared("IsForeverHardcore") ~= true
+end
+
+--- Core.lua's ruleset reset: where the page's own test answers otherwise than it last did (a
+--- Hardcore reading that came after login), the listeners hear "ruleset", and the page, the
+--- routes and the chest marks each ask it again.
+function BBB:RetractRulesetFarms()
+    local here = BBB:FarmsOffered()
+    if here == (F.offeredTold ~= false) then return end
+    F.offeredTold = here
+    F.changed("ruleset")
 end
 
 --- Whether Farms is on (Preferences.lua's "farms", the page and the chest marks together):
@@ -1572,9 +1638,9 @@ end
 -- ── Listening ───────────────────────────────────────────────────────────────
 
 --- `fn(reason)` whenever what the list reads may have changed: "prices", "identity",
---- "skills", "filters", "farms" (Farms switched either way). The view repaints; nothing is
---- ranked here. `fn("yours", map)` when a gain is counted on `map`: only a detail on that
---- map changed.
+--- "skills", "filters", "farms" (Farms switched either way), "ruleset" (BBB:FarmsOffered
+--- answering otherwise at a ruleset reset). The view repaints; nothing is ranked here.
+--- `fn("yours", map)` when a gain is counted on `map`: only a detail on that map changed.
 function BBB:FarmsListen(fn)
     if not callable(fn) then return false end
     for _, held in ipairs(F.listeners) do

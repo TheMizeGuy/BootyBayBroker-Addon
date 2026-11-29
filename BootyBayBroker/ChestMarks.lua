@@ -136,16 +136,23 @@ function F.deaf()
     S.frame = nil
 end
 
---- Whether the chest marks are offered here: WoW Forever, a place in the data and, at
---- PLAYER_LOGIN, the map addon answering its two mark calls.
-function BBB:ChestMarksOffered() return S.offered == true end
+-- The page's own test (Farms.lua's BBB:FarmsOffered) as it answers now: a Hardcore reading after
+-- login takes the marks down.
+function F.here()
+    local ok, here = pcall(BBB.FarmsOffered, BBB)
+    return ok and here == true
+end
+
+--- Whether the chest marks are offered here: WoW Forever off its Hardcore ruleset as it reads
+--- now, a place in the data and, at PLAYER_LOGIN, the map addon answering its two mark calls.
+function BBB:ChestMarksOffered() return S.offered == true and F.here() end
 
 --- `fn(what)` hears "offered" once at PLAYER_LOGIN where the marks are offered (at once where
 --- that has passed) and "changed" each time the switches are handed over again.
 function BBB:ChestMarksListen(fn)
     if not callable(fn) then return false end
     S.listeners[#S.listeners + 1] = fn
-    if S.offered then pcall(fn, "offered") end
+    if BBB:ChestMarksOffered() then pcall(fn, "offered") end
     return true
 end
 
@@ -157,7 +164,7 @@ end
 --- the kinds anyone opens first, each family by name. An empty list while nothing is offered.
 function BBB:ChestMarkKinds()
     local out, seen = {}, {}
-    if not S.offered then return out end
+    if not BBB:ChestMarksOffered() then return out end
     for _, zone in ipairs(S.zones) do
         for _, kind in ipairs(zone.kinds) do
             local key = (kind.locked and "1" or "0") .. kind.name
@@ -200,9 +207,10 @@ function F.switches()
     return t.marks ~= false, t.locked and true or false, hidden
 end
 
--- The sets the switches ask for now, each { uiMap, kind }; nil with the marks or Farms off, or
--- where the farm off list takes the page down (BBB:FarmsWithheld).
+-- The sets the switches ask for now, each { uiMap, kind }; nil with the marks or Farms off,
+-- where the farm off list takes the page down (BBB:FarmsWithheld) or the page's own test says no.
 function F.wanted()
+    if not F.here() then return nil end
     local marks, locked, hidden = F.switches()
     if not marks then return nil end
     local ok, farms = pcall(BBB.FarmsOn, BBB)
@@ -257,7 +265,7 @@ end
 --- the Settings page's two switches share, and hand the marks over again at once. Answers
 --- whether it was set.
 function BBB:SetChestKindShown(name, shown, locked)
-    if not S.offered or type(name) ~= "string" then return false end
+    if not BBB:ChestMarksOffered() or type(name) ~= "string" then return false end
     locked = locked == true
     local known = false
     for _, kind in ipairs(self:ChestMarkKinds()) do
@@ -322,7 +330,7 @@ end
 
 --- The marks as the two switches stand now: the source's sets are stopped where any was
 --- handed, and with the marks on every set asked for is handed over. Answers whether the
---- marks are offered.
+--- marks are offered (BBB:ChestMarksOffered).
 function BBB:ChestMarksRefresh()
     if not S.offered then return false end
     F.disarm()
@@ -336,7 +344,7 @@ function BBB:ChestMarksRefresh()
         S.pending = nil
     end
     F.notify("changed")
-    return true
+    return BBB:ChestMarksOffered()
 end
 
 function F.login()
@@ -372,10 +380,16 @@ function F.event(_, event)
     if event == "PLAYER_LOGIN" then F.login() end
 end
 
--- Farms switched either way hands the marks over again: none while it is off.
+-- Farms switched either way hands the marks over again: none while it is off; and so does the
+-- page's own test answering otherwise at a ruleset reset: none on the Hardcore ruleset.
 if callable(BBB.OnPreferenceChanged) then
     BBB:OnPreferenceChanged(function(id)
         if id == "farms" then BBB:ChestMarksRefresh() end
+    end)
+end
+if callable(BBB.FarmsListen) then
+    BBB:FarmsListen(function(reason)
+        if reason == "ruleset" then BBB:ChestMarksRefresh() end
     end)
 end
 

@@ -630,19 +630,23 @@ end
 --- partList, farms, farmList, routes = { [uiMap] = { [size] = true } }, routeList, chests =
 --- { [uiMap] = { [name] = true } }, chestList, dropped }, or nil and the word. An entry line that
 --- is malformed or of a type the list has not is dropped and counted and the rest kept, a
---- repeated one is one, order is not read and a word of the parts it does not know is passed
---- over; it is refused whole only on the envelope ("size", "character", "magic", "edition"), a
---- header line missing, repeated or out of order or a count that is no number ("header"), or
---- entry lines that differ from the counts or the end line, a document cut short ("count",
---- "end"). A chest kind is its name as the chest document writes the name field.
+--- repeated one is one, order is not read, a word of the parts it does not know is counted with
+--- them and an empty piece of the parts passed over; it is refused whole only on the envelope
+--- ("size", "character", "magic", "edition"), an empty line or one ending in a space
+--- ("character", as D.cut refuses one), a space in the parts ("character"), a header line
+--- missing, repeated or out of order or a count that is no number ("header"), or entry lines
+--- that differ from the counts or the end line, a document cut short ("count", "end"). A chest
+--- kind is its name as the chest document writes the name field.
 function D.off(text)
     local O = D.O
     local ok, why = D.envelope("FARM_OFF", text)
     if not ok then return nil, why end
-    local lines = D.split(text, "\n")
-    if lines[#lines] == "" then lines[#lines] = nil end
+    local lines, cut = D.cut(byte(text, -1) == 10 and text or text .. "\n", O.MAX_BYTES)
+    if lines == nil then return nil, cut end
     local head = D.header(lines, O.HEADER)
     if head == nil then return nil, "header" end
+    -- No part word holds a space: a parts line with one could switch nothing off unseen.
+    if find(head.parts, " ", 1, true) then return nil, "character" end
     local nf, nr, nc = D.int(head.farms, 0, O.MAX_BYTES), D.int(head.routes, 0, O.MAX_BYTES),
         D.int(head.chests, 0, O.MAX_BYTES)
     if nf == nil or nr == nil or nc == nil then return nil, "header" end
@@ -654,7 +658,11 @@ function D.off(text)
     local off = { generated = D.int(head.generated, 0, O.GENERATED_MAX), parts = {}, partList = {}, farms = {},
         farmList = {}, routes = {}, routeList = {}, chests = {}, chestList = {}, dropped = 0 }
     for _, part in ipairs(D.split(head.parts, ",")) do
-        if O.PARTS[part] then off.parts[part] = true end
+        if O.PARTS[part] then
+            off.parts[part] = true
+        elseif part ~= "" then
+            off.dropped = off.dropped + 1
+        end
     end
     for _, part in ipairs({ "yields", "routes", "chests", "page" }) do
         if off.parts[part] then off.partList[#off.partList + 1] = part end
@@ -722,7 +730,8 @@ end
 --- The off list in use, or nil: the delivered one where it reads (D.off). Settled once the
 --- window has closed; before that, read once a text.
 function D.offInUse()
-    if S.offRead then return S.off end
+    -- Kept for a reading that turns back, and applied to nothing while the client may use none.
+    if S.offRead then return D.here() and S.off or nil end
     local text = bridge.held.FARM_OFF
     if bridge.closed and not D.here() then
         S.offRead, S.off = true, nil
@@ -794,7 +803,7 @@ function D.yieldsInUse(fileDoc, fileWhy)
         and type(fileDoc.generated) == "number"
     local st, doc, why = { copy = "none" }, fileDoc, fileWhy
     if off ~= nil and off.parts.yields then
-        if text ~= nil or holds then st.word = "part-off" end
+        if text ~= nil then st.word = "part-off" elseif holds then st.held = true end
         settle("FARM_YIELDS", st)
         return Y.open(D.NO_YIELDS)
     end
@@ -864,7 +873,7 @@ function D.routesInUse(fileData, stated, draws)
     local st, data = { copy = "none" }, nil
     local fileHolds = holdsAny(fileData, "routes")
     if off ~= nil and off.parts.routes then
-        if text ~= nil or fileHolds then st.word = "part-off" end
+        if text ~= nil then st.word = "part-off" elseif fileHolds then st.held = true end
         settle("FARM_ROUTES", st)
         return nil
     end
@@ -884,6 +893,11 @@ function D.routesInUse(fileData, stated, draws)
     if fileOk then st.copy, st.date = "file", fileDay end
     if fileOk or not fileHolds then data = fileData end
     st.word = text ~= nil and barred(off, draws ~= false) or nil
+    -- A file Ferryman walks otherwise, with nothing delivered in its place and no word the Bridge
+    -- left for a line it refused, says why it is not used.
+    if text == nil and fileHolds and not fileOk and bridge.refused.FARM_ROUTES == nil then
+        st.word = "walking"
+    end
     if text ~= nil and st.word == nil then
         local head = D.routeHead(text)
         if head == nil then
@@ -931,7 +945,7 @@ function D.chestsInUse(fileData, draws)
     local st = { copy = "none" }
     local fileHolds = holdsAny(fileData)
     if off ~= nil and off.parts.chests then
-        if text ~= nil or fileHolds then st.word = "part-off" end
+        if text ~= nil then st.word = "part-off" elseif fileHolds then st.held = true end
         settle("CHEST_PLACES", st)
         return nil
     end
@@ -976,10 +990,11 @@ local PART = {
 }
 
 --- /bbb status's rows, one a document in the order yields, routes, chests, off list: the copy
---- in use, its date and the word a refused delivery left. Nil where no document was delivered
---- and no data file holds one, so a client the desktop app writes no farm line for says
---- nothing. Off the client that may use one (D.here) nothing is decoded and a line held says
---- off-client.
+--- in use, its date, the word a refused delivery left (a route file Ferryman walks otherwise:
+--- walking), and a data file the off list holds back with nothing delivered for its part. Nil
+--- where no document was delivered and no data file holds one, so a client the desktop app
+--- writes no farm line for says nothing. Off the client that may use one (D.here) nothing is
+--- decoded, and a line held or a copy decided before says off-client.
 function BBB:FarmDocumentsStatusRows()
     local forever = D.here()
     if forever then
@@ -991,10 +1006,12 @@ function BBB:FarmDocumentsStatusRows()
     local rows, any = {}, false
     for _, dataType in ipairs(D.ORDER) do
         local decided = S.status[dataType] or { copy = "none" }
-        local st = { copy = decided.copy, date = decided.date, dropped = decided.dropped,
+        local st = { copy = decided.copy, date = decided.date, dropped = decided.dropped, held = decided.held,
             word = decided.word or bridge.refused[dataType] }
-        if not forever and (bridge.held[dataType] ~= nil or st.word ~= nil) then st = { copy = "none", word = "off-client" } end
-        if st.copy ~= "none" or st.word ~= nil then any = true end
+        if not forever and (bridge.held[dataType] ~= nil or st.word ~= nil or st.copy ~= "none" or st.held) then
+            st = { copy = "none", word = "off-client" }
+        end
+        if st.copy ~= "none" or st.word ~= nil or st.held then any = true end
         local what
         if st.copy == "delivered" and st.date ~= nil then
             what = BBB.FormatLabel("CMD_STATUS_FARM_DELIVERED", "delivered %s", st.date)
@@ -1011,6 +1028,7 @@ function BBB:FarmDocumentsStatusRows()
         if (st.dropped or 0) > 0 then
             row = BBB.FormatLabel("CMD_STATUS_FARM_DROPPED", "%s · dropped: %d", row, st.dropped)
         end
+        if st.held then row = BBB.FormatLabel("CMD_STATUS_FARM_HELD", "%s · held back by the off list", row) end
         if st.word ~= nil then row = BBB.FormatLabel("CMD_STATUS_FARM_REFUSED", "%s · refused: %s", row, st.word) end
         rows[#rows + 1] = row
     end

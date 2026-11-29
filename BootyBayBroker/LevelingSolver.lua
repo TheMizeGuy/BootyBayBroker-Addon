@@ -947,6 +947,7 @@ take = function(W, item, d, s, path, q)
             W.charge = W.charge + c
             if st then
                 st.fromStock = st.fromStock + fromKept
+                st.fromKept = (st.fromKept or 0) + fromKept
                 st.spent = st.spent + c
                 noteAcq(W, item, "buy", fromKept)
             end
@@ -2542,6 +2543,7 @@ local function finish(P, assign, W, quick)
             consumed = st.consumed, made = st.made, fromStock = st.fromStock, bought = st.bought,
             spent = roundCopper(st.spent), leftover = left,
             recoup = roundCopper(left * (it and it.sell or 0)), variance = st.variance, boughtVar = st.boughtVar,
+            fromKept = st.fromKept,
         }
     end
     local spend, fees = roundCopper(W.spend), roundCopper(W.fees)

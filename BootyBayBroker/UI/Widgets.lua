@@ -10707,11 +10707,57 @@ function ctl.coinRemode(box)
 end
 
 function ctl.coinArm(box, opts)
+    -- Armed again, coinKeep would wrap the field's own coinWire around itself.
+    if rawget(box, "_coin") ~= nil then return end
     box._coin = { on = false, saved = {}, native = {},
         goldDigits = tonumber(opts.goldDigits) or ctl.COIN_GOLD_DIGITS, onMode = opts.onMode }
+    ctl.coinKeep(box)
     ctl.moneyFields[box] = true
     ctl.coinListen()
     if UI.MoneyEntryCoins() then ctl.coinOn(box) end
+end
+
+-- The field's scripts the three boxes run for it, kept by the field itself: what SetScript
+-- gave each and every hook after it, in order. GetScript is no replay: a client that keeps
+-- HookScript's hooks apart answers the handler alone, dropping a caller's hooked commit.
+-- The kit's own are read here, before any caller holds the field; SetScript drops hooks.
+ctl.COIN_SCRIPTS = { "OnEditFocusLost", "OnTextChanged", "OnEnterPressed", "OnEscapePressed",
+    "OnTabPressed", "OnEnter", "OnLeave" }
+ctl.coinWire = {}
+
+function ctl.coinKeep(box)
+    local c = box._coin
+    c.handlers, c.wire = {}, {}
+    for _, script in ipairs(ctl.COIN_SCRIPTS) do
+        c.handlers[script] = { ctl.scriptOf(box, script) }
+    end
+    for name, fn in pairs(ctl.coinWire) do
+        if type(box[name]) == "function" then
+            c.wire[name] = box[name]
+            box[name] = fn
+        end
+    end
+end
+
+function ctl.coinWire.SetScript(self, script, fn, ...)
+    local c = self._coin
+    c.wire.SetScript(self, script, fn, ...)
+    if c.handlers[script] ~= nil then
+        c.handlers[script] = { type(fn) == "function" and fn or nil }
+    end
+end
+
+function ctl.coinWire.HookScript(self, script, fn, ...)
+    local c = self._coin
+    c.wire.HookScript(self, script, fn, ...)
+    local kept = c.handlers[script]
+    if kept ~= nil and type(fn) == "function" then kept[#kept + 1] = fn end
+end
+
+-- Every handler the field keeps for `script`, in order.
+function ctl.coinRun(box, script, ...)
+    local kept = box._coin.handlers[script]
+    for i = 1, #kept do kept[i](box, ...) end
 end
 
 -- A scale broadcast changes the faces the boxes are measured in.
@@ -10958,8 +11004,7 @@ function ctl.coinTyped(sub, userInput)
         c.boxes.copper:SetContents("")
         c.sync = nil
     end
-    local fn = ctl.scriptOf(box, "OnTextChanged")
-    if fn then ctl.coinWith(c, "forwarding", fn, box, true) end
+    ctl.coinWith(c, "forwarding", ctl.coinRun, box, "OnTextChanged", true)
 end
 
 -- The box of the three holding the keyboard, or nil.
@@ -11019,8 +11064,7 @@ end
 function ctl.coinLeft(box)
     local c = box._coin
     c.pending = nil
-    local fn = ctl.scriptOf(box, "OnEditFocusLost")
-    if fn then fn(box) end
+    ctl.coinRun(box, "OnEditFocusLost")
     if c.owed then ctl.coinRemode(box) end
 end
 
@@ -11051,35 +11095,28 @@ function ctl.coinTab(sub)
     local step = ctl.shiftDown() and -1 or 1
     local key = order[at + step]
     if key ~= nil then return ctl.coinMove(box, c.boxes[key]) end
-    local fn = ctl.scriptOf(box, "OnTabPressed")
-    if fn == nil then
+    if #c.handlers.OnTabPressed == 0 then
         return ctl.coinMove(box, c.boxes[order[step > 0 and 1 or #order]])
     end
-    ctl.coinWith(c, "leaving", fn, box)
+    ctl.coinWith(c, "leaving", ctl.coinRun, box, "OnTabPressed")
 end
 
 function ctl.coinEnter(sub)
-    local box = sub._coinField
-    local fn = ctl.scriptOf(box, "OnEnterPressed")
-    if fn then fn(box) end
+    ctl.coinRun(sub._coinField, "OnEnterPressed")
 end
 
 function ctl.coinEscape(sub)
-    local box = sub._coinField
-    local fn = ctl.scriptOf(box, "OnEscapePressed")
-    if fn then fn(box) end
+    ctl.coinRun(sub._coinField, "OnEscapePressed")
 end
 
 function ctl.coinHover(sub)
     local box = sub._coinField
-    local fn = box._coin.on and ctl.scriptOf(box, "OnEnter") or nil
-    if fn then fn(box) end
+    if box._coin.on then ctl.coinRun(box, "OnEnter") end
 end
 
 function ctl.coinUnhover(sub)
     local box = sub._coinField
-    local fn = box._coin.on and ctl.scriptOf(box, "OnLeave") or nil
-    if fn then fn(box) end
+    if box._coin.on then ctl.coinRun(box, "OnLeave") end
 end
 
 -- What the field answers for while it is three boxes; the one box's own come back when

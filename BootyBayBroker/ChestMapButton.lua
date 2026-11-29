@@ -340,9 +340,10 @@ end
 --- The map's chest button, for the suites and the pictures; nil where none was built.
 function BBB._chestMapButton() return S.button end
 
--- The button as Farms stands: built the first time it is wanted, hidden while Farms is off.
+-- The button as Farms stands: built the first time it is wanted, hidden while Farms is off or
+-- the marks are no longer offered (a Hardcore reading after login).
 function F.stand()
-    if not F.farmsOn() then
+    if not (F.farmsOn() and BBB:ChestMarksOffered()) then
         if S.button ~= nil then call(S.button, "Hide") end
         return
     end
