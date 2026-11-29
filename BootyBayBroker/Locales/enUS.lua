@@ -3914,7 +3914,7 @@ L["CMD_HELP_MEANING_WEBSITE"] = "the website's address, ready to copy"
 -- one header, then one indented row per reading, each dropped where this client cannot
 -- answer it. No price anywhere: the market row counts items and names, never a figure.
 -- "live updates" are the desktop app's live-update copies of this addon
--- (BootyBayBroker_Live01..24). Frame time comes from the game's own add-on profiler; the
+-- (BootyBayBroker_Live01 .. _Live72 at most). Frame time comes from the game's own add-on profiler; the
 -- script profiler (`/console scriptProfile 1`) is the fallback, which the addon never
 -- turns on itself.
 L["CMD_HELP_MEANING_PERF"] = "what this addon costs the game right now: memory, frame time, frames and saved data"

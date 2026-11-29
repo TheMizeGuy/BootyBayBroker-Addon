@@ -13,8 +13,11 @@
 local _, BBB = ...
 
 -- A timer load that brought no newer prices holds the timer's next load this many
--- windows instead of one, so the session's slots outlast a stretch with nothing new.
+-- windows instead of one, so the session's slots outlast a stretch with nothing new. On
+-- Retail and WoW Forever each such load in a row that landed adds as many again, up to
+-- the most.
 local LIVE_TIMER_BACKOFF_WINDOWS = 2
+local LIVE_TIMER_BACKOFF_MOST_WINDOWS = 6
 
 -- The least time between two trigger loads, so toggling a window cannot spend the slots.
 local LIVE_TRIGGER_SPACING_SECS = 60
@@ -30,13 +33,14 @@ local LIVE_TRIGGER_SPACING_SECS = 60
 -- (the login seeds both); `loginAt` the login's, in whose window triggers load nothing
 -- (the login read that window's bytes); `lastSlot` / `loadedAt` the last slot that
 -- loaded; `pending` a trigger combat held; `timerDue` the server instant before which
--- the timer loads nothing (nil: a window after the last load); `heldUntil` the timer's
--- next try after an arena or a battleground held it.
+-- the timer loads nothing (nil: a window after the last load); `quietLoads` the open
+-- world's timer loads in a row that landed and brought no newer prices; `heldUntil` the
+-- timer's next try after an arena or a battleground held it.
 local state = {
     attempted = {}, spentWindow = nil, emptyWindow = nil, used = 0, lastAt = nil,
     triggerAt = nil, loginAt = nil, lastSlot = nil, loadedAt = nil,
     reloadNeeded = false, reloadSaid = false, exhaustedSaid = false,
-    pending = nil, tickArmed = false, timerDue = nil, heldUntil = nil,
+    pending = nil, tickArmed = false, timerDue = nil, quietLoads = 0, heldUntil = nil,
 }
 
 -- A `C_AddOns` member, or the pre-namespaced global of the same name, or nil. Both
@@ -55,6 +59,13 @@ end
 
 local function slotName(index)
     return ("BootyBayBroker_Live%02d"):format(index)
+end
+
+-- Retail and WoW Forever, where the timer's back-off grows; nil-safe and contained.
+local function growingBackOff(self)
+    if type(self.GetGameVersion) ~= "function" then return false end
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and (version == "retail" or version == "forever")
 end
 
 local function serverNow(self)
@@ -260,7 +271,7 @@ function BBB:ConsumeLiveSlot(reason)
     self:BeginLiveReceive()
     local okLoad, loaded, loadReason = pcall(load, name)
     -- A load the client refused or that raised lands nothing it may have run.
-    local kinds, refusal, empty = self:EndLiveReceive(not (okLoad and loaded))
+    local kinds, refusal, empty, quiet = self:EndLiveReceive(not (okLoad and loaded))
     if not okLoad or not loaded then
         if okLoad and loadReason == "MISSING" then reportReloadNeeded(self) end
         return false, "load_failed"
@@ -273,8 +284,14 @@ function BBB:ConsumeLiveSlot(reason)
     if refusal then return false, "refused" end
     state.lastSlot, state.loadedAt = index, now
     if type(self.LiveResettle) == "function" then
-        local ok, _, newer = pcall(self.LiveResettle, self, kinds)
-        if ok and newer == true then state.timerDue = nil end
+        local ok, _, newer = pcall(self.LiveResettle, self, kinds, quiet)
+        if ok and newer == true then
+            state.timerDue, state.quietLoads = nil, 0
+        elseif ok and paced and growingBackOff(self) then
+            state.quietLoads = state.quietLoads + 1
+            state.timerDue = now + math.min(LIVE_TIMER_BACKOFF_WINDOWS * state.quietLoads,
+                LIVE_TIMER_BACKOFF_MOST_WINDOWS) * window
+        end
     end
     return true, index
 end

@@ -1,7 +1,8 @@
 -- FarmRoute.lua — WoW Forever only: the farm routes the core offers and the follower that
 -- rides one. The routes are BBB._farmRouteData (FarmRouteData_Camelot.lua) or the copy the
 -- desktop app delivers where FarmDocuments.lua puts it in its place, held to the walking
--- digest Ferryman states, taken and checked at PLAYER_LOGIN, when the offered rule is read:
+-- digest Ferryman states, taken at PLAYER_LOGIN (a delivered route's line read only when that
+-- route is first needed), when the offered rule is read:
 -- a route in the data and a Ferryman global answering Side, SideStop, SideLoop, SideSource
 -- and SideArrow. Ride hands
 -- Ferryman the whole loop to draw, and the follower, on one timer, points Ferryman's arrow
@@ -145,6 +146,12 @@ function F.yield(raw)
     return yield, items
 end
 
+-- How far off a route of `clearance` the player is off it, and how near back on it.
+function F.reach(clearance)
+    local off = math.max(math.min(C.OFF, clearance - 10), C.OFF_LEAST)
+    return off, math.min(C.ON, off / 2)
+end
+
 -- One route as the data ships it, or nil: a route that breaks the format is not offered.
 function F.route(raw, ores)
     if type(raw) ~= "table" or C.IDS[raw.id] == nil then return nil end
@@ -180,10 +187,9 @@ function F.route(raw, ores)
     table.sort(kinds)
     local oreIds = {}
     for i, k in ipairs(kinds) do oreIds[i] = ores[k] end
-    local off = math.max(math.min(C.OFF, clearance - 10), C.OFF_LEAST)
-    return { id = raw.id, lap = lap, clearance = clearance, spots = spots, trail = trail, n = n,
-        at = at, stops = stops, yield = yield, items = items, ores = oreIds,
-        off = off, on = math.min(C.ON, off / 2) }
+    local off, on = F.reach(clearance)
+    return { id = raw.id, lap = lap, clearance = clearance, spots = spots, count = #spots, trail = trail, n = n,
+        at = at, stops = stops, yield = yield, items = items, ores = oreIds, off = off, on = on }
 end
 
 -- The data's zones by uiMap, each { uiMap, landmass, routes } with its routes in the data's
@@ -218,6 +224,173 @@ function F.check(data)
     return any and zones or nil
 end
 BBB._farmRouteCheck = F.check
+
+-- ── A delivered route, read when first needed ───────────────────────────────
+
+-- A delivered document's routes are records of where their lines lie (FarmDocuments.lua's
+-- routesInUse): what the list ranks by is read off a route's line the first time any of it is
+-- asked, its spots (and so its ores) and its trail only when that route is ridden, selected or
+-- drawn, and each is then the same plain field the data file's route carries. A line that
+-- fails its reading drops its route alone, as F.check leaves one out.
+F.SMALL = { lap = true, clearance = true, count = true, yield = true, items = true, off = true, on = true }
+F.HEAVY = { spots = true, ores = true, trail = true, n = true, at = true, stops = true }
+F.WHOLE = { "lap", "clearance", "count", "ores", "yield", "items", "off", "on", "spots", "trail", "n", "at", "stops" }
+F.LAZY = { __index = function(r, k)
+    if F.SMALL[k] then
+        if F.small(r) then return rawget(r, k) end
+    elseif F.HEAVY[k] then
+        if F.heavy(r) then return rawget(r, k) end
+    end
+    return nil
+end }
+
+-- The zones of a delivered document's routes, as F.check answers the data file's; nil where none.
+function F.lazy(data)
+    local zones, any = {}, false
+    for uiMap, raw in pairs(data.zones) do
+        if #raw.routes > 0 then
+            local zone = { uiMap = uiMap, landmass = raw.landmass, routes = {} }
+            for i, line in ipairs(raw.routes) do
+                zone.routes[i] = setmetatable({ id = line.id, uiMap = uiMap, landmass = raw.landmass,
+                    src = data.text, from = line.from, to = line.to }, F.LAZY)
+            end
+            zones[uiMap], any = zone, true
+        end
+    end
+    return any and zones or nil
+end
+
+function F.docs()
+    local docs = rawget(BBB, "FarmDocuments")
+    return type(docs) == "table" and docs or nil
+end
+
+-- A route's ranked fields, read off its line the first time one is asked: false, the route
+-- dropped, where they do not read. A data file's route has them from F.check.
+function F.small(r)
+    if rawget(r, "dead") then return false end
+    if rawget(r, "count") ~= nil or rawget(r, "src") == nil then return true end
+    local docs, ok, small = F.docs(), false, nil
+    if docs ~= nil then ok, small = pcall(docs.routeSmall, r.src, r.from, r.to) end
+    local yield, items
+    if ok and type(small) == "table" then
+        local units = {}
+        for _, pair in ipairs(small.units) do units[pair[1]] = tonumber(pair[2]) end
+        yield, items = F.yield(units)
+    end
+    if yield == nil then
+        F.drop(r)
+        return false
+    end
+    local off, on = F.reach(small.clearance)
+    rawset(r, "lap", tonumber(small.lap))
+    rawset(r, "clearance", small.clearance)
+    rawset(r, "yield", yield)
+    rawset(r, "items", items)
+    rawset(r, "off", off)
+    rawset(r, "on", on)
+    rawset(r, "count", small.count)
+    return true
+end
+
+-- A route's spots and trail, its line read whole and held to F.route as the data file's are,
+-- the first time either is asked: false, the route dropped, where it does not read.
+function F.heavy(r)
+    if rawget(r, "dead") then return false end
+    if rawget(r, "trail") ~= nil or rawget(r, "src") == nil then return true end
+    if not F.small(r) then return false end
+    local docs, ok, raw = F.docs(), false, nil
+    if docs ~= nil then ok, raw = pcall(docs.routeLine, r.src, r.from, r.to) end
+    local route
+    if ok and type(raw) == "table" then
+        -- On the data file's table: its kinds as indexes into the route's own ores, rising.
+        local ores, index = {}, {}
+        for _, spot in ipairs(raw.spots) do
+            for _, o in ipairs(spot.kinds) do
+                if not index[o] then index[o], ores[#ores + 1] = true, o end
+            end
+        end
+        table.sort(ores)
+        for i, o in ipairs(ores) do index[o] = i end
+        local spots, yield = {}, {}
+        for k, spot in ipairs(raw.spots) do
+            local kinds = {}
+            for j, o in ipairs(spot.kinds) do kinds[j] = index[o] end
+            spots[k] = { x = spot.x, y = spot.y, kinds = kinds }
+        end
+        for _, pair in ipairs(raw.yield) do yield[pair[1]] = tonumber(pair[2]) end
+        route = F.route({ id = raw.id, lap = tonumber(raw.lap), clearance = raw.clearance, spots = spots,
+            trail = raw.trail, at = raw.at, stops = raw.stops, yield = yield }, ores)
+    end
+    if route == nil or route.id ~= r.id then
+        F.drop(r)
+        return false
+    end
+    for _, k in ipairs(F.WHOLE) do rawset(r, k, route[k]) end
+    return true
+end
+
+-- A delivered route whose line failed is let go, once: out of its zone, the zone out where it held
+-- no other and the routes no longer offered where no zone is left, counted on /bbb status's row,
+-- and the listeners told.
+function F.drop(r)
+    if rawget(r, "dead") then return end
+    rawset(r, "dead", true)
+    local zone = S.zones and S.zones[r.uiMap]
+    if zone ~= nil then
+        for i = #zone.routes, 1, -1 do
+            if zone.routes[i] == r then table.remove(zone.routes, i) end
+        end
+        if #zone.routes == 0 then S.zones[r.uiMap] = nil end
+        if next(S.zones) == nil then S.zones, S.offered = nil, false end
+    end
+    local docs = F.docs()
+    if docs ~= nil then pcall(docs.routeDropped) end
+    F.notify("routes")
+end
+
+-- Every route of `zone` read for what the list ranks by, those that fail dropped.
+function F.ranked(zone)
+    local list = {}
+    for i, r in ipairs(zone.routes) do list[i] = r end
+    for _, r in ipairs(list) do F.small(r) end
+end
+
+-- The route's spots as map fractions, x1, y1, x2, y2 and on, built once; none where its line
+-- failed.
+function F.places(r)
+    local held = rawget(r, "places")
+    if held ~= nil then return held end
+    if not F.heavy(r) then return {} end
+    held = {}
+    for k, spot in ipairs(r.spots) do
+        held[2 * k - 1], held[2 * k] = spot.x / 10000, spot.y / 10000
+    end
+    rawset(r, "places", held)
+    return held
+end
+
+-- What BBB:FarmRoutes answers for a route reads its places and its ores, read off its spots,
+-- the first time either is asked.
+function F.spotsField(r)
+    local meta = rawget(r, "spotsMeta")
+    if meta == nil then
+        meta = { __index = function(t, k)
+            local v
+            if k == "places" then
+                v = F.places(r)
+            elseif k == "ores" then
+                v = F.heavy(r) and rawget(r, "ores") or {}
+            else
+                return nil
+            end
+            rawset(t, k, v)
+            return v
+        end }
+        rawset(r, "spotsMeta", meta)
+    end
+    return meta
+end
 
 -- ── The offer ───────────────────────────────────────────────────────────────
 
@@ -407,13 +580,20 @@ function F.login()
     BBB._farmRouteData = nil
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     if ok and version == "forever" then
-        -- The page's own test (Farms.lua's BBB:FarmsOffered): none on the Hardcore ruleset.
+        -- The page's own test (Farms.lua's BBB:FarmsOffered): none on the Hardcore ruleset, the
+        -- off list's page none either; a delivered document is settled and let go all the same.
         local okHere, here = pcall(BBB.FarmsOffered, BBB)
-        if okHere and here == true then
-            local calls = F.ferryman()
-            S.zones = F.check(F.inUse(data, calls ~= nil))
-            local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
-            S.fm = S.zones and not (okWithheld and withheld == true) and calls or nil
+        here = okHere and here == true
+        local calls = here and F.ferryman() or nil
+        local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
+        local chosen = F.inUse(data, calls ~= nil)
+        if here and not (okWithheld and withheld == true) then
+            if type(chosen) == "table" and chosen.lazy == true then
+                S.zones = F.lazy(chosen)
+            else
+                S.zones = F.check(chosen)
+            end
+            S.fm = S.zones and calls or nil
             S.offered = S.fm ~= nil
         end
         F.watchResume()
@@ -488,21 +668,18 @@ end
 
 --- The routes of `uiMap` in the data's order, each { id, lap, spots, ores, yield, items,
 --- places }: its spot count, the item ids of its ores, its modelled units an hour by item,
---- those items in ascending order and its spots as map fractions, x1, y1, x2, y2 and on.
---- Read only; nil for a zone with none.
+--- those items in ascending order and its spots as map fractions, x1, y1, x2, y2 and on, its
+--- ores and places read off the route's spots only when first asked. Read only; nil for a zone
+--- with none.
 function BBB:FarmRoutes(uiMap)
     local zone = BBB:FarmRouteOffered() and S.zones[uiMap] or nil
     if zone == nil then return nil end
+    F.ranked(zone)
+    if S.zones == nil or S.zones[uiMap] == nil then return nil end
     local out = {}
     for i, r in ipairs(zone.routes) do
-        if r.places == nil then
-            r.places = {}
-            for k, spot in ipairs(r.spots) do
-                r.places[2 * k - 1], r.places[2 * k] = spot.x / 10000, spot.y / 10000
-            end
-        end
-        out[i] = { id = r.id, lap = r.lap, spots = #r.spots, ores = r.ores, yield = r.yield,
-            items = r.items, places = r.places }
+        out[i] = setmetatable({ id = r.id, lap = r.lap, spots = r.count, yield = r.yield, items = r.items },
+            F.spotsField(r))
     end
     return out
 end
@@ -975,12 +1152,14 @@ function F.position(R)
     F.geometry(r, rect)
     local px, py = F.unitPlace(rect)
     local placed = px ~= nil or py ~= nil
-    local d = px ~= nil and F.offLoop(r, px, py) or nil
+    local d, nx, ny
+    if px ~= nil then d, nx, ny = F.offLoop(r, px, py) end
     if d == nil or d > C.JOIN then
         local mx, my = F.mapPlace(r.uiMap, rect)
-        local md = mx ~= nil and F.offLoop(r, mx, my) or nil
+        local md, mnx, mny
+        if mx ~= nil then md, mnx, mny = F.offLoop(r, mx, my) end
         if md ~= nil and (md <= C.JOIN or not placed) then
-            px, py, d = mx, my, md
+            px, py, d, nx, ny = mx, my, md, mnx, mny
         elseif not placed then
             px, py = mx, my
         end
@@ -990,7 +1169,7 @@ function F.position(R)
     elseif S.loading then
         return nil, "position"
     end
-    return px, py, d
+    return px, py, d, nx, ny
 end
 
 -- The loop Ferryman draws, in map fractions: one table a route, so the same table is the
@@ -1160,7 +1339,7 @@ function F.step(R)
     end
     R.clock = t
     if R.still >= C.STUCK then return F.wait(R, "clock", true) end
-    local px, py, d = F.position(R)
+    local px, py, d, nx, ny = F.position(R)
     if px == nil and py ~= "far" then
         -- A flight or a loading screen on the way the route's own trip leads is that trip.
         if (py == "taxi" or py == "position") and F.tripOn(R, t) then return F.wait(R, "trip", true) end
@@ -1193,7 +1372,7 @@ function F.step(R)
             if held then
                 R.wait = "held"
             else
-                F.point(R, t, stands, select(2, F.offLoop(R.route, px, py)))
+                F.point(R, t, stands, nx, ny)
             end
         end
         if F.tripLeads(R, t) then R.wait = "trip" end
@@ -1362,6 +1541,8 @@ function BBB:FarmRouteRide(uiMap, id)
     if not F.timers() then return false, "timer" end
     local t = now()
     if t == nil then return false, "clock" end
+    -- A delivered route's line is read whole here, once; one that fails is gone from the list.
+    if not F.heavy(route) then return false end
     if not F.arm(0) then return false, "timer" end
     if S.ride ~= nil then
         fm("stop", C.WAY)

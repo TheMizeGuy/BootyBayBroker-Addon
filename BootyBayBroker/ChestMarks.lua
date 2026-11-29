@@ -9,8 +9,9 @@
 -- BBB:FarmsOn). A set not taken is handed again a few times, seconds apart, on one timer; a
 -- switch that moves stops the source's sets and hands over what the two now ask for. A place
 -- is where a chest has been found, never where one stands. A kind the player hid by itself
--- (the world map's chest menu, ChestMapButton.lua) is left out wherever it stands. The file draws and prints nothing, and every call to that
--- addon is under a pcall.
+-- (the world map's chest menu, ChestMapButton.lua) is left out wherever it stands. With Farms
+-- off at login nothing is read until it is switched on. The file draws and prints nothing,
+-- and every call to that addon is under a pcall.
 local _, BBB = ...
 
 local floor = math.floor
@@ -165,7 +166,7 @@ end
 function BBB:ChestMarkKinds()
     local out, seen = {}, {}
     if not BBB:ChestMarksOffered() then return out end
-    for _, zone in ipairs(S.zones) do
+    for _, zone in ipairs(S.zones or {}) do
         for _, kind in ipairs(zone.kinds) do
             local key = (kind.locked and "1" or "0") .. kind.name
             if not seen[key] then
@@ -218,7 +219,7 @@ function F.wanted()
     local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
     if okWithheld and withheld == true then return nil end
     local list = {}
-    for _, zone in ipairs(S.zones) do
+    for _, zone in ipairs(S.zones or {}) do
         for _, kind in ipairs(zone.kinds) do
             if (locked or not kind.locked) and not F.hidden(hidden, kind.name, kind.locked) then
                 list[#list + 1] = { uiMap = zone.uiMap, kind = kind }
@@ -347,28 +348,62 @@ function BBB:ChestMarksRefresh()
     return BBB:ChestMarksOffered()
 end
 
+-- The copy the desktop app delivered where it stands in the file's place, read only where that
+-- addon takes marks, less the off list's kinds (FarmDocuments.lua); the file's as before where
+-- that reader is absent, none where it fails. Then checked, and the offer made.
+function F.take(data, calls)
+    local docs = rawget(BBB, "FarmDocuments")
+    if type(docs) == "table" and callable(docs.chestsInUse) then
+        local okUse, chosen = pcall(docs.chestsInUse, data, calls ~= nil)
+        data = okUse and chosen or nil
+    end
+    local read, zones = pcall(F.check, data)
+    local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
+    S.zones = read and zones or nil
+    S.calls = S.zones and not (okWithheld and withheld == true) and calls or nil
+    S.offered = S.calls ~= nil
+end
+
+-- Farms switched on after a login that found it off: what that login left unread is read now,
+-- once. Answers whether it was.
+function F.wake()
+    local waiting = S.waiting
+    local ok, on = pcall(BBB.FarmsOn, BBB)
+    if waiting == nil or (ok and on == false) then return false end
+    S.waiting = nil
+    F.take(waiting.data, waiting.calls)
+    return true
+end
+
 function F.login()
     if S.loggedIn then return end
     S.loggedIn = true
     local data = rawget(BBB, "_chestData")
     BBB._chestData = nil
+    local docs = rawget(BBB, "FarmDocuments")
     -- The page's own test (Farms.lua's BBB:FarmsOffered): WoW Forever, not its Hardcore ruleset.
     local ok, here = pcall(BBB.FarmsOffered, BBB)
     if ok and here == true then
         local calls = F.calls()
-        -- The copy the desktop app delivered where it stands in the file's place, read only where
-        -- that addon takes marks, less the off list's kinds (FarmDocuments.lua); the file's as
-        -- before where that reader is absent, none where it fails.
-        local docs = rawget(BBB, "FarmDocuments")
-        if type(docs) == "table" and callable(docs.chestsInUse) then
-            local okUse, chosen = pcall(docs.chestsInUse, data, calls ~= nil)
-            data = okUse and chosen or nil
-        end
-        local read, zones = pcall(F.check, data)
+        local okOn, on = pcall(BBB.FarmsOn, BBB)
         local okWithheld, withheld = pcall(BBB.FarmsWithheld, BBB)
-        S.zones = read and zones or nil
-        S.calls = S.zones and not (okWithheld and withheld == true) and calls or nil
-        S.offered = S.calls ~= nil
+        local okPending, pending = false, false
+        if calls ~= nil and okOn and on == false and not (okWithheld and withheld == true)
+            and type(docs) == "table" and callable(docs.chestsPending) then
+            okPending, pending = pcall(docs.chestsPending, data)
+        end
+        if okPending and pending == true then
+            -- Farms off with a place that may stand: nothing is read until it is switched on, the
+            -- marks offered meanwhile, so the switch that brings them is offered.
+            S.waiting, S.offered = { data = data, calls = calls }, true
+            pcall(docs.chestsWaiting)
+        else
+            -- Nothing that could stand waits: what cannot is settled now, as with Farms on.
+            F.take(data, calls)
+        end
+    elseif type(docs) == "table" and callable(docs.chestsInUse) then
+        -- Off the client that may use one: a delivered text is settled and let go.
+        pcall(docs.chestsInUse, data, false)
     end
     F.deaf()
     if not S.offered then return end
@@ -384,7 +419,10 @@ end
 -- page's own test answering otherwise at a ruleset reset: none on the Hardcore ruleset.
 if callable(BBB.OnPreferenceChanged) then
     BBB:OnPreferenceChanged(function(id)
-        if id == "farms" then BBB:ChestMarksRefresh() end
+        if id ~= "farms" then return end
+        local woke = F.wake()
+        BBB:ChestMarksRefresh()
+        if woke and S.offered then F.notify("offered") end
     end)
 end
 if callable(BBB.FarmsListen) then

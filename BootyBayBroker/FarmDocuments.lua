@@ -7,9 +7,13 @@
 -- and the off list over whichever copy is, which only removes. FarmYields.lua, FarmRoute.lua
 -- and ChestMarks.lua each ask for their copy on their own first use, so nothing is decoded at
 -- load or earlier than today's code decodes it, and a delivered text is let go once its
--- document is settled; /bbb status asks for one row a document. A document reaches it from
--- the login file alone: a farm line once the first reader's login work began is refused as
--- live. It reads no client answer but the game version.
+-- document is settled; a route document is read at login only as far as its header and where
+-- its lines lie, each line decoded when its route is first needed (FarmRoute.lua), so its
+-- text stays with the routes. A landmass Ferryman walks otherwise loses its routes alone, and
+-- a delivery the desktop app has not refreshed for STALE_SECONDS is used for nothing. /bbb
+-- status asks for one row a document. A document reaches it from the login file alone: a
+-- farm line once the first reader's login work began is refused as live. It reads no client
+-- answer but the game version and the server's clock.
 local _, BBB = ...
 
 local type, ipairs, pairs, pcall, tonumber, rawget = type, ipairs, pairs, pcall, tonumber, rawget
@@ -27,8 +31,9 @@ local D = {
         FARM_OFF = { magic = "farmoff 1", cap = 65536 },
     },
     ORDER = { "FARM_YIELDS", "FARM_ROUTES", "CHEST_PLACES", "FARM_OFF" },
-    -- Anything but LF and printable ASCII, and the double quote, the backslash and "]".
-    FORBIDDEN = "[^\n !#-[^-~]",
+    -- Anything but LF and printable ASCII, and the double quote, the backslash and "]": a class
+    -- of two items, then the three bytes found plain, faster than one class of them all.
+    UNPRINTABLE = "[^\n -~]", PLAIN_FORBIDDEN = { '"', "\\", "]" },
     ID_MAX = 2147483647,
     R = {
         MAGIC = "farmroutes 1", HEADER = { "edition", "generated", "builder", "floor", "walking", "zones", "routes" },
@@ -253,12 +258,21 @@ function D.header(lines, keys, maxHeader)
     return head
 end
 
+-- Whether `text` holds a byte the envelope refuses.
+function D.forbidden(text)
+    if find(text, D.UNPRINTABLE) then return true end
+    for _, b in ipairs(D.PLAIN_FORBIDDEN) do
+        if find(text, b, 1, true) then return true end
+    end
+    return false
+end
+
 -- The whole-document rules every document shares, before its lines: nil and the word, or the
 -- lines.
 function D.lines(text, maxBytes, maxLines, magic)
     if type(text) ~= "string" then return nil, "magic" end
     if #text > maxBytes then return nil, "size" end
-    if find(text, D.FORBIDDEN) then return nil, "character" end
+    if D.forbidden(text) then return nil, "character" end
     if byte(text, -1) ~= 10 then return nil, "end" end
     local lines, why = D.cut(text, maxLines)
     if lines == nil then return nil, why end
@@ -274,7 +288,7 @@ function D.envelope(dataType, text)
     local t = D.TYPES[dataType]
     if t == nil or type(text) ~= "string" then return false, "magic" end
     if #text > t.cap then return false, "size" end
-    if find(text, D.FORBIDDEN) then return false, "character" end
+    if D.forbidden(text) then return false, "character" end
     local first = find(text, "\n", 1, true)
     if sub(text, 1, (first or #text + 1) - 1) ~= t.magic then return false, "magic" end
     local second = first and sub(text, first + 1, (find(text, "\n", first + 1, true) or #text + 1) - 1)
@@ -479,6 +493,139 @@ function D.routeHead(text)
     return { generated = head.generated, walking = walking }
 end
 
+-- The landmasses a route document walks, by the number its walking header gives them.
+D.LANDMASS = { [0] = "Eastern Kingdoms", [1] = "Kalimdor" }
+
+--- A route document's lines found and held to every rule D.routes holds the whole document to,
+--- no route line decoded: { generated, floor, walking, zones = { { uiMap, landmass, routes =
+--- { { id, from, to } } } } } (a route line by its first and last byte), or nil and the word
+--- D.routes refuses the document with, "decode" where it would drop a line for its length or
+--- its fields. Read only off a text the envelope passed: the characters are not read again.
+function D.routeIndex(text)
+    local R = D.R
+    if type(text) ~= "string" then return nil, "magic" end
+    if #text > R.MAX_BYTES then return nil, "size" end
+    if byte(text, -1) ~= 10 then return nil, "end" end
+    local starts, ends, n, from = {}, {}, 0, 1
+    while from <= #text do
+        local at = find(text, "\n", from, true)
+        if n >= R.MAX_LINES then return nil, "lines" end
+        if at == from or byte(text, at - 1) == 32 then return nil, "character" end
+        n = n + 1
+        starts[n], ends[n] = from, at - 1
+        from = at + 1
+    end
+    local function line(i) return sub(text, starts[i], ends[i]) end
+    if line(1) ~= R.MAGIC then return nil, "magic" end
+    local lines = {}
+    for i = 1, math.min(n, #R.HEADER + 1) do lines[i] = line(i) end
+    local head = D.header(lines, R.HEADER, R.MAX_HEADER)
+    if head == nil then return nil, "header" end
+    if head.edition ~= "forever" then return nil, "edition" end
+    local floorOf = D.int(head.floor, R.FLOOR, D.ID_MAX)
+    local nz, nr = D.int(head.zones, 0, R.MAX_ZONES), D.int(head.routes, 0, 3 * R.MAX_ZONES)
+    local walking = D.walkingOf(head.walking)
+    if walking == nil or not D.realDay(head.generated) or not D.hex(head.builder, 16)
+        or floorOf == nil or nz == nil or nr == nil then
+        return nil, "header"
+    end
+    if nr > 3 * nz then return nil, "count" end
+    local first = #R.HEADER + 2
+    local last = first + nz + nr
+    if n ~= last then return nil, "count" end
+    local tail = line(last)
+    if sub(tail, 1, 4) ~= "end " then return nil, "end" end
+    if D.int(sub(tail, 5), 0, R.MAX_LINES) ~= nz + nr then return nil, "count" end
+    local zones, by, used = {}, {}, {}
+    for i = first, first + nz - 1 do
+        local f = D.split(line(i), ";", 4)
+        local ui = (#f == 3 and f[1] == "z") and D.int(f[2], 1, D.ID_MAX) or nil
+        local land = ui ~= nil and D.int(f[3], 0, 1) or nil
+        if land == nil or walking[land] == nil then return nil, "zone" end
+        if #zones > 0 and ui <= zones[#zones].uiMap then return nil, "order" end
+        local zone = { uiMap = ui, landmass = land, routes = {} }
+        by[ui], used[land] = zone, true
+        zones[#zones + 1] = zone
+    end
+    for m in pairs(walking) do
+        if not used[m] then return nil, "header" end
+    end
+    local seen, prev, whole = {}, nil, true
+    for i = first + nz, last - 1 do
+        local s, e = starts[i], ends[i]
+        -- The tag, the zone and the size alone, off the line's head: none is longer than this.
+        local f = D.split(sub(text, s, s + 63 < e and s + 63 or e), ";", 4)
+        local ui = (#f > 2 and f[1] == "r") and D.int(f[2], 1, D.ID_MAX) or nil
+        if ui ~= nil and by[ui] == nil then return nil, "zone" end
+        local rank = ui ~= nil and R.SIZES[f[3]] or nil
+        if rank ~= nil then
+            local key = ui * 4 + rank
+            if seen[key] then return nil, "duplicate" end
+            if prev ~= nil and key < prev then return nil, "order" end
+            seen[key], prev = true, key
+        end
+        if e - s + 1 > R.MAX_LINE or rank == nil then
+            whole = false
+        else
+            local fields, at = 1, find(text, ";", s, true)
+            while at ~= nil and at <= e and fields <= 10 do
+                fields = fields + 1
+                at = find(text, ";", at + 1, true)
+            end
+            if fields ~= 10 then
+                whole = false
+            else
+                local held = by[ui].routes
+                held[#held + 1] = { id = f[3], from = s, to = e }
+            end
+        end
+    end
+    if not whole then return nil, "decode" end
+    return { generated = head.generated, floor = floorOf, walking = walking, zones = zones }
+end
+
+--- One route line's ranked fields, read off bytes `from` to `to` of `text` (a line D.routeIndex
+--- found) with neither its spots nor its trail decoded: { lap (as written), clearance, count (its
+--- spots, as many as its spots' trail points), units ({ item, units }, rising) }, or nil and why,
+--- under the rules D.route holds those fields to. A line it takes may still fail D.route.
+function D.routeSmall(text, from, to)
+    local R = D.R
+    local cuts, at = {}, from - 1
+    for i = 1, 9 do
+        at = find(text, ";", at + 1, true)
+        if at == nil or at > to then return nil, "fields" end
+        cuts[i] = at
+    end
+    local lap = D.tenths(sub(text, cuts[3] + 1, cuts[4] - 1), 0, R.LAP_MAX)
+    local clearance = D.int(sub(text, cuts[4] + 1, cuts[5] - 1), 0, R.CLEAR_CAP)
+    if lap == nil or clearance == nil then return nil, "range" end
+    -- The spots counted by their trail points, a shorter field than theirs: D.route holds the two
+    -- to one count.
+    local points = sub(text, cuts[7] + 1, cuts[8] - 1)
+    local count = points == "" and 0 or #string.gsub(points, "[^,]+", "") + 1
+    if count > R.MAX_SPOTS then return nil, "cap" end
+    if count < 2 then return nil, "shape" end
+    local units = {}
+    local field = sub(text, cuts[9] + 1, to)
+    for _, e in ipairs(field ~= "" and D.split(field, ",") or {}) do
+        local p = D.split(e, ":", 3)
+        local item = #p == 2 and D.int(p[1], 1, D.ID_MAX) or nil
+        local u = item ~= nil and D.tenths(p[2], 0, R.UNITS_MAX) or nil
+        if u == nil or (#units > 0 and item <= units[#units][1]) then return nil, "yield" end
+        units[#units + 1] = { item, u }
+    end
+    if #units == 0 then return nil, "yield" end
+    return { lap = lap, clearance = clearance, count = count, units = units }
+end
+
+--- One route line, bytes `from` to `to` of `text` (a line D.routeIndex found), decoded whole:
+--- D.route's record, or nil and why.
+function D.routeLine(text, from, to)
+    local f = D.split(sub(text, from, to), ";", 11)
+    if #f ~= 10 then return nil, "fields" end
+    return D.route(f)
+end
+
 --- A decoded route document on the table FarmRouteData_Camelot.lua sets: format 1, its day as
 --- the cut, its floor, its one landmass's digest (none where it walks two), the ores its routes
 --- name, rising, and each zone by uiMap with its landmass and its routes, a spot's kinds as
@@ -523,17 +670,18 @@ end
 
 -- ── The chest document ──────────────────────────────────────────────────────
 
--- One kind line's places, or nil and why it is dropped: range or shape.
-function D.kindPlaces(f)
+-- One kind line's places, or nil and why it is dropped: range or shape. A line whose places
+-- would take the document past `left` answers their count alone, none of them built.
+function D.kindPlaces(f, left)
     local vals = D.ints(f[5], 0, D.C.GRID)
     if vals == nil or #vals == 0 or #vals % 2 ~= 0 or #vals / 2 > D.C.SET_MAX then return nil, "range" end
-    local places = {}
-    for i = 1, #vals, 2 do
-        local x, y = vals[i], vals[i + 1]
-        local p = places[#places]
-        if p ~= nil and (x < p[1] or (x == p[1] and y <= p[2])) then return nil, "shape" end
-        places[#places + 1] = { x, y }
+    for i = 3, #vals, 2 do
+        local x, y, px, py = vals[i], vals[i + 1], vals[i - 2], vals[i - 1]
+        if x < px or (x == px and y <= py) then return nil, "shape" end
     end
+    if left ~= nil and #vals / 2 > left then return #vals / 2 end
+    local places = {}
+    for i = 1, #vals, 2 do places[#places + 1] = { vals[i], vals[i + 1] } end
     return places
 end
 
@@ -573,18 +721,23 @@ function D.chests(text)
             seen[ui .. ";" .. name], prev = true, { ui, rank, name }
         end
         local places, dropWhy
-        if #line > C.MAX_LINE then
+        if total > C.MARKS_MAX then
+            -- Past the cap the document is refused whole: a later line is read for its order alone.
+            places = 0
+        elseif #line > C.MAX_LINE then
             dropWhy = "length"
         elseif how == nil then
             dropWhy = "fields"
         elseif name == nil then
             dropWhy = "name"
         else
-            places, dropWhy = D.kindPlaces(f)
+            places, dropWhy = D.kindPlaces(f, C.MARKS_MAX - total)
         end
         if places == nil then
             dropped = dropped + 1
             reasons[dropWhy] = (reasons[dropWhy] or 0) + 1
+        elseif type(places) == "number" then
+            total = total + places
         else
             total = total + #places
             if #zones == 0 or zones[#zones].uiMap ~= ui then zones[#zones + 1] = { uiMap = ui, kinds = {} } end
@@ -722,8 +875,10 @@ local function settle(dataType, st)
     return st
 end
 
--- Off the client that may use one: nothing of either copy, a delivered one said off-client.
+-- Off the client that may use one: nothing of either copy, a delivered one said off-client. A
+-- document settled so already keeps its word.
 local function elsewhere(dataType, text)
+    if text == nil and S.status[dataType] ~= nil then return end
     settle(dataType, { copy = "none", word = text ~= nil and "off-client" or nil })
 end
 
@@ -771,17 +926,63 @@ function D.yieldsListed()
     local off = D.offInUse()
     local text = bridge.held.FARM_YIELDS
     local Y = BBB.FarmYields
-    if off == nil or off.parts.yields or text == nil or type(Y) ~= "table" then return false end
+    if off == nil or off.parts.yields or off.parts.page or text == nil or type(Y) ~= "table" then return false end
+    if bridge.closed and D.stale(text) then return false end
     return (Y.headerRows(text) or 0) > 0
 end
 
 -- The committed yields file's own text: a document with no farm, for a part the off list empties.
 D.NO_YIELDS = "farmyields 1\nedition=forever\ngenerated=0\nto=1970-01-01\ncapture=\nfloor=3\nnodes=0\nrows=0\naddons=0\nend 0\n"
 
--- Why a delivered document cannot stand before it is read, or nil: no off list delivered and
--- read beside it, or the surface it feeds unable to draw.
-local function barred(off, draws)
+-- A delivery stands this long past the desktop app's last write of AppData.lua: the off list
+-- reaches a game through that write alone.
+D.STALE_SECONDS = 7 * 86400
+
+--- The first second, UTC, of a day spelled YYYY-MM-DD (D.realDay), or nil: D.day's inverse.
+function D.epochOf(day)
+    if not D.realDay(day) then return nil end
+    local y, m, d = tonumber(sub(day, 1, 4)), tonumber(sub(day, 6, 7)), tonumber(sub(day, 9, 10))
+    if m <= 2 then y = y - 1 end
+    local era = floor(y / 400)
+    local yoe = y - era * 400
+    local doy = floor((153 * ((m + 9) % 12) + 2) / 5) + d - 1
+    local doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy
+    return (era * 146097 + doe - 719468) * 86400
+end
+
+--- When a delivered document was made, in seconds, off its own `generated=` line (the third): a
+--- stamp in seconds as it stands, a day as its last second; nil where that line does not read or
+--- states a time past GENERATED_MAX.
+function D.generatedOf(text)
+    if type(text) ~= "string" then return nil end
+    local value = string.match(text, "^[^\n]*\n[^\n]*\ngenerated=([0-9-]+)\n")
+    if value == nil then return nil end
+    local seconds = D.int(value, 0, D.O.GENERATED_MAX)
+    if seconds ~= nil then return seconds end
+    local first = D.epochOf(value)
+    return first ~= nil and first <= D.O.GENERATED_MAX and first + 86399 or nil
+end
+
+--- Whether the delivered document `text` has gone unrefreshed: APP_INFO's lastSync (the desktop
+--- app's last write) more than STALE_SECONDS before the server's clock (one ahead of the clock is
+--- fresh); where lastSync is 0 or none (an install written before its first sync), the
+--- document's own generated stamp so long past instead; and always where the client gives no
+--- clock. Asked afresh each time.
+function D.stale(text)
+    local okNow, now = pcall(BBB.ServerNow, BBB)
+    if not (okNow and type(now) == "number") then return true end
+    local info = rawget(BBB, "appInfo")
+    local last = type(info) == "table" and rawget(info, "lastSync") or nil
+    if type(last) == "number" and last > 0 and last < 2 ^ 53 then return now - last > D.STALE_SECONDS end
+    local made = D.generatedOf(text)
+    return made == nil or now - made > D.STALE_SECONDS
+end
+
+-- Why the delivered document `text` cannot stand before it is read, or nil: no off list delivered
+-- and read beside it, the delivery gone stale, or the surface it feeds unable to draw.
+local function barred(off, draws, text)
     if off == nil then return "no-off-list" end
+    if D.stale(text) then return "stale" end
     if draws == false then return "ferryman" end
     return nil
 end
@@ -802,13 +1003,13 @@ function D.yieldsInUse(fileDoc, fileWhy)
     local holds = type(fileDoc) == "table" and type(fileDoc.count) == "number" and fileDoc.count > 0
         and type(fileDoc.generated) == "number"
     local st, doc, why = { copy = "none" }, fileDoc, fileWhy
-    if off ~= nil and off.parts.yields then
+    if off ~= nil and (off.parts.yields or off.parts.page) then
         if text ~= nil then st.word = "part-off" elseif holds then st.held = true end
         settle("FARM_YIELDS", st)
         return Y.open(D.NO_YIELDS)
     end
     if holds then st.copy, st.date = "file", D.day(fileDoc.generated) end
-    st.word = text ~= nil and barred(off) or nil
+    st.word = text ~= nil and barred(off, nil, text) or nil
     if text ~= nil and st.word == nil then
         local delivered = Y.open(text)
         if delivered == nil or type(delivered.generated) ~= "number" then
@@ -846,22 +1047,40 @@ local function holdsAny(data, inner)
     return ok and holds == true
 end
 
---- Whether `walking` (landmass -> digest) is what the installed Ferryman states through
---- `stated(landmass)` for every landmass it names, Ferryman stating one at least.
-function D.walks(walking, stated)
-    local any = false
+--- Of the landmasses `walking` (landmass -> digest) names, those the installed Ferryman states the
+--- same digest for through `stated(landmass)`, as a set, and the lowest it states otherwise (nil
+--- where none); nil where it states the same for none of them, or, for a document that names
+--- none, where it states no digest at all. Each landmass is judged on its own.
+function D.walked(walking, stated)
+    local kept, any, other = {}, false, nil
     for m, digest in pairs(walking) do
-        if stated(m) ~= digest then return false end
-        any = true
+        if stated(m) == digest then
+            kept[m], any = true, true
+        elseif other == nil or m < other then
+            other = m
+        end
     end
-    return any or stated(0) ~= nil or stated(1) ~= nil
+    if any then return kept, other end
+    if other == nil and (stated(0) ~= nil or stated(1) ~= nil) then return kept end
+    return nil
 end
+
+--- How many delivered routes failed their line when first read, each dropped alone.
+function D.routeDropped()
+    local st = S.status.FARM_ROUTES
+    if st ~= nil then st.dropped = (st.dropped or 0) + 1 end
+end
+
+--- Whether the Bridge's hold still keeps the delivered text of `dataType`.
+function D.holds(dataType) return bridge.held[dataType] ~= nil end
 
 --- The route data in use, given the data file's table (FarmRoute.lua's PLAYER_LOGIN),
 --- `stated(landmass)`, the walking digest the installed Ferryman states (nil where it states none),
---- and `draws` (Ferryman has the calls a route needs): the data file's table, the delivered
---- document on that table, or nil; the off list's routes left out, and none at all where the
---- off list turns the routes off.
+--- and `draws` (Ferryman has the calls a route needs): the data file's table, or nil; or, for the
+--- delivered document, { lazy, text, format, cut, floor, zones = { [uiMap] = { landmass, routes =
+--- { { id, from, to } } } } }, its lines found and none decoded, only the zones of the landmasses
+--- Ferryman walks on its digest. The off list's routes are left out, and none at all stand where
+--- the off list turns the routes or the page off.
 function D.routesInUse(fileData, stated, draws)
     D.close()
     local off = D.offInUse()
@@ -872,7 +1091,7 @@ function D.routesInUse(fileData, stated, draws)
     end
     local st, data = { copy = "none" }, nil
     local fileHolds = holdsAny(fileData, "routes")
-    if off ~= nil and off.parts.routes then
+    if off ~= nil and (off.parts.routes or off.parts.page) then
         if text ~= nil then st.word = "part-off" elseif fileHolds then st.held = true end
         settle("FARM_ROUTES", st)
         return nil
@@ -892,7 +1111,7 @@ function D.routesInUse(fileData, stated, draws)
     local fileDay = fileOk and D.realDay(fileData.cut) and fileData.cut or nil
     if fileOk then st.copy, st.date = "file", fileDay end
     if fileOk or not fileHolds then data = fileData end
-    st.word = text ~= nil and barred(off, draws ~= false) or nil
+    st.word = text ~= nil and barred(off, draws ~= false, text) or nil
     -- A file Ferryman walks otherwise, with nothing delivered in its place and no word the Bridge
     -- left for a line it refused, says why it is not used.
     if text == nil and fileHolds and not fileOk and bridge.refused.FARM_ROUTES == nil then
@@ -900,18 +1119,27 @@ function D.routesInUse(fileData, stated, draws)
     end
     if text ~= nil and st.word == nil then
         local head = D.routeHead(text)
+        local kept, other
+        if head ~= nil then kept, other = D.walked(head.walking, stated) end
         if head == nil then
             st.word = "decode"
-        elseif not D.walks(head.walking, stated) then
+        elseif kept == nil then
             st.word = "walking"
         elseif fileDay ~= nil and D.less(head.generated, fileDay) then
             st.word = "older"
         else
-            local raw = D.routes(text)
-            if raw == nil or raw.dropped > 0 then
+            local index = D.routeIndex(text)
+            if index == nil then
                 st.word = "decode"
             else
-                data, st.copy, st.date = D.routeData(raw), "delivered", raw.generated
+                data = { lazy = true, text = text, format = 1, cut = index.generated, floor = index.floor, zones = {} }
+                for _, zone in ipairs(index.zones) do
+                    if kept[zone.landmass] then
+                        data.zones[zone.uiMap] = { landmass = zone.landmass, routes = zone.routes }
+                    end
+                end
+                st.copy, st.date = "delivered", index.generated
+                if other ~= nil then st.word = ("walking (%s)"):format(D.LANDMASS[other] or other) end
             end
         end
     end
@@ -944,14 +1172,14 @@ function D.chestsInUse(fileData, draws)
     end
     local st = { copy = "none" }
     local fileHolds = holdsAny(fileData)
-    if off ~= nil and off.parts.chests then
+    if off ~= nil and (off.parts.chests or off.parts.page) then
         if text ~= nil then st.word = "part-off" elseif fileHolds then st.held = true end
         settle("CHEST_PLACES", st)
         return nil
     end
     if fileHolds then st.copy = "file" end
     local data = fileData
-    st.word = text ~= nil and barred(off, draws ~= false) or nil
+    st.word = text ~= nil and barred(off, draws ~= false, text) or nil
     if text ~= nil and st.word == nil then
         local raw = D.chests(text)
         if raw == nil or raw.dropped > 0 then
@@ -975,6 +1203,34 @@ function D.chestsInUse(fileData, draws)
         end
     end
     return data
+end
+
+--- Whether the chest data ChestMarks.lua's login would read holds a place, judged before
+--- anything is decoded: a data file holding one, or a delivered document that may stand. Its
+--- offer while Farms is switched off, when the reading waits for the switch. A delivered document
+--- that cannot stand beside a data file that holds a place is settled now with its reason, its
+--- text let go, and the reason kept for the file's row once it is read.
+function D.chestsPending(fileData)
+    if not D.here() then return false end
+    D.close()
+    local off = D.offInUse()
+    if off ~= nil and (off.parts.chests or off.parts.page) then return false end
+    local text = bridge.held.CHEST_PLACES
+    local why = text ~= nil and barred(off, true, text) or nil
+    if holdsAny(fileData) then
+        if why ~= nil then
+            bridge.refused.CHEST_PLACES = why
+            settle("CHEST_PLACES", { copy = "none", word = why })
+        end
+        return true
+    end
+    return text ~= nil and why == nil
+end
+
+--- The chest row while ChestMarks.lua's reading waits for Farms to be switched on: nothing in use
+--- yet, a delivered text kept for then.
+function D.chestsWaiting()
+    if bridge.held.CHEST_PLACES ~= nil then S.status.CHEST_PLACES = { copy = "none", word = "farms-off" } end
 end
 
 --- How many farm lines of `dataType` the Bridge refused as live.
@@ -1045,6 +1301,16 @@ do
     if ok and type(frame) == "table" then
         pcall(frame.SetScript, frame, "OnEvent", function(self)
             D.close()
+            -- Off the client that may use one, every delivered text is settled and let go now;
+            -- with the off list's page off, the yields' too (the routes' and the chests' go at
+            -- their own readers' login work).
+            if not D.here() then
+                pcall(D.offInUse)
+                for _, dataType in ipairs(D.ORDER) do elsewhere(dataType, bridge.held[dataType]) end
+            elseif bridge.held.FARM_YIELDS ~= nil and D.withheld() then
+                local Y = rawget(BBB, "FarmYields")
+                if type(Y) == "table" and type(Y.shipped) == "function" then pcall(Y.shipped) end
+            end
             pcall(self.UnregisterEvent, self, "PLAYER_LOGIN")
         end)
         pcall(frame.RegisterEvent, frame, "PLAYER_LOGIN")

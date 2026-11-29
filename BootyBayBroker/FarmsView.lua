@@ -45,6 +45,8 @@ local M = {
     BAND = 42, KPI_W = 124, KPI_H = 32, KPI_GAP = 8, LEFT = 0.62, COLUMN_GAP = 16, TWO = 600,
     TABLE = 6, PRESS = 20, HEAD_LINE = 16, HERO_COIN = 14, LOWERED = 90,
     FARM = 200, LEAD = 170, LOW_ALPHA = 0.55, DROPS = 3,
+    -- The stamp line and the selected row's ages are said again every AGES seconds while shown.
+    AGES = 30,
 }
 
 -- What the page holds between paints: the frames, the model's last answer, the selection.
@@ -401,9 +403,21 @@ end
 
 -- The list's ids are the rows' ordinals (the cache keys on them); `ordOf` maps a farm's id
 -- to its ordinal and `rows` an ordinal to its row. A row's hover is titled with its whole name.
+-- A row's words and art are made the first time anything reads them (V.ensure): a paint makes
+-- those of the rows in view alone.
 function V.makeProvider()
     local provider = { columns = V.COLUMNS, cache = UI.RowCache(V.COLUMNS), rows = {}, index = {},
-        ordOf = {}, figure = {}, leadWords = {}, mark = {}, unknown = {}, icon = {}, hoverHeadKeys = { name = true } }
+        ordOf = {}, figure = {}, leadWords = {}, mark = {}, unknown = {}, icon = {}, filled = {},
+        hoverHeadKeys = { name = true } }
+    local rowCache, get = provider.cache, provider.cache.Get
+    function rowCache.Get(self, index, key)
+        local text = get(self, index, key)
+        if text == nil and V.LAZY[key] and provider.rows[index] ~= nil and not provider.filled[index] then
+            V.ensure(provider, index)
+            text = get(self, index, key)
+        end
+        return text
+    end
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
     function provider:idIsStable() return true end
@@ -412,6 +426,7 @@ function V.makeProvider()
         local id = self.index[i]
         local cells = row.cells
         if cells == nil or id == nil then return end
+        V.ensure(self, id)
         local farm, cache = self.rows[id], self.cache
         local low = farm.fits == false
         local cell = cells.name
@@ -441,6 +456,7 @@ function V.makeProvider()
         end
     end
     function provider:hoverHead(id) return self.cache:Get(id, "name") end
+    function provider:isLoading() return V.loading == true end
     function provider:hoverLines(id, _, write)
         local farm = self.rows[id]
         if farm == nil then return end
@@ -456,9 +472,9 @@ function V.rowHover(row)
     local lines = {}
     local vm = V.vm
     local figures = vm ~= nil and vm.prices ~= "off" and vm.prices ~= "closed"
-    local detail = V.memo ~= nil and BBB:FarmsDetail(row.id, V.memo) or nil
+    local items = V.memo ~= nil and BBB:FarmsDrops(row.id, V.memo) or nil
     local drops = {}
-    for _, entry in ipairs(detail and detail.items or {}) do
+    for _, entry in ipairs(items or {}) do
         if entry.kind == "item" then drops[#drops + 1] = entry end
     end
     table.sort(drops, function(a, b)
@@ -500,56 +516,90 @@ function V.clashKey(row)
     return ("k:%s:%s:%s"):format(tostring(row.map), tostring(name.lead), band)
 end
 
--- The visible rows' names, told apart where two would read alike: two routes of one zone
--- and length by their spot counts, a mining and a herbalism zone by their kind, and what still
--- clashes (two kill areas) by its centre.
-function V.names(rows, onArrive)
-    local names, keys, count, again, placed = {}, {}, {}, {}, {}
+-- What tells the visible rows' names apart where two would read alike, read off ids alone: two
+-- routes of one zone and length by their spot counts, a mining and a herbalism zone by their
+-- kind, and what still clashes (two kill areas) by its centre.
+function V.clashes(rows)
+    local keys, count, again, placed, how = {}, {}, {}, {}, {}
     for i, row in ipairs(rows) do
-        names[i], keys[i] = W.name(row, onArrive), V.clashKey(row)
+        keys[i] = V.clashKey(row)
         count[keys[i]] = (count[keys[i]] or 0) + 1
     end
     for i, row in ipairs(rows) do
         if count[keys[i]] > 1 then
             if row.kind == "r" and type(row.spots) == "number" then
-                names[i] = BBB.FormatLabel("FARMS_NAME_BAND", "%s (%s)", names[i],
-                    BBB.FormatLabel("FARM_ROUTE_SPOTS", "%d spots", row.spots))
+                how[i] = "spots"
                 keys[i] = keys[i] .. ":" .. row.spots
                 again[keys[i]] = (again[keys[i]] or 0) + 1
             elseif row.kind == "m" or row.kind == "h" then
-                names[i] = BBB.FormatLabel("FARMS_NAME", "%s · %s", names[i], W.KIND[row.kind]())
+                how[i] = "kind"
             elseif not (type(row.name) == "table" and row.name.where ~= nil) then
                 placed[i] = true
             end
         end
     end
-    for i, row in ipairs(rows) do
-        local where = row.where
-        if (placed[i] or (again[keys[i]] or 0) > 1) and type(where) == "table" and where.x ~= nil then
-            names[i] = BBB.FormatLabel("FARMS_NAME_COORDS", "%s · %d, %d", names[i], where.x, where.y)
-        end
+    return { keys = keys, again = again, placed = placed, how = how }
+end
+
+-- Row `i`'s name as V.clashes tells it apart.
+function V.nameAt(rows, clash, i, onArrive)
+    local row = rows[i]
+    local name = W.name(row, onArrive)
+    if clash.how[i] == "spots" then
+        name = BBB.FormatLabel("FARMS_NAME_BAND", "%s (%s)", name,
+            BBB.FormatLabel("FARM_ROUTE_SPOTS", "%d spots", row.spots))
+    elseif clash.how[i] == "kind" then
+        name = BBB.FormatLabel("FARMS_NAME", "%s · %s", name, W.KIND[row.kind]())
     end
+    local where = row.where
+    if (clash.placed[i] or (clash.again[clash.keys[i]] or 0) > 1) and type(where) == "table" and where.x ~= nil then
+        name = BBB.FormatLabel("FARMS_NAME_COORDS", "%s · %d, %d", name, where.x, where.y)
+    end
+    return name
+end
+
+-- The visible rows' names, each told apart where two would read alike.
+function V.names(rows, onArrive)
+    local clash, names = V.clashes(rows), {}
+    for i in ipairs(rows) do names[i] = V.nameAt(rows, clash, i, onArrive) end
     return names
 end
 
--- Fill the provider from one view model: every string once, and the Gold column's largest
--- figure and widest coins after the gold, which its width and its gold x follow.
+-- The cache's words a row makes when first read.
+V.LAZY = { name = true, lead = true, needs = true }
+
+-- The listed rows' names as the list draws them, by row id; nil for a row it does not list.
+V.rowNames = setmetatable({}, { __index = function(_, id)
+    local provider = V.provider
+    local i = provider ~= nil and provider.ordOf[id] or nil
+    return i ~= nil and provider.cache:Get(i, "name") or nil
+end })
+
+-- Row `i`'s words and art, made once a fill.
+function V.ensure(provider, i)
+    local row = provider.rows[i]
+    if row == nil or provider.filled[i] then return end
+    provider.filled[i] = true
+    local cache, repaint = provider.cache, V.scheduleNames
+    cache:Set(i, "name", V.nameAt(provider.rows, provider.clash, i, repaint))
+    cache:Set(i, "lead", W.leadName(row, repaint))
+    provider.icon[i] = W.icon(row.lead)
+    cache:Set(i, "needs", W.needs(row))
+end
+
+-- Fill the provider from one view model: each row's figure and marks, and the Gold column's
+-- largest figure and widest coins after the gold, which its width and its gold x follow; a
+-- row's words and art wait for the first read of them (V.ensure).
 function V.fill(provider, vm)
     provider.cache:InvalidateAll()
-    provider.rows, provider.index, provider.ordOf = {}, {}, {}
+    provider.rows, provider.index, provider.ordOf, provider.filled = {}, {}, {}, {}
     provider.figure, provider.leadWords, provider.mark, provider.unknown, provider.icon = {}, {}, {}, {}, {}
     local rows = type(vm) == "table" and vm.rows or {}
     local figures = type(vm) == "table" and vm.prices ~= "off" and vm.prices ~= "closed"
-    local repaint = V.scheduleNames
-    local names = V.names(rows, repaint)
+    provider.clash = V.clashes(rows)
     local most, lower = 0, nil
     for i, row in ipairs(rows) do
         provider.rows[i], provider.index[i], provider.ordOf[row.id] = row, i, i
-        local cache = provider.cache
-        cache:Set(i, "name", names[i])
-        cache:Set(i, "lead", W.leadName(row, repaint))
-        provider.icon[i] = W.icon(row.lead)
-        cache:Set(i, "needs", W.needs(row))
         local shown = figures and W.rounded(row.copper) or nil
         provider.figure[i] = shown
         provider.leadWords[i] = row.kind == "r" and shown ~= nil and W.upTo() or nil
@@ -679,10 +729,13 @@ function V.choose(vm, provider)
         V.atTop = true
     end
     if V.selected == nil or provider.ordOf[V.selected] == nil then
+        local before = V.selected
         local first = vm.rows[1]
         local running = V.runningRow(provider)
         V.selected = running or (first and first.id) or nil
         if running ~= nil and V.atTop then V.wantReveal = true end
+        -- Another row shown: its pane from its top.
+        if V.selected ~= before then V.paneTop() end
     end
     return V.selected
 end
@@ -696,8 +749,8 @@ end
 function V.itemColumnsFor(each, gold, ages)
     ages = ages or {}
     local key = tostring(each) .. ":" .. tostring(gold) .. ":" .. table.concat(ages, "\1")
-    V.itemSets = V.itemSets or {}
-    local held = V.itemSets[key]
+    -- One breakdown is drawn at a time: the newest set alone is kept.
+    local held = V.itemSets and V.itemSets[key]
     if held ~= nil then return held end
     held = {
         { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 160, sortable = false },
@@ -713,7 +766,7 @@ function V.itemColumnsFor(each, gold, ages)
             sample = function(measure) return W.widest(measure, ages) end, dropOrder = 1,
             color = "text.low", sortable = false },
     }
-    V.itemSets[key] = held
+    V.itemSets = { [key] = held }
     return held
 end
 
@@ -1513,6 +1566,20 @@ function V.buildPane(host, container)
     return pane
 end
 
+-- A paint's layout: the pane's own stack, the page's, and the pane's again at the size the page
+-- gave it (one pass of the pane's stack leaves a table it just filled short of its rows).
+function V.layOut()
+    V.layPane()
+    call(V.stack, "Reflow")
+    V.layPane()
+end
+
+-- A list painted with its pane a frame behind: the page's stack laid again where the list's
+-- height moved.
+function V.layMoved()
+    if V.listHeight ~= (V.listSpec and V.listSpec.height) then call(V.stack, "Reflow") end
+end
+
 -- The pane laid at its size: the bands told their width, the scrolling stack reflowed.
 function V.layPane()
     local container = V.container
@@ -2011,12 +2078,18 @@ function V.nowSession(row)
     local yours = BBB:FarmYours(row, V.memo)
     local words = W.session(yours)
     if words == nil then return nil end
-    local tip = W.YOURS_TIP.node()
     local stamp = yours.stamp
+    return words, W.sessionTip(yours), type(stamp) == "table" and stamp.text ~= nil, yours
+end
+
+-- The Now line's This session hover: its rule, and its oldest price's age where one counts.
+function W.sessionTip(yours)
+    local tip = W.YOURS_TIP.node()
+    local stamp = type(yours) == "table" and yours.stamp or nil
     if type(stamp) == "table" and type(stamp.text) == "string" then
         tip = tip .. "\n" .. BBB.FormatLabel("FARMS_STAMP_OLDEST", "Oldest price: %s", stamp.text)
     end
-    return words, tip, type(stamp) == "table" and stamp.text ~= nil
+    return tip
 end
 
 -- The farm's trip Ferryman holds under the farms' source: its state word, zone and place; nil
@@ -2125,10 +2198,10 @@ function V.nowModel()
         end
         local model = { kind = "riding", row = row, name = name, press = "stop", state = "ok",
             words = riding, short = riding }
-        local session, tip, figure = V.nowSession(row)
+        local session, tip, figure, yours = V.nowSession(row)
         if session ~= nil then
             model.words = BBB.FormatLabel("FARMS_NOW_YOURS", "%s · %s", riding, session)
-            model.tip, model.figure = tip, figure
+            model.tip, model.figure, model.yours = tip, figure, yours
         end
         return model
     end
@@ -2237,11 +2310,16 @@ function V.stop()
 end
 
 -- Ferryman applies the last trip call of a frame alone: where a stop this press made waits for
--- its frame (BBB:FarmTripStopWaits), `fn` asks for the next trip a frame later, so both stand.
--- Answers whether it waits.
+-- its frame (BBB:FarmTripStopWaits), `fn` asks for the next trip two frames later, so both
+-- stand: the client runs two zero-delay timers in no promised order, so the frame after the stop
+-- may run ours before Ferryman's own. Answers whether it waits.
 function V.later(fn)
     local waits = callable(BBB.FarmTripStopWaits) and BBB:FarmTripStopWaits() == true
-    if waits and F.ask("C_Timer.After", 0, fn) == "read" then return true end
+    if waits and F.ask("C_Timer.After", 0, function()
+        if F.ask("C_Timer.After", 0, fn) ~= "read" then fn() end
+    end) == "read" then
+        return true
+    end
     fn()
     return false
 end
@@ -2250,10 +2328,14 @@ end
 --- farm's trip. Answers what it stopped: "ride", "trip" or nil.
 function BBB:FarmsStop()
     local what = nil
+    local trip = V.trip
     if BBB:FarmRouteRiding() ~= nil or V.pendingRide ~= nil then
         what = "ride"
-    elseif V.trip ~= nil and not V.trip.ended then
-        what = "trip"
+    elseif trip ~= nil and not trip.ended then
+        -- Only a trip that waits for its frame or one Ferryman took the stop of was stopped:
+        -- one Ferryman no longer runs (the player's own in its place) is not said.
+        if trip.pending or BBB:FarmTripStop() == true then what = "trip" end
+        trip.ended = true
     end
     V.stop()
     return what
@@ -2405,7 +2487,9 @@ function V.aboveList()
         local shown = child ~= nil and (not okShown or BBB.PlainValue(isShown) ~= false)
         local h = 0
         if shown and child == container.bar and type(width) == "number" then
-            h = child:Lay(child.width or width)
+            -- The bar at the page's width now: a resize lays the list before the stack tells
+            -- the bar its new width.
+            h = child:Lay(width)
         elseif shown and callable(child.ContentHeight) then
             local fine, value = pcall(child.ContentHeight, child)
             value = fine and BBB.PlainValue(value) or nil
@@ -2493,6 +2577,9 @@ end
 
 -- Clear every figure: the list's rows and the pane.
 function V.clear()
+    -- A rank under way and a pane owed go with the page first, whatever its clearing meets.
+    V.job, V.paneOwed = nil, nil
+    pcall(BBB.FarmsPainted, BBB, nil)
     local container = V.container
     if container == nil then return end
     if V.provider ~= nil then
@@ -2500,6 +2587,7 @@ function V.clear()
         call(container.list, "SetProvider", V.provider)
     end
     V.paintPane(container, nil)
+    V.layPane()
     V.detail = nil
     if container.stamp ~= nil then container.stamp:Say(nil) end
     if container.now ~= nil then
@@ -2508,7 +2596,7 @@ function V.clear()
     end
     V.now, V.led = nil, nil
     V.stampText, V.stampTip = nil, nil
-    V.vm, V.memo = nil, nil
+    V.vm, V.memo, V.loading, V.detailMemo, V.paneHeld, V.paneDrew = nil, nil, nil, nil, nil, nil
 end
 
 -- The hero's coins: a figure rounded as every farm figure, at the band's coin size.
@@ -2673,7 +2761,6 @@ function V.paintPane(container, detail)
             detail and detail.name and detail.name.zone)
     end
     setShown(container.pane, detail ~= nil)
-    V.layPane()
     return drew
 end
 
@@ -2695,12 +2782,37 @@ function V.riddenName(rowId)
     return W.zone(V.zoneOf(map))
 end
 
--- One paint of the whole page under one memo; answers whether an auction figure is drawn.
-function V.paint(memo)
+-- What the pane shows rests on: its row and the name the list gives it, its paint's memo and that
+-- memo's state, what runs on the row or is offered there, and a mining farm's listed routes; a
+-- paint where none moved leaves the pane as it stands.
+function V.paneKey(memo, id)
+    local detail = V.detail ~= nil and V.detail.id == id and V.detail or nil
+    local parts = { tostring(id), tostring(memo and memo.broken), tostring(V.riddenId), tostring(V.led),
+        tostring(id ~= nil and V.running(id)), tostring(id ~= nil and V.rowNames[id]),
+        tostring(detail ~= nil and V.tripOffered(detail)) }
+    -- A mining farm's routes are the listed ones of its zone.
+    local map = type(id) == "string" and tonumber(id:match("^m:(%d+):")) or nil
+    if map ~= nil then
+        for _, row in ipairs(V.loopsOf(map)) do parts[#parts + 1] = row.id end
+    end
+    return table.concat(parts, "|")
+end
+
+-- One paint of the whole page from `vm`, BBB:FarmsViewModel's answer under `memo` (asked here
+-- where none is given): the list, then the pane; answers whether an auction figure is drawn.
+function V.paint(memo, vm)
+    V.paintList(memo, vm)
+    return V.paintPaneOf(memo)
+end
+
+-- The list's part of a paint: the bar, the stamp, the rows, the Now line and the selection.
+function V.paintList(memo, vm)
     local container = V.container
-    local vm = BBB:FarmsViewModel(memo)
+    vm = vm or BBB:FarmsViewModel(memo)
     if type(vm) ~= "table" or vm.state == "error" then error("the farm list could not be ranked", 0) end
+    V.loading = nil
     V.vm, V.memo = vm, memo
+    BBB:FarmsPainted(memo)
     V.filters = BBB:FarmsFilters()
     V.paintBar(container.bar, V.filters, vm)
     local warn
@@ -2709,11 +2821,10 @@ function V.paint(memo)
     local provider, list = V.provider, container.list
     V.fill(provider, vm)
     V.riddenId = V.riddenRow(provider)
-    V.rowNames = {}
-    for i, row in ipairs(vm.rows) do V.rowNames[row.id] = provider.cache:Get(i, "name") end
     if vm.state ~= "ranked" then V.emptyTitle, V.emptyBecause = V.emptyWords(vm.state) end
     V.EMPTY.action = V.EMPTY_ACTIONS[vm.state]
-    local nowDrew = V.paintNow(container)
+    V.nowDrew = V.paintNow(container)
+    V.listHeight = V.listSpec and V.listSpec.height
     V.layList(vm.state == "ranked")
     list:SetProvider(provider)
     -- The Now line's row, asked for with a filter hiding it, is shown once the list holds it.
@@ -2721,7 +2832,7 @@ function V.paint(memo)
         V.selected, V.revealRow, V.wantReveal = V.revealRow, nil, true
         V.paneTop()
     end
-    local selected = V.choose(vm, provider)
+    V.choose(vm, provider)
     if V.atTop then
         V.atTop = nil
         if callable(list.ScrollTo) then pcall(list.ScrollTo, list, 1) end
@@ -2731,24 +2842,89 @@ function V.paint(memo)
     -- The player's own pick, filter or basis press shows the selected row from its top.
     if reveal then V.paneTop() end
     V.mirror(list, provider, reveal)
-    local detail = selected and BBB:FarmsDetail(selected, memo) or nil
-    V.detail = detail
-    local drew = V.paintPane(container, detail)
-    call(V.stack, "Reflow")
-    V.layPane()
-    return vm.auction == true or drew or nowDrew
 end
 
--- A paint that drew a figure keeps it honest while shown; one that drew none stands it down.
+-- The pane's part of a paint under `memo`: the selected row's detail, painted again only where
+-- what it rests on moved, and the page laid out where anything moved; answers whether the page
+-- draws an auction figure.
+function V.paintPaneOf(memo)
+    local container, vm, selected = V.container, V.vm, V.selected
+    local key = V.paneKey(memo, selected)
+    if V.detail ~= nil and rawequal(V.detailMemo, memo) and V.paneHeld == key then
+        -- A filter's paint of the row already shown: the pane stands, and with the list's height
+        -- unmoved nothing is laid again.
+        if V.listHeight == (V.listSpec and V.listSpec.height) then
+            return vm.auction == true or V.paneDrew == true or V.nowDrew == true
+        end
+    else
+        local detail = selected and BBB:FarmsDetail(selected, memo) or nil
+        V.detail, V.detailMemo = detail, memo
+        V.paneDrew = V.paintPane(container, detail)
+        V.paneHeld = V.paneKey(memo, selected)
+    end
+    V.layOut()
+    return vm.auction == true or V.paneDrew == true or V.nowDrew == true
+end
+
+-- A paint that drew a figure keeps it honest while shown: a price window's end repaints it
+-- whole at once (V.retract), and its ages move on the page's own tick (V.armAges); one that drew
+-- none stands both down.
 function V.armRetraction(drew)
     local owner = V.container
     if owner == nil then return end
+    V.dated = drew == true
     if drew then BBB:FarmsFiguresShown() end
     if drew and callable(UI.ArmPriceRetraction) then
-        pcall(UI.ArmPriceRetraction, owner, V.refresh)
+        pcall(UI.ArmPriceRetraction, owner, V.retract, true)
+        V.armAges()
     elseif callable(UI.StandDownPriceRetraction) then
         pcall(UI.StandDownPriceRetraction, owner)
     end
+end
+
+function V.retract() return V.refresh(true) end
+
+-- ── The age tick ────────────────────────────────────────────────────────────
+
+-- While a dated figure shows, every AGES seconds the stamp line, the selected row's breakdown
+-- and This session's words are said again as the clock reads them (BBB:FarmsReword), from the
+-- figures the last paint read: nothing is read, ranked or rebuilt.
+function V.armAges()
+    if V.agesArmed or not V.shown or not V.dated then return end
+    V.agesArmed = true
+    if F.ask("C_Timer.After", M.AGES, V.agesTick) ~= "read" then V.agesArmed = false end
+end
+
+function V.agesTick()
+    V.agesArmed = false
+    if not pcall(V.agesLook) then V.fail() end
+end
+
+function V.agesLook()
+    local container, vm = V.container, V.vm
+    if not V.shown or container == nil or vm == nil or V.memo == nil or not V.visible() then return end
+    -- The price switch off takes every figure back at once.
+    if BBB.IN_GAME_PRICE_DELIVERY_ENABLED ~= true then return V.refresh(true) end
+    local said, shown = false, false
+    if V.job == nil then said, shown = BBB:FarmsReword(vm, V.detail) end
+    if said then
+        local warn
+        V.stampText, warn, V.stampTip = V.stampModel(vm)
+        if container.stamp ~= nil then container.stamp:Say(V.stampText, V.stampTip, warn) end
+    end
+    local body = container.body
+    if shown and V.detail ~= nil and body ~= nil then
+        body.counts.items = V.fillItems(V.itemProvider, V.detail)
+        if body.items ~= nil then body.items:SetProvider(V.itemProvider) end
+    end
+    -- The Now line's This session: its oldest price's words said again in place.
+    local now = V.now
+    if V.job == nil and now ~= nil and type(now.yours) == "table" then
+        BBB:FarmsReword(nil, { yours = now.yours })
+        now.tip = W.sessionTip(now.yours)
+        if container.now ~= nil and container.now.model == now then container.now.tip = now.tip end
+    end
+    V.armAges()
 end
 
 -- A raised paint falls to the shell's error state with every figure cleared.
@@ -2802,12 +2978,18 @@ function V.offState()
     return off
 end
 
---- Repaint the page where it is on screen; off screen it repaints when shown.
-function V.refresh()
+--- Repaint the page where it is on screen; off screen it repaints when shown. Its rank runs in
+--- turns (BBB:FarmsJob): the first in this call, the rest a frame apart, the page keeping its
+--- last paint, or the list's own reading state before its first, until the rank is done. `now`
+--- (a price window's end) runs every turn at once, so no figure outlives its source.
+function V.refresh(now)
     V.armed = false
     local container = V.container
     if container == nil then return false end
-    if V.offState() then return true end
+    if V.offState() then
+        V.job = nil
+        return true
+    end
     if V.errored then
         V.errored = false
         local win = V.window
@@ -2815,21 +2997,147 @@ function V.refresh()
     end
     if not V.visible() then return false end
     V.dirty = false
-    local ok, memo = pcall(function()
+    local ok, job = pcall(function()
         BBB:FarmsShowing(true)
-        return BBB:FarmsPaintMemo()
+        local memo = BBB:FarmsPaintMemo()
+        return type(memo) == "table" and BBB:FarmsJob(memo) or nil
     end)
-    if not ok or type(memo) ~= "table" then
+    if not ok or type(job) ~= "table" then
+        V.job = nil
         V.fail()
         return false
     end
-    return V.paintWith(memo)
+    V.job = job
+    -- A raise anywhere in a turn or a paint falls to the shell's error state, never a page left
+    -- reading or a rank left half done.
+    local done, answer = pcall(now == true and V.finish or V.turn, now == true and job or true)
+    if not done then
+        V.job = nil
+        V.fail()
+        return false
+    end
+    return answer
 end
 
--- One paint under `memo`. A source that closed during its last reads takes back what its
--- first ones drew: one paint more on the same memo, which then reads as closed.
-function V.paintWith(memo)
-    local painted, drew = pcall(V.paint, memo)
+-- One turn of the rank under way, and its paint once it is done: in the same call where the
+-- first turn finished it, else in a frame of its own. A source the last paint drew from that
+-- closed under the rank has the rest run at once.
+function V.turn(first)
+    local job = V.job
+    if job == nil or not V.visible() then return false end
+    local ok, state, vm = pcall(BBB.FarmsJobTurn, BBB, job)
+    if not ok or state == "error" then
+        V.job = nil
+        V.fail()
+        return false
+    end
+    -- A source the last paint drew from that closed, or prices it may no longer read, take every
+    -- figure back in this frame, the rank done or not.
+    if V.lapsed(job) then return V.finish(job) end
+    if state == "done" then
+        if first == true then
+            V.job = nil
+            return V.paintWith(job.memo, vm)
+        end
+        -- A rank of several turns paints in frames of its own: the list, then the pane.
+        if not job.painting then
+            job.painting = true
+        elseif not job.listed then
+            job.listed = true
+            if not pcall(V.paintList, job.memo, vm) then
+                V.job = nil
+                V.fail()
+                return false
+            end
+            -- This rank's list stands beside no pane of the last one's: the pane is empty until
+            -- the next frame paints it.
+            V.detail, V.detailMemo, V.paneHeld = nil, nil, nil
+            V.paintPane(V.container, nil)
+            V.layMoved()
+        else
+            V.job = nil
+            return V.paneWith(job.memo)
+        end
+        return V.armTurn()
+    end
+    if V.vm == nil then V.reading() end
+    return V.armTurn()
+end
+
+function V.armTurn()
+    if V.turnArmed then return true end
+    V.turnArmed, V.turnFor = true, V.job
+    if F.ask("C_Timer.After", 0, V.turnTick) ~= "read" then
+        V.turnArmed, V.turnFor = false, nil
+        return V.finish(V.job)
+    end
+    return true
+end
+
+-- A frame's turn, for the rank it was armed for: where a whole repaint is on its way it runs
+-- none, and where a newer rank took its first turn this frame that rank's next waits a frame.
+function V.turnTick()
+    local job = V.turnFor
+    V.turnArmed, V.turnFor = false, nil
+    if V.armed then return end
+    if job ~= V.job then
+        if V.job ~= nil then V.armTurn() end
+        return
+    end
+    if not pcall(V.turn) then
+        V.job = nil
+        V.fail()
+    end
+end
+
+-- Every turn left of `job` now, then its paint.
+function V.finish(job)
+    if job == nil then return false end
+    while true do
+        local ok, state, vm = pcall(BBB.FarmsJobTurn, BBB, job)
+        if not ok or state == "error" then
+            V.job = nil
+            V.fail()
+            return false
+        end
+        if state == "done" then
+            if V.job == job then V.job = nil end
+            return V.paintWith(job.memo, vm)
+        end
+    end
+end
+
+-- Whether a source the last paint read from has closed under `job`'s rank, as its reads found.
+function V.lapsed(job)
+    local memo = job.memo
+    if memo.broken then return true end
+    -- No figure may be read now (the price switch off, the identity unread) where the page draws
+    -- one, its retraction armed or not yet (a list painted ahead of its pane, vendor value only).
+    local drawn = V.dated or (V.vm ~= nil and V.vm.prices ~= "off" and V.vm.prices ~= "closed")
+    if memo.gated == false and drawn then return true end
+    local was, now = V.memo and V.memo.open, memo.open
+    if type(was) ~= "table" or type(now) ~= "table" then return false end
+    return (was.delivered and not now.delivered) or (was.scan and not now.scan) or (was.peer and not now.peer)
+        or false
+end
+
+-- Before the page's first paint: the list's own reading state, and no pane.
+function V.reading()
+    local container = V.container
+    if V.loading or container == nil then return end
+    V.loading = true
+    V.fill(V.provider, nil)
+    V.EMPTY.action = nil
+    V.layList(false)
+    call(container.list, "SetProvider", V.provider)
+    setShown(container.pane, false)
+    call(V.stack, "Reflow")
+end
+
+-- One paint under `memo` from `vm`. A source that closed during its last reads takes back what
+-- its first ones drew: one paint more on the same memo, which then reads as closed.
+function V.paintWith(memo, vm)
+    local painted, drew = pcall(V.paint, memo, vm)
     if painted and memo.broken and V.vm ~= nil and V.vm.prices ~= "closed" then
         painted, drew = pcall(V.paint, memo)
     end
@@ -2840,6 +3148,68 @@ function V.paintWith(memo)
     V.armRetraction(drew == true)
     V.watchIdentity()
     return true
+end
+
+-- The pane's part of a paint whose list a frame before drew, closed as V.paintWith closes one.
+function V.paneWith(memo)
+    local painted, drew = pcall(V.paintPaneOf, memo)
+    if painted and memo.broken and V.vm ~= nil and V.vm.prices ~= "closed" then
+        painted, drew = pcall(V.paint, memo)
+    end
+    if not painted then
+        V.fail()
+        return false
+    end
+    V.armRetraction(drew == true)
+    V.watchIdentity()
+    return true
+end
+
+-- A kind, zone or Fits me press: the list made again from the last paint's rank on its memo,
+-- nothing read or ranked again; a rank under way, a new basis or no paint yet takes a whole
+-- repaint. One a frame, none where a whole repaint is already on its way.
+function V.filtersSoon()
+    if V.armed or V.filtersArmed then return true end
+    V.filtersArmed = true
+    if F.ask("C_Timer.After", 0, V.filtersNow) ~= "read" then V.filtersNow() end
+    return true
+end
+
+function V.filtersNow()
+    V.filtersArmed = false
+    if V.armed then return end
+    if not pcall(V.refilter) then V.fail() end
+end
+
+function V.refilter()
+    local memo = V.memo
+    if V.job ~= nil or memo == nil or V.vm == nil or V.filters == nil or BBB:FarmsBasis() ~= V.filters.basis then
+        return V.refresh()
+    end
+    if not V.visible() then return false end
+    V.dirty = false
+    if not pcall(V.paintList, memo) then
+        V.fail()
+        return false
+    end
+    -- Another row shown: the pane stands down for this frame and paints in the next, so the press's
+    -- own frame holds the list alone and no figure of a row it no longer lists stays drawn.
+    if V.paneKey(memo, V.selected) ~= V.paneHeld and F.ask("C_Timer.After", 0, V.paneSoon) == "read" then
+        V.paneOwed = memo
+        V.detail, V.paneHeld = nil, nil
+        V.paintPane(V.container, nil)
+        V.layMoved()
+        return true
+    end
+    return V.paneWith(memo)
+end
+
+-- The pane a filter's list left for this frame, where the page still shows that paint.
+function V.paneSoon()
+    local memo = V.paneOwed
+    V.paneOwed = nil
+    if memo == nil or not rawequal(memo, V.memo) or not V.visible() then return end
+    if not pcall(V.paneWith, memo) then V.fail() end
 end
 
 -- A pick or a press: the Now line, the list's marks and the pane painted again under the last
@@ -2855,8 +3225,8 @@ function V.refreshDetail()
         local detail = V.selected and BBB:FarmsDetail(V.selected, memo) or nil
         V.detail = detail
         local drawn = V.paintPane(container, detail)
-        call(V.stack, "Reflow")
-        V.layPane()
+        V.detailMemo, V.paneHeld, V.paneDrew = memo, V.paneKey(memo, V.selected), drawn
+        V.layOut()
         return drawn or nowDrew or V.vm.auction == true
     end)
     if not painted then
@@ -2887,9 +3257,9 @@ function V.refreshRoutes()
         if V.detail ~= nil then
             V.paintKpi(container.kpi, V.detail)
             if V.sessionDrew(container, V.detail) then shown = true end
+            V.paneHeld = V.paneKey(V.memo, V.detail.id)
         end
-        call(V.stack, "Reflow")
-        V.layPane()
+        V.layOut()
         return shown or V.vm.auction == true
     end)
     if not painted then
@@ -2963,17 +3333,19 @@ function V.redrawNames()
     end
     local painted = pcall(function()
         V.fill(V.provider, vm)
-        for i, row in ipairs(vm.rows) do V.rowNames[row.id] = V.provider.cache:Get(i, "name") end
         -- What runs names its row as the list now does.
-        for _, held in ipairs({ V.trip, V.refused, V.pendingRide }) do
+        for _, key in ipairs({ "trip", "refused", "pendingRide" }) do
+            local held = V[key]
             if held ~= nil and V.rowNames[held.id] ~= nil then held.name = V.rowNames[held.id] end
         end
         container.list:SetProvider(V.provider)
         V.mirror(container.list, V.provider)
         V.paintNow(container)
-        if V.detail ~= nil then V.paintPane(container, V.detail) end
-        call(V.stack, "Reflow")
-        V.layPane()
+        if V.detail ~= nil then
+            V.paintPane(container, V.detail)
+            V.paneHeld = V.paneKey(V.memo, V.detail.id)
+        end
+        V.layOut()
     end)
     V.namesArmed = false
     if not painted then V.fail() end
@@ -2994,7 +3366,8 @@ end
 
 function V.identityLook()
     local vm = V.vm
-    if not V.shown or vm == nil or vm.prices ~= "unavailable" then return end
+    -- The interface hidden: the show repaints, so nothing looks until then.
+    if not V.shown or vm == nil or vm.prices ~= "unavailable" or not V.visible() then return end
     if BBB:FarmsIdentityMissing() ~= table.concat(vm.missing or {}, ",") then
         V.refresh()
     else
@@ -3023,7 +3396,7 @@ local entry = {
     refresh = function() return V.refresh() end,
     deactivate = function()
         -- What ended or was refused was said while the page showed; what runs is said again.
-        V.shown, V.refused, V.revealRow = false, nil, nil
+        V.shown, V.refused, V.revealRow, V.job = false, nil, nil, nil
         if V.trip ~= nil and V.trip.ended and not V.trip.arrived then V.trip = nil end
         BBB:FarmsShowing(false)
         BBB:FarmRouteForgetEnded()
@@ -3093,7 +3466,9 @@ BBB:FarmsListen(function(reason, map)
         end
         return
     end
-    if V.shown then V.schedule() end
+    if V.shown then
+        if reason == "filters" then V.filtersSoon() else V.schedule() end
+    end
 end)
 BBB:FarmRouteListen(function(what)
     if what == "offered" then

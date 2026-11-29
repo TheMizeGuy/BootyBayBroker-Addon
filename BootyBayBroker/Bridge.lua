@@ -254,8 +254,9 @@ end
 
 -- Index one realm's decoded payload. Only ever reached for the CURRENT realm (see
 -- resolvePending), which is why there is no key comparison left here: the caller
--- has already decided this bucket is the one that will be read.
-local function applyPrices(key, payload)
+-- has already decided this bucket is the one that will be read. `text`: the payload is a
+-- delivered line's text, not a table (a paste).
+local function applyPrices(key, payload, text)
     -- `or {}` substitutes for nil only: any other wrong type sails through it and
     -- dies at the first ipairs.
     local fields = type(payload.fields) == "table" and payload.fields or {}
@@ -274,12 +275,13 @@ local function applyPrices(key, payload)
         if itemId and itemId == itemId then index[itemId] = row end
     end
     local variants, variantMemo, lastSeen, lastSeenMemo = nil, nil, nil, nil
-    local byDay, byDayEnd = nil, nil
+    local byDay, byDayEnd, carried = nil, nil, false
     if payload.deliveryMode == "continuous" and payload.gameVersion == "forever" then
         if type(payload.marketByDay) == "table" then
             byDay, byDayEnd = payload.marketByDay, payload.marketByDayEnd
         elseif payload.marketByDay == nil and priceIndex[key] then
             byDay, byDayEnd = priceIndex[key].marketByDay, priceIndex[key].marketByDayEnd
+            carried = byDay ~= nil
         end
         if type(payload.variants) == "table" then
             variants, variantMemo = payload.variants, {}
@@ -292,10 +294,14 @@ local function applyPrices(key, payload)
             local resident = priceIndex[key]
             variants, variantMemo = resident.variants, resident.variantMemo
             lastSeen, lastSeenMemo = resident.variantsLastSeen, resident.lastSeenMemo
+            carried = carried or variants ~= nil or lastSeen ~= nil
         end
     end
     priceIndex[key] = {
         downloadTime = payload.downloadTime,
+        -- Every table here is one delivered line's own (live.resident holds a slot's line
+        -- only over such a bucket): false for a paste, and wherever tables were carried over.
+        wholeLine = text == true and not carried,
         -- When the MARKET was observed (downloadTime is when the desktop fetched it).
         -- Per chunk: the server's max(captured_at) over the rows served, so the age of
         -- the freshest figure; individual rows may be much older. Only a Forever
@@ -362,7 +368,7 @@ local function resolvePending(self, key)
         end
     end
     -- Contained: this runs from an accessor (a hover, /bbb status).
-    local ok, err = pcall(applyPrices, key, payload)
+    local ok, err = pcall(applyPrices, key, payload, type(chunk) == "string")
     if not ok then
         reportFault(self, "PRICES", err)
         return nil
@@ -837,6 +843,48 @@ BBB._planBridge = planBridge
 -- LiveResettle.
 local live = { arrivals = {}, receive = nil }
 
+-- The download stamp, observation instant and window end a PRICES line's text leads with,
+-- and whether it is a continuous delivery, or nil where its head is not exactly the desktop
+-- app's renderer's (render.rs): `downloadTime`, any `observedAt`, then `expiresAt` and the
+-- rows or the continuous mode, each stamp a whole second.
+function live.headOf(chunk)
+    if type(chunk) ~= "string" then return nil end
+    local head = chunk:sub(1, 128)
+    local stamp, at = head:match("^return {downloadTime=(%d+),()")
+    stamp = tonumber(stamp)
+    if not validSafeInteger(stamp) then return nil end
+    local observed, past = head:match("^observedAt=(%d+),()", at)
+    observed = tonumber(observed)
+    if past then
+        if not validSafeInteger(observed) then return nil end
+        at = past
+    end
+    local expires, rows = head:match("^expiresAt=(%d+),()", at)
+    expires = tonumber(expires)
+    if rows then
+        if not validSafeInteger(expires) or not head:find("^fields={", rows) then return nil end
+    elseif not head:find('^deliveryMode="continuous",', at) then
+        return nil
+    end
+    return stamp, observed, expires, rows == nil
+end
+
+-- Whether a live slot's line for `key` is the delivery already resident there, on Retail
+-- and WoW Forever: the resident chunk is one whole delivered line, the slot's head names its
+-- own kind, download stamp, observation instant and window end, and nothing newer waits
+-- undecoded, so decoding it again would change nothing.
+function live.resident(self, key, chunk)
+    local bucket = key ~= nil and priceIndex[key] or nil
+    if type(bucket) ~= "table" or bucket.wholeLine ~= true or pendingPrices[key] ~= nil then
+        return false
+    end
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if not okVersion or (version ~= "retail" and version ~= "forever") then return false end
+    local stamp, observed, expires, continuous = live.headOf(chunk)
+    return stamp ~= nil and stamp == bucket.downloadTime and observed == bucket.observedAt
+        and expires == bucket.expiresAt and continuous == (bucket.deliveryMode == "continuous")
+end
+
 -- The farm documents (FARM_YIELDS, FARM_ROUTES, CHEST_PLACES, FARM_OFF): WoW Forever's reader,
 -- FarmDocuments.lua, takes this table at load, leaves its envelope on it and closes it at its
 -- first login work. Each type's string is held here as delivered, in memory alone, until the
@@ -1011,7 +1059,11 @@ end
 -- policy the floor accepts (every render leads with one; a slot without one is
 -- `unsequenced`, as the placeholder is). `discard` drops what was held (a failed load),
 -- answered as `unreadable`. The one thing a refused slot lands is its release switch
--- (`familiesOff`), and the open section repaints when that took a press away.
+-- (`familiesOff`), and the open section repaints when that took a press away. A slot that
+-- landed answers a fourth value: true where it moved nothing a surface draws (this realm's
+-- line is the delivery already resident, which is not decoded again, the policy is the one
+-- in force at its sequence, no press was switched off and no task list landed or left), for
+-- LiveResettle's `quiet`.
 function BBB:EndLiveReceive(discard)
     local held = live.receive
     live.receive = nil
@@ -1019,7 +1071,9 @@ function BBB:EndLiveReceive(discard)
     local refused = nil
     if discard or held.unreadable.APP_INFO then refused = "unreadable" end
     if not refused and #held.APP_INFO == 0 then refused = "unsequenced" end
-    local accepted = false
+    local store = appInfoStore(self)
+    local floor = store and store.appDataPolicySequenceFloor
+    local accepted, moved = false, not validSafeInteger(floor)
     for _, payload in ipairs(held.APP_INFO) do
         if refused then
             holdFamiliesOff(payload, false)
@@ -1027,6 +1081,7 @@ function BBB:EndLiveReceive(discard)
             refused = appInfoRefusal or "unreadable"
         else
             accepted = true
+            if payload.policySequence ~= floor then moved = true end
         end
     end
     if refused then
@@ -1055,15 +1110,18 @@ function BBB:EndLiveReceive(discard)
         and planBridge.withdrawWorkflowPlan()
     if not planAccepted then planBridge.restorePlanFault(held.priorPlanFault) end
     if planAccepted or planWithdrawn then kinds[#kinds + 1] = "WORKFLOW_PLAN" end
+    local current = sessionDataKey or primeDataKey(self)
+    local same = live.resident(self, current, held.prices[current])
     local anyPrices = false
     for key, chunk in pairs(held.prices) do
-        pendingPrices[key] = chunk
-        anyPrices = true
+        if not (same and key == current) then
+            pendingPrices[key] = chunk
+            anyPrices = true
+        end
     end
     -- The same holds for prices: the desktop app takes a realm's delivery out (a withdrawn
     -- feed, a refused read) only by leaving its line out, so a slot with no line for this
     -- realm takes its delivered prices out of the session.
-    local current = sessionDataKey or primeDataKey(self)
     if current and held.prices[current] == nil
         and (priceIndex[current] ~= nil or pendingPrices[current] ~= nil) then
         priceIndex[current] = nil
@@ -1072,7 +1130,9 @@ function BBB:EndLiveReceive(discard)
     end
     if anyPrices then kinds[#kinds + 1] = "PRICES" end
     for _, kind in ipairs(kinds) do live.arrivals[kind] = true end
-    return kinds, nil
+    local quiet = same and not moved and not planAccepted and not planWithdrawn
+        and familiesOff.added == held.priorFamiliesOff
+    return kinds, nil, nil, quiet
 end
 
 -- The kinds LoadData has landed since the last `LiveResettle`, as a list, cleared.
@@ -1296,12 +1356,17 @@ end
 
 --- How many live slots the desktop app keeps beside this install (`APP_INFO.liveSlots`),
 --- or nil (an older desktop app writes none, and no slot is touched). Held to
---- 1..BBB.LIVE_SLOT_COUNT, the names this build can spell. A capability, outside the
---- semantic tuple.
+--- 1..BBB.LIVE_SLOT_COUNT on Retail and WoW Forever and 1..BBB.LIVE_SLOT_COUNT_CLASSIC
+--- elsewhere: a count past it is no offer, never clamped, since a smaller ring would name
+--- other slots than the desktop app's. A capability, outside the semantic tuple.
 function BBB:HelperLiveSlots()
     local p = policy(self)
     local count = p and p.liveSlots
     local most = tonumber(BBB.LIVE_SLOT_COUNT) or 24
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if not okVersion or (version ~= "retail" and version ~= "forever") then
+        most = math.min(most, tonumber(BBB.LIVE_SLOT_COUNT_CLASSIC) or 24)
+    end
     if validSafeInteger(count) and count <= most then return count end
     return nil
 end
@@ -2316,8 +2381,10 @@ end
 --   PRICES        — SettlePrices, then the surfaces' notification.
 -- Each step under its own pcall. Answers the kinds it ran, and whether this realm's
 -- delivered chunk is now one with a later download stamp than before (LiveSlots.lua's
--- timer backs off when a slot brought none).
-function BBB:LiveResettle(kinds)
+-- timer backs off when a slot brought none). `quiet` true (EndLiveReceive's fourth answer)
+-- runs the steps but tells no price surface: nothing they draw moved.
+function BBB:LiveResettle(kinds, quiet)
+    quiet = quiet == true
     local want = {}
     if type(kinds) == "table" then
         for _, kind in ipairs(kinds) do want[kind] = true end
@@ -2351,14 +2418,14 @@ function BBB:LiveResettle(kinds)
         run("SettlePrices")
         local after = residentStamp(self)
         newer = after ~= nil and (before == nil or after > before)
-        run("NotifyPriceSourcesChanged")
+        if not quiet then run("NotifyPriceSourcesChanged") end
         ran[#ran + 1] = "PRICES"
     elseif want.APP_INFO then
         -- A policy can close the player's own sweep (ApplyCollectionPolicy clears the
         -- export store under a market revocation), which no PRICES line announces, so
         -- the price surfaces hear of it as they hear of a delivered chunk; the open
         -- section repaints inside that notification.
-        run("NotifyPriceSourcesChanged")
+        if not quiet then run("NotifyPriceSourcesChanged") end
     elseif want.WORKFLOW_PLAN then
         -- A task list feeds the local-first menus too, so the open section repaints.
         local shell = self.UI

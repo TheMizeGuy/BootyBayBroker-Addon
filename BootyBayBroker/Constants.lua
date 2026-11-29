@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.82.9"
+BBB.PACKAGE_VERSION = "0.83.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -2217,12 +2217,13 @@ BBB.VENDOR_SEEN_WARN_MAX_AGE_SECONDS = 14 * 86400
 -- re-creatable and the logout ladder's last rung.
 
 -- ── Live slots (lane A) ─────────────────────────────────────────────────────
--- The desktop keeps LIVE_SLOT_COUNT LoadOnDemand copies of AppData.lua
--- (BootyBayBroker_Live01 .. _Live24) and refreshes the current and next window's;
--- LiveSlots.lua loads the current one once per session per slot. The helper advertises
--- the same count in APP_INFO (Bridge.lua HelperLiveSlots); it is also the most slot
--- names this build can spell.
-BBB.LIVE_SLOT_COUNT = 24
+-- The most LoadOnDemand copies of AppData.lua this build can spell
+-- (BootyBayBroker_Live01 .. _Live72), and the most a Classic client reads. The count in
+-- force is the one the desktop app advertises in APP_INFO (Bridge.lua HelperLiveSlots); a
+-- count past the most a client reads is no offer. LiveSlots.lua loads each slot once per
+-- session.
+BBB.LIVE_SLOT_COUNT = 72
+BBB.LIVE_SLOT_COUNT_CLASSIC = 24
 
 -- ── The Market browser's bounds (UI/Market.lua) ─────────────────────────────
 -- The browse surface over every price the addon holds for this realm. Each is read

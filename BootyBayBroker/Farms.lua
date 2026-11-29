@@ -38,6 +38,9 @@ local C = {
     KINDS = { "k", "m", "h" },
     -- A loop's sizes, in the order the page names them; a loop row has no level band.
     ROUTES = { tight = 1, medium = 2, wide = 3 }, LOOP_BAND = { lvlMin = 0, lvlMax = 0 },
+    -- A job's turn: TURN_MS milliseconds of the client's clock, or TURN_WORK units of work (an
+    -- item read, a row) where no clock answers.
+    TURN_MS = 4, TURN_WORK = 200,
 }
 
 -- The file's private state: the listeners, whether the page shows, the zones' names as the
@@ -230,7 +233,13 @@ function F.gathering(line)
             end
         end
     end
-    if not any and F.held(line.id) then return "unread" end
+    if not any and F.held(line.id) then
+        -- Before the game says its skill lines changed, slots read empty may be slots not read
+        -- yet; once it has, every slot read empty is a character with no profession.
+        if not F.skillsHeard then return "unread" end
+        F.hold(line.id, false)
+        return "none"
+    end
     if any then F.hold(line.id, false) end
     return "none"
 end
@@ -252,6 +261,70 @@ function F.character(faction)
         if held == "unread" then who.missing[#who.missing + 1] = line.word end
     end
     return who
+end
+
+-- ── Turns: one paint's rank spread over frames ──────────────────────────────
+
+-- One unit of a job's work done inside its turn: the turn yields where its clock or its work
+-- is spent. Anywhere else (a rank asked outright, a detail, a hover) it does nothing.
+function F.turn()
+    local job = F.job
+    if job == nil or job.t0 == nil or coroutine.running() ~= job.co then return end
+    job.work = job.work + 1
+    -- A rank that may read a figure reads one before its first turn can end, so the page knows
+    -- at once whether a source its last paint read from has closed (FarmsView's V.lapsed).
+    if job.memo.gated == true and not job.memo.probed then return end
+    local spent = job.work - job.w0 >= C.TURN_WORK
+    if job.t0 then
+        local state, now = F.ask("debugprofilestop")
+        if state ~= "read" or type(now) ~= "number" or now ~= now then
+            -- A clock that stops answering: the rest of this turn is counted by its work.
+            job.t0 = false
+        elseif now < job.t0 or now - job.t0 >= C.TURN_MS or (now == job.t0 and spent) then
+            -- Another addon may restart the shared clock, so one that went back ends the turn; one
+            -- that stands still ends it by the work done.
+            return coroutine.yield()
+        else
+            return
+        end
+    end
+    if spent then coroutine.yield() end
+end
+
+--- A paint's view model built in turns, the page's way to rank without holding a frame: the
+--- job for `memo` (BBB:FarmsPaintMemo), which becomes the one job there is. Nothing runs until
+--- BBB:FarmsJobTurn.
+function BBB:FarmsJob(memo)
+    F.dirty = false
+    pcall(F.check)
+    local job = { memo = memo, work = 0, turns = 0 }
+    job.co = coroutine.create(function() return F.build(memo) end)
+    F.job = job
+    return job
+end
+
+--- One turn of `job`: "done" and the view model BBB:FarmsViewModel would answer, "more" where
+--- it waits for its next turn, or "error" where the model raised.
+function BBB:FarmsJobTurn(job)
+    if type(job) ~= "table" then return "error" end
+    if job.vm ~= nil then return "done", job.vm end
+    if job.co == nil or coroutine.status(job.co) ~= "suspended" then return "error" end
+    local state, t0 = F.ask("debugprofilestop")
+    job.t0 = state == "read" and type(t0) == "number" and t0 == t0 and t0 or false
+    job.w0 = job.work
+    F.job = job
+    local ok, vm = coroutine.resume(job.co)
+    job.t0 = nil
+    job.turns = job.turns + 1
+    if not ok or (coroutine.status(job.co) == "dead" and type(vm) ~= "table") then
+        job.co = nil
+        if F.job == job then F.job = nil end
+        return "error"
+    end
+    if coroutine.status(job.co) ~= "dead" then return "more" end
+    job.vm, job.co = vm, nil
+    if F.job == job then F.job = nil end
+    return "done", vm
 end
 
 -- ── Values ──────────────────────────────────────────────────────────────────
@@ -284,7 +357,9 @@ function F.read(memo, id, basis, gate)
     if read ~= nil then return read end
     read = { outs = {} }
     if gate then
+        F.turn()
         local sold, figures = F.shared("StackSaleFigures", id, nil, 1)
+        memo.probed = true
         if type(figures) == "table" and type(figures.quote) == "table" then
             F.track(memo, figures.quote)
             local lead, used, other = figures.marketNet, basis, false
@@ -388,10 +463,22 @@ function F.context(basis, vendor, memo)
     return ctx
 end
 
+-- Each stamp and item row a paint answers, weakly, to the figure behind its words (a quote and
+-- which of its figures): the page's age tick says them again from there (BBB:FarmsReword).
+F.ages = setmetatable({}, { __mode = "k" })
+
+-- A figure's still source-and-age words as the clock reads them now (`bare`: without "updated").
+function F.words(src, bare)
+    if src == nil or src.quote == nil then return nil end
+    return F.rule.text(F.shared("PriceAgeText", src.quote, src.figure, true, bare == true))
+end
+
 -- An oldest figure as a header or a detail carries it: its stamp and its words, no quote.
 function F.stamp(oldest)
     if oldest == nil then return nil end
-    return { at = oldest.at, text = oldest.text }
+    local stamp = { at = oldest.at, text = F.words(oldest) or oldest.text }
+    F.ages[stamp] = oldest
+    return stamp
 end
 
 --- The worth of an hour of items: `yield` maps an item id to its units an hour, `basis`
@@ -658,7 +745,7 @@ end
 -- items has an auction figure.
 function F.loop(map, route, ctx, who, need)
     if type(route) ~= "table" or C.ROUTES[route.id] == nil or type(route.yield) ~= "table"
-        or type(route.ores) ~= "table" then
+        or type(route.items) ~= "table" then
         return nil
     end
     local lap, spots = route.lap, whole(route.spots, 1, C.COUNT_MAX)
@@ -670,25 +757,45 @@ function F.loop(map, route, ctx, who, need)
             yield[id] = units
         end
     end
-    for _, ore in ipairs(route.ores) do
+    -- The ores the row weighs are its yield's items, each of them an ore its spots name: an ore
+    -- with no units adds nothing to its Needs or its items, and its spots are not read to rank it.
+    for _, ore in ipairs(route.items) do
         if whole(ore, 1, C.ID_MAX) then ores[#ores + 1] = ore end
-    end
-    local places = {}
-    if type(route.places) == "table" and #route.places % 2 == 0 then
-        for i, v in ipairs(route.places) do
-            if type(v) ~= "number" or v ~= v or v < 0 or v > 1 then
-                places = {}
-                break
-            end
-            places[i] = v
-        end
     end
     ctx.vendor = nil
     local own, minable = F.minable(yield, need, who)
     local total, oldest, lacked, info = F.hourValue(own, ctx, true)
     local row = { id = ("r:%d:%s"):format(map, route.id), kind = "r", map = map, route = route.id,
-        yield = own, every = yield, vendor = {}, lap = lap, spots = spots, places = places, info = info,
-        extra = {} }
+        yield = own, every = yield, vendor = {}, lap = lap, spots = spots, info = info, extra = {} }
+    -- The row's places are the route's own and its centre theirs, both read only where a caller
+    -- asks for them.
+    local function places()
+        local held = rawget(row, "places")
+        if held == nil then
+            held = route.places
+            if type(held) ~= "table" or #held % 2 ~= 0 then held = {} end
+            for _, v in ipairs(held) do
+                if type(v) ~= "number" or v ~= v or v < 0 or v > 1 then
+                    held = {}
+                    break
+                end
+            end
+            row.places = held
+        end
+        return held
+    end
+    setmetatable(row, { __index = function(_, k)
+        if k == "places" then return places() end
+    end })
+    row.where = setmetatable({}, { __index = function(centre, k)
+        if k ~= "x" and k ~= "y" then return nil end
+        local held = places()
+        if #held < 2 then return nil end
+        local sx, sy, n = 0, 0, #held / 2
+        for i = 1, #held - 1, 2 do sx, sy = sx + held[i], sy + held[i + 1] end
+        centre.x, centre.y = floor(sx / n * 100 + 0.5), floor(sy / n * 100 + 0.5)
+        return rawget(centre, k)
+    end })
     if ctx.figures and not lacked and oldest ~= nil then
         row.copper, row.hour, row.oldest = floor(total + 0.5), total, oldest
     end
@@ -698,11 +805,6 @@ function F.loop(map, route, ctx, who, need)
     if who.missing[1] == nil then row.fits, row.reason = F.loopFit(row.needs, minable, who) end
     row.adjPct, row.unpriced = 100, lacked
     row.minutes = math.max(1, floor(lap / 60 + 0.5))
-    if #places >= 2 then
-        local sx, sy, n = 0, 0, #places / 2
-        for i = 1, #places - 1, 2 do sx, sy = sx + places[i], sy + places[i + 1] end
-        row.where = { x = floor(sx / n * 100 + 0.5), y = floor(sy / n * 100 + 0.5) }
-    end
     row.mark = "modelled"
     sort(ores, function(a, b)
         local ay, by = own[a] or 0, own[b] or 0
@@ -792,6 +894,7 @@ function F.loops(doc, ctx, who)
                     seen[row.id] = true
                     rows[#rows + 1] = row
                 end
+                F.turn()
             end
         end
     end
@@ -804,14 +907,21 @@ function F.rank(memo)
     local ctx = F.context(nil, nil, memo)
     ctx.figures = ctx.on
     local who = F.character(ctx.identity.faction)
+    -- Whether this paint may read a figure at all, for the page beside a paint that drew one.
+    ctx.memo.gated = ctx.gate
+    F.turn()
     local rows = {}
     if doc ~= nil then
-        for _, farm in ipairs(BBB.FarmYields.allFarms(doc)) do rows[#rows + 1] = F.row(doc, farm, ctx, who) end
+        for _, farm in ipairs(BBB.FarmYields.allFarms(doc)) do
+            rows[#rows + 1] = F.row(doc, farm, ctx, who)
+            F.turn()
+        end
     end
     for _, row in ipairs(F.loops(doc, ctx, who)) do rows[#rows + 1] = row end
+    -- A figure taken back takes its age with it.
     if ctx.memo.broken then
         ctx.figures = false
-        for _, row in ipairs(rows) do row.copper, row.hour = nil, nil end
+        for _, row in ipairs(rows) do row.copper, row.hour, row.oldest = nil, nil, nil end
     end
     -- Each row's lead by its gold (a kill area's the one its name leads with), and each loop's
     -- zone's mining farm, whose measured figure its hover sets beside the loop's.
@@ -893,7 +1003,8 @@ function F.public(row)
 end
 
 function F.build(memo)
-    local rows, ctx, who, doc = F.rank(memo)
+    local rows, ctx, who, doc = F.ranked(memo)
+    F.turn()
     local filters = BBB:FarmsFilters()
     local prices, cause = F.prices(ctx)
     local vm = { prices = prices, cause = cause, rows = {}, fit = who.missing[1] and "unknown" or "read",
@@ -914,16 +1025,19 @@ function F.build(memo)
             if fits then
                 vm.rows[#vm.rows + 1] = F.public(row)
                 if row.kind == "r" then loops = loops + 1 end
-                if row.copper ~= nil then figured = true end
-                if row.copper ~= nil and row.oldest ~= nil then
+                -- Only a figure the page draws counts toward the stamp (BBB.FarmRound); the order
+                -- above is the raw figure's.
+                local drawn = BBB.FarmRound(row.copper) ~= nil
+                if drawn then figured = true end
+                if drawn and row.oldest ~= nil then
                     auction = true
-                    if oldest == nil or row.oldest.at < oldest.at then oldest = F.stamp(row.oldest) end
+                    if oldest == nil or row.oldest.at < oldest.at then oldest = row.oldest end
                 end
                 -- A loop's hover sets its zone's measured mining beside its figure.
                 local measured = row.kind == "r" and row.measuredRow or nil
-                if measured and measured.copper ~= nil and measured.oldest ~= nil then
+                if measured and BBB.FarmRound(measured.copper) ~= nil and measured.oldest ~= nil then
                     auction = true
-                    if oldest == nil or measured.oldest.at < oldest.at then oldest = F.stamp(measured.oldest) end
+                    if oldest == nil or measured.oldest.at < oldest.at then oldest = measured.oldest end
                 end
             end
         end
@@ -944,7 +1058,7 @@ function F.build(memo)
         vm.state = "no_match"
     end
     -- Vendor value only where a row shown draws a figure and none of them an auction one.
-    local stamp = oldest
+    local stamp = F.stamp(oldest)
     if stamp == nil and figured and (prices == "priced" or prices == "vendor_only" or prices == "unavailable") then
         stamp = { vendor = true }
     end
@@ -954,8 +1068,29 @@ function F.build(memo)
         to = dated and dated.to or nil, generated = dated and dated.generated or nil,
         realm = ctx.identity.realm, faction = ctx.identity.faction,
         display = F.rule.text(F.shared("GetDisplayRealmName")) }
-    F.last = { rows = rows, ctx = ctx, who = who, doc = doc, vm = vm }
+    -- The rank before is held only for the frames between this rank and its paint, while the page
+    -- reads its last paint's, and never where this rank reads no figure, broke or lost a source the
+    -- one before had open: that paint's figures go, its memo reading as closed from now on.
+    local last = F.last
+    local fresh = last ~= nil and not rawequal(last.ctx.memo, memo)
+    local closed = fresh and (not ctx.gate or ctx.memo.broken or F.lost(last.ctx.memo.open, ctx.memo.open))
+    if closed then last.ctx.memo.broken = true end
+    F.prev = (fresh and not closed) and last or nil
+    F.last = { rows = rows, ctx = ctx, who = who, doc = doc, vm = vm, broken = ctx.memo.broken == true }
     return vm
+end
+
+-- Whether a source open in `was` (a memo's open sources) is closed in `now`.
+function F.lost(was, now)
+    if type(was) ~= "table" or type(now) ~= "table" then return false end
+    return (was.delivered and not now.delivered) or (was.scan and not now.scan) or (was.peer and not now.peer)
+        or false
+end
+
+--- The page draws the paint of `memo` now (nil: none): the rank before the latest is no longer
+--- held for it.
+function BBB:FarmsPainted(memo)
+    if memo == nil or (F.last ~= nil and rawequal(F.last.ctx.memo, memo)) then F.prev = nil end
 end
 
 --- The list's view model, built from `memo` (a fresh one where none is given). Call it only
@@ -1040,12 +1175,16 @@ function BBB:FarmsViewModel(memo)
     return { state = "error", rows = {}, header = { farms = 0, shown = 0 } }
 end
 
--- The rank a detail reads: the paint's own where `memo` is that paint's, else a fresh one.
+-- Whether `held` (F.last or F.prev) is the rank of `memo` as it stands.
+function F.holds(held, memo)
+    return held ~= nil and memo ~= nil and rawequal(memo, held.ctx.memo) and (memo.broken == true) == held.broken
+end
+
+-- The rank a detail reads: the paint's own where `memo` is that paint's (the latest rank or the
+-- one before it), else a fresh one.
 function F.ranked(memo)
-    local last = F.last
-    if last ~= nil and memo ~= nil and rawequal(memo, last.ctx.memo) then
-        return last.rows, last.ctx, last.who, last.doc
-    end
+    local held = F.holds(F.last, memo) and F.last or F.holds(F.prev, memo) and F.prev or nil
+    if held ~= nil then return held.rows, held.ctx, held.who, held.doc end
     return F.rank(memo)
 end
 
@@ -1053,19 +1192,22 @@ end
 -- id, perHour, count, copper, gold, basis, other, age, vendor, short }, `count` its units an
 -- hour lowered by `factor` (whole percent) and `gold` count times `copper`, nil where no
 -- figure is drawn.
-function F.yieldRows(yield, vendor, factor, ctx, bare)
+function F.yieldRows(yield, vendor, factor, ctx, bare, wordless)
     local rows, share = {}, (factor or 100) / 100
     for _, item in ipairs(F.ids(yield)) do
         local fig = F.item(ctx.memo, item, ctx.basis, vendor and vendor[item], ctx.gate, bare)
         local auction = ctx.figures and fig.basis ~= "vendor" and fig.copper ~= nil
         local count = yield[item] * share
         local copper = ctx.figures and fig.copper or nil
-        rows[#rows + 1] = { kind = "item", id = item, perHour = yield[item], count = count,
+        local entry = { kind = "item", id = item, perHour = yield[item], count = count,
             copper = copper, gold = copper and count * copper or nil,
             basis = ctx.figures and fig.basis or nil, other = auction and fig.other == true,
-            age = auction and fig.age or nil, at = auction and fig.at or nil, vendor = fig.vendor,
-            short = auction and F.rule.text(F.shared("PriceAgeText", fig.quote, fig.figure, true, true))
-                or nil }
+            at = auction and fig.at or nil, vendor = fig.vendor }
+        if auction and not wordless then
+            entry.age, entry.short = F.words(fig) or fig.age, F.words(fig, true)
+            F.ages[entry] = fig
+        end
+        rows[#rows + 1] = entry
     end
     sort(rows, function(a, b)
         local aw, bw = a.gold or -1, b.gold or -1
@@ -1132,15 +1274,27 @@ end
 -- x1, y1, ...) on map `map`; nil where the marks are off or not offered, or the map's size is
 -- not read.
 function F.chests(map, points, yards)
+    if type(points) ~= "table" or #points < 2 then return nil end
     local places = F.shared("ChestPlacesShown", map)
-    if type(places) ~= "table" or type(points) ~= "table" or #points < 2 then return nil end
+    if type(places) ~= "table" then return nil end
     local w, h = F.shared("FarmMapYards", map)
     if type(w) ~= "number" or type(h) ~= "number" or w <= 0 or h <= 0 then return nil end
     local count, reach = 0, yards * yards
+    -- The points' box widened by the reach: a place outside it is near none of them.
+    local x0, x1, y0, y1 = math.huge, -math.huge, math.huge, -math.huge
+    for j = 1, #points - 1, 2 do
+        local x, y = points[j], points[j + 1]
+        if x < x0 then x0 = x end
+        if x > x1 then x1 = x end
+        if y < y0 then y0 = y end
+        if y > y1 then y1 = y end
+    end
+    x0, x1, y0, y1 = x0 - yards / w, x1 + yards / w, y0 - yards / h, y1 + yards / h
     for i = 1, #places - 1, 2 do
         -- One place that is no pair of map fractions costs that place alone.
         local px, py = BBB.PlainValue(places[i]), BBB.PlainValue(places[i + 1])
-        if type(px) == "number" and type(py) == "number" and px >= 0 and px <= 1 and py >= 0 and py <= 1 then
+        if type(px) == "number" and type(py) == "number" and px >= 0 and px <= 1 and py >= 0 and py <= 1
+            and px >= x0 and px <= x1 and py >= y0 and py <= y1 then
             local cx, cy = px * w, py * h
             for j = 1, #points - 1, 2 do
                 local dx, dy = points[j] * w - cx, points[j + 1] * h - cy
@@ -1163,6 +1317,18 @@ function F.onMap(rows, map)
     return n
 end
 
+-- The chests near `row` (F.chests), counted once a paint on its memo.
+function F.chestsOf(ctx, row, points, yards)
+    local memo = ctx.memo
+    memo.farmChests = memo.farmChests or {}
+    local held = memo.farmChests[row.id]
+    if held == nil then
+        held = F.chests(row.map, points, yards) or false
+        memo.farmChests[row.id] = held
+    end
+    return held or nil
+end
+
 -- The detail of one row: a farm's breakdown, jackpots, place and chests; a loop's lap, items,
 -- centre and chests.
 function F.detail(id, memo)
@@ -1183,7 +1349,7 @@ function F.detail(id, memo)
                 for i = 1, #places - 1, 2 do sx, sy = sx + places[i], sy + places[i + 1] end
                 out.where.x, out.where.y = floor(sx / n * 100 + 0.5), floor(sy / n * 100 + 0.5)
             end
-            out.chests = F.chests(row.map, places, C.ALONG_CHESTS)
+            out.chests = F.chestsOf(ctx, row, places, C.ALONG_CHESTS)
             return out
         elseif row.id == id then
             local farm = row.farm
@@ -1206,7 +1372,7 @@ function F.detail(id, memo)
             -- A centre of 0:0 is the document's word for no place.
             local placed = farm.x ~= 0 or farm.y ~= 0
             out.where = { map = farm.map, x = placed and farm.x or nil, y = placed and farm.y or nil }
-            if placed then out.chests = F.chests(farm.map, { farm.x / 100, farm.y / 100 }, C.NEAR_CHESTS) end
+            if placed then out.chests = F.chestsOf(ctx, row, { farm.x / 100, farm.y / 100 }, C.NEAR_CHESTS) end
             return out
         end
     end
@@ -1291,6 +1457,61 @@ function BBB:FarmsDetail(id, memo)
     if type(id) ~= "string" then return nil end
     local ok, out = pcall(F.detail, id, memo)
     return ok and out or nil
+end
+
+--- A row's hover reads this rather than its whole detail: row `id`'s items under `memo` as
+--- its detail's `items` lists them (no coin or vendor goods row, no words of age), and nothing
+--- else; nil for an id no row holds.
+function BBB:FarmsDrops(id, memo)
+    if type(id) ~= "string" then return nil end
+    local ok, out = pcall(function()
+        local rows, ctx = F.ranked(memo)
+        for _, row in ipairs(rows) do
+            if row.id == id then
+                local factor = row.farm and row.farm.adjPct or 100
+                local items = F.yieldRows(row.yield, row.vendor, factor, ctx, row.kind == "r", true)
+                if ctx.memo.broken then
+                    for _, entry in ipairs(items) do entry.copper, entry.gold = nil, nil end
+                end
+                return items
+            end
+        end
+        return nil
+    end)
+    return ok and out or nil
+end
+
+--- The page's age tick: the words of `vm`'s stamp and of `detail` (a BBB:FarmsDetail answer:
+--- its stamp, its items' ages and This session's stamp) said again in place as the clock reads
+--- them now, from the figures their paint read: nothing is read or ranked. Answers whether the
+--- stamp's words changed and whether an item's age did.
+function BBB:FarmsReword(vm, detail)
+    local ok, stamp, moved = pcall(function()
+        local function again(entry)
+            local src = type(entry) == "table" and F.ages[entry] or nil
+            if src == nil then return false end
+            local words, any = F.words(src), false
+            if entry.text ~= nil and words ~= nil and words ~= entry.text then entry.text, any = words, true end
+            if entry.age ~= nil and words ~= nil and words ~= entry.age then entry.age, any = words, true end
+            if entry.short ~= nil then
+                local short = F.words(src, true)
+                if short ~= nil and short ~= entry.short then entry.short, any = short, true end
+            end
+            return any
+        end
+        local said = again(type(vm) == "table" and type(vm.header) == "table" and vm.header.stamp or nil)
+        local shown = false
+        if type(detail) == "table" then
+            again(detail.stamp)
+            -- This session's stamp is read where its hover asks: only the items' ages are drawn.
+            again(type(detail.yours) == "table" and detail.yours.stamp or nil)
+            for _, entry in ipairs(type(detail.items) == "table" and detail.items or {}) do
+                if again(entry) then shown = true end
+            end
+        end
+        return said, shown
+    end)
+    return ok and stamp == true, ok and moved == true
 end
 
 --- Whether this client offers the page: WoW Forever, not on the Hardcore ruleset.
@@ -1479,11 +1700,16 @@ function F.halted()
     return st == "raised" or st == "secret" or (st == "read" and taxi ~= nil and taxi ~= false)
 end
 
+-- Whether Yours counts at all: the page offered, Farms on and not taken down.
+function F.counting()
+    return BBB.IN_GAME_PRICE_DELIVERY_ENABLED == true and BBB:FarmsOffered() and BBB:FarmsOn()
+        and not BBB:FarmsWithheld()
+end
+
 -- The map whose clock may run now, or nil.
 function F.yoursMap()
     local Y = F.Y
-    if Y.counter or not Y.inWorld or BBB.IN_GAME_PRICE_DELIVERY_ENABLED ~= true then return nil end
-    if not BBB:FarmsOffered() or F.halted() then return nil end
+    if Y.counter or not Y.inWorld or not F.counting() or F.halted() then return nil end
     return BBB:FarmsPlayerMap()
 end
 
@@ -1499,6 +1725,8 @@ end
 -- map it runs for and the time read, each nil where none.
 function F.sync()
     local Y = F.Y
+    -- Nothing counts and no clock runs: no client read at all.
+    if Y.map == nil and not F.counting() then return nil, nil end
     local now = F.clock()
     local map = now ~= nil and F.yoursMap() or nil
     if Y.map ~= nil and Y.map ~= map then
@@ -1506,15 +1734,21 @@ function F.sync()
         if rec ~= nil and now ~= nil and now >= Y.since then rec.e = rec.e + (now - Y.since) end
         Y.map, Y.since = nil, nil
     end
-    if map ~= nil and Y.map == nil then
-        Y.map, Y.since = map, now
-        if Y.maps[map] == nil and Y.count < C.YOURS_MAPS then
-            Y.maps[map] = { e = 0, last = 0, events = 0, kill = 0, gather = 0, coin = 0, items = {},
-                keys = 0 }
-            Y.count = Y.count + 1
-        end
-    end
+    if map ~= nil and Y.map == nil then Y.map, Y.since = map, now end
     return map, now
+end
+
+-- The record of the map the clock runs for, made at its first gain: YOURS_MAPS are the maps
+-- looted on, never those only crossed. nil where none may be made.
+function F.record(map)
+    local Y = F.Y
+    local rec = Y.maps[map]
+    if rec == nil and Y.count < C.YOURS_MAPS then
+        rec = { e = 0, last = 0, events = 0, kill = 0, gather = 0, coin = 0, items = {}, keys = 0 }
+        Y.maps[map] = rec
+        Y.count = Y.count + 1
+    end
+    return rec
 end
 
 -- An item key as the loot session counts it, its item id, or nil.
@@ -1534,19 +1768,20 @@ function F.hear(kind, a, b)
         return
     end
     local map, now = F.sync()
-    local rec = map and F.Y.maps[map]
-    if rec == nil then return end
+    if map == nil then return end
     local item, n, copper
     if kind == "item" then
         item, n = F.keyId(a) and a or nil, whole(b, 1, C.COUNT_MAX)
         if item == nil or n == nil then return end
-        if rec.items[item] == nil and rec.keys >= C.YOURS_KEYS then return end
     elseif kind == "coin" then
         copper = whole(a, 1, C.COPPER_MAX)
         if copper == nil then return end
     else
         return
     end
+    local rec = F.record(map)
+    if rec == nil then return end
+    if item ~= nil and rec.items[item] == nil and rec.keys >= C.YOURS_KEYS then return end
     local e = F.mapClock(rec, map, now)
     if rec.events > 0 then
         local gap = e - rec.last
@@ -1604,7 +1839,7 @@ function F.yoursOf(row, ctx)
             local fig = F.item(ctx.memo, id, ctx.basis, row.vendor[id], auction and ctx.gate)
             if fig.copper ~= nil then total = total + n * fig.copper end
             if fig.auction ~= nil and fig.basis ~= "vendor" and (oldest == nil or fig.at < oldest.at) then
-                oldest = { at = fig.at, text = fig.age }
+                oldest = { at = fig.at, text = fig.age, quote = fig.quote, figure = fig.figure }
             end
         end
     end
@@ -1612,7 +1847,7 @@ function F.yoursOf(row, ctx)
     local seconds = floor(row.kind == "k" and rec.kill or rec.gather)
     local copper = floor(total + 0.5)
     local rate = seconds >= C.YOURS_RATE and floor(copper * 3600 / seconds) or nil
-    return { copper = copper, seconds = seconds, events = rec.events, rate = rate, stamp = oldest }
+    return { copper = copper, seconds = seconds, events = rec.events, rate = rate, stamp = F.stamp(oldest) }
 end
 
 --- What this player looted at farm `id` this session, at the page's valuation under `memo`
@@ -1653,6 +1888,7 @@ end
 --- The view says whether the page is on screen; the list is ranked only while it is.
 function BBB:FarmsShowing(shown)
     F.showing = shown == true
+    if not F.showing then F.prev = nil end
     return F.showing
 end
 
@@ -1794,6 +2030,7 @@ do
                 F.sync()
             elseif event == "PLAYER_LEVEL_UP" or event == "SKILL_LINES_CHANGED" then
                 if event == "PLAYER_LEVEL_UP" then F.levelUp = F.rule.level(BBB.PlainValue(level)) end
+                if event == "SKILL_LINES_CHANGED" then F.skillsHeard = true end
                 F.changed("skills")
             else
                 -- Yours' clock: a death, a flight, a zone line crossed.
