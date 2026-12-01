@@ -1259,6 +1259,27 @@ local function warningIsOurs()
     return declinedWarningUntil ~= nil and now ~= nil and now <= declinedWarningUntil
 end
 
+-- A post call not this lane's made while that window is open (another addon's, or the
+-- auction house's own Sell page's) closes it: the next warning may be that post's, and its
+-- Accept lists it. Heard on Retail and WoW Forever through post-hooks on the house's two
+-- post calls, put in once the window first opens; this lane's own call sets
+-- `steps.posting` around itself.
+steps.postHooks = {}
+
+function steps.hearForeignPosts()
+    if not BBB:AHPostRetailOrForever() then return end
+    local ns, hook = _G.C_AuctionHouse, _G.hooksecurefunc
+    if type(ns) ~= "table" or steps.postHooks[ns] or not callable(hook) then return end
+    steps.postHooks[ns] = true
+    for _, name in ipairs({ "PostItem", "PostCommodity" }) do
+        if callable(ns[name]) then
+            pcall(hook, ns, name, function()
+                if not steps.posting then declinedWarningUntil = nil end
+            end)
+        end
+    end
+end
+
 -- The dialog a post of this lane's just raised, taken down at once where it is already
 -- up; otherwise it may follow a frame later, and the observer takes it down inside the
 -- short window this opens. Answers whether it was up.
@@ -1267,6 +1288,7 @@ local function takeDeadWarningDown()
         hideWarningDialog()
         return true
     end
+    steps.hearForeignPosts()
     local now = adapterClock()
     if now then
         declinedWarningUntil = now
@@ -1349,7 +1371,9 @@ function steps.stageModern(prepared)
     -- A warning dialog already up before the call is the player's own hand post's, and
     -- its Accept lists that post: only one raised by this call is dead.
     local playersDialog = warningDialogUp()
+    steps.posting = true
     local called, answered = pcall(surface.post, unpack(tuple, 1, tuple.n))
+    steps.posting = nil
     local verdict = ActionKit.refusalVerdict(BBB, token)
     if verdict then
         steps.refused(verdict)

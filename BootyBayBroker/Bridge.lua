@@ -843,6 +843,18 @@ BBB._planBridge = planBridge
 -- LiveResettle.
 local live = { arrivals = {}, receive = nil }
 
+-- The public price table's seam (API.lua takes it off BBB._apiBridge at load, where a
+-- manifest lists that file). Its "moved", once API.lua has set one, hears that this realm's
+-- prices settled for the session and every notice to the price surfaces but one about
+-- another player's shared scan, which the public call never answers. Only this table is
+-- published, never `live`, whose `receive` holds undecoded price lines.
+live.api = { moved = nil }
+function live.api.tell()
+    local moved = live.api.moved
+    if type(moved) == "function" then pcall(moved) end
+end
+BBB._apiBridge = live.api
+
 -- The download stamp, observation instant and window end a PRICES line's text leads with,
 -- and whether it is a continuous delivery, or nil where its head is not exactly the desktop
 -- app's renderer's (render.rs): `downloadTime`, any `observedAt`, then `expiresAt` and the
@@ -1132,6 +1144,9 @@ function BBB:EndLiveReceive(discard)
     for _, kind in ipairs(kinds) do live.arrivals[kind] = true end
     local quiet = same and not moved and not planAccepted and not planWithdrawn
         and familiesOff.added == held.priorFamiliesOff
+    -- A slot that moved only a task list or a switched-off press moved no price source of the
+    -- player's own: the resettle of these kinds tells the price surfaces and not the public table.
+    live.unpriced = (same and not moved) and kinds or nil
     return kinds, nil, nil, quiet
 end
 
@@ -2271,7 +2286,9 @@ function BBB:SettlePrices()
     -- while realm, region, faction or build is unread matches nothing the desktop wrote,
     -- and wiping then would discard every chunk for the session.
     if not key then return end
+    local first = not pricesSettled
     pricesSettled = true
+    if first then live.api.tell() end
     -- On WoW Forever this realm's other-ruleset twin survives: a ruleset corrected after
     -- login re-settles under it (Core.lua ResetRulesetIdentity). At most one string.
     local twin, held
@@ -2289,6 +2306,17 @@ end
 --- not load (API.lua). Reads no index, bucket or snapshot.
 function BBB:PricesSettled()
     return pricesSettled and sessionDataKey ~= nil and pendingPrices[sessionDataKey] == nil
+end
+
+-- When one of the player's own sources next stops answering by the clock (the delivered
+-- window, the own scan's), or nil where neither is finite or this realm's prices are not
+-- settled. Another player's shared scan is left out. Decodes nothing.
+function live.api.endsAt(self)
+    if not priceDeliveryEnabled(self) or not self:PricesSettled() then return nil end
+    local earliest = self:PriceWindowExpiresAt()
+    local scanned = scanWindowEnd(self)
+    if scanned and (earliest == nil or scanned < earliest) then earliest = scanned end
+    return earliest
 end
 
 -- ── A PRICES chunk handed over as a TABLE (the paste lane) ───────────────────
@@ -2351,12 +2379,15 @@ end
 -- A delivered chunk arrived after login (a live slot, a paste): send the scan
 -- snapshot's change notification too (Bags.lua OnScanSnapshotChanged re-arms through
 -- PriceSurfaceExpiresAt), run the registered listeners and repaint the open section.
--- Every redraw re-reads the accessors.
-function BBB:NotifyPriceSourcesChanged()
+-- Every redraw re-reads the accessors. `peerOnly` true says no price source of the player's
+-- own moved (another player's shared scan, or a live slot that brought only a task list or a
+-- switched-off press), which the public price table is not told.
+function BBB:NotifyPriceSourcesChanged(peerOnly)
     if type(self.OnScanSnapshotChanged) == "function" then
         pcall(self.OnScanSnapshotChanged, self)
     end
     for i = 1, #priceSourcesListeners do pcall(priceSourcesListeners[i]) end
+    if peerOnly ~= true then live.api.tell() end
     local shell = self.UI
     if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
         pcall(shell.RepaintOpenSection)
@@ -2385,6 +2416,8 @@ end
 -- runs the steps but tells no price surface: nothing they draw moved.
 function BBB:LiveResettle(kinds, quiet)
     quiet = quiet == true
+    local unpriced = kinds ~= nil and rawequal(live.unpriced, kinds)
+    live.unpriced = nil
     local want = {}
     if type(kinds) == "table" then
         for _, kind in ipairs(kinds) do want[kind] = true end
@@ -2425,7 +2458,7 @@ function BBB:LiveResettle(kinds, quiet)
         -- export store under a market revocation), which no PRICES line announces, so
         -- the price surfaces hear of it as they hear of a delivered chunk; the open
         -- section repaints inside that notification.
-        if not quiet then run("NotifyPriceSourcesChanged") end
+        if not quiet then pcall(self.NotifyPriceSourcesChanged, self, unpriced) end
     elseif want.WORKFLOW_PLAN then
         -- A task list feeds the local-first menus too, so the open section repaints.
         local shell = self.UI

@@ -596,6 +596,25 @@ function Containers.playerHeld(bag, slot)
     return not ok or held == true
 end
 
+-- The lock's answer to another addon (API.lua): playerHeld's, with nothing written.
+function Containers.playerHeldAsked(bag, slot)
+    local lock = rawget(BBB, "ItemLock")
+    if type(lock) ~= "table" or type(lock.heldAsked) ~= "function" then return false end
+    local ok, held = pcall(lock.heldAsked, bag, slot)
+    return not ok or held == true
+end
+
+-- playerHeldAsked's answer, with no table built where the lock can tell at once that the slot
+-- holds nothing it holds: what API.lua answers another addon.
+function Containers.playerHeldAskedLean(bag, slot)
+    local lock = rawget(BBB, "ItemLock")
+    if type(lock) == "table" and type(lock.surelyFree) == "function" then
+        local ok, free = pcall(lock.surelyFree, bag, slot)
+        if ok and free == true then return false end
+    end
+    return Containers.playerHeldAsked(bag, slot)
+end
+
 -- Call `fn()` after any change to the locks or the lock's switch, for a surface that draws
 -- what they decide; false where the lock has not loaded.
 function Containers.onLockChange(fn)

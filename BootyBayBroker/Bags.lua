@@ -1695,6 +1695,19 @@ local function reusableText(frame)
     return lastDraw.text, lastDraw.stacked, lastDraw.short, lastDraw.ageOwn, lastDraw.ageSplit
 end
 
+-- On Retail and WoW Forever, whether the window the line would sit in stands on the screen
+-- (BBB.OnScreen): a bag addon may keep Blizzard's shown with no points, at a scale of nothing
+-- or under a hidden parent. With the whole interface out of sight the line stays as it was.
+local function anchorDrawn(anchor)
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    if not ok or (version ~= "retail" and version ~= "forever") then return true end
+    if not BBB.OnScreen(rawget(_G, "UIParent"), true) then return true end
+    return BBB.OnScreen(anchor, false)
+end
+
+-- The last read found the window shown and off the screen.
+local readOffScreen = false
+
 -- Recompute and draw, or hide: the ONE render path, so the line is only ever what the
 -- accessors answered a moment ago. `force` is every trigger that can change the figure; a
 -- show or hide in the same instant re-anchors the last figure. `ensureLine` runs before
@@ -1703,7 +1716,8 @@ refresh = function(force)
     -- Whatever moves the line can move a mark; the marks do not need the line.
     requestMarks()
     local anchor, inside = bagAnchor()
-    if not anchor then return hideLine(true) end
+    readOffScreen = anchor ~= nil and not anchorDrawn(anchor)
+    if not anchor or readOffScreen then return hideLine(true) end
     local frame = ensureLine()
     if not (frame and frame.text) then return end
     local text, stacked, short, ageAt, ageOwn, ageSplit, parts
@@ -1785,12 +1799,19 @@ end
 -- One reading. `asked`: the client was just asked to open the bags.
 local function readBagWindow(asked)
     local anchor = bagAnchor()
-    if anchor and isVisible(anchor) then
+    if anchor and BBB.OnScreen(anchor, false) then
         bagWindowReplaced = false
     elseif (anchor or (asked and not bagWindowHid)) and bagsOpenable() then
         bagWindowReplaced = true
     end
     if asked then bagWindowHid = false end
+end
+
+--- Whether a bag addon keeps Blizzard's bag window off the screen: true, false, or nil while
+--- unread (BagAddons.lua asks, for the Settings hovers).
+function BBB:BagWindowReplaced()
+    pcall(readBagWindow, false)
+    return bagWindowReplaced
 end
 
 --- The sentence for /bbb bags and /bbb status while the line is switched on and a bag
@@ -1893,6 +1914,12 @@ hookLayoutGlobals = function()
         if not hookedGlobals[name] and type(_G[name]) == "function" then
             hookedGlobals[name] = pcall(_G.hooksecurefunc, name, function(host)
                 afterLayout(host, fresh)
+                -- It shows a window before it anchors it, so a first open read it off the
+                -- screen: laid out now, the window, the line and the marks are read again.
+                if name == "ContainerFrame_GenerateFrame" and readOffScreen then
+                    pcall(readBagWindow, false)
+                    refresh()
+                end
             end) or nil
         end
     end

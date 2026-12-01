@@ -1182,14 +1182,20 @@ function S.setSelected(sectionId, key, sequence)
 end
 
 -- One wording per shut window, "Open <the window> to …", in the banner and the state view;
--- the bar's title (`S.closedTitle`) and a waiting row's reason (`S.waitReason`) name the
--- same window, never as a fault.
+-- the bar's title (`S.closedTitle`) and a waiting row's reason (`S.waitReasonFor`) name the
+-- same window, never as a fault. On Mail, where the game says the mailbox is open and its
+-- window is out of sight, they name that window instead (`S.mailWindowHidden`).
 local FRAME_TEXT = {
     warehouse = function()
         return label("LOGISTICS_FRAME_CLOSED_BANK",
             "Open your bank to work through this list.")
     end,
     mail = function()
+        if S.mailWindowHidden() then
+            local text, open = S.mailWindowText(), type(UI) == "table" and UI.OpenOnCapital
+            if type(open) == "function" then text = open(text) or text end
+            return text
+        end
         return label("LOGISTICS_FRAME_CLOSED_MAILBOX",
             "Open a mailbox to work through this list.")
     end,
@@ -1207,9 +1213,28 @@ local FRAME_TEXT = {
 -- window's own name rather than "Not done", which read as a fault to fix.
 S.closedTitle = {
     warehouse = function() return label("LOGISTICS_TITLE_BANK_CLOSED", "Bank closed") end,
-    mail = function() return label("LOGISTICS_TITLE_MAILBOX_CLOSED", "Mailbox closed") end,
+    mail = function()
+        if S.mailWindowHidden() then
+            return label("LOGISTICS_TITLE_MAIL_WINDOW_HIDDEN", "Mail window hidden")
+        end
+        return label("LOGISTICS_TITLE_MAILBOX_CLOSED", "Mailbox closed")
+    end,
     vendor = function() return label("LOGISTICS_TITLE_MERCHANT_CLOSED", "Merchant closed") end,
 }
+
+-- Whether the game says the player stands at a mailbox whose window another addon keeps out
+-- of sight (MailAdapter.lua): the Mail section's waiting words then name that window, never a
+-- mailbox to open.
+function S.mailWindowHidden()
+    local fn = BBB.MailWindowHidden
+    if type(fn) ~= "function" then return false end
+    local ok, hidden = pcall(fn, BBB)
+    return ok and hidden == true
+end
+
+function S.mailWindowText()
+    return label("MAIL_SEND_BLOCK_WINDOW_HIDDEN", "the game's mail window is not on screen.")
+end
 
 -- Whether this install was never written by the desktop app (`BBB:IsStandalone`): it
 -- waits on no delivery, so nothing here asks it to sync. Feature-detected and contained.
@@ -1499,10 +1524,20 @@ S.rowReason = {
     -- A destroy row whose stacks the player combines in the bags first.
     combine = function() return label("LOGISTICS_REASON_COMBINE", "combine stacks") end,
     player_locked = function() return label("LOGISTICS_REASON_LOCKED", "locked") end,
+    mail_window = function()
+        return label("LOGISTICS_REASON_MAIL_WINDOW_HIDDEN", "mail window hidden")
+    end,
 }
 
 -- The shut window each section's waiting rows name.
 S.waitReason = { warehouse = "bank", mail = "mailbox", vendor = "merchant" }
+
+-- The reason a section's waiting rows name now: on Mail, the window kept out of sight where
+-- the game says the mailbox is open.
+function S.waitReasonFor(sectionId)
+    if sectionId == "mail" and S.mailWindowHidden() then return "mail_window" end
+    return S.waitReason[sectionId]
+end
 
 -- The refusal words a row only WAITS on: a window to open, never a fault.
 S.waiting = { house_closed = true, mailbox_closed = true }
@@ -1649,7 +1684,7 @@ local CONFIRM_CAPTION = {
 -- call already with the game is a wait. Everything else stands down.
 local REFUSAL_KIND = {
     house_closed = "guided", mailbox_closed = "guided", no_pending_cast = "guided",
-    recipient_unverified = "guided",
+    recipient_unverified = "guided", mail_window_hidden = "guided",
     -- Not mechanic_unavailable: that is refused at the prepare, so nothing is armed and it
     -- stands down as a blocked row. A fight is its own state.
     in_combat = "combat",
@@ -2323,7 +2358,7 @@ local COLUMNS = {
 -- within a ceiling, measured over every pair a row can show (`rowStateOf`) and again on a
 -- scale change (UI/List.lua `column.sample`).
 S.stateReasons = {
-    waiting = { "bank", "mailbox", "merchant" },
+    waiting = { "bank", "mailbox", "merchant", "mail_window" },
     blocked = { "wrong_realm", "wrong_character", "plan_stale", "adapter_disabled",
         "in_combat", "player_locked" },
     ready = { "task_list" },
@@ -2356,6 +2391,13 @@ function S.textWidth(text)
     return #text
 end
 
+-- A hidden mail window's reason is drawn on Retail and WoW Forever alone (BBB:MailWindowHidden):
+-- the Classic manifests measure the column without it.
+function S.mailWindowMeasured()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
 function S.stateSample()
     local best, widest = nil, -1
     local function consider(text)
@@ -2366,8 +2408,10 @@ function S.stateSample()
     for _, status in ipairs(S.STATE_ORDER) do
         local word = type(UI.StatusWord) == "function" and UI.StatusWord(status) or status
         for _, id in ipairs(S.stateReasons[status]) do
-            consider(BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", word or "",
-                S.rowReason[id]()))
+            if id ~= "mail_window" or S.mailWindowMeasured() then
+                consider(BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", word or "",
+                    S.rowReason[id]()))
+            end
         end
     end
     consider(ROW_WORD.working())
@@ -3248,7 +3292,7 @@ local function rowStateOf(self, row, sequence, view)
     if view ~= nil and view.runKey ~= nil and row.key == view.runKey then return "working" end
     if row.blocked then
         if S.waiting[row.reason] then
-            return "waiting", view and S.waitReason[view.sectionId] or nil
+            return "waiting", view and S.waitReasonFor(view.sectionId) or nil
         end
         if row.reason == "in_combat" then return "waiting", "in_combat" end
         if row.reason == "adapter_disabled" and view ~= nil

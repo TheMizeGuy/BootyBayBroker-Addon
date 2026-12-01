@@ -277,6 +277,10 @@ function PANE.field(object, name)
     return value
 end
 
+-- Whether a host stands on the player's screen (BBB.OnScreen); a client that answers no
+-- shown reading keeps its dock.
+function PANE.onScreen(host) return BBB.OnScreen(host, true) end
+
 -- The stored field that holds whether THIS dock is open (Window.lua `UI.DOCK_OPEN_FIELD`),
 -- or nil for a dock that keeps no answer: one dock's close is never another's.
 local function openField(dock)
@@ -333,6 +337,41 @@ local function retailOrForeverClient()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     return ok and (version == "retail" or version == "forever")
 end
+
+-- ── A host kept off the screen ──────────────────────────────────────────────
+--
+-- Another addon may keep the host shown and out of the player's sight for the whole visit or
+-- part of it. On Retail and WoW Forever the dock steps aside then and comes back with the
+-- host: the pane selects nothing into the house and stores nothing (and comes back only onto
+-- the page that stood as it began to wait), the separate window stands down, and a dock
+-- whose spec asks for it (`edge`, the merchant's: its list to sell holds the only Sell
+-- press there is) takes the screen-edge rung instead. A script on a frame of ours reads the
+-- host every PARK_SECONDS from the show edge to the hide; nothing is hooked on the host. The
+-- Classic manifests keep a host off the screen as gone.
+PANE.PARK_SECONDS = 0.25
+
+function PANE.parking() return retailOrForeverClient() end
+
+-- The host's own shown flag: true, false, or nil where it is not read plain.
+function PANE.flag(host)
+    local fn = field(host, "IsShown")
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn, host)
+    if not ok or PANE.secret(value) or type(value) ~= "boolean" then return nil end
+    return value
+end
+
+-- Shown by its own flag and off the player's screen.
+function PANE.parked(host)
+    return host ~= nil and PANE.parking() and PANE.flag(host) == true
+        and not PANE.onScreen(host)
+end
+
+function PANE.edge(dock, host) return dock.spec.edge == true and PANE.parked(host) end
+
+-- The whole interface hidden (Alt+Z, a cinematic): every host is off the screen and nothing
+-- of ours is in sight, so nothing moves, hands off or stores until it returns.
+function PANE.screenHidden() return PANE.flag(rawget(_G, "UIParent")) == false end
 
 -- Whether this client's scan lane is the modern house's whole-market replicate: Forever
 -- by edition (so a Forever client whose house is unread keeps its tab), else the lane's
@@ -1030,10 +1069,15 @@ function BBB:ScanSectionView()
     for _, view in ipairs(scanViews) do
         if BBB.PlainValue(call(view.container, "IsVisible")) == true then shown = true end
     end
+    local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
+    -- The pane's section stands in the house: a house off the screen shows it to no one.
+    if shown and type(dock) == "table" and dock.mode == "pane" and dock.host ~= nil
+        and not PANE.onScreen(dock.host) then
+        shown = false
+    end
     local foreign = false
     local api = UI.AHPane
     if type(api) == "table" and type(api.ForeignTabs) == "function" then
-        local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
         local ours = PANE.field(PANE.field(dock, "pane"), "frame")
         local ok, tabs = pcall(api.ForeignTabs)
         for _, tab in ipairs(ok and type(tabs) == "table" and tabs or {}) do
@@ -2818,7 +2862,9 @@ local function ensurePanel(dock)
             end
             local _, right, _, top = hostEdges(dock.host)
             local left, panelTop = call(self, "GetLeft"), call(self, "GetTop")
-            if type(right) == "number" and type(top) == "number"
+            -- A host kept off the screen is no corner to keep an offset from: the edge stands.
+            local beside = dock.side ~= "edge" and not PANE.parked(dock.host)
+            if beside and type(right) == "number" and type(top) == "number"
                 and type(left) == "number" and type(panelTop) == "number" then
                 dock.moved = { x = left - right, y = panelTop - top }
             end
@@ -3175,6 +3221,33 @@ local function gridSize(frame, units)
     return size
 end
 
+-- THE SCREEN-EDGE RUNG (`PANE.edge`): inside UIParent's right edge, under the corner's
+-- residents, at its own measured height less the room the toggle under it takes.
+function PANE.placeAtEdge(dock, frame, width, height)
+    local gap, drop = UI.DOCK_COMPANION_GAP, PANE.read(dock.toggle, "GetHeight")
+    if type(drop) ~= "number" or drop ~= drop or drop <= 0 then drop = tabHeight() end
+    local screenWidth, screenHeight = screenSize()
+    local top = gap
+    if screenWidth ~= nil and screenHeight ~= nil then
+        local corner = cornerBottom(screenWidth - gap - width, screenWidth - gap)
+        if corner ~= nil then top = math.max(top, screenHeight - corner + gap) end
+        local room = screenHeight - top - gap - drop
+        if height > room then
+            top = gap
+            height = math.max(UI.DOCK_COMPACT_MIN_HEIGHT or 0,
+                math.min(height, screenHeight - 2 * gap - drop))
+        end
+    end
+    width, height = gridSize(frame, width), gridSize(frame, height)
+    call(frame, "ClearAllPoints")
+    call(frame, "SetPoint", "TOPRIGHT", _G.UIParent, "TOPRIGHT",
+        gridOffset(frame, screenWidth, -gap), gridOffset(frame, screenHeight, -top))
+    call(frame, "SetWidth", width)
+    call(frame, "SetHeight", height)
+    dock.height, dock.width, dock.side = height, width, "edge"
+    return "edge"
+end
+
 -- Place the companion: lay the selected surface out COMPACT, measure it, climb the
 -- ladder, and anchor. Called by every mount and every `Refit`.
 local function anchorCompanion(dock, host)
@@ -3189,6 +3262,7 @@ local function anchorCompanion(dock, host)
     -- A measured surface is content-sized and host-clamped; a hard content minimum keeps
     -- at least the host viewport and may grow past it.
     local need, declaredHeight = measureContent(dock)
+    if PANE.edge(dock, host) then return PANE.placeAtEdge(dock, frame, width, need) end
     local available = PANE.read(host, "GetHeight")
     if type(available) == "number" and available > 0 then
         available = available * (scaleRatio(host) or 1)
@@ -3583,6 +3657,15 @@ local function ensureToggle(dock, host)
     -- Re-measured on every mount: a translation installed later reaches the caption.
     fitToggle(dock.toggle)
     call(dock.toggle, "ClearAllPoints")
+    if PANE.edge(dock, host) and dock.panel ~= nil then
+        -- Under the window at the screen's edge: the host's own row is out of sight.
+        dock.toggleAfterTab = false
+        call(dock.toggle, "SetPoint", "TOPRIGHT", dock.panel, "BOTTOMRIGHT", -pad, 0)
+        liftToggle(dock, host, nil)
+        call(dock.toggle, "Show")
+        paintToggleState(dock, dock.open == true)
+        return dock.toggle
+    end
     local last = lastHostTab(host)
     dock.toggleAfterTab = last ~= nil
     if last ~= nil then
@@ -3691,6 +3774,9 @@ end
 -- and a toggle on a UIParent holder would keep rendering at its anchor's last rect.
 -- `ensureToggle` shows it again at the next mount.
 local function hostGone(dock)
+    dock.openThroughHide = nil
+    PANE.unwatch(dock)
+    PANE.closeOut(dock)
     -- The pane's visit bookkeeping; the pane frame itself comes down with the house.
     PANE.endVisit(dock)
     dock:Hide()
@@ -3757,6 +3843,11 @@ end
 -- The pane frame came on screen: build what it holds the first time, mount the content
 -- tree there wide, and hold the window's sections while it stays up.
 function PANE.shown(dock)
+    -- Back from the whole interface hidden with the pane open through it: it stands as it was.
+    if dock.openThroughHide then
+        dock.openThroughHide = nil
+        if dock.open == true and dock.mode == "pane" then return true end
+    end
     -- Selected while the separate window holds the lists (our tab is out of the row then,
     -- but the library's selection is shared): Blizzard's panes are already hidden, so the
     -- lists come back into the pane for the rest of this visit.
@@ -3791,7 +3882,8 @@ function PANE.shown(dock)
     selectTab(dock, wanted)
     call(content, "Show")
     flushSelected(dock)
-    handOff(dock, true)
+    -- A house kept off the screen holds the window's lists only once it is back.
+    handOff(dock, not PANE.parked(host))
     if dock.paneListened and PANE.hostUp(host) then PANE.store(true) end
     pcall(UI.ScanSurfaceRefresh)
     -- The companion's measurement guard: nothing else re-stacks the scan section a frame
@@ -3808,15 +3900,22 @@ end
 function PANE.hidden(dock)
     local api = UI.AHPane
     if api.Settling(dock) then return false end
+    -- The house hid with the whole interface: the pane keeps its lists for the return.
+    if PANE.parking() and PANE.screenHidden() then
+        dock.openThroughHide = dock.open == true or nil
+        return false
+    end
     if dock.mode ~= "pane" then
         if not PANE.hostUp(dock.host) then api.Settle(dock) end
         return false
     end
     dock.open = false
     handOff(dock, false)
+    -- A page that took the house while it was off the screen stores nothing, and keeps the
+    -- house when it is back.
     if PANE.hostUp(dock.host) then
         PANE.store(false)
-    else
+    elseif not PANE.parked(dock.host) then
         PANE.store(true)
         api.Settle(dock)
     end
@@ -3874,13 +3973,32 @@ function PANE.select(dock, section)
         return true
     end
     if dock.mode ~= "pane" then return false end
+    -- Nothing is selected into a house kept off the screen: the open waits for it, and the
+    -- watch reads the house as off the screen, so its return is heard however soon it comes.
+    if PANE.parked(dock.host) then
+        if dock.paneListened then PANE.pend(dock) end
+        if dock.watchOn ~= nil then dock.watchOn = false end
+        return false
+    end
     if not api.Select(dock) then return PANE.fallback(dock, dock.host, "select refused") end
     return dock.open == true
 end
 
+-- A pane frame still shown as the house goes, which no hide reached (it went out of sight
+-- with the house first): the visit ended on our pane, and its flag is cleared, as `PANE.hidden`
+-- does for one that hid with the house, so the next show edge finds it hidden.
+function PANE.closeOut(dock)
+    local api, pane = UI.AHPane, dock.pane
+    if dock.mode ~= "pane" or pane == nil or type(api) ~= "table" then return false end
+    if PANE.flag(pane.frame) ~= true then return false end
+    PANE.store(true)
+    dock.open = false
+    return api.Settle(dock)
+end
+
 -- The visit's end: the listener's bookkeeping goes; what is stored is the pane frame's.
 function PANE.endVisit(dock)
-    dock.paneListened, dock.panePending = nil, nil
+    dock.paneListened, dock.panePending, dock.pendingPage = nil, nil, nil
     return true
 end
 
@@ -4052,7 +4170,12 @@ local function hookHost(dock, host)
         dock.hookRefused = true
         return false
     end
-    if not pcall(wire, host, "OnHide", function() hostGone(dock) end) then
+    -- A host hidden by a parent keeps its own shown flag: off the screen, not gone.
+    if not pcall(wire, host, "OnHide", function()
+        if PANE.parking() and PANE.screenHidden() then return end
+        if PANE.parked(host) then return PANE.left(dock) end
+        hostGone(dock)
+    end) then
         dock.hookRefused = true
         return false
     end
@@ -4190,21 +4313,12 @@ function Dock:Toggle()
 end
 
 -- Whether the host is on the player's screen. A replacement window keeps Blizzard's
--- loaded and never shows it, so a frame that exists proves nothing. A client that
--- answers neither reading keeps its dock.
-local function hostOnScreen(host)
-    for _, method in ipairs({ "IsVisible", "IsShown" }) do
-        local read = field(host, method)
-        if type(read) == "function" then
-            local ok, shown = pcall(read, host)
-            if ok and not PANE.secret(shown) then return shown and true or false end
-        end
-    end
-    return true
-end
+-- loaded and never shows it, so a frame that exists proves nothing.
+local function hostOnScreen(host) return PANE.onScreen(host) end
 
 -- A host still off screen a frame after the show edge takes the dock down and hands
--- the lists back. Checked a frame later, not refused at the edge: the client may show
+-- the lists back; one shown and kept off the screen sends the dock aside until it is
+-- back (`PANE.left`). Checked a frame later, not refused at the edge: the client may show
 -- its window after this handler runs.
 local function armHostCheck(dock)
     local timer = _G.C_Timer
@@ -4212,6 +4326,7 @@ local function armHostCheck(dock)
     return (pcall(timer.After, 0, function()
         local ok, host = pcall(dock.spec.host)
         if ok and host ~= nil and hostOnScreen(host) then return end
+        if ok and PANE.parked(host) then return pcall(PANE.left, dock) end
         pcall(hostGone, dock)
     end))
 end
@@ -4244,6 +4359,7 @@ function Dock:Open(deferred, remount)
     local mode = mount(self, host)
     if mode == "pane" then PANE.visit(self, host, remount) end
     if mode ~= nil and not hostOnScreen(host) then armHostCheck(self) end
+    if mode ~= nil then PANE.watch(self) end
     return mode
 end
 
@@ -4263,8 +4379,128 @@ function PANE.visit(dock, host, remount)
     local state = windowState()
     if state ~= nil and state.dockPaneOpen == false then return false end
     if hostOnScreen(host) then return PANE.select(dock) end
-    dock.panePending = true
+    PANE.pend(dock)
     return false
+end
+
+-- An open that waits for the house, and the page the house stood on as it began to wait.
+function PANE.pend(dock)
+    dock.panePending, dock.pendingPage = true, PANE.page(dock)
+end
+
+-- The page the house stands on: its own display mode, or false while another addon's page
+-- is shown there.
+function PANE.page(dock)
+    local api, ours = UI.AHPane, PANE.field(dock.pane, "frame")
+    local ok, tabs = false, nil
+    if type(api) == "table" and type(api.ForeignTabs) == "function" then
+        ok, tabs = pcall(api.ForeignTabs)
+    end
+    for _, tab in ipairs(ok and type(tabs) == "table" and tabs or {}) do
+        local frame = PANE.field(tab, "frameRef")
+        if frame ~= nil and frame ~= ours and PANE.flag(frame) == true then return false end
+    end
+    return PANE.field(dock.host, "displayMode")
+end
+
+-- The visit's watch (`PANE.parking`): `watchOn` is what the dock was last placed against,
+-- the host on the screen at the mount or kept off it.
+function PANE.watch(dock)
+    if not PANE.parking() then return false end
+    local frame = dock.parkWatch
+    if frame == nil then
+        local ok, made = pcall(_G.CreateFrame, "Frame")
+        if not ok or type(made) ~= "table" or type(made.SetScript) ~= "function" then
+            return false
+        end
+        frame, dock.parkWatch = made, made
+    end
+    dock.watchOn = not PANE.parked(dock.host)
+    local waited = PANE.PARK_SECONDS
+    return (pcall(frame.SetScript, frame, "OnUpdate", function(_, elapsed)
+        waited = waited + (tonumber(elapsed) or 0)
+        if waited < PANE.PARK_SECONDS then return end
+        waited = 0
+        pcall(PANE.tick, dock)
+    end))
+end
+
+function PANE.unwatch(dock)
+    local frame = dock.parkWatch
+    if frame ~= nil then pcall(frame.SetScript, frame, "OnUpdate", nil) end
+    dock.watchOn = nil
+end
+
+function PANE.tick(dock)
+    local host = dock.host
+    if host == nil or PANE.flag(host) == false then return PANE.unwatch(dock) end
+    if PANE.screenHidden() then return end
+    local on = hostOnScreen(host)
+    -- A page chosen while the open waits ends the wait, whatever page stands later.
+    if dock.panePending and not on and PANE.page(dock) ~= dock.pendingPage then
+        dock.panePending = nil
+    end
+    if on == dock.watchOn then return end
+    if on then return PANE.returned(dock) end
+    return PANE.left(dock)
+end
+
+-- The host went off the screen: the window takes back the pane's lists (the pane stays
+-- selected, and they come back with the house); a separate window stands down, as for a
+-- host that hid, storing nothing; an `edge` dock moves to the screen's edge.
+function PANE.left(dock)
+    dock.watchOn = false
+    if dock.mode == "pane" then
+        if dock.open == true then handOff(dock, false) end
+        return true
+    end
+    if dock.spec.edge == true then
+        if dock.side == "edge" then return true end
+        return PANE.remount(dock)
+    end
+    dock:Hide()
+    if dock.toggle ~= nil then call(dock.toggle, "Hide") end
+    return true
+end
+
+-- The host is back on the screen: the pane's lists, or the open it was waiting for; any
+-- other dock mounts again, at its own show edge, by the player's stored answers.
+function PANE.returned(dock)
+    dock.watchOn = true
+    if dock.mode == "pane" then
+        if dock.open == true then
+            dock.panePending = nil
+            handOff(dock, true)
+            if dock.paneListened then PANE.store(true) end
+            return true
+        end
+        if dock.panePending and dock.paneListened then
+            dock.panePending = nil
+            -- Only onto the page that stood as the open began to wait: a page the player or
+            -- another addon chose there meanwhile keeps the house.
+            local page = PANE.page(dock)
+            if page == false or page ~= dock.pendingPage then return false end
+            return PANE.select(dock)
+        end
+        return false
+    end
+    return PANE.remount(dock)
+end
+
+function PANE.remount(dock)
+    if dock.id ~= "auction" then
+        -- A panel standing open stays open: a visit's quiet is its show edge's word alone.
+        if dock.open == true then
+            dock.quiet = nil
+            local ok, mode = pcall(dock.Open, dock)
+            return ok and mode ~= nil
+        end
+        local edge = BBB[dock.spec.showMethod]
+        if type(edge) == "function" then return (pcall(edge, BBB)) end
+    end
+    local mode = dock:Open()
+    pcall(UI.ScanSurfaceRefresh)
+    return mode ~= nil
 end
 
 -- Wire the edges; nothing is built until a mount. The hide event is heard on every
@@ -4336,6 +4572,7 @@ function UI.Dock(id, spec)
             ownSurfaces = spec.ownSurfaces == true,
             privateEvents = spec.privateEvents == true,
             hostSkin = spec.hostSkin == true,
+            edge = spec.edge == true,
         },
         surfaces = {},
         -- The layout mode each built section was last handed (`applyLayout`).
@@ -4399,6 +4636,7 @@ function UI.MerchantDock()
         sections = { "vendor" },
         ownSurfaces = true,
         privateEvents = true,
+        edge = true,
     })
 end
 
@@ -4523,7 +4761,9 @@ function UI.DockSwitched(id, on)
     if not on then return (pcall(hostGone, dock)) end
     if dock.atHost ~= true or dock.open == true then return true end
     local ok, host = pcall(dock.spec.host)
-    if not ok or host == nil or not hostOnScreen(host) then return true end
+    if not ok or host == nil or not (hostOnScreen(host) or PANE.edge(dock, host)) then
+        return true
+    end
     local edge = BBB[dock.spec.showMethod]
     if type(edge) == "function" then pcall(edge, BBB) end
     return true

@@ -2305,7 +2305,10 @@ L["PREF_BAGS_HINT"] = "One line on the bag window: what the items in your bags w
 -- use those translations.
 L["PREF_BAGS_HIGHLIGHT_LABEL"] = "Highlight"
 L["PREF_BAGS_HIGHLIGHT"] = "Mark items worth selling on the auction house"
-L["PREF_BAGS_HIGHLIGHT_HINT"] = "The same switch as the tickbox beside the bag value. Marks show on the game's own bag window. Choose what is marked under Bag highlight, on the Auction house tab."
+L["PREF_BAGS_HIGHLIGHT_HINT"] = "The same switch as the tickbox beside the bag value. Choose what is marked under Bag highlight, on the Auction house tab."
+-- Added to that hover where another addon draws the bags and shows none of the marks there
+-- ("your bag addon" is whatever addon replaces the game's bag window).
+L["BAG_HIGHLIGHT_NOT_REACHED"] = "Your bag addon shows no marks."
 -- The game's profession window: the figure beside each recipe in its list, and the block
 -- of figures under the recipe that is selected.
 L["PREF_CRAFT_ROWS_LABEL"] = "Recipe list"
@@ -3151,6 +3154,7 @@ L["LOGISTICS_FRAME_CLOSED_MERCHANT"] = "Open a merchant to work through this lis
 L["LOGISTICS_FRAME_CLOSED_GENERIC"] = "The window this list needs is not open."
 L["LOGISTICS_TITLE_BANK_CLOSED"] = "Bank closed"
 L["LOGISTICS_TITLE_MAILBOX_CLOSED"] = "Mailbox closed"
+L["LOGISTICS_TITLE_MAIL_WINDOW_HIDDEN"] = "Mail window hidden"
 L["LOGISTICS_TITLE_MERCHANT_CLOSED"] = "Merchant closed"
 L["LOGISTICS_STATE_LOADING"] = "Your task list's rows for this section are still coming in."
 L["LOGISTICS_STATE_EMPTY"] = "Your task list has nothing for this section."
@@ -3202,6 +3206,7 @@ L["LOGISTICS_REASON_OTHER_CHARACTER"] = "another character"
 L["LOGISTICS_REASON_OUT_OF_DATE"] = "out of date"
 L["LOGISTICS_REASON_SWITCHED_OFF"] = "switched off"
 L["LOGISTICS_REASON_IN_COMBAT"] = "in combat"
+L["LOGISTICS_REASON_MAIL_WINDOW_HIDDEN"] = "mail window hidden"
 -- The wire's location, direction and method tokens, in the player's words.
 L["LOGISTICS_PLACE_BAGS"] = "bags"
 L["LOGISTICS_PLACE_BANK"] = "bank"
@@ -3434,6 +3439,7 @@ L["MOVE_GUIDED_DRAG"] = "drag the stack yourself; this list moves to the next"
 L["MAIL_SEND_BLOCK_ADAPTER_DISABLED"] = "sending mail is switched off."
 L["MAIL_SEND_BLOCK_ADAPTER_UNSUPPORTED"] = "the game does not let this addon send mail."
 L["MAIL_SEND_BLOCK_MAILBOX_CLOSED"] = "open a mailbox first."
+L["MAIL_SEND_BLOCK_WINDOW_HIDDEN"] = "the game's mail window is not on screen."
 L["MAIL_SEND_BLOCK_IN_COMBAT"] = "not while you are in combat."
 L["MAIL_SEND_BLOCK_VALIDATION_FAILED"] = "this task is not sendable."
 L["MAIL_SEND_BLOCK_PLAN_OUT_OF_DATE"] = "your task list is out of date; the next one from the"
@@ -7537,9 +7543,17 @@ L["ITEM_LOCK_MODE"] = "Lock items"
 -- a click on the padlock button again ends choosing.
 L["ITEM_LOCK_MODE_ON"] = "Click items to lock or unlock them. Click here when done."
 -- The muted line under ITEM_LOCK_MODE: what a lock does, and only that ("Clean Up" is the
--- game's button that sorts the bags; "the addon" is BootyBayBroker, which never sells, posts
--- or mails a locked item; a player still can, by hand).
-L["ITEM_LOCK_MODE_HINT"] = "They keep their slot after Clean Up. Merchants won't take them, and the addon never sells, posts or mails them."
+-- game's button that sorts the bags; a mouse click on a locked item at a merchant does not sell
+-- it; "the addon" is BootyBayBroker, which never sells, posts or mails a locked item; another
+-- addon, or the player by other means, still can).
+L["ITEM_LOCK_MODE_HINT"] = "They keep their slot after Clean Up. A mouse click won't sell them, and the addon never sells, posts or mails them."
+-- Added to the Locked items switch's hover where a bag addon is loaded whose own sort button
+-- moves items itself: a locked item can move with that sort and stays locked ("your bag addon"
+-- is whatever addon replaces the game's bag window).
+L["ITEM_LOCK_SORT_FOREIGN"] = "Your bag addon's own sort can move them, still locked."
+-- Added to the same hover where that bag addon draws no padlock in its own item buttons: the
+-- padlock shows only over the item under the mouse pointer.
+L["ITEM_LOCK_HOVER_ONLY"] = "Your bag addon shows the padlock only under the pointer."
 -- The same line while the button cannot start choosing: in combat, or while a window that gives
 -- a click on a bag item its own meaning is open.
 L["ITEM_LOCK_MODE_COMBAT"] = "Not in combat."

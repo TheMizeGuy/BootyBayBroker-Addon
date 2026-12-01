@@ -106,6 +106,7 @@ local SECURE_CANCEL_EVENT = "SECURE_TRANSFER_CANCEL"
 BBB.MAIL_SEND_REFUSALS = {
     -- The three switches and the client's own shape.
     "adapter_disabled", "adapter_unsupported", "mailbox_closed", "in_combat",
+    "mail_window_hidden",
     -- The task, as this build reads it, and the player's own skip list.
     "validation_failed", "plan_stale", "wrong_character", "money_unsupported",
     "attachments_over_cap", "item_ignored",
@@ -135,6 +136,7 @@ BBB.MAIL_SEND_WIRE_REASONS = {
     adapter_disabled = "adapter_disabled",
     adapter_unsupported = "adapter_unsupported",
     mailbox_closed = "house_closed",
+    mail_window_hidden = "house_closed",
     in_combat = "in_combat",
     validation_failed = "validation_failed",
     plan_stale = "plan_stale",
@@ -197,6 +199,9 @@ local REASON_TEXT = {
     end,
     mailbox_closed = function()
         return label("MAIL_SEND_BLOCK_MAILBOX_CLOSED", "open a mailbox first.")
+    end,
+    mail_window_hidden = function()
+        return label("MAIL_SEND_BLOCK_WINDOW_HIDDEN", "the game's mail window is not on screen.")
     end,
     in_combat = function()
         return label("MAIL_SEND_BLOCK_IN_COMBAT", "not while you are in combat.")
@@ -400,6 +405,49 @@ local function mailFrameOpen()
     if type(frame) ~= "table" or not callable(frame.IsShown) then return false end
     local ok, shown = pcall(frame.IsShown, frame)
     return ok and BBB.PlainValue(shown) and true or false
+end
+
+-- Where the player stands at a mailbox, and whether Blizzard's mail window, whose Send a
+-- guided send waits on, is on the screen. On Retail and WoW Forever the game's own
+-- interaction state answers beside the window: another addon may hide the window and keep
+-- the mailbox open, and a refusal then names the window rather than a shut mailbox. No send
+-- goes while the window is hidden (the task list's window gate reads its shown flag), and a
+-- guided one needs it on the screen as well. Elsewhere the window's flag alone.
+local mailbox = {}
+
+function mailbox.modern()
+    if not callable(BBB.GetGameVersion) then return false end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
+function mailbox.at()
+    if mailFrameOpen() then return true end
+    if not mailbox.modern() then return false end
+    local manager, enum = rawget(_G, "C_PlayerInteractionManager"), rawget(_G, "Enum")
+    local kinds = type(enum) == "table" and enum.PlayerInteractionType or nil
+    if type(manager) ~= "table" or not callable(manager.IsInteractingWithNpcOfType)
+        or type(kinds) ~= "table" or kinds.MailInfo == nil then
+        return false
+    end
+    local ok, open = pcall(manager.IsInteractingWithNpcOfType, kinds.MailInfo)
+    return ok and BBB.PlainValue(open) == true
+end
+
+function mailbox.windowShown()
+    if not mailbox.modern() then return mailFrameOpen() end
+    return mailFrameOpen() and BBB.OnScreen(_G.MailFrame, false) == true
+end
+
+-- A send the player finishes with Blizzard's own Send.
+function mailbox.guided()
+    return BBB:MailSendMode() == "guided_manual" or not callable(_G.SendMail)
+end
+
+--- Whether the game says the player stands at a mailbox whose mail window is out of sight;
+--- false on the Classic manifests.
+function BBB:MailWindowHidden()
+    return mailbox.modern() and mailbox.at() and not mailbox.windowShown()
 end
 
 -- The client's own "a mail command is with the server": true, false, or nil where
@@ -1209,7 +1257,9 @@ local function freshAction(self, uid)
     if type(action) ~= "table" then
         if reason == "adapter_disabled" then return nil, "adapter_disabled" end
         if reason == "adapter_unsupported" then return nil, "adapter_unsupported" end
-        if reason == "house_closed" then return nil, "mailbox_closed" end
+        if reason == "house_closed" then
+            return nil, mailbox.at() and "mail_window_hidden" or "mailbox_closed"
+        end
         if reason == "in_combat" then return nil, "in_combat" end
         if reason == "wrong_character" then return nil, "wrong_character" end
         if reason == "plan_stale" then return nil, "plan_stale" end
@@ -1416,7 +1466,9 @@ function BBB:MailSendPrepare(request)
 
     local capability = self:MailSendCapability()
     if not capability.available then
-        if capability.reason == "frame_closed" then return refuse("mailbox_closed") end
+        if capability.reason == "frame_closed" then
+            return refuse(mailbox.at() and "mail_window_hidden" or "mailbox_closed")
+        end
         return refuse("adapter_unsupported")
     end
     if inCombat("closed") then return refuse("in_combat") end
@@ -2133,7 +2185,10 @@ local function commit(prepared)
         end
     end
     if inCombat("closed") then return done(commitRefusal(prepared, "in_combat")) end
-    if not mailFrameOpen() then return done(commitRefusal(prepared, "mailbox_closed")) end
+    if not mailbox.at() then return done(commitRefusal(prepared, "mailbox_closed")) end
+    if mailbox.guided() and not mailbox.windowShown() then
+        return done(commitRefusal(prepared, "mail_window_hidden"))
+    end
 
     -- THE CAPABILITY FLOOR, ahead of every other question: staging that cannot be
     -- VERIFIED — no readable slot, or no slot link to say which version it holds —
@@ -2541,7 +2596,12 @@ end
 function BBB:MailSendGuidedArm(prepared, standing)
     if type(prepared) ~= "table" or type(prepared.items) ~= "table" then return false end
     if attempt ~= nil and not attempt.done then return false end
-    if not mailFrameOpen() then
+    if not mailbox.windowShown() then
+        -- A send the player pressed is the mailbox's to answer: only a shut one ends it.
+        if watch ~= nil and watch.sendSeen and not watch.done and mailbox.at() then
+            if prepared.handoff ~= watch then prepared.handoff = nil end
+            return false
+        end
         if watch ~= nil then dropWatch() end
         prepared.handoff = nil
         return false

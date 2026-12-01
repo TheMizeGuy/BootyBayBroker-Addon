@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.83.0"
+BBB.PACKAGE_VERSION = "0.83.1"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -378,6 +378,134 @@ function BBB.PlainValue(value)
         if not ok or secret then return nil end
     end
     return value
+end
+
+-- Whether the client says combat lockdown holds; false where it has no such call or it raised.
+function BBB.ClientInCombat()
+    local lockdown = rawget(_G, "InCombatLockdown")
+    if type(lockdown) ~= "function" then return false end
+    local ok, inCombat = pcall(lockdown)
+    return ok and BBB.PlainValue(inCombat) == true
+end
+
+-- Hands `fault` to the client's error handler (an error-capture addon may replace it) and
+-- answers it; a handler that raises costs only its own report.
+function BBB.ClientFault(fault)
+    local get = rawget(_G, "geterrorhandler")
+    if type(get) == "function" then
+        local ok, handler = pcall(get)
+        if ok and type(handler) == "function" then pcall(handler, fault) end
+    end
+    return fault
+end
+
+-- Whether `frame` stands on the player's screen, which a shown flag does not prove: another
+-- addon may keep one of Blizzard's windows shown and out of sight (scaled to nothing, at alpha
+-- 0, with no points, under a hidden parent, or moved off the screen). Shown and visible first,
+-- off IsVisible where the frame has it, else IsShown, with `unread` (false unless given) the
+-- answer where that reading is not plain. On Retail and WoW Forever three more rungs, each of
+-- which vetoes only on a plain answer: an effective alpha above ON_SCREEN_ALPHA_FLOOR, an
+-- effective scale against UIParent's above ON_SCREEN_SCALE_FLOOR, and a rectangle of positive
+-- size that meets the screen's. A frame with no points and no rectangle is not drawn; one with
+-- points and no rectangle yet is not read. The screen is the larger of GetScreenWidth's (and
+-- GetScreenHeight's) and UIParent's own size: an addon that insets UIParent narrows the second
+-- and not the first.
+BBB.ON_SCREEN_ALPHA_FLOOR = 0.05
+BBB.ON_SCREEN_SCALE_FLOOR = 0.1
+
+local SCREEN = {}
+
+function SCREEN.index(object, key) return object[key] end
+
+-- `ok` and up to four answers; ok is false where the call raised or an answer is a secret.
+function SCREEN.plain(ok, a, b, c, d)
+    if not ok then return false end
+    if (a ~= nil and BBB.PlainValue(a) == nil) or (b ~= nil and BBB.PlainValue(b) == nil)
+        or (c ~= nil and BBB.PlainValue(c) == nil) or (d ~= nil and BBB.PlainValue(d) == nil) then
+        return false
+    end
+    return true, a, b, c, d
+end
+
+-- A method's plain answers: nil where the object has no such method, false where it raised or
+-- answered a secret, else true and the answers.
+function SCREEN.ask(object, method)
+    if type(object) ~= "table" then return nil end
+    local found, fn = pcall(SCREEN.index, object, method)
+    if not found or type(fn) ~= "function" then return nil end
+    return SCREEN.plain(pcall(fn, object))
+end
+
+function SCREEN.number(object, method)
+    local ok, value = SCREEN.ask(object, method)
+    if not ok or type(value) ~= "number" or value ~= value then return nil end
+    return value
+end
+
+function SCREEN.global(name)
+    local fn = rawget(_G, name)
+    if type(fn) ~= "function" then return nil end
+    local ok, value = SCREEN.plain(pcall(fn))
+    if not ok or type(value) ~= "number" or value ~= value then return nil end
+    return value
+end
+
+-- true, false, or nil where the shown state is not read plain.
+function SCREEN.visible(frame)
+    local ok, value = SCREEN.ask(frame, "IsVisible")
+    if ok == nil then ok, value = SCREEN.ask(frame, "IsShown") end
+    if not ok then return nil end
+    return value == true or value == 1
+end
+
+function SCREEN.modern()
+    if type(BBB.GetGameVersion) ~= "function" then return false end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
+function SCREEN.larger(a, b)
+    if a == nil or (b ~= nil and b > a) then return b end
+    return a
+end
+
+-- false where a plain reading puts the frame out of the player's sight; true otherwise.
+function SCREEN.drawn(frame)
+    local alpha = SCREEN.number(frame, "GetEffectiveAlpha")
+    if alpha ~= nil and alpha <= BBB.ON_SCREEN_ALPHA_FLOOR then return false end
+    local root = rawget(_G, "UIParent")
+    local scale = SCREEN.number(frame, "GetEffectiveScale")
+    local rootScale = SCREEN.number(root, "GetEffectiveScale")
+    local ratio = scale ~= nil and rootScale ~= nil and rootScale > 0 and scale / rootScale or nil
+    if ratio ~= nil and ratio <= BBB.ON_SCREEN_SCALE_FLOOR then return false end
+    local ok, left, bottom, width, height = SCREEN.ask(frame, "GetRect")
+    if not ok then return true end
+    if left == nil and bottom == nil and width == nil and height == nil then
+        return SCREEN.number(frame, "GetNumPoints") ~= 0
+    end
+    if type(left) ~= "number" or type(bottom) ~= "number" or type(width) ~= "number"
+        or type(height) ~= "number" or ratio == nil then
+        return true
+    end
+    if not (width > 0 and height > 0) then return false end
+    local screenWidth = SCREEN.larger(SCREEN.global("GetScreenWidth"),
+        SCREEN.number(root, "GetWidth"))
+    local screenHeight = SCREEN.larger(SCREEN.global("GetScreenHeight"),
+        SCREEN.number(root, "GetHeight"))
+    if screenWidth == nil or screenHeight == nil then return true end
+    local x0, y0 = left * ratio, bottom * ratio
+    return x0 + width * ratio > 0 and y0 + height * ratio > 0 and x0 < screenWidth
+        and y0 < screenHeight
+end
+
+function BBB.OnScreen(frame, unread)
+    if type(frame) ~= "table" then return false end
+    local visible = SCREEN.visible(frame)
+    if visible == false then return false end
+    local answer = visible == true or (visible == nil and unread == true)
+    if not answer or not SCREEN.modern() then return answer end
+    local ok, drawn = pcall(SCREEN.drawn, frame)
+    return not ok or drawn ~= false
 end
 
 -- GetBuildInfo()'s 4th return is the interface number; major = floor(iface / 10000)

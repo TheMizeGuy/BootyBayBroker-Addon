@@ -153,6 +153,15 @@ function L.enabled()
     return BBB.ITEM_LOCK_DEFAULT == true
 end
 
+-- Whether the saved store standing now is the one L.sync last read, so a read now writes
+-- nothing.
+function L.storeRead()
+    local st = L.state
+    local db = rawget(_G, "BootyBayBrokerCharDB")
+    local raw = type(db) == "table" and db[L.STORE_KEY] or nil
+    return st.db == db and st.raw == raw
+end
+
 function L.whole(value)
     return type(value) == "number" and value == value and value ~= math.huge
         and value ~= -math.huge and value == math.floor(value)
@@ -2028,6 +2037,50 @@ function IL.held(bag, slot)
     local ok, held = pcall(L.held, bag, slot)
     if not ok then L.fail("held", held) end
     return not ok or held == true
+end
+
+--- Whether the carried stack in (bag, slot) is held, as another addon is answered
+--- (Containers.playerHeldAsked): `held`'s answer once the lock itself has read this
+--- session's store, false before that, and nothing written on the way, a read that raises
+--- included.
+function IL.heldAsked(bag, slot)
+    if not L.storeRead() or not L.enabled() then return false end
+    local ok, held = pcall(L.held, bag, slot)
+    return not ok or held == true
+end
+
+-- Whether (bag, slot) holds no item, or an item whose id no lock's key names, read with no
+-- table built: the client's id for the slot, else whether an item stands there. False where
+-- either reading is not plain, so L.held decides; where the id and the slot's own read agree,
+-- L.held answers false for every slot this answers true for.
+function L.namesNoLock(bag, slot)
+    local ns = rawget(_G, "C_Container")
+    if type(ns) ~= "table" or not L.callable(ns.GetContainerItemID)
+        or not L.callable(ns.GetContainerNumSlots) or not L.callable(ns.GetContainerItemInfo) then
+        return false
+    end
+    local raw = ns.GetContainerItemID(bag, slot)
+    if type(raw) == "nil" then
+        local location, item = L.location(), rawget(_G, "C_Item")
+        if location == nil or type(item) ~= "table" or not L.callable(item.DoesItemExist)
+            or not pcall(location.SetBagAndSlot, location, bag, slot) then
+            return false
+        end
+        local ok, exists = pcall(item.DoesItemExist, location)
+        return ok and BBB.PlainValue(exists) == false
+    end
+    local id = BBB.PlainValue(raw)
+    if not L.whole(id) or id < 1 then return false end
+    return L.index().byBase[id] == nil
+end
+
+--- Whether heldAsked answers false for (bag, slot), found with no table built: the lock not
+--- read yet this session or switched off, no lock stored, or a slot L.namesNoLock clears.
+--- False where it cannot tell, and heldAsked decides.
+function IL.surelyFree(bag, slot)
+    if not L.storeRead() or not L.enabled() or #L.records() == 0 then return true end
+    local ok, free = pcall(L.namesNoLock, bag, slot)
+    return ok and free == true
 end
 
 --- Whether the carried stack in (bag, slot) is a lock's own stack (its GUID is a stored

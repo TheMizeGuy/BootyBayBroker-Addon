@@ -64,6 +64,56 @@ local function part(object, key)
     return nil
 end
 
+-- ── The window off the screen ───────────────────────────────────────────────
+-- Another addon may keep ProfessionsFrame shown and out of sight (at alpha 0, moved off the
+-- screen): nothing is painted into it then, and on Retail and WoW Forever a script on a frame
+-- of ours reads it every SECONDS while it stays shown and paints once it is back.
+local HOST = { SECONDS = 0.25 }
+
+function HOST.frame() return rawget(_G, "ProfessionsFrame") end
+
+function HOST.modern()
+    if not callable(BBB.GetGameVersion) then return false end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and (version == "retail" or version == "forever")
+end
+
+-- Whether a paint may draw now; a window that answers no shown reading keeps its figures.
+function HOST.drawable()
+    local window = HOST.frame()
+    if type(window) ~= "table" or not HOST.modern() or not isShown(window) then return true end
+    if BBB.OnScreen(window, true) then return true end
+    HOST.watch()
+    return false
+end
+
+function HOST.stop()
+    local frame = HOST.watcher
+    if frame ~= nil then pcall(frame.SetScript, frame, "OnUpdate", nil) end
+    HOST.watching = false
+end
+
+function HOST.watch()
+    if HOST.watching or not isShown(HOST.frame()) then return end
+    local frame = HOST.watcher
+    if frame == nil then
+        local ok, made = pcall(rawget(_G, "CreateFrame") or error, "Frame")
+        if not ok or type(made) ~= "table" or not callable(made.SetScript) then return end
+        frame, HOST.watcher = made, made
+    end
+    local waited = 0
+    HOST.watching = pcall(frame.SetScript, frame, "OnUpdate", function(_, elapsed)
+        waited = waited + (tonumber(elapsed) or 0)
+        if waited < HOST.SECONDS then return end
+        waited = 0
+        local window = HOST.frame()
+        if not isShown(window) then return HOST.stop() end
+        if not BBB.OnScreen(window, true) then return end
+        HOST.stop()
+        if callable(HOST.repaint) then pcall(HOST.repaint) end
+    end)
+end
+
 -- A region's whole string width through UI.TextWidth where the kit is loaded (a modern
 -- client answers GetStringWidth with the width a bounded region was cut to), else the
 -- region's own read; nil where neither answers a number.
@@ -300,6 +350,10 @@ end
 -- under the list. The cells carry no age, so the list asks for the retraction only,
 -- never the 1 s tick (the detail block, which names ages, keeps that).
 local function paintList(box)
+    if not HOST.drawable() then
+        if isVisible(box) then nudge() end
+        return
+    end
     local paint = newPaint()
     if paint == nil then return end
     local entries = {}
@@ -343,7 +397,7 @@ end
 -- the figures to stand together and the keeper to be armed.
 local function onRowInitialized(box, frame, elementData)
     if type(frame) ~= "table" then return end
-    local paint = newPaint()
+    local paint = HOST.drawable() and newPaint() or nil
     if paint then drawRows(paint, { rowEntry(frame, elementData) }) end
     schedulePass(box)
 end
@@ -1218,6 +1272,10 @@ end
 -- Draw the selected recipe's block, and re-place it where the form's layout may have
 -- moved (a new recipe, a changed allocation, a resize) or the block's height changed.
 local function paintForm(form)
+    if not HOST.drawable() then
+        formState(form).dirty = true
+        return
+    end
     local held = detailHolder(form)
     if held == nil then return end
     local state = formState(form)
@@ -1457,6 +1515,7 @@ local function repaint()
     if box and hooked[box] and isVisible(box) then paintList(box) end
     if form and hooked[form] and isVisible(form) then paintForm(form) end
 end
+HOST.repaint = repaint
 
 -- ── The capture hooks alone ─────────────────────────────────────────────────
 -- With `BBB.CRAFT_OVERLAY_ENABLED` off nothing is painted, but on WoW Forever the list

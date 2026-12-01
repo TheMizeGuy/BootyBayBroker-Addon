@@ -554,17 +554,6 @@ local function emptied(list)
     return list
 end
 
--- On screen: IsVisible where the frame has it, since a window a bag addon holds under a
--- hidden parent answers IsShown and is on nobody's screen.
-local function shown(frame)
-    if type(frame) ~= "table" then return false end
-    local read = frame.IsVisible
-    if not callable(read) then read = frame.IsShown end
-    if not callable(read) then return false end
-    local ok, answer = pcall(read, frame)
-    return ok and BBB.PlainValue(answer) and true or false
-end
-
 -- Blizzard's bag windows on screen that enumerate their item buttons, into
 -- `marks.windows`; answers how many. A bag addon's own window is none of them, nor is a
 -- window Blizzard has not sized yet: its GetBagSize, which the enumerator asks, writes the
@@ -577,7 +566,9 @@ function marks.findWindows()
     for i = 0, count do
         local frame = i == 0 and rawget(_G, "ContainerFrameCombinedBags")
             or rawget(_G, "ContainerFrame" .. i)
-        if shown(frame) and callable(frame.EnumerateValidItems)
+        -- On the screen, not merely shown: a bag addon may keep the window under a hidden
+        -- parent, with no points or at a scale of nothing (BBB.OnScreen).
+        if BBB.OnScreen(frame, false) and callable(frame.EnumerateValidItems)
             and type(frame.size) == "number" then
             windows[#windows + 1] = frame
         end
@@ -884,18 +875,320 @@ end
 function marks.run()
     marks.pending = false
     if not pcall(marks.paint) then pcall(marks.clear) end
+    pcall(marks.foreignSync)
 end
 
 --- Repaint the marks on the next frame, however many callers ask before it. A trigger,
 --- like BBB:RefreshBagValue: every path runs the rule again, so it cannot light a mark the
 --- gates refused. With nothing lit and nothing to light it arms nothing.
 function BBB:RequestBagMarks()
+    marks.foreign.serial = marks.foreign.serial + 1
     if marks.pending then return end
-    if next(marks.lit) == nil and not (marks.wanted() and marks.findWindows() > 0) then
+    if next(marks.lit) == nil and next(marks.foreign.lit) == nil
+        and not (marks.wanted() and (marks.foreignShown() or marks.findWindows() > 0)) then
         return
     end
     marks.pending = BBB.ClientAfter(0, marks.run) and true or false
     if not marks.pending then marks.run() end
+end
+
+-- ── The marks in another addon's bags (BagAddons.lua) ───────────────────────
+--
+-- A bag addon's own item buttons wear the same ring, on a frame of ours an adapter hangs in each
+-- of their buttons: outside the button where the gap that addon lays leaves a whole pixel a side,
+-- inside the edge where it does not, two units at most there so it never reaches the stack count.
+-- What a button shows is judged from the slot it names by one walk of the carried bags a frame,
+-- never one per button, and with the tickbox or the kill switch off, or with no ring lit and no
+-- window of theirs on screen, nothing is walked. Nothing of ours dims a ring: a bag addon's search
+-- that dims the frame ours hangs in dims the ring with it.
+-- Every ring lit is judged again at each repaint of ours, in combat too:
+-- its bars are our own regions, so a source that closes takes them on time, and the bag addon is
+-- asked to repaint once the marked stacks change.
+marks.foreign = {
+    -- The walk: when (GetTime) and at which serial; a bag event, a trigger of
+    -- BBB:RequestBagMarks and every repaint of ours move the serial.
+    stamp = nil, serial = 0, walked = -1, profile = nil, armed = nil,
+    counts = {}, slotKeys = {}, keyItems = {}, listable = {}, verdicts = {},
+    band = {}, keyline = {},
+    rings = setmetatable({}, { __mode = "k" }),     -- our frame -> its eight bars, or false
+    lit = setmetatable({}, { __mode = "k" }),       -- our frame -> the slot index it rings
+    laid = setmetatable({}, { __mode = "k" }),      -- our frame -> the pixel ratio laid at
+    laidGap = setmetatable({}, { __mode = "k" }),   -- our frame -> the gap laid beside
+    gaps = setmetatable({}, { __mode = "k" }),      -- a parent of theirs -> { walk, gap }
+    marked = "",        -- the marked slots at the last check, as one string
+    listening = nil,
+}
+
+function marks.foreignClock()
+    local getTime = rawget(_G, "GetTime")
+    if not callable(getTime) then return nil end
+    local ok, now = pcall(getTime)
+    now = ok and BBB.PlainValue(now) or nil
+    if type(now) == "number" and now == now then return now end
+    return nil
+end
+
+-- The walk this frame stands on, made where none does.
+function marks.foreignWalk()
+    local f = marks.foreign
+    marks.foreignListen()
+    local now = marks.foreignClock()
+    if now ~= nil and f.stamp == now and f.walked == f.serial then return f end
+    f.stamp, f.walked, f.armed = now, f.serial, nil
+    emptied(f.verdicts)
+    emptied(f.counts)
+    emptied(f.listable)
+    emptied(f.slotKeys)
+    emptied(f.keyItems)
+    f.profile = marks.wanted() and marks.rule() or nil
+    if f.profile then carriedCounts(f.counts, f.listable, f.slotKeys, f.keyItems) end
+    local band, keyline = f.band, f.keyline
+    band[1], band[2], band[3] = BBB.PaletteRGB("token", "mark.bag", 1, 1, 1)
+    keyline[1], keyline[2], keyline[3] = BBB.PaletteRGB("token", "edge.window", 0.02, 0.02, 0.02)
+    return f
+end
+
+function marks.foreignVerdict(key)
+    local f = marks.foreign
+    local known = f.verdicts[key]
+    if known == nil then
+        local link = type(key) == "string" and key or nil
+        local ok, yes = pcall(measure, f.profile, link and f.keyItems[key] or key, link,
+            f.counts[key])
+        known = ok and yes == true
+        f.verdicts[key] = known
+    end
+    return known
+end
+
+-- Does the rule in force mark the carried stack in (bag, slot)?
+function marks.foreignMarked(bag, slot)
+    local f = marks.foreignWalk()
+    if not f.profile or type(bag) ~= "number" or type(slot) ~= "number" then return false end
+    local key = f.slotKeys[slotIndex(bag, slot)]
+    return key ~= nil and marks.foreignVerdict(key)
+end
+
+function marks.foreignWants(bag, slot)
+    local ok, yes = pcall(marks.foreignMarked, bag, slot)
+    return ok and yes == true
+end
+
+-- The gap the bag addon lays beside `anchor`, in its units: the nearest of its siblings in a row
+-- or a column, else the room it leaves inside its parent (marks.roomIn), else the same of its
+-- parent's, for a button that hangs in one of its own; read once a walk for each parent; the
+-- game's own where nothing says.
+function marks.foreignGap(anchor)
+    local f = marks.foreign
+    local from = anchor
+    for _ = 1, 2 do
+        local okUp, parent = pcall(from.GetParent, from)
+        if not okUp or type(parent) ~= "table" then break end
+        local known = f.gaps[parent]
+        if known and known.walk == f.walked and known.stamp == f.stamp then
+            if known.gap then return known.gap end
+        else
+            local gap
+            local okKids, kids = pcall(function() return { parent:GetChildren() } end)
+            for _, kid in ipairs(okKids and kids or {}) do
+                if kid ~= from then
+                    local between = marks.gapBetween(from, kid)
+                    if between and (gap == nil or between < gap) then gap = between end
+                end
+            end
+            gap = gap or marks.roomIn(from, parent)
+            f.gaps[parent] = { walk = f.walked, stamp = f.stamp, gap = gap }
+            if gap then return gap end
+        end
+        from = parent
+    end
+    return marks.GAP
+end
+
+-- With no sibling beside it, the room `anchor` leaves inside `parent` on its nearest side, as
+-- the gap whose half it may take (a List row's icon in its row); nil where it fills the parent.
+function marks.roomIn(anchor, parent)
+    local al, ab, aw, ah = rectOf(anchor)
+    local pl, pb, pw, ph = rectOf(parent)
+    if al == nil or pl == nil then return nil end
+    local room = math.min(al - pl, ab - pb, pl + pw - al - aw, pb + ph - ab - ah)
+    if room > 0 and room < math.min(aw, ah) then return 2 * room end
+    return nil
+end
+
+-- The band's and the keyline's pixels in a foreign button, and whether the ring goes inside the
+-- edge: there where the gap leaves no whole pixel a side.
+function marks.foreignPixels(ratio, gap)
+    if gap * ratio / 2 < 1 - 1e-6 then
+        return math.max(1, math.floor(2 * ratio + 1e-6)), 0, true
+    end
+    local band, keyline = marks.ringPixels(ratio, gap)
+    return band, keyline, false
+end
+
+function marks.layForeign(frame, bars, anchor)
+    local f = marks.foreign
+    local ratio, gap = marks.ratio(anchor), marks.foreignGap(anchor)
+    if f.laid[frame] == ratio and f.laidGap[frame] == gap then return end
+    local band, keyline, inside = marks.foreignPixels(ratio, gap)
+    local edges = inside and { -band / ratio, 0 } or { 0, band / ratio, (band + keyline) / ratio }
+    for i = 1, 8 do
+        local ring = i <= 4 and 1 or 2
+        if edges[ring + 1] ~= nil then
+            laySide(bars[i], anchor, (i - 1) % 4 + 1, edges[ring], edges[ring + 1])
+        end
+    end
+    bars.keyline = keyline > 0
+    f.laid[frame], f.laidGap[frame] = ratio, gap
+end
+
+-- Our frame for one of their buttons: hung from `parent`, the ring laid round `anchor`, taking
+-- no pointer. Its bars are made with it.
+function marks.foreignMake(_, parent, anchor)
+    local create = rawget(_G, "CreateFrame")
+    if not callable(create) then return nil end
+    local ok, frame = pcall(create, "Frame", nil, parent)
+    if not ok or type(frame) ~= "table" then return nil end
+    pcall(frame.EnableMouse, frame, false)
+    pcall(frame.SetAllPoints, frame, anchor)
+    pcall(frame.Hide, frame)
+    local bars = {}
+    for i = 1, 8 do
+        bars[i] = markBar(frame)
+        if not bars[i] then
+            marks.foreign.rings[frame] = false
+            return frame
+        end
+    end
+    marks.foreign.rings[frame] = bars
+    marks.foreignListen()
+    return frame
+end
+
+function marks.foreignHide(frame)
+    marks.foreign.lit[frame] = nil
+    local bars = marks.foreign.rings[frame]
+    if bars then
+        for _, bar in ipairs(bars) do pcall(bar.Hide, bar) end
+    end
+end
+
+-- The ring for the carried slot (bag, slot) on our frame in one of their buttons; answers
+-- whether it shows.
+function marks.foreignPaint(frame, anchor, bag, slot)
+    local ok, shown = pcall(marks.foreignPaints, frame, anchor, bag, slot)
+    if ok and shown == true then return true end
+    marks.foreignHide(frame)
+    return false
+end
+
+function marks.foreignPaints(frame, anchor, bag, slot)
+    local f = marks.foreign
+    local bars = f.rings[frame]
+    if not bars or type(anchor) ~= "table" or not marks.foreignMarked(bag, slot) then
+        return false
+    end
+    -- One withdrawal pending for the marks, Blizzard's and these alike.
+    if f.armed == nil then f.armed = marks.arm() end
+    if not f.armed then return false end
+    marks.layForeign(frame, bars, anchor)
+    for i, bar in ipairs(bars) do
+        local ink = i <= 4 and f.band or f.keyline
+        pcall(bar.SetColorTexture, bar, ink[1], ink[2], ink[3], 1)
+        if i <= 4 or bars.keyline then pcall(bar.Show, bar) else pcall(bar.Hide, bar) end
+    end
+    f.lit[frame] = slotIndex(bag, slot)
+    marks.listen()
+    return true
+end
+
+-- Bag events move the walk's serial, from the first walk on; the last of a burst asks for a
+-- repaint, since a count that changed in one bag can change the mark of the same item in a bag
+-- the addon did not repaint.
+function marks.foreignListen()
+    local f = marks.foreign
+    if f.listening ~= nil then return end
+    f.listening = false
+    local create = rawget(_G, "CreateFrame")
+    if not callable(create) then return end
+    local ok, frame = pcall(create, "Frame")
+    if not ok or type(frame) ~= "table" or not callable(frame.RegisterEvent)
+        or not callable(frame.SetScript) then
+        return
+    end
+    pcall(frame.SetScript, frame, "OnEvent", function(_, event)
+        f.serial = f.serial + 1
+        if event == "BAG_UPDATE_DELAYED" then BBB:RequestBagMarks() end
+    end)
+    pcall(frame.RegisterEvent, frame, "BAG_UPDATE")
+    pcall(frame.RegisterEvent, frame, "BAG_UPDATE_DELAYED")
+    f.listening = frame
+end
+
+-- At each repaint of ours: every lit ring whose button names another slot now, or whose stack
+-- the rule no longer marks, goes dark here; the bag addon is asked to repaint where that
+-- happened or the marked stacks changed. With nothing lit, and nothing wanted or no window of a
+-- bag addon that draws the ring on screen, nothing is walked, and the next walk that marks a
+-- stack asks for a repaint.
+function marks.foreignSync()
+    local f = marks.foreign
+    if next(f.lit) == nil and not (marks.wanted() and marks.foreignShown()) then
+        f.marked = ""
+        return
+    end
+    f.serial = f.serial + 1
+    marks.foreignWalk()
+    local reach = BBB.BagAddons
+    local slotOf = type(reach) == "table" and reach.slotOf or nil
+    local withdrawn = false
+    for frame, index in pairs(f.lit) do
+        local bag, slot
+        if callable(slotOf) then bag, slot = slotOf(frame) end
+        if bag == nil or slotIndex(bag, slot) ~= index or not marks.foreignMarked(bag, slot) then
+            marks.foreignHide(frame)
+            withdrawn = true
+        end
+    end
+    local list = {}
+    if f.profile then
+        for index, key in pairs(f.slotKeys) do
+            if marks.foreignVerdict(key) then list[#list + 1] = index end
+        end
+    end
+    table.sort(list)
+    local signature = table.concat(list, ",")
+    if (withdrawn or signature ~= f.marked) and type(reach) == "table"
+        and callable(reach.refresh) then
+        pcall(reach.refresh)
+    end
+    f.marked = signature
+    -- Rings taken down, or left unlit by a repaint inside this walk, for want of a withdrawal to
+    -- arm come back at the next sync that can arm one.
+    if f.armed == false or (next(f.lit) ~= nil and not marks.arm()) then
+        for frame in pairs(f.lit) do marks.foreignHide(frame) end
+        f.marked = ""
+    end
+end
+
+function marks.foreignShown()
+    local reach = BBB.BagAddons
+    if type(reach) ~= "table" or not callable(reach.shown) then return false end
+    local ok, yes = pcall(reach.shown, "mark")
+    return ok and yes == true
+end
+
+-- A bag addon's window that does not repaint at its open showed: walked, and asked for again
+-- where the marked stacks changed while it was shut.
+function marks.foreignOpened() BBB:RequestBagMarks() end
+
+do
+    local reach = BBB.BagAddons
+    if BBB.IN_GAME_PRICE_DELIVERY_ENABLED and type(reach) == "table"
+        and callable(reach.register) then
+        reach.register("mark", { make = marks.foreignMake, paint = marks.foreignPaint,
+            wants = marks.foreignWants, hidden = marks.foreignHide,
+            opened = marks.foreignOpened })
+    end
 end
 
 -- ── The item tooltip's word on a carried stack ──────────────────────────────

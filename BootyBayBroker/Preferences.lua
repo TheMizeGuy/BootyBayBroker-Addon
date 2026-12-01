@@ -43,6 +43,14 @@ local KINDS = { toggle = true, choice = true, number = true, money = true }
 
 local function callable(value) return type(value) == "function" end
 
+-- What BagAddons.lua says of the bag addons loaded (Retail and WoW Forever); false elsewhere.
+local function bagAddonsSay(question, id)
+    local reach = BBB.BagAddons
+    if type(reach) ~= "table" or not callable(reach[question]) then return false end
+    local ok, yes = pcall(reach[question], id)
+    return ok and yes == true
+end
+
 function BBB:RegisterPreference(def)
     if type(def) ~= "table" or type(def.id) ~= "string" or def.id == ""
         or registry.byId[def.id] ~= nil then
@@ -734,10 +742,13 @@ declare({
         return label("PREF_BAGS_HIGHLIGHT", "Mark items worth selling on the auction house")
     end,
     hint = function()
-        return label("PREF_BAGS_HIGHLIGHT_HINT",
-            "The same switch as the tickbox beside the bag value. Marks show on the game's"
-            .. " own bag window. Choose what is marked under Bag highlight, on the Auction"
-            .. " house tab.")
+        local text = label("PREF_BAGS_HIGHLIGHT_HINT",
+            "The same switch as the tickbox beside the bag value. Choose what is marked under"
+            .. " Bag highlight, on the Auction house tab.")
+        if bagAddonsSay("notReached", "mark") then
+            text = text .. " " .. label("BAG_HIGHLIGHT_NOT_REACHED", "Your bag addon shows no marks.")
+        end
+        return text
     end,
 })
 
@@ -1158,9 +1169,20 @@ declare({
     end,
     label = function() return label("UI_SETTINGS_ITEM_LOCK", "Locked items") end,
     text = function() return label("PREF_BAGS_LOCK_ENABLED", "Lock items in your bags") end,
-    -- On hover: what a lock does, then whose switch it is and what off does.
+    -- On hover: what a lock does, what the bag addon loaded does to it, then whose switch it
+    -- is and what off does.
     hint = function()
-        return label("ITEM_LOCK_MODE_HINT", "They keep their slot after Clean Up. Merchants won't take them, and the addon never sells, posts or mails them.") .. "\n"
+        local text = label("ITEM_LOCK_MODE_HINT", "They keep their slot after Clean Up. A mouse"
+            .. " click won't sell them, and the addon never sells, posts or mails them.")
+        if bagAddonsSay("sortMoves") then
+            text = text .. " " .. label("ITEM_LOCK_SORT_FOREIGN",
+                "Your bag addon's own sort can move them, still locked.")
+        end
+        if bagAddonsSay("notReached", "lock") then
+            text = text .. " " .. label("ITEM_LOCK_HOVER_ONLY",
+                "Your bag addon shows the padlock only under the pointer.")
+        end
+        return text .. "\n"
             .. label("PREF_BAGS_LOCK_ENABLED_HINT", "Applies to all your characters. While off, "
                 .. "locked items are treated like any other. Your locks are kept.")
     end,

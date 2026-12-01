@@ -574,7 +574,7 @@ end
 -- longer draws.
 local function notifySurfaces(self)
     if type(self.NotifyPriceSourcesChanged) == "function" then
-        pcall(self.NotifyPriceSourcesChanged, self)
+        pcall(self.NotifyPriceSourcesChanged, self, true)
     elseif type(self.OnScanSnapshotChanged) == "function" then
         pcall(self.OnScanSnapshotChanged, self)
     end

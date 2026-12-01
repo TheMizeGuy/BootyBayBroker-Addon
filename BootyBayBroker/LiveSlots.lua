@@ -61,6 +61,26 @@ local function slotName(index)
     return ("BootyBayBroker_Live%02d"):format(index)
 end
 
+-- Enable a slot for the character being played and no other. Where the client has the
+-- C_AddOns namespace an enable that names no character reaches every character of the
+-- account, so there it names this one by GUID, as the game's own AddOn list does, or is
+-- not made; an older client's enable names the current character by default.
+local function enableHere(name)
+    local enable = addOnsApi("EnableAddOn")
+    if enable == nil then return end
+    if type(rawget(_G, "C_AddOns")) ~= "table" then
+        pcall(enable, name)
+        return
+    end
+    local unitGuid = rawget(_G, "UnitGUID")
+    if type(unitGuid) ~= "function" then return end
+    local ok, guid = pcall(unitGuid, "player")
+    if not ok then return end
+    guid = BBB.PlainValue(guid)
+    if type(guid) ~= "string" or guid == "" then return end
+    pcall(enable, name, guid)
+end
+
 -- Retail and WoW Forever, where the timer's back-off grows; nil-safe and contained.
 local function growingBackOff(self)
     if type(self.GetGameVersion) ~= "function" then return false end
@@ -265,8 +285,7 @@ function BBB:ConsumeLiveSlot(reason)
     -- Backed off until this load proves newer prices: an empty, refused or failed slot
     -- proves none.
     if paced then state.timerDue = now + LIVE_TIMER_BACKOFF_WINDOWS * window end
-    local enable = addOnsApi("EnableAddOn")
-    if enable ~= nil then pcall(enable, name) end
+    enableHere(name)
     if type(self.BeginLiveReceive) ~= "function" then return false, "load_failed" end
     self:BeginLiveReceive()
     local okLoad, loaded, loadReason = pcall(load, name)

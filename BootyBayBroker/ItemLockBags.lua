@@ -385,6 +385,9 @@ end
 -- the merged bag), else "money" and the money row, else nil.
 function B.place(window)
     if type(window) ~= "table" or not B.visible(window) then return nil end
+    -- The mode's button only where the window stands on the screen (BBB.OnScreen): one a bag
+    -- addon keeps shown out of sight would hide it, and with it the Done frame's cue.
+    if not BBB.OnScreen(window, false) then return nil end
     local box = rawget(_G, "BagItemSearchBox")
     if type(box) == "table" and callable(box.GetParent) and B.visible(box) then
         local ok, parent = pcall(box.GetParent, box)
@@ -424,7 +427,8 @@ function B.tip(button)
         elseif B.muted() then
             why = B.label("ITEM_LOCK_MODE_MUTED", "Not with an auction house, mailbox or trade open.")
         else
-            why = B.label("ITEM_LOCK_MODE_HINT", "They keep their slot after Clean Up. Merchants won't take them, and the addon never sells, posts or mails them.")
+            why = B.label("ITEM_LOCK_MODE_HINT", "They keep their slot after Clean Up. A mouse"
+                .. " click won't sell them, and the addon never sells, posts or mails them.")
         end
         pcall(tip.AddLine, tip, B.label("ITEM_LOCK_MODE", "Lock items"), hi[1], hi[2], hi[3])
         pcall(tip.AddLine, tip, why, mid[1], mid[2], mid[3], true)
@@ -757,8 +761,8 @@ end
 
 -- Whether a bag window of Blizzard's shows the mode's button now.
 function B.buttonShown()
-    for _, button in pairs(B.toggles) do
-        if button and B.visible(button) then return true end
+    for window, button in pairs(B.toggles) do
+        if button and B.visible(button) and BBB.OnScreen(window, false) then return true end
     end
     return false
 end

@@ -10,12 +10,12 @@
 -- lies over it, parented to UIParent and never to it: the pick cover while the lock mode is on,
 -- the guard while a spell waits for an item target and the merchant cover at a merchant, each of
 -- the two over a held stack alone, and a padlock over a lock's own stack (in the mode, what a
--- click does). Baganator and EllesmereUI's bags draw the padlock in their own buttons through
--- their public calls. The mode starts with no bag button of ours from `/bbb lock` or Settings'
+-- click does). Where a bag addon offers a way in (BagAddons.lua, the one file that names one),
+-- the padlock is drawn in its own buttons instead, and that file tells the put-back of the sorts
+-- this file cannot hear. The mode starts with no bag button of ours from `/bbb lock` or Settings'
 -- press, and a frame of ours near the top of the screen shows it is on and ends it. Blizzard's
--- own bag buttons are ItemLockBags.lua's alone: nothing here is made for them. Bagnon's Clean Up,
--- which calls the sort through a reference of its own, tells the put-back through its
--- inventory's ServerSort. Not a price surface.
+-- own bag buttons are ItemLockBags.lua's alone: nothing here is made for them. Not a price
+-- surface.
 --
 -- What it costs: a roaming cover takes every mouse button (letting the others through is a call
 -- the client restricts in combat), so at a merchant a left click on a locked stack in another
@@ -43,12 +43,10 @@ local R = {
     KINDS = { "pick", "guard", "merchant" },
     -- The Done frame: its top under the screen's top-centre widgets, its height and insets.
     DONE_TOP = 80, DONE_HEIGHT = 22, DONE_PAD = 6, DONE_GAP = 4,
-    BAGANATOR_ID = "bootybaybroker_lock",
-    EUI_NAME = "BootyBayBroker",
-    -- The integrations' loads, the windows whose open or close changes whether the mode may
-    -- start, and (REPAINT) what changes a cover's rule, each repainting a standing hover in its
-    -- own event: a merchant, a spell's target, the cursor, a stack moved in the bags.
-    EVENTS = { "ADDON_LOADED", "PLAYER_LOGIN", "BAG_UPDATE", "BAG_UPDATE_DELAYED",
+    -- The windows whose open or close changes whether the mode may start, and (REPAINT) what
+    -- changes a cover's rule, each repainting a standing hover in its own event: a merchant, a
+    -- spell's target, the cursor, a stack moved in the bags.
+    EVENTS = { "BAG_UPDATE", "BAG_UPDATE_DELAYED",
         "MERCHANT_SHOW", "MERCHANT_CLOSED", "CURRENT_SPELL_CAST_CHANGED", "CURSOR_CHANGED",
         "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "AUCTION_HOUSE_SHOW",
         "AUCTION_HOUSE_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "TRADE_SHOW", "TRADE_CLOSED" },
@@ -62,7 +60,6 @@ local R = {
     shown = nil,    -- { kind, bag, slot, guid } of the cover up
     ctx = {},       -- what the last paint read: covering, targeted, choosing
     listeners = {},
-    stale = false,  -- a repaint of the bag addons' padlocks waits for combat's end
     marksOn = nil,  -- whether the lock was on at the last repaint of their padlocks
 }
 
@@ -703,7 +700,7 @@ function R.syncDone()
     end
 end
 
--- ── Baganator and EllesmereUI's bags ────────────────────────────────────────
+-- ── The padlock in another addon's own buttons (BagAddons.lua) ───────────────
 
 -- Our padlock frame in another addon's button: as large as the padlock and its inset, so the
 -- padlock lies where it lies in Blizzard's button once its top-right corner meets the button's.
@@ -726,117 +723,22 @@ function R.ownAt(bag, slot)
         and B.own(bag, slot)
 end
 
--- Baganator's corner widget (Baganator.API.RegisterCornerWidget): onInit makes our frame for
--- each item button; onUpdate answers true or false, never nil, which would queue a retry.
--- details.itemLocation is a plain { bagID, slotIndex } on a live button and absent on a cached one.
-function R.bagInit(itemButton)
-    local ok, frame = pcall(R.markIn, itemButton, itemButton)
-    if not ok or not frame then return nil end
-    frame.padding = 0
+-- The padlock's frame for one of their buttons (`key`, the frame the game's tooltip names on hover),
+-- hung from `parent`, its top-right corner on `anchor`'s.
+function R.lockMake(key, parent, anchor)
+    local frame = R.markIn(key, parent)
+    if frame then pcall(frame.SetPoint, frame, "TOPRIGHT", anchor, "TOPRIGHT", 0, 0) end
     return frame
 end
 
-function R.bagShows(widget, details)
-    local where = type(details) == "table" and details.itemLocation or nil
-    if type(where) ~= "table" or not R.ownAt(where.bagID, where.slotIndex) then return false end
-    return B.ink(widget, nil)
+function R.lockPaint(frame, _, bag, slot)
+    return R.ownAt(bag, slot) and B.ink(frame, nil) == true
 end
 
-function R.bagUpdate(widget, details)
-    local ok, show = pcall(R.bagShows, widget, details)
-    return ok and show == true
-end
-
-function R.baganator()
-    if R.bagTried then return end
-    local root = rawget(_G, "Baganator")
-    local ok, api = pcall(R.index, type(root) == "table" and root or {}, "API")
-    if not ok or type(api) ~= "table" or not callable(api.RegisterCornerWidget) then return end
-    R.bagTried = true
-    local label = B.label("UI_SETTINGS_ITEM_LOCK", "Locked items")
-    R.bagOn = pcall(api.RegisterCornerWidget, label, R.BAGANATOR_ID, R.bagUpdate, R.bagInit,
-        { corner = "top_right", priority = 1 }, true) and api or nil
-end
-
--- EllesmereUI's painter (EUI_Bags.RegisterItemOverlayIcon): run for every painted slot, its
--- data valid during the call alone; our frame hangs from the button's text overlay and is kept
--- here, never on the button. A placeholder (bag 0, slot 0) or a bank slot draws nothing.
-function R.euiPaints(button, data)
-    local show = type(data) == "table" and data.info ~= nil and R.ownAt(data.bag, data.slot)
-    local mark = R.marks[button]
-    if not show then
-        if mark then pcall(mark.Hide, mark) end
-        return
-    end
-    if mark == nil then
-        local ok, overlay = pcall(R.index, button, "_textOverlay")
-        local parent = ok and type(overlay) == "table" and overlay or button
-        mark = R.markIn(button, parent)
-        if not mark then return end
-        pcall(mark.SetPoint, mark, "TOPRIGHT", parent, "TOPRIGHT", 0, 0)
-    end
-    if B.ink(mark, nil) then pcall(mark.Show, mark) end
-end
-
-function R.euiPaint(button, data)
-    pcall(R.euiPaints, button, data)
-end
-
-function R.ellesmere()
-    if R.euiTried then return end
-    local bags = rawget(_G, "EUI_Bags")
-    if type(bags) ~= "table" then return end
-    local ok, register = pcall(R.index, bags, "RegisterItemOverlayIcon")
-    if not ok or not callable(register) then return end
-    R.euiTried = true
-    R.euiOn = pcall(register, R.EUI_NAME, R.euiPaint) and bags or nil
-end
-
--- Bagnon keeps its own reference to C_Container.SortBags, taken when it loads (before ours, its
--- folder sorting first), so our hook on the sort never hears its Clean Up: its inventory's
--- ServerSort, the default Clean Up, tells the put-back instead, as the player's own press.
-function R.bagnon()
-    if R.bagnonTried or not callable(BBB.ItemLockSortCalled) then return end
-    local root = rawget(_G, "Bagnon")
-    local ok, inventory = pcall(R.index, type(root) == "table" and root or {}, "Inventory")
-    if not ok or type(inventory) ~= "table" then return end
-    local found, sort = pcall(R.index, inventory, "ServerSort")
-    local hook = rawget(_G, "hooksecurefunc")
-    if not found or not callable(sort) or not callable(hook) then return end
-    R.bagnonTried = true
-    pcall(hook, inventory, "ServerSort", function()
-        local called = BBB.ItemLockSortCalled
-        if callable(called) then pcall(called, true) end
-    end)
-end
-
-function R.integrate()
-    pcall(R.baganator)
-    pcall(R.ellesmere)
-    pcall(R.bagnon)
-end
-
--- A lock's change repaints the bag addons' padlocks through their own calls, out of combat: in
--- combat the repaint waits for its end.
+-- A lock's change repaints the bag addons' padlocks through their own calls, out of combat.
 function R.repaintMarks()
-    if not R.bagOn and not R.euiOn then return end
-    if not B.calm() then
-        R.stale = true
-        return
-    end
-    R.stale = false
-    local api = R.bagOn
-    if api and callable(api.RequestItemButtonsRefresh) then
-        local root = rawget(_G, "Baganator")
-        local ok, reasons = pcall(function() return root.Constants.RefreshReason end)
-        local widgets = ok and type(reasons) == "table" and reasons.ItemWidgets or nil
-        pcall(api.RequestItemButtonsRefresh, widgets ~= nil and { widgets } or nil)
-    end
-    local bags = R.euiOn
-    if bags and R.read(bags, "IsVisible") == true then
-        local ok, refresh = pcall(R.index, bags, "RefreshInventory")
-        if ok and callable(refresh) then pcall(refresh, bags) end
-    end
+    local reach = BBB.BagAddons
+    if type(reach) == "table" and callable(reach.refresh) then pcall(reach.refresh) end
 end
 
 -- ── What the rest of the addon hears ────────────────────────────────────────
@@ -859,12 +761,7 @@ function R.heard(what)
 end
 
 R.ON_EVENT = {
-    ADDON_LOADED = R.integrate,
-    PLAYER_LOGIN = R.integrate,
-    PLAYER_REGEN_ENABLED = function()
-        if R.stale then pcall(R.repaintMarks) end
-        R.tell("ready")
-    end,
+    PLAYER_REGEN_ENABLED = function() R.tell("ready") end,
 }
 
 function R.event(event)
@@ -872,8 +769,7 @@ function R.event(event)
     if handler then pcall(handler) end
     if R.REPAINT[event] then
         if R.owner ~= nil then pcall(R.paint) end
-    elseif event ~= "ADDON_LOADED" and event ~= "PLAYER_LOGIN"
-        and event ~= "PLAYER_REGEN_ENABLED" then
+    elseif event ~= "PLAYER_REGEN_ENABLED" then
         R.tell("ready")
     end
 end
@@ -936,5 +832,13 @@ do
             for _, event in ipairs(R.EVENTS) do pcall(frame.RegisterEvent, frame, event) end
         end
     end
-    R.integrate()
+    local reach = BBB.BagAddons
+    if type(reach) == "table" and callable(reach.register) then
+        reach.register("lock", {
+            cornerId = "bootybaybroker_lock",
+            corner = { corner = "top_right", priority = 1 },
+            label = function() return B.label("UI_SETTINGS_ITEM_LOCK", "Locked items") end,
+            make = R.lockMake, paint = R.lockPaint, wants = R.ownAt,
+        })
+    end
 end

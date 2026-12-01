@@ -8030,6 +8030,8 @@ end
 --      read), written on the drag's END by either kind of button.
 --   6. Every call into another addon's library is pcall'd, and a refusal (a taken name,
 --      a registration that raises) leaves the native button.
+--   7. The native button stands off the map's edge for the shape a minimap addon
+--      publishes (`GetMinimapShape`), and is placed again when the map's size changes.
 -- Each is pinned by a case in test_ui_launcher.lua.
 
 -- 31 x 31 is the footprint the client's own minimap buttons occupy, so ours does not read
@@ -8103,8 +8105,48 @@ end
 local function readWidth(frame)
     if type(frame) ~= "table" or type(frame.GetWidth) ~= "function" then return nil end
     local ok, value = pcall(frame.GetWidth, frame)
-    if not ok or type(value) ~= "number" or value <= 0 or value ~= value then return nil end
+    if not ok then return nil end
+    value = BBB.PlainValue(value)
+    if type(value) ~= "number" or value <= 0 or value ~= value then return nil end
     return value
+end
+
+-- The map's shape and the ring's place on it, beside the radius below.
+local ring = {}
+
+-- The shape an addon that reshapes the minimap publishes through the global
+-- `GetMinimapShape`, the name every minimap button library reads; "ROUND", the client's
+-- own map, where none is published or its answer is no name.
+function ring.shape()
+    local fn = rawget(_G, "GetMinimapShape")
+    if type(fn) ~= "function" then return "ROUND" end
+    local ok, shape = pcall(fn)
+    if not ok then return "ROUND" end
+    shape = BBB.PlainValue(shape)
+    if type(shape) ~= "string" then return "ROUND" end
+    return shape
+end
+
+ring.CORNERS = { TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
+ring.SIDES = { TOP = true, BOTTOM = true, LEFT = true, RIGHT = true }
+
+-- Whether the quarter of the map the direction (x, y) points into is round. The shapes
+-- published: SQUARE; CORNER-<corner>, that corner alone round; SIDE-<side>, the two
+-- corners on that side round; TRICORNER-<corner>, every corner round but the one across
+-- from it. Any other answer is read as the client's own round map.
+function ring.round(shape, x, y)
+    if shape == "SQUARE" then return false end
+    local kind, where = shape:match("^(%u+)%-(%u+)$")
+    local vertical = y > 0 and "TOP" or "BOTTOM"
+    local horizontal = x < 0 and "LEFT" or "RIGHT"
+    if kind == "CORNER" and ring.CORNERS[where] then
+        return where == vertical .. horizontal
+    elseif kind == "SIDE" and ring.SIDES[where] then
+        return where == vertical or where == horizontal
+    elseif kind == "TRICORNER" and ring.CORNERS[where] then
+        return where ~= (y > 0 and "BOTTOM" or "TOP") .. (x < 0 and "RIGHT" or "LEFT")
+    end
+    return true
 end
 
 -- Three rungs, in this order. `MinimapCluster` is read ONLY as the second, and only
@@ -8122,9 +8164,14 @@ end
 -- own library rather than client API, which is why they are called directly: the
 -- client ships Lua 5.1 and the harness runs LuaJIT, both of which carry all five. A
 -- feature detection here would be modelling a runtime nobody runs.
-local function ringOffset(angle, radius)
+local function ringOffset(angle, radius, shape)
     local rad = angle * math.pi / 180
-    return radius * math.cos(rad), radius * math.sin(rad)
+    local x, y = math.cos(rad), math.sin(rad)
+    if shape == nil or ring.round(shape, x, y) then return radius * x, radius * y end
+    -- A square quarter: where the angle's ray crosses the square the radius bounds, so the
+    -- button stands off the map's straight edge as it stands off the circle.
+    local reach = math.max(math.abs(x), math.abs(y))
+    return radius * x / reach, radius * y / reach
 end
 
 -- One turn, forward, and nil for a number no ring position exists for. The nan
@@ -8141,10 +8188,38 @@ end
 
 local function placeLauncher(button, angle)
     local radius = ringRadius(button._ring)
-    local x, y = ringOffset(angle, radius)
-    button._angle, button._radius = angle, radius
+    local shape = ring.shape()
+    local x, y = ringOffset(angle, radius, shape)
+    button._angle, button._radius, button._shape = angle, radius, shape
     call(button, "ClearAllPoints")
     return (call(button, "SetPoint", "CENTER", button._ring, "CENTER", x, y))
+end
+
+-- Whether the button still stands where the launcher put it: the map's child, anchored by
+-- its centre to the map's. A collector that took it into a bar of its own keeps it.
+function ring.standing(button)
+    local map = button._ring
+    if type(button.GetParent) ~= "function" or type(button.GetPoint) ~= "function" then
+        return false
+    end
+    local okParent, parent = pcall(button.GetParent, button)
+    if not okParent or BBB.PlainValue(parent) ~= map then return false end
+    local okPoint, point, relativeTo, relativePoint = pcall(button.GetPoint, button, 1)
+    if not okPoint then return false end
+    return BBB.PlainValue(point) == "CENTER" and BBB.PlainValue(relativeTo) == map
+        and BBB.PlainValue(relativePoint) == "CENTER"
+end
+
+-- Placed again whenever the map's size changes, which moves the edge the button stands off.
+-- A shape changed with no change of size (a square option switched on in play) is read at
+-- the next placement, a drag or a reload. The mask is not hooked: an addon may set it on
+-- every pass, and a placement there would take back a button its collector placed.
+function ring.follow(button)
+    local map = button._ring
+    if type(map) ~= "table" or type(map.HookScript) ~= "function" then return false end
+    return (pcall(map.HookScript, map, "OnSizeChanged", function()
+        if ring.standing(button) then placeLauncher(button, button._angle) end
+    end))
 end
 
 local function effectiveScale(parent)
@@ -8184,7 +8259,7 @@ local function dragStart(self)
     if cx == nil then return false end
     -- `_angle` and `_radius` are whatever the last placement put there, and the
     -- build places the button before anything can drag it.
-    local x, y = ringOffset(self._angle, self._radius)
+    local x, y = ringOffset(self._angle, self._radius, self._shape)
     -- Rule 3, in one line: the centre, derived from the grab rather than asked for.
     self._ringX, self._ringY = cx - x, cy - y
     return (call(self, "SetScript", "OnUpdate", dragTick))
@@ -8433,6 +8508,7 @@ function UI.BuildLauncher()
             return nil
         end
         placeLauncher(button, UI.WindowState().minimapAngle)
+        ring.follow(button)
     end
     launcher = button
     UI.ApplyLauncherVisibility()
