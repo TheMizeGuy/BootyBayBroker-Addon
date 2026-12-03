@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: on supported realms, scan the auction house for item prices in your tooltips; then shopping lists, posting, mail, a ledger and more. Type /bbb.
 ## Author: mize
-## Version: 0.83.3
+## Version: 0.83.4
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
