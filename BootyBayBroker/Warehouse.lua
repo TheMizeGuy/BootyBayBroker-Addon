@@ -2594,7 +2594,9 @@ local function lockHover(parent, region, count)
     end)
     call(tip, "SetScript", "OnLeave", function(self)
         local gt = rawget(_G, "GameTooltip")
-        if type(gt) == "table" and call(gt, "GetOwner") == self then call(gt, "Hide") end
+        if type(gt) == "table" and BBB.PlainValue(call(gt, "GetOwner")) == self then
+            call(gt, "Hide")
+        end
     end)
     call(tip, "Hide")
     return tip

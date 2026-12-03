@@ -5091,6 +5091,12 @@ local function probeRefusal(button, st, generation)
             ours = false
         end
     end
+    -- A refusal the press's own lane does not take (`opts.refusalStands(ctx)` false) is not
+    -- the press's either: both take one reading of it.
+    if ours and type(st.refusalStands) == "function" then
+        local ok, stands = pcall(st.refusalStands, st.ctx)
+        if ok and stands == false then ours = false end
+    end
     if not ours then
         if st.phase == "pending" and blizzardConfirmVisible() then enterAsk(st) end
         return false
@@ -5891,6 +5897,9 @@ function UI.ConfirmButton(parent, opts)
         -- `opts.stillWatching(ctx)`: true while the action's own lane still follows what a
         -- click on this context handed the game; the pending deadline settles nothing then.
         stillWatching = type(opts.stillWatching) == "function" and opts.stillWatching or nil,
+        -- `opts.refusalStands(ctx)`: false where the action's own lane does not take a refusal
+        -- of this press's calls as its own; unset, every attributed refusal stands.
+        refusalStands = type(opts.refusalStands) == "function" and opts.refusalStands or nil,
         generation = 0, phase = "idle", stageIndex = 1,
     }
     confirmState[frame] = st

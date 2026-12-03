@@ -60,12 +60,18 @@ function BBB:GetCharacterKey(region, name)
 end
 
 -- Whether a stored record belongs to a character deleted and recreated under the same
--- name: its stored level is above the live `level`, and WoW has no de-levelling. Shared
--- so Locations.lua applies the same test. Inert where either level is absent.
-function BBB.CharacterRecordRecreated(entry, level)
-    local storedLevel = type(entry) == "table" and tonumber(entry.level) or nil
+-- name: its stored level is above the live `level`, as WoW has no de-levelling, or its
+-- stored class token is not the live `class`, as no class changes. Shared so
+-- Locations.lua applies the same test. Each half is inert where either side is absent.
+function BBB.CharacterRecordRecreated(entry, level, class)
+    if type(entry) ~= "table" then return false end
+    local storedLevel = tonumber(entry.level)
     level = tonumber(BBB.PlainValue(level))
-    return (storedLevel and level and level > 0 and level < storedLevel) and true or false
+    if storedLevel and level and level > 0 and level < storedLevel then return true end
+    local storedClass = BBB.PlainValue(entry.class)
+    class = BBB.PlainValue(class)
+    return type(storedClass) == "string" and storedClass ~= "" and type(class) == "string"
+        and class ~= "" and class ~= storedClass
 end
 
 -- Upsert the identity block for the current character, stamp capturedAt, and return the
@@ -97,15 +103,19 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     if not chars then return nil end
     local entry = chars[key]
     local generation = self:CollectionGeneration()
-    -- Read once, before the replace decision, and reused by the level stamp below.
+    -- Read once, before the replace decision, and reused by the stamps below.
     local level = tonumber(BBB.PlainValue(BBB.ClientCall(_G.UnitLevel, "player")))
+    -- UnitClass answers (localized, token, id); only the token is portable.
+    local _, _, class = BBB.ClientCallAll(_G.UnitClass, "player")
+    class = BBB.PlainValue(class)
     -- A character deleted and RECREATED under the same name lands on the dead one's record
     -- and would inherit its bank rows (seedBankCacheFromStored keys only on
-    -- `includesBank`). A level that went down proves a different character without storing
-    -- an account-linked id. The reset replaces the WHOLE record on purpose: every field
-    -- belongs to the dead character, and each collector refills its own. A level squish
-    -- would trip it; a level-1 recreation is not caught and has no bank to inherit.
-    local recreated = BBB.CharacterRecordRecreated(entry, level)
+    -- `includesBank`). A level that went down or another class proves a different
+    -- character without storing an account-linked id. The reset replaces the WHOLE record
+    -- on purpose: every field belongs to the dead character, and each collector refills its
+    -- own. A level squish would trip it; a recreation of the same class at the dead one's
+    -- level or above is not caught.
+    local recreated = BBB.CharacterRecordRecreated(entry, level, class)
     -- A truthy scalar under the key is healed too: indexing it would throw.
     if type(entry) ~= "table" or entry.collectionGeneration ~= generation or recreated then
         -- The location record under this key is the dead character's too, and a login
@@ -142,8 +152,6 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     -- policy pass ran. The mail-gold trio stays: mail gold is gold.
     if fullCollection then
         if level and level > 0 then entry.level = level end
-        -- UnitClass answers (localized, token, id); only the token is portable.
-        local _, _, class = BBB.ClientCallAll(_G.UnitClass, "player")
         if type(class) == "string" then entry.class = class end
     else
         entry.level = nil

@@ -542,7 +542,7 @@ end
 -- share and node, whether it counts (an unknown skill counts in full; a known one only at or
 -- under the character's rank), the shares of unknown and unmet skill, and the mix's whole.
 function F.kinds(doc, farm, held)
-    local out, unknown, unmet, total = {}, 0, 0, 0
+    local out, at, unknown, unmet, total = {}, {}, 0, 0, 0
     for _, entry in ipairs(farm.mix) do
         local node = doc.nodes[entry.id]
         if node ~= nil then
@@ -554,7 +554,15 @@ function F.kinds(doc, farm, held)
                 unmet = unmet + entry.pct
             end
             total = total + entry.pct
-            out[#out + 1] = { node = node, share = entry.pct / 100, counts = counts }
+            -- A node the mix names more than once is one kind, its shares added.
+            local kind = at[entry.id]
+            if kind == nil then
+                kind = { node = node, pct = 0, counts = counts }
+                at[entry.id] = kind
+                out[#out + 1] = kind
+            end
+            kind.pct = kind.pct + entry.pct
+            kind.share = kind.pct / 100
         end
     end
     return out, unknown, unmet, total
@@ -859,10 +867,9 @@ end
 -- character's skill): the first item of its largest node kind that lists one, nil where none.
 function F.mainNode(doc, farm)
     local best, share = nil, -1
-    for _, entry in ipairs(farm.mix) do
-        local node = doc.nodes[entry.id]
-        local first = node ~= nil and node.steady[1] or nil
-        if first ~= nil and entry.pct > share then best, share = first.item, entry.pct end
+    for _, kind in ipairs((F.kinds(doc, farm, { state = "unread" }))) do
+        local first = kind.node.steady[1]
+        if first ~= nil and kind.share > share then best, share = first.item, kind.share end
     end
     return best
 end

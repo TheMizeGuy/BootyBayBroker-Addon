@@ -485,6 +485,15 @@ function BBB:AHSearchRank(rows, opts)
     local ceiling = tonumber(opts.maxTotalCopper)
     local wanted = math.max(0, tonumber(opts.qty) or 0)
     local eligible, overCap = {}, {}
+    -- The cheapest tier whose owner went unread, for rows no reading stamped (`buyStop`).
+    local tierHeld = nil
+    for _, entry in ipairs(rows or {}) do
+        local count, buyout = tonumber(entry.count) or 0, tonumber(entry.buyoutCopper)
+        if entry.commodity == true and entry.ownerUnread == true and buyout ~= nil and count > 0
+            and (tierHeld == nil or buyout / count < tierHeld) then
+            tierHeld = buyout / count
+        end
+    end
     for index, entry in ipairs(rows or {}) do
         local count = tonumber(entry.count) or 0
         local buyout = tonumber(entry.buyoutCopper)
@@ -552,18 +561,27 @@ function BBB:AHSearchRank(rows, opts)
         end
         return a.order < b.order
     end)
+    -- What the buy lane holds of each tier (`buyHold`, its walk's why): at or past a tier the
+    -- account's other characters may sell in ("tier"), or past what the answer cannot say
+    -- ("read"). The server fills from the cheapest units, so no purchase arms there
+    -- (`BBB:AHSearchBuyRows`).
+    for _, entry in ipairs(eligible) do
+        local unit = entry.commodity == true and entry.buyoutCopper / entry.count or nil
+        entry.buyHold = unit ~= nil and (entry.buyStop
+            or (tierHeld ~= nil and unit >= tierHeld and "tier")) or nil
+    end
     -- The commodity fill against the ceiling: a fill past it is one no press can pay, so
-    -- every tier ranks over the cap, marked, and nothing arms. A tier whose owner went
-    -- unread fills none of it, as the buy lane's own fill counts none of its units.
+    -- every tier ranks over the cap, marked, and nothing arms. No unit the buy lane holds is
+    -- part of the fill, as its own fill counts none (AHBuy.lua solveCommodityFill).
     if ceiling ~= nil then
         local left = wanted > 0 and wanted or math.huge
         local fill, tiers = 0, {}
         for _, entry in ipairs(eligible) do
             if entry.commodity == true then
                 tiers[#tiers + 1] = entry
-                if left > 0 and entry.ownerUnread ~= true then
+                if left > 0 and entry.buyHold == nil then
                     local take = math.min(entry.count, left)
-                    fill = fill + (entry.buyoutCopper / entry.count) * take
+                    fill = fill + entry.buyoutCopper / entry.count * take
                     left = left - take
                 end
             end
@@ -592,13 +610,16 @@ function BBB:AHSearchRank(rows, opts)
 end
 
 --- The ranked rows a purchase may arm, in rank order: those before the first row whose
---- owner went unread. The buy lane never buys that tier, and the server fills a
---- stackable purchase from the cheapest units, so one sent for a dearer tier would be
---- filled through it. The post and cancel lanes read the whole of `rows`.
+--- owner went unread or the buy lane holds (`buyHold`). The buy lane never buys there,
+--- and the server fills a stackable purchase from the cheapest units, so one sent for a
+--- dearer tier would be filled through it. The post and cancel lanes read the whole of
+--- `rows`.
 function BBB:AHSearchBuyRows(rows)
     local out = {}
     for _, entry in ipairs(type(rows) == "table" and rows or {}) do
-        if type(entry) ~= "table" or entry.ownerUnread == true then break end
+        if type(entry) ~= "table" or entry.ownerUnread == true or entry.buyHold ~= nil then
+            break
+        end
         out[#out + 1] = entry
     end
     return out
@@ -1346,7 +1367,11 @@ local function itemKeyVerdict(self, ns, key, itemId, exact)
         end
         return "proceed", nil
     end
+    -- The guided search's wait hears an answer this read itself brings (resolveInfoWait).
+    local guided = active ~= nil and not active.done and active.itemId == itemId
+    if guided then armInfoEvents(self) end
     local ok, info = pcall(ns.GetItemKeyInfo, key)
+    if guided and next(infoWaiters) == nil then disarmInfoEvents() end
     if not ok then return "refuse", "item_info_unavailable" end
     if type(key) == "table" then heldKeys[keyCells(key)] = type(info) == "table" or nil end
     if info == nil then
@@ -1478,6 +1503,103 @@ function BBB:AHSearchModernRowShare(info, commodity)
     return modernRowShare(ownNames(self), info, quantity, commodity == true)
 end
 
+-- ── The buy lane's one reading of a commodity answer ────────────────────────
+--
+-- The server fills a stackable purchase from the cheapest units it sells, across a price's
+-- owners as it likes, and never sells this character its own. So the buy lane reads every
+-- tier one way, cheapest first: the ranker (readModernRows, BBB:AHSearchRank's marks and
+-- BBB:AHSearchBuyRows) and AHBuy.lua's fill and its in-click recheck all walk it. A tier is
+-- "own" (wholly this character's by its own count: skipped), "open" (units neither of the
+-- client's two flags nor a name of the roster's says are the account's: counted, whatever the
+-- length of the owners list, which only adds evidence), or "held" (anything else: no unit at
+-- or past its price is part of a fill), with why: "tier" where the account's other characters
+-- may sell in it, "read" where the answer contradicts itself or cannot say. Answers the
+-- class, the units a fill may count, the price (nil where none reads) and the quantity.
+local function buyTier(names, me, info)
+    local price = tonumber(info.unitPrice)
+    if price == nil or price <= 0 or price ~= math.floor(price) then
+        return "held", 0, nil, nil, "read"
+    end
+    local quantity = tonumber(info.quantity)
+    if quantity == nil or quantity <= 0 or quantity ~= math.floor(quantity)
+        or not productSafe(price, quantity) then
+        return "held", 0, price, nil, "read"
+    end
+    local mine, own = tonumber(info.numOwnerItems), info.containsOwnerItem == true
+    if own and mine == quantity then return "own", 0, price, quantity end
+    if info.containsAccountItem == true then return "held", 0, price, quantity, "tier" end
+    local listed = false
+    for _, owner in ipairs(type(info.owners) == "table" and info.owners or {}) do
+        if owner == "player" or (me ~= nil and isOwnSeller(me, owner)) then
+            listed = true
+        elseif isOwnSeller(names, owner) then
+            return "held", 0, price, quantity, "tier"
+        end
+    end
+    if not own then
+        if listed or (mine ~= nil and mine ~= 0) then return "held", 0, price, quantity, "read" end
+        return "open", quantity, price, quantity
+    end
+    if mine == nil or mine <= 0 or mine >= quantity or mine ~= math.floor(mine) then
+        return "held", 0, price, quantity, "read"
+    end
+    return "open", quantity - mine, price, quantity
+end
+
+local function priceOf(info) return tonumber(info.unitPrice) end
+
+--- A walk of one commodity answer for the buy lane: `walk.row(info)` per row in the order
+--- the client answers (nil for a row it would not hand over) answers that row's class, the
+--- units a fill may count, its price and its quantity; `walk.finish(total, read)` answers
+--- the cheapest price no unit at or past which is part of a fill (or nil), and the cheapest
+--- held by a tier the account's other characters may sell in: a unit at or past that one is
+--- held as "tier", any other held unit as "read". A row with no price holds from the last
+--- price read before it (from nothing where none was), the rows past those read from the
+--- last price read, and an answer out of price order around either from nothing.
+function BBB:AHSearchBuyWalk()
+    local names = ownNames(self)
+    local player = BBB:GetPlayerName()
+    local me = type(player) == "string" and player ~= "" and { [player:lower()] = true } or nil
+    local walk, last, ordered, unseen = {}, nil, true, false
+    local function hold(price, why)
+        if walk.from == nil or price < walk.from then walk.from = price end
+        if why == "tier" and (walk.tierFrom == nil or price < walk.tierFrom) then
+            walk.tierFrom = price
+        end
+    end
+    function walk.row(info)
+        local class, units, price, quantity, why = "held", 0, nil, nil, "read"
+        if type(info) == "table" then
+            local ok
+            ok, class, units, price, quantity, why = pcall(buyTier, names, me, info)
+            if not ok then
+                -- A share that cannot be read holds from its own price where that reads.
+                local okPrice, read = pcall(priceOf, info)
+                price = okPrice and read ~= nil and read > 0 and read == math.floor(read) and read or nil
+                class, units, quantity, why = "held", 0, nil, "read"
+            end
+        end
+        if price == nil then
+            unseen = true
+            hold(last or 0, "read")
+            return "held", 0, nil, nil
+        end
+        if last ~= nil and price < last then ordered = false end
+        last = price
+        if class == "held" then hold(price, why) end
+        return class, units, price, quantity
+    end
+    function walk.finish(total, read)
+        if read < total then
+            unseen = true
+            hold(last or 0, "read")
+        end
+        if unseen and not ordered then hold(0, "read") end
+        return walk.from, walk.tierFrom
+    end
+    return walk
+end
+
 local function readModernRows(self, search, request)
     local ns = modernNamespace()
     if not ns then return search.rows end
@@ -1509,6 +1631,9 @@ local function readModernRows(self, search, request)
         count = ok and (tonumber(n) or 0) or 0
     end
     search.rowsHeld = count
+    -- The buy lane's own reading of every row read (BBB:AHSearchBuyWalk), beside the rows
+    -- every lane ranks.
+    local walk = search.commodity and self:AHSearchBuyWalk() or nil
     local startedAt = nowSeconds()
     local read = 0
     for index = 1, math.min(count, cap) do
@@ -1519,6 +1644,7 @@ local function readModernRows(self, search, request)
             ok, info = guarded(ns.GetItemSearchResultInfo, search.itemKey, index)
         end
         read = read + 1
+        if walk ~= nil then walk.row(ok and info or nil) end
         -- Field names are patch-volatile: each is checked, and an unreadable row is
         -- dropped, never defaulted (a zero buyout would read as free).
         if not ok or type(info) ~= "table" then
@@ -1637,6 +1763,19 @@ local function readModernRows(self, search, request)
         end
     end
     search.rowsRead = read
+    if walk ~= nil then
+        -- Stamped on the rows, so a re-rank of what the reading offered (a line's edited
+        -- max price) holds where this one did, the held tiers themselves not among them.
+        local from, tierFrom = walk.finish(count, read)
+        if from ~= nil then
+            for _, entry in ipairs(search.rows) do
+                if entry.buyoutCopper >= from * entry.count then
+                    entry.buyStop = (tierFrom ~= nil and entry.buyoutCopper >= tierFrom * entry.count)
+                        and "tier" or "read"
+                end
+            end
+        end
+    end
     local whole
     if search.commodity then
         local ok, full = guarded(ns.HasFullCommoditySearchResults, search.itemId)
@@ -1926,6 +2065,10 @@ function BBB:AHSearchAwaitItemInfo(search, retry)
     infoWaiters[search.itemId] = search
     armInfoEvents(self)
     requestItemData(search.itemId)
+    if search.infoSeen and infoWaiters[search.itemId] == search then
+        resolveInfoWait(self, nil, search.itemId)
+        return true, nil
+    end
     local timer = _G.C_Timer
     local seconds = math.max(0, tonumber(BBB.AHC_ITEM_INFO_WAIT) or 3)
     if type(timer) == "table" and callable(timer.After) then
@@ -1941,11 +2084,18 @@ function BBB:AHSearchAwaitItemInfo(search, retry)
     return true, nil
 end
 
-resolveInfoWait = function(self, _event, itemId)
+resolveInfoWait = function(self, event, itemId)
     local id = tonumber(itemId)
     local search = id and infoWaiters[id] or nil
-    -- Both events name their item, so one naming another item ends no wait here.
-    if id ~= nil and not search then return end
+    -- Both events name their item, so one naming another item ends no wait here. The key
+    -- event naming the guided search's own item before its wait answered the read that
+    -- asked: the wait takes it at once.
+    if id ~= nil and not search then
+        if event == "ITEM_KEY_ITEM_INFO_RECEIVED" and active ~= nil and active.itemId == id then
+            active.infoSeen = true
+        end
+        return
+    end
     if not search then
         -- An event naming no item is claimed by a single outstanding waiter; with more,
         -- the deadline decides.

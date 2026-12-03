@@ -259,11 +259,11 @@ end
 
 local function callable(value) return type(value) == "function" end
 
-local function call(object, method, a, b, c, d, e)
+local function call(object, method, ...)
     if type(object) ~= "table" then return nil end
     local fn = object[method]
     if not callable(fn) then return nil end
-    local ok, result = pcall(fn, object, a, b, c, d, e)
+    local ok, result = pcall(fn, object, ...)
     if not ok then return nil end
     return result
 end
@@ -7751,8 +7751,13 @@ function BBB:CraftNeedsRows(carried, memo, queueRows)
         if a.itemId ~= b.itemId then return a.itemId < b.itemId end
         return a.key < b.key
     end)
-    return rows, needs, { inputs = inputs, made = made, priced = priced, wanted = wanted,
+    local ask = { inputs = inputs, made = made, priced = priced, wanted = wanted,
         carried = carried, memo = memo }
+    -- The totals are what Shop missing buys, at the same prices: a made line is bought as its
+    -- maker's materials past what the account holds of them.
+    local _, bought = view.needsShopLines(self, rows, ask)
+    if type(bought) == "table" then needs.total, needs.unpriced = bought.total, bought.unpriced end
+    return rows, needs, ask
 end
 
 --- The Materials tab's banner. `queueRows` is the paint's queue reading: a queue that
@@ -7841,6 +7846,7 @@ end
 -- as its maker's materials, two levels down at most, never as the made item, the makers' crafts
 -- counted with the queue's own so every material's stock is drawn once; any other line, at the
 -- tier To buy priced, as it stands. `ask` is what `BBB:CraftNeedsRows` counted the rows from.
+-- The second answer is that count made again with the makers' crafts, where a made line was short.
 function view.needsShopLines(self, rows, ask)
     local lines, pending = {}, {}
     for _, row in ipairs(type(rows) == "table" and rows or {}) do
@@ -7852,7 +7858,7 @@ function view.needsShopLines(self, rows, ask)
             lines[#lines + 1] = { itemId = row.pricedId or row.itemId, short = short }
         end
     end
-    if #pending == 0 or type(ask) ~= "table" or not callable(self.CraftNeeds) then return lines end
+    if #pending == 0 or type(ask) ~= "table" or not callable(self.CraftNeeds) then return lines, nil end
     local inputs, made, wanted = {}, {}, {}
     for index, input in ipairs(ask.inputs or {}) do inputs[index] = input end
     for id, units in pairs(ask.made or {}) do made[id] = units end
@@ -7888,7 +7894,7 @@ function view.needsShopLines(self, rows, ask)
         local stored = callable(self.CraftStoredCounts) and self:CraftStoredCounts(wanted) or {}
         local ok, counted = pcall(self.CraftNeeds, self, { rows = inputs, carried = ask.carried,
             stored = stored, memo = ask.memo, made = made, priced = ask.priced })
-        if not ok or type(counted) ~= "table" then return lines end
+        if not ok or type(counted) ~= "table" then return lines, nil end
         needs, pending = counted, {}
         for _, line in ipairs(needs.lines or {}) do
             local id = line.pricedId or line.itemId
@@ -7905,7 +7911,7 @@ function view.needsShopLines(self, rows, ask)
             lines[#lines + 1] = { itemId = line.pricedId or line.itemId, short = line.short }
         end
     end
-    return lines
+    return lines, needs
 end
 
 local function makeNeedsProvider()

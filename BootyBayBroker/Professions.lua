@@ -58,29 +58,35 @@ local function boundedNumber(value, shipped)
     return math.floor(n)
 end
 
+-- A bound on what is stored: an override may lower it, never raise it past what the saved-file
+-- budget bills.
+local function storedBound(value, shipped)
+    return math.min(boundedNumber(value, shipped), shipped)
+end
+
 local function maxRecipes()
-    return boundedNumber(BBB.PROFESSIONS_MAX_RECIPES_PER_CHARACTER, SHIPPED_MAX_RECIPES)
+    return storedBound(BBB.PROFESSIONS_MAX_RECIPES_PER_CHARACTER, SHIPPED_MAX_RECIPES)
 end
 
 local function maxLines()
-    return boundedNumber(BBB.PROFESSIONS_MAX_SKILL_LINES, SHIPPED_MAX_LINES)
+    return storedBound(BBB.PROFESSIONS_MAX_SKILL_LINES, SHIPPED_MAX_LINES)
 end
 
 local function maxRecipeChars()
-    return boundedNumber(BBB.PROFESSIONS_MAX_RECIPE_CHARS, SHIPPED_MAX_RECIPE_CHARS)
+    return storedBound(BBB.PROFESSIONS_MAX_RECIPE_CHARS, SHIPPED_MAX_RECIPE_CHARS)
 end
 
 local function maxCooldowns()
-    return boundedNumber(BBB.PROFESSIONS_MAX_COOLDOWNS_PER_LINE, SHIPPED_MAX_COOLDOWNS)
+    return storedBound(BBB.PROFESSIONS_MAX_COOLDOWNS_PER_LINE, SHIPPED_MAX_COOLDOWNS)
 end
 
 -- The two annotation strings' bounds, derived from the recipe bound in Constants.lua.
 local function maxSlotChars()
-    return boundedNumber(BBB.PROFESSIONS_MAX_SLOT_CHARS, SHIPPED_MAX_RECIPE_CHARS)
+    return storedBound(BBB.PROFESSIONS_MAX_SLOT_CHARS, SHIPPED_MAX_RECIPE_CHARS)
 end
 
 local function maxQtyChars()
-    return boundedNumber(BBB.PROFESSIONS_MAX_QTY_CHARS, SHIPPED_MAX_RECIPE_CHARS * 2)
+    return storedBound(BBB.PROFESSIONS_MAX_QTY_CHARS, SHIPPED_MAX_RECIPE_CHARS * 2)
 end
 
 -- Zero is a legal answer for the three pacing bounds, so they skip boundedNumber's floor.

@@ -1904,8 +1904,8 @@ local FRAME_EVENTS = {
     AUCTION_CANCELED = "OnAHCancelAuctionCanceled",
     -- The modern house's red error: how its server refuses a cancel it will not make.
     AUCTION_HOUSE_SHOW_ERROR = "OnAHCancelShowError",
-    -- Held only while a cancel's listing has left and its fee has not yet shown in the
-    -- purse (onCancelOwnedRefreshed). Ours, never AceEvent's: Gold.lua holds that slot.
+    -- Held only while a cancel's window is open, for its purse movements (refundedDeposit).
+    -- Ours, never AceEvent's: Gold.lua holds that slot.
     PLAYER_MONEY = "OnAHCancelPurseMoved",
 }
 
@@ -2305,6 +2305,27 @@ local function legacyBidOf(row)
     return 0
 end
 
+-- The modern cost where the client cannot be asked (no reader, a raise, no auction id, an
+-- answer that is no count): nothing where the listing's own row reads no bid, since the
+-- client charges only for a bid; otherwise `unread`, which the confirm refuses rather than
+-- paying a fee nobody was shown.
+local function unreadCost(row, id)
+    local bid = nil
+    if type(row) == "table" and row.bidCopper ~= nil then bid = copperOf(row.bidCopper) end
+    if bid == nil and type(row) == "table" and type(ownedSnapshot) == "table" then
+        local index = countOf(row.index)
+        for _, owned in ipairs(ownedSnapshot.rows or {}) do
+            if (id ~= nil and owned.auctionId == id)
+                or (id == nil and index ~= nil and owned.index == index) then
+                bid = copperOf(owned.bidCopper)
+                break
+            end
+        end
+    end
+    if bid == 0 then return { kind = "none" } end
+    return { kind = "unread" }
+end
+
 -- What cancelling this listing costs, as a kind plus a sentence: modern non-zero is the
 -- client's `GetCancelCost` (non-zero exactly when the auction has a bid), modern zero
 -- says nothing. Legacy always forfeits the deposit, which no owned row reads back, so
@@ -2357,12 +2378,11 @@ function BBB:AHCancelCostNotice(row)
             end
         end
     end
-    if not ns or not callable(ns.GetCancelCost) or id == nil then
-        return { kind = "none" }
-    end
+    if not ns or not callable(ns.GetCancelCost) or id == nil then return unreadCost(row, id) end
     local ok, cost = pcall(ns.GetCancelCost, id)
     local copper = ok and countOf(cost) or nil
-    if copper == nil or copper <= 0 then return { kind = "none" } end
+    if copper == nil then return unreadCost(row, id) end
+    if copper <= 0 then return { kind = "none" } end
     local money = callable(BBB.FormatMoneyIcons) and BBB:FormatMoneyIcons(copper)
         or tostring(copper)
     return {
@@ -3095,6 +3115,11 @@ local function commit(prepared)
         local ok, quoted = pcall(ns.GetCancelCost, prepared.auctionId)
         if ok then cost = countOf(quoted) end
     end
+    local shown = countOf(prepared.shownCostCopper)
+    if cost ~= nil and shown ~= nil and cost > shown then
+        return commitRefusal(prepared, "revalidation_diff", {
+            diff = { field = "cancelCost", was = shown, now = cost } })
+    end
     -- Onto the open attempt BEFORE the call: the client can announce the cancel inside
     -- it, and a window that settled there would book no cost at all.
     if type(attempt) == "table" and not attempt.done and attempt.taskUid == prepared.taskUid then
@@ -3254,7 +3279,7 @@ local function feeUnseen(row)
     return purse() == row.moneyBefore
 end
 
--- The purse's event on the lane's own frame, held only while a window waits on feeUnseen.
+-- The purse's event on the lane's own frame, held only while a window is open.
 local MONEY_EVENT = "PLAYER_MONEY"
 local function watchMoney(self, on)
     local frame = on and buildEventFrame(self) or eventFrame
@@ -3268,15 +3293,27 @@ local function watchMoney(self, on)
     end
 end
 
+-- One more purse movement in the window where the purse moved since the last reading: at
+-- each PLAYER_MONEY, and at the settle for a movement no event announced.
+local function countMoves(row)
+    local now = purse()
+    if now == nil or row.moneySeen == nil or now == row.moneySeen then return end
+    row.moves = (row.moves or 0) + 1
+    row.moneySeen = now
+end
+
 -- The deposit the server handed back, inferred from the purse across the window (no
 -- client publishes it): the cancel cost is added back so a fee never books as a negative
--- refund, the result is clamped at zero, and where either reading is missing, or the
--- purse never showed the fee, the field is omitted rather than sent as zero.
+-- refund. Only a purse that moved at most once can be this cancel's alone, as the buy lane
+-- reads its own payment; a second movement, a debit past the fee, either reading missing,
+-- or a purse that never showed the fee, and the field is omitted rather than sent as zero.
 local function refundedDeposit(row)
     local after = purse()
     if row.moneyBefore == nil or after == nil or feeUnseen(row) then return nil end
+    countMoves(row)
+    if (row.moves or 0) > 1 then return nil end
     local delta = after - row.moneyBefore + (row.cancelCostCopper or 0)
-    if delta <= 0 then return 0 end
+    if delta < 0 then return nil end
     return delta
 end
 
@@ -3523,8 +3560,9 @@ end
 --- The purse moving. It settles only a window whose listing has already left and whose
 --- fee the purse now shows; on its own a purse moving is no cancel.
 function BBB:OnAHCancelPurseMoved(_event)
-    if not attempt or attempt.done or not attempt.gone then return end
-    if feeUnseen(attempt) then return end
+    if not attempt or attempt.done then return end
+    countMoves(attempt)
+    if not attempt.gone or feeUnseen(attempt) then return end
     settleAttempt(self)
 end
 
@@ -3575,6 +3613,9 @@ function BBB:AHCancelConfirm(taskUid, opts)
     opts = opts or {}
     local index = countOf(opts.index)
     if index == nil then return false, "validation_failed" end
+    -- One window at a time: a cancel still waiting on the game's answer would lose its result
+    -- and its ledger row to this press's attempt.
+    if attempt ~= nil and not attempt.done then return false, "client_busy" end
 
     -- Check 1. The plan is readable and this row is still the row it compiled. The
     -- lane's own local task has no plan to be stale against.
@@ -3639,9 +3680,16 @@ function BBB:AHCancelConfirm(taskUid, opts)
     -- repaint shows the new cost. A caller that passes no shown figure is held to zero.
     do
         local notice = prepared.costNotice
+        local shown = countOf(opts.shownCostCopper) or 0
+        -- A cost the client would not tell is not a cost of nothing.
+        if type(notice) == "table" and notice.kind == "unread" then
+            receipt(self, "task_blocked", taskUid, { reasonCode = "adapter_unsupported" })
+            return false, "adapter_unsupported", { reason = "adapter_unsupported",
+                sentence = self:AHCancelBlockText("adapter_unsupported") }
+        end
+        prepared.shownCostCopper = shown
         local charged = (type(notice) == "table" and notice.kind == "cost"
             and countOf(notice.copper)) or 0
-        local shown = countOf(opts.shownCostCopper) or 0
         if charged > shown then
             local diff = { field = "cancelCost", was = shown, now = charged }
             receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
@@ -3682,6 +3730,10 @@ function BBB:AHCancelConfirm(taskUid, opts)
         moneyBefore = purse(),
         done = false,
     }
+    -- The purse is followed for the whole window, so a movement that is not this cancel's
+    -- keeps its figure out of the refund (refundedDeposit).
+    attempt.moneySeen = attempt.moneyBefore
+    watchMoney(self, true)
     -- The window can close INSIDE the call: the modern client announces its own
     -- cancel synchronously and our handler settles on it. So the attempt is held
     -- locally and every write past this point asks whether it is still the open one.

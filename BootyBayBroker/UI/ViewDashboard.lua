@@ -873,7 +873,11 @@ local function hookTooltip(frame, build)
         if type(tip) ~= "table" then return end
         if type(tip.GetOwner) == "function" then
             local ok, owner = pcall(tip.GetOwner, tip)
-            if ok and owner ~= nil and owner ~= self then return end
+            -- An owner the client will not name is not ours to hide.
+            if ok and owner ~= nil then
+                owner = BBB.PlainValue(owner)
+                if owner == nil or owner ~= self then return end
+            end
         end
         if type(tip.Hide) == "function" then pcall(tip.Hide, tip) end
     end)
@@ -1616,7 +1620,7 @@ local function topRowTooltip(row)
     local owned = false
     if type(tip.GetOwner) == "function" then
         local ok, owner = pcall(tip.GetOwner, tip)
-        owned = ok and owner == row.item
+        owned = ok and row.item ~= nil and BBB.PlainValue(owner) == row.item
     end
     if not owned then
         if type(tip.SetOwner) ~= "function" then return end
@@ -1671,7 +1675,7 @@ local function otherCharacterLine(item, key)
     local owned = false
     if type(tip.GetOwner) == "function" then
         local ok, owner = pcall(tip.GetOwner, tip)
-        owned = ok and owner == item
+        owned = ok and item ~= nil and BBB.PlainValue(owner) == item
     end
     if not owned then
         if type(tip.SetOwner) ~= "function" then return end
@@ -4513,7 +4517,8 @@ local function clearHover()
         local tip = _G.GameTooltip
         if type(tip) == "table" and type(tip.GetOwner) == "function" then
             local ok, owner = pcall(tip.GetOwner, tip)
-            if ok and owner ~= nil and owner == flow.hover and type(tip.Hide) == "function" then
+            if ok and owner ~= nil and flow.hover ~= nil and BBB.PlainValue(owner) == flow.hover
+                and type(tip.Hide) == "function" then
                 pcall(tip.Hide, tip)
             end
         end

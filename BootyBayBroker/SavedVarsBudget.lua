@@ -97,8 +97,9 @@ end
 -- literal WoW writes back. ONE `next` pass per table, shaped for a 600,000-cell flat
 -- export (test_savedvars_safety_net.lua times it): `c` counts the in-order positional
 -- prefix, runLength is asked at most once per table, and a value is looked up before
--- its type is asked.
-local function tally(root, refs)
+-- its type is asked. `reached` (table -> references from the tables walked) is what
+-- tells a table saved at two paths, which WoW writes at both and `visited` walks once.
+local function tally(root, refs, reached)
     local fresh = 0
     local visited = { [root] = true }
     local stack, depths, top = { root }, { 1 }, 1
@@ -141,6 +142,7 @@ local function tally(root, refs)
                 elseif tv == "string" then
                     refs[v] = 1; fresh = fresh + 1
                 elseif tv == "table" then
+                    reached[v] = (reached[v] or 0) + 1
                     if not visited[v] then
                         if depth >= MAX_WALK_DEPTH then
                             error(("a table nested deeper than %d levels"):format(MAX_WALK_DEPTH), 0)
@@ -161,15 +163,15 @@ local function tally(root, refs)
 end
 
 -- The whole file's tally and distinct count, the global's own name included (free only
--- if the file already carries that string).
+-- if the file already carries that string), and how often each table is referenced.
 local function tallyFile(root, globalName)
-    local refs = {}
-    local distinct = tally(root, refs)
+    local refs, reached = {}, {}
+    local distinct = tally(root, refs, reached)
     if type(globalName) == "string" then
         local held = refs[globalName]
         if held then refs[globalName] = held + 1 else refs[globalName] = 1; distinct = distinct + 1 end
     end
-    return refs, distinct
+    return refs, distinct, reached
 end
 
 --- How many constant-table slots `root` costs as the SavedVariables global `globalName`
@@ -420,12 +422,20 @@ local function ladder(root, locale)
     return rungs
 end
 
--- An entry's own tally, its key included (the key goes with it).
-local function entryTally(entry)
+-- An entry's own tally, its key included (the key goes with it). With `fileReached`,
+-- nil where a table under the entry is also referenced from outside it: dropping the entry
+-- frees none of that table's literals, so it is measured as saving nothing.
+local function entryTally(entry, fileReached)
     local own = {}
     local value = rawget(entry.parent, entry.key)
     if type(value) == "table" then
-        tally(value, own)
+        local reached = { [value] = 1 }
+        tally(value, own, reached)
+        if fileReached then
+            for t, n in next, reached do
+                if (fileReached[t] or 0) > n then return nil end
+            end
+        end
     elseif type(value) == "string" or (type(value) == "number" and value - value == 0) then
         -- An entry that IS one literal (a packed menu cache) costs that literal.
         own[value] = (own[value] or 0) + 1
@@ -463,9 +473,12 @@ local function commitTally(own, refs)
     end
 end
 
--- How many slots dropping `entry` saves, committed.
-local function commitDrop(entry, refs)
-    local own = entryTally(entry)
+-- How many slots dropping `entry` saves, committed. An entry sharing a table with the rest
+-- of the file is measured as saving nothing and leaves the tally as it was, the count
+-- erring high.
+local function commitDrop(entry, refs, reached)
+    local own = entryTally(entry, reached)
+    if not own then return 0 end
     local saved = slotsSaved(own, refs)
     commitTally(own, refs)
     return saved
@@ -489,15 +502,15 @@ end
 
 -- The reading and, past `safe`, every drop needed to get back under it. Removes nothing.
 local function plan(root, safe)
-    local refs, distinct = tallyFile(root, ACCOUNT_GLOBAL)
+    local refs, distinct, reached = tallyFile(root, ACCOUNT_GLOBAL)
     local result = { before = distinct, literals = distinct, drops = {} }
     if distinct <= safe then return result end
     for _, entry in ipairs(ladder(root, clientLocale())) do
         if entry.kind == "mail" or entry.kind == "cache" or entry.shape == "summary" then
             -- Taken only where it saves a slot, measured BEFORE committing, so a kept
             -- entry leaves the tally exact.
-            local own = entryTally(entry)
-            local saved = slotsSaved(own, refs)
+            local own = entryTally(entry, reached)
+            local saved = own and slotsSaved(own, refs) or 0
             if saved > 0 then
                 commitTally(own, refs)
                 result.drops[#result.drops + 1] = entry
@@ -505,7 +518,7 @@ local function plan(root, safe)
             end
         else
             result.drops[#result.drops + 1] = entry
-            distinct = distinct - commitDrop(entry, refs)
+            distinct = distinct - commitDrop(entry, refs, reached)
         end
         if distinct <= safe then break end
     end

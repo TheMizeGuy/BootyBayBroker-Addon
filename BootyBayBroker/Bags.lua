@@ -526,6 +526,13 @@ function bagInk.note(text)
     return "|cffb9b4a8" .. text .. "|r"
 end
 
+-- The pattern of a clause's leading join in this client's language (BBB.JoinSeparator: the
+-- Russian face draws no middle dot), with the spaces around it.
+function bagInk.leadingJoin()
+    local mark = BBB.JoinSeparator():match("^%s*(.-)%s*$")
+    return "^%s*" .. mark:gsub("%p", "%%%0") .. "%s*"
+end
+
 -- The same line for the row INSIDE the backpack: label, figure and unpriced count each on
 -- a line of their own (`|n`), so a wrap never splits a money figure. `count` may ride the
 -- figure's line instead (the short form): pass it as `sameLine`.
@@ -576,7 +583,8 @@ local function oldestClause(addon, oldestAt)
     local age = addon:AgeSinceText(oldestAt, STILL_AGE)
     if type(age) ~= "string" then return nil end
     local broken = BBB.FormatLabel("BAG_OLDEST_PRICE", " · oldest price %s", "|n" .. age)
-    local words, rest = broken:gsub("^%s*·%s*", ""):gsub("[ \t]+|n", "|n"):match("^(.-)|n(.+)$")
+    local words, rest = broken:gsub(bagInk.leadingJoin(), ""):gsub("[ \t]+|n", "|n")
+        :match("^(.-)|n(.+)$")
     local split
     if words and words:find("%S") then
         split = "|n" .. bagInk.note(words) .. "|n" .. bagInk.note(rest)
@@ -644,7 +652,7 @@ function BBB:BagValueText()
     if okAge and type(clause) == "string" then
         local ageGap, ageWords = clause:match("^(%s*)(.-)$")
         ageSuffix = ageGap .. bagInk.note(ageWords)
-        local own = ageWords:gsub("^·%s*", "")
+        local own = ageWords:gsub(bagInk.leadingJoin(), "")
         ageOwnLine = "|n" .. bagInk.note(own)
         ageSplit = split
         -- The hover names the same age under the parts it qualifies.
@@ -786,7 +794,7 @@ function foot.tipIsOurs(owner)
     if type(tip) ~= "table" then return false end
     if type(tip.GetOwner) == "function" then
         local ok, current = pcall(tip.GetOwner, tip)
-        if ok and current ~= owner then return false end
+        if ok and BBB.PlainValue(current) ~= owner then return false end
     end
     return true
 end
@@ -1277,13 +1285,13 @@ local function setText(fs, text)
 end
 
 -- A stacked or short form with its LABEL broken after the brand, for a row narrower than
--- the label (several translations are), at the first " · " every locale's BAG_TOTAL_LABEL
--- carries. nil for a one-line form or a label with no separator.
+-- the label (several translations are), at the first join every locale's BAG_TOTAL_LABEL
+-- carries (BBB.JoinSeparator). nil for a one-line form or a label with no separator.
 local function brandBroken(form)
     if type(form) ~= "string" then return nil end
     local label, rest = form:match("^(.-)|n(.+)$")
     if not label then return nil end
-    local brand, name = label:match("^(.-) · (.+)$")
+    local brand, name = label:match("^(.-)" .. BBB.JoinSeparator():gsub("%p", "%%%0") .. "(.+)$")
     if not brand or brand == "" then return nil end
     return brand .. "|n" .. name .. "|n" .. rest
 end

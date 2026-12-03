@@ -3414,8 +3414,9 @@ end
 
 -- Every assignment judged by the walk, when they are few enough: held stock makes choosing
 -- where to spend it a knapsack, which no local search settles exactly. The feasible one of
--- the lowest objective, ties to the least recipe ids from the first point; nil when there
--- are too many or none is feasible.
+-- the lowest objective, ties to the least recipe ids from the first point; where none is,
+-- the same over the longest first run of points some assignment serves, the rest a gap,
+-- inside the same work again; nil when there are too many or none is feasible.
 local function exhaustive(P)
     local N, options = P.N, P.options
     if P.barred then
@@ -3436,47 +3437,52 @@ local function exhaustive(P)
         if n > 0 then count = count * n end
         if count * N > EXACT_WORK then return nil end
     end
-    local idx, assign = {}, {}
-    for k = 1, N do
-        idx[k] = 1
-        assign[k] = options[k][1] or false
-    end
-    local best, bestObj
-    while true do
-        local W = walk(P, assign, false)
-        if W and isNum(W.obj) then
-            local keep = not best or lessThan(W.obj, bestObj)
-            if not keep and not lessThan(bestObj, W.obj) then
-                for k = 1, N do
-                    local a, b = assign[k], best[k]
-                    if a ~= b then
-                        keep = a and (not b or a.id < b.id)
-                        break
+    local work = 0
+    for upto = N, 1, -1 do
+        local idx, assign = {}, {}
+        for k = 1, N do
+            idx[k] = 1
+            assign[k] = k <= upto and options[k][1] or false
+        end
+        local best, bestObj
+        while true do
+            work = work + N
+            local W = walk(P, assign, false)
+            if W and isNum(W.obj) then
+                local keep = not best or lessThan(W.obj, bestObj)
+                if not keep and not lessThan(bestObj, W.obj) then
+                    for k = 1, N do
+                        local a, b = assign[k], best[k]
+                        if a ~= b then
+                            keep = a and (not b or a.id < b.id)
+                            break
+                        end
                     end
                 end
-            end
-            if keep then
-                best, bestObj = {}, W.obj
-                for k = 1, N do best[k] = assign[k] end
-            end
-        end
-        local k = N
-        while k >= 1 do
-            local opts = options[k]
-            if #opts > 1 then
-                if idx[k] < #opts then
-                    idx[k] = idx[k] + 1
-                    assign[k] = opts[idx[k]]
-                    break
+                if keep then
+                    best, bestObj = {}, W.obj
+                    for k = 1, N do best[k] = assign[k] end
                 end
-                idx[k] = 1
-                assign[k] = opts[1]
             end
-            k = k - 1
+            local k = upto
+            while k >= 1 do
+                local opts = options[k]
+                if #opts > 1 then
+                    if idx[k] < #opts then
+                        idx[k] = idx[k] + 1
+                        assign[k] = opts[idx[k]]
+                        break
+                    end
+                    idx[k] = 1
+                    assign[k] = opts[1]
+                end
+                k = k - 1
+            end
+            if k < 1 then break end
         end
-        if k < 1 then break end
+        if best or work > EXACT_WORK then return best end
     end
-    return best
+    return nil
 end
 
 -- A route that is always feasible: each point its cheapest recipe whose reagents need no

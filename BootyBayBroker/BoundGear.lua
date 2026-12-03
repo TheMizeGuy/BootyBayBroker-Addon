@@ -331,19 +331,22 @@ local function questFlag(bag, slot)
     return id > 0
 end
 
--- Whether the slot's own tooltip data holds a line that opens on the client's Equip: text:
--- nil where the read is absent, raises, answers a secret or the item has not loaded.
+-- Whether the slot's own tooltip data holds a line that opens on the client's Equip: text,
+-- and whether one opens on its Use: text, which a spell read that answers nothing cannot
+-- rule out: nil where the read is absent, raises, answers a secret or the item has not loaded.
 local function equipLine(bag, slot)
     local tips = rawget(_G, "C_TooltipInfo")
     local read = type(tips) == "table" and rawget(tips, "GetBagItem") or nil
     local trigger = plain(rawget(_G, "ITEM_SPELL_TRIGGER_ONEQUIP"))
     if not callable(read) or type(trigger) ~= "string" or trigger == "" then return nil end
+    local onUse = plain(rawget(_G, "ITEM_SPELL_TRIGGER_ONUSE"))
+    if type(onUse) ~= "string" or onUse == "" then onUse = nil end
     local ok, raw = pcall(read, bag, slot)
     local data = ok and plain(raw) or nil
     local lines = type(data) == "table" and plain(data.lines) or nil
     if type(lines) ~= "table" or #lines == 0 then return nil end
     local loading = plain(rawget(_G, "RETRIEVING_ITEM_INFO"))
-    local found = false
+    local found, used = false, false
     for i = 1, #lines do
         local line = plain(lines[i])
         if type(line) ~= "table" then return nil end
@@ -352,10 +355,11 @@ local function equipLine(bag, slot)
             text = plain(text)
             if type(text) ~= "string" then return nil end
             if text:sub(1, #trigger) == trigger then found = true end
+            if onUse and text:sub(1, #onUse) == onUse then used = true end
         end
         if i == 1 and (type(text) ~= "string" or text == "" or text == loading) then return nil end
     end
-    return found
+    return found, used
 end
 
 -- The kept list as a set, or nil where it cannot be read.
@@ -427,7 +431,9 @@ function G.piece(slot, memo)
     local bag, at = number(slot.bag), number(slot.slot)
     if bag ~= nil and at ~= nil then
         piece.inSet = inSet(bag, at, id)
-        piece.equip = equipLine(bag, at)
+        local useLine
+        piece.equip, useLine = equipLine(bag, at)
+        if useLine then piece.use = true end
         local quest = questFlag(bag, at)
         local bind = facts.bind
         if quest == true or bind == BIND_QUEST then

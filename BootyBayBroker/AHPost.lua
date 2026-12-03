@@ -2514,12 +2514,25 @@ local function isLocalUid(uid)
     return type(uid) == "string" and uid:sub(1, #LOCAL_UID_PREFIX) == LOCAL_UID_PREFIX
 end
 
--- How many units the row still means to post: its stack times its stack count, less
--- what a plan row has already listed this visit. A bag row is re-derived from the
--- bags after every post, so its shape is already what is left.
+-- What a plan row's task has the lane list in all: its stack times its stack count, and
+-- never more than the task's qty, which the wire ties to neither.
+local function planTotal(row)
+    local total = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+    local asked = type(row.action) == "table" and positiveInt(row.action.qty) or nil
+    if asked ~= nil and asked < total then total = asked end
+    return total
+end
+
+-- How many units the row still means to post: a plan row's total (planTotal) less what it
+-- has already listed this visit. A bag row is re-derived from the bags after every post,
+-- so its shape is already what is left.
 local function leftQuantity(row)
-    local left = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
-    if not isLocalUid(row.taskUid) then left = left - (tonumber(row.posted) or 0) end
+    local left
+    if isLocalUid(row.taskUid) then
+        left = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+    else
+        left = planTotal(row) - (tonumber(row.posted) or 0)
+    end
     if left < 0 then left = 0 end
     return left
 end
@@ -4371,7 +4384,7 @@ local function bagGroups(self)
 end
 
 -- What a plan row still means to post and the identity it draws on: a row with an
--- action block, its stack times its stack count, and a preview away from the house (the
+-- action block, its total (planTotal), and a preview away from the house (the
 -- block is withheld until it opens), its task's quantity under the item it names; each
 -- less what its task has already listed at this revision (`posted`, or a preview's
 -- `listedPrior`). nil for a row that holds nothing — a task the choke refused will not
@@ -4380,7 +4393,7 @@ local function planWant(row)
     local key, want
     if row.action and row.itemId then
         key = identityKey(row.itemId, row.variant)
-        want = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+        want = planTotal(row)
     elseif row.displayItemId and (row.preview or row.reason == "house_closed") then
         key = identityKey(row.displayItemId, nil)
         want = positiveInt(row.qty) or 0
@@ -8751,7 +8764,7 @@ function steps.checkBags(self, row, opts, press)
     -- still owed, and a commodity lists its remainder in one call. A bag row is
     -- re-derived after every post.
     if not localRow then
-        wanted = wanted - (tonumber(row.posted) or 0)
+        wanted = planTotal(row) - (tonumber(row.posted) or 0)
         if stackSize * numStacks > wanted then
             commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
         end
@@ -9053,6 +9066,11 @@ function BBB:AHPostConfirm(taskUid, opts)
     if attempt ~= nil and not attempt.done and attempt.awaiting then
         retireHeld(self, attempt, attempt.taskUid == taskUid)
     end
+    -- A post whose window still waits on the game is settled on what it saw before this one
+    -- opens: its result is written (unknown where no listing showed yet, its count and its
+    -- cap hold kept), and a read showing its listing later counts it as the earlier post's
+    -- (unshownOf), never as this one's.
+    if attempt ~= nil and not attempt.done then settleAttempt(self) end
 
     -- The attempt receipt goes out BEFORE the protected call, because after it the
     -- only honest thing to say is "we do not know": it is the record that an
@@ -9208,17 +9226,21 @@ function BBB:AHPostConfirm(taskUid, opts)
         return false, rowWord, result.refusal
     end
 
-    releaseRow(row)
-    -- A post the client refused inside its own call, whose error closed the window
-    -- already, listed nothing.
-    if not (pending.done and pending.outcome == "failed") then
-        notePosted(self, row, pending.quantity, pending)
-        steps.rememberPost(self, pending)
-    end
+    -- The window's deadline is armed whatever this bookkeeping does, a raise included.
+    local noted, noteError = pcall(function()
+        releaseRow(row)
+        -- A post the client refused inside its own call, whose error closed the window
+        -- already, listed nothing.
+        if not (pending.done and pending.outcome == "failed") then
+            notePosted(self, row, pending.quantity, pending)
+            steps.rememberPost(self, pending)
+        end
+    end)
     if stillOpen() then
         attempt.depositCopper = prepared.depositCopper
         armWindowDeadline(self, pending)
     end
+    if not noted then error(noteError, 0) end
     return true, result
 end
 

@@ -4619,7 +4619,11 @@ function F.stampLeave(owner)
     if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
     if type(tip.GetOwner) == "function" then
         local ok, current = pcall(tip.GetOwner, tip)
-        if ok and current ~= nil and current ~= owner then return end
+        -- An owner the client will not name is not ours to hide.
+        if ok and current ~= nil then
+            current = BBB.PlainValue(current)
+            if current == nil or current ~= owner then return end
+        end
     end
     if type(tip.FadeOut) == "function" and pcall(tip.FadeOut, tip) then return end
     pcall(tip.Hide, tip)

@@ -342,7 +342,10 @@ local function castPending()
     if getter == nil then return nil end
     local ok, value = pcall(getter)
     if not ok then return nil end
-    return value and true or false
+    -- A secret answer says nothing, and a truth test of one raises: only the client's own
+    -- predicate (`secret`) reads the raw answer.
+    if secret(value) then return nil end
+    return BBB.PlainValue(value) and true or false
 end
 
 -- Model B's second precondition: whose cursor is pending. `SpellIsTargeting` says a
@@ -379,7 +382,8 @@ local function ourCastPending(spellId)
     if getter == nil or spellId == nil then return nil end
     local ok, value = pcall(getter, spellId)
     if not ok then return nil end
-    return value and true or false
+    if secret(value) then return nil end
+    return BBB.PlainValue(value) and true or false
 end
 
 -- The mechanic this client offers for `spellId` (a member of `BBB.DESTROY_MECHANICS`),

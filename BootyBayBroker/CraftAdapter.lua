@@ -212,6 +212,11 @@ local STOP_TEXT = {
             "you carry %d %s; this craft needs %d.", tonumber(diff.now), name,
             tonumber(diff.was))
     end,
+    -- A recipe the client did not list whole at the click: what it would consume is unknown.
+    ["9b"] = function(diff)
+        if diff.field ~= "unread" then return nil end
+        return label("CRAFT_BOM_MATS_UNREADABLE", "the game did not list what this takes.")
+    end,
     -- The lock's mark and the material a carried stack of which is locked.
     ["9a"] = function(diff)
         local itemId = tonumber(tostring(diff.field or ""):match("^i:(%d+)"))
@@ -917,11 +922,13 @@ local function recordProgress(self, taskUid, revision, crafts)
     if store == nil then return crafts end
     local qty = craftsDone(self, taskUid, revision) + crafts
     store[taskUid] = { revision = revision, qty = qty }
-    -- Pruned only against a plan that answered: an expired plan or an unusable clock
-    -- answers no list, and the same tasks resident again must still read as done.
+    -- Pruned only against a plan that answered and lists every task it holds: an expired plan
+    -- or an unusable clock answers no list, a task the plan holds but cannot show (blocked,
+    -- malformed, unsupported) is not on it, and the same tasks resident again must still read
+    -- as done.
     if not callable(self.WorkflowTasks) then return qty end
-    local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return qty end
+    local ok, tasks, hidden = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" or hidden ~= 0 then return qty end
     local live = {}
     for index = 1, #tasks do
         local row = tasks[index]
@@ -1007,6 +1014,50 @@ local function ledgerRow(self, details)
     return stored == true, word
 end
 
+-- The client's own material list for the recipe at the address the call is made with
+-- (`BBB:CraftReadRecipe`): `{ { id, qty, alternatives } }` and whether it read whole, or
+-- nil where the client answered nothing. The lock and the materials are asked over what the
+-- game consumes, never only over the list a request carries.
+local function clientReagents(self, family, ref)
+    if ref == nil or not callable(self.CraftReadRecipe) then return nil, false end
+    local ok, record = pcall(self.CraftReadRecipe, self, family, ref)
+    if not ok or type(record) ~= "table" or type(record.reagents) ~= "table" then
+        return nil, false
+    end
+    local list = {}
+    for _, entry in ipairs(record.reagents) do
+        local id = type(entry) == "table" and positiveInt(entry.itemId) or nil
+        if id ~= nil then
+            list[#list + 1] = { id = id, qty = positiveInt(entry.qty),
+                alternatives = entry.alternatives }
+        end
+    end
+    return list, record.readable == true and #list == #record.reagents
+end
+
+-- Whether a request's materials, less the optional ones the call is never handed, are the
+-- client's own, item for item and count for count (a variant suffix names its base item).
+local function sameMaterials(reagents, client)
+    local left = {}
+    for _, entry in ipairs(client) do
+        if entry.qty == nil or entry.alternatives ~= nil then return false end
+        left[entry.id] = (left[entry.id] or 0) + entry.qty
+    end
+    for i = 1, #reagents do
+        local entry = reagents[i]
+        if type(entry) == "table" and entry.o ~= true then
+            local id = type(entry.k) == "string" and tonumber(entry.k:match("^i:(%d+)")) or nil
+            local qty = positiveInt(entry.q)
+            if id == nil or qty == nil then return false end
+            left[id] = (left[id] or 0) - qty
+        end
+    end
+    for _, count in pairs(left) do
+        if count ~= 0 then return false end
+    end
+    return true
+end
+
 -- ── The PLAN lane's four, and what the shared half needs from them ──────────
 -- The two lanes differ in exactly these four conditions, so conditions 5-14 stay one body
 -- reading one `inputs` table. Returns `inputs`, or nil with the wire word and a
@@ -1088,6 +1139,11 @@ local function planInputs(self, request)
         return nil, "wrong_realm", { condition = 4, field = "realm" }
     end
 
+    -- A cast limit that is there and no positive whole number stops the press: read as none,
+    -- it would let the batch run past the one the press stated.
+    if request.castLimit ~= nil and positiveInt(request.castLimit) == nil then
+        return nil, "validation_failed"
+    end
     local recipe = type(action.recipe) == "table" and action.recipe or nil
     local stamps = self:WorkflowReceiptStamps(uid, live or shown) or {}
     return {
@@ -1141,6 +1197,12 @@ local function localInputs(self, request)
             return nil, "validation_failed"
         end
         reagents[index] = { k = itemKey, q = qty, o = entry.o == true }
+    end
+
+    -- A quantity or a cast limit that is there and not a count stops the press, as above.
+    if (request.qty ~= nil and readCount(request.qty) == nil)
+        or (request.castLimit ~= nil and positiveInt(request.castLimit) == nil) then
+        return nil, "validation_failed"
     end
 
     -- No `taskUid` and no `planSequence` below: every receipt this file writes is guarded
@@ -1325,8 +1387,8 @@ local function revalidate(self, request)
             { condition = 14, field = "casts", now = casts })
     end
 
-    -- 9a. No material the item lock holds (`lockStopId`). An optional material, which the
-    --     call is never handed, is not asked.
+    -- 9a. No material the item lock holds (`lockStopId`), of the request's list or of the
+    --     client's own. An optional material, which the call is never handed, is not asked.
     local reagents = inputs.reagents
     for i = 1, #reagents do
         local entry = reagents[i]
@@ -1334,6 +1396,19 @@ local function revalidate(self, request)
             local id = tonumber(entry.k:match("^i:(%d+)"))
             if id ~= nil and lockStopId(id, writeFamily, true) then
                 return stop("player_locked", { condition = "9a", field = entry.k })
+            end
+        end
+    end
+    local client, whole = clientReagents(self, writeFamily,
+        writeFamily == "modern" and spellId or index)
+    for _, entry in ipairs(client or {}) do
+        local ids = { entry.id }
+        for _, other in ipairs(type(entry.alternatives) == "table" and entry.alternatives or {}) do
+            ids[#ids + 1] = positiveInt(other)
+        end
+        for _, id in ipairs(ids) do
+            if lockStopId(id, writeFamily, true) then
+                return stop("player_locked", { condition = "9a", field = "i:" .. id })
             end
         end
     end
@@ -1382,6 +1457,16 @@ local function revalidate(self, request)
             { condition = 13, field = "latch", now = latchReason })
     end
 
+    -- 9b, asked last: the client's recipe read whole, and the request's materials the ones it
+    --     consumes. A slot it did not read may take a locked stack, and a list compiled against
+    --     another recipe is not crafted.
+    if not whole then
+        return stop("revalidation_diff", { condition = "9b", field = "unread" })
+    end
+    if not sameMaterials(reagents, client) then
+        return stop("revalidation_diff", { condition = "9b", field = "reagents" })
+    end
+
     return {
         lane = inputs.lane,
         request = inputs.request,
@@ -1402,6 +1487,7 @@ local function revalidate(self, request)
         casts = casts,
         castLimit = inputs.castLimit,
         reagents = reagents,
+        clientReagents = client,
         snapshot = shot,
         asOf = frameClock(),
     }, nil, nil
@@ -1596,6 +1682,17 @@ local function stopIsOurs(unit, guid, spellId)
     return guid == started
 end
 
+-- How much of the named product the bags gained since the batch's snapshot; nil where the
+-- batch names none or the bags cannot be read.
+local function productGained(row)
+    if row.outputItemId == nil or type(row.snapshot) ~= "table" then return nil end
+    local ok, after = pcall(BBB.CraftContainerSnapshot, BBB)
+    if not ok or type(after) ~= "table" or type(after.byId) ~= "table" then return nil end
+    local before = type(row.snapshot.byId) == "table" and row.snapshot.byId[row.outputItemId]
+        or 0
+    return (after.byId[row.outputItemId] or 0) - before
+end
+
 -- Whether the last cast's product has landed, so the batch may settle on its completion.
 -- A one-cast batch takes any bag change in the window; a batch waits until the bags settled
 -- once per cast or the named product is there in full (an earlier cast's change would book
@@ -1603,13 +1700,43 @@ end
 local function lastLotLanded(row)
     if row.casts <= 1 then return row.sawBags == true end
     if (row.bagRounds or 0) >= row.casts then return true end
-    if row.outputItemId == nil or type(row.snapshot) ~= "table" then return false end
+    local gained = productGained(row)
+    return gained ~= nil and gained >= row.casts * (row.outputQtyPerCraft or 1)
+end
+
+-- How many crafts' materials have left the carried bags since the batch's snapshot, where every
+-- material the request names counts the same; nil where they disagree (one drawn from a bank,
+-- saved by the craft or used elsewhere), where it names none or the bags cannot be read.
+local function materialCasts(row)
+    local list = row.reagents
+    if type(list) ~= "table" or type(row.snapshot) ~= "table" then return nil end
     local ok, after = pcall(BBB.CraftContainerSnapshot, BBB)
-    if not ok or type(after) ~= "table" or type(after.byId) ~= "table" then return false end
-    local before = type(row.snapshot.byId) == "table" and row.snapshot.byId[row.outputItemId]
-        or 0
-    local gained = (after.byId[row.outputItemId] or 0) - before
-    return gained >= row.casts * (row.outputQtyPerCraft or 1)
+    if not ok or type(after) ~= "table" then return nil end
+    local casts = nil
+    for i = 1, #list do
+        local entry = list[i]
+        local qty = type(entry) == "table" and entry.o ~= true and positiveInt(entry.q) or nil
+        if qty ~= nil then
+            local gone = math.floor((carriedFor(row.snapshot, entry.k) - carriedFor(after, entry.k)) / qty)
+            if casts == nil then casts = gone elseif gone ~= casts then return nil end
+        end
+    end
+    return casts
+end
+
+-- Whether a batch the client stopped may settle. Where its materials and its item both show more
+-- crafts than the client reported, a report is still to come and settles the batch; where both
+-- show exactly the reported crafts, the batch is whole, however its bag rounds came. Otherwise
+-- the bags have settled once per reported cast.
+local function stoppedLanded(row)
+    local made = materialCasts(row)
+    local gained = made ~= nil and productGained(row) or nil
+    if gained ~= nil then
+        local lot = row.completed * (row.outputQtyPerCraft or 1)
+        if made > row.completed and gained > lot then return false end
+        if made == row.completed and gained == lot then return true end
+    end
+    return (row.bagRounds or 0) >= row.completed
 end
 
 -- Each counted cast pushes the deadline a cast's length plus the observation timeout past
@@ -1627,9 +1754,18 @@ end
 -- in either order, so this keeps the last few counted cast GUIDs beside the pending lane.
 local PLAN_CASTS_KEPT = 8
 local planCasts = {}
+-- A counted plan cast whose GUID the client handed back unreadable: its spell and the frame it
+-- was heard in, which is the frame the cast watch hears the same event in.
+local planCastUnnamed = { spell = nil, at = nil }
 
-local function rememberPlanCast(guid)
-    if pending == nil or pending.lane ~= "plan" or guid == nil or secret(guid) then return end
+local function rememberPlanCast(guid, spellId)
+    if pending == nil or pending.lane ~= "plan" then return end
+    if guid == nil or secret(guid) then
+        -- Known again by its spell alone, so a cast whose spell cannot be read is not kept.
+        local spell = readableNumber(spellId)
+        if spell ~= nil then planCastUnnamed.spell, planCastUnnamed.at = spell, frameClock() end
+        return
+    end
     planCasts[#planCasts + 1] = guid
     if #planCasts > PLAN_CASTS_KEPT then table.remove(planCasts, 1) end
 end
@@ -1661,7 +1797,7 @@ local function onObserveEvent(_, event, a1, a2, a3)
             -- A batch the client stopped short of its count (`stopped`, below)
             -- settles once the bags have settled once per cast it reported.
             if pending.completed >= pending.casts
-                or (pending.stopped and pending.bagRounds >= pending.completed) then
+                or (pending.stopped and stoppedLanded(pending)) then
                 BBB:CraftSettle()
             end
         end
@@ -1689,11 +1825,12 @@ local function onObserveEvent(_, event, a1, a2, a3)
         -- The cast that ran is over: the next cast of the batch names itself with its
         -- own START, and a stop before that is our next call failing to begin.
         pending.castGUID = nil
-        rememberPlanCast(a2)
+        rememberPlanCast(a2, a3)
         -- A batch whose last lot already landed settles HERE, which is the order a
         -- client that reports the cast late takes; one whose bags have not moved
         -- waits for the branch above, backstopped by the read-time deadline.
-        if pending.completed >= pending.casts and lastLotLanded(pending) then
+        if (pending.completed >= pending.casts and lastLotLanded(pending))
+            or (pending.stopped and stoppedLanded(pending)) then
             BBB:CraftSettle()
             return
         end
@@ -1718,8 +1855,8 @@ local function onObserveEvent(_, event, a1, a2, a3)
         pending.sawSignal = true
         -- The end of every modern batch, fired in the last cast's frame before its product
         -- reaches the bags (Blizzard's crafting page takes its cast bar down here). After a
-        -- reported cast it only marks the batch ending; the next bag update settles it. A
-        -- stop before any cast is a cancelled batch.
+        -- reported cast it only marks the batch ending; a later bag update settles it
+        -- (`stoppedLanded`). A stop before any cast is a cancelled batch.
         if pending.completed > 0 then
             pending.stopped = true
             return
@@ -1842,7 +1979,7 @@ function BBB:CraftTaskCanRun(task)
     local revision = type(task) == "table" and task.taskRevision or nil
     -- The row's own cast limit, so the batch this answers with is the batch the
     -- press will make rather than the ceiling's.
-    local limit = type(task) == "table" and positiveInt(task.castLimit) or nil
+    local limit = type(task) == "table" and task.castLimit or nil
     if type(uid) ~= "string" then return false, "validation_failed" end
     if not callable(self.ActionFamilyEnabled) then return false, "adapter_unsupported" end
     local ok, enabled = pcall(self.ActionFamilyEnabled, self, FAMILY)
@@ -1897,11 +2034,22 @@ local refusalVerdict = ActionKit.refusalVerdict
 local function performCraft(family, resolved)
     -- The lock asked again beside the call, so no reordering above can reach a craft over a
     -- material it holds. The third answer says it stopped.
+    local ids = {}
     for _, entry in ipairs(type(resolved.reagents) == "table" and resolved.reagents or {}) do
         local id = type(entry) == "table" and entry.o ~= true and type(entry.k) == "string"
             and tonumber(entry.k:match("^i:(%d+)")) or nil
-        if id ~= nil and (BBB.Containers.playerHeldKey("i:" .. id)
-            or (craftsFromBanks(family) and awayLocked(id, true))) then
+        if id ~= nil then ids[#ids + 1] = id end
+    end
+    for _, entry in ipairs(type(resolved.clientReagents) == "table" and resolved.clientReagents
+        or {}) do
+        ids[#ids + 1] = entry.id
+        for _, other in ipairs(type(entry.alternatives) == "table" and entry.alternatives or {}) do
+            ids[#ids + 1] = positiveInt(other)
+        end
+    end
+    for _, id in ipairs(ids) do
+        if BBB.Containers.playerHeldKey("i:" .. id)
+            or (craftsFromBanks(family) and awayLocked(id, true)) then
             return false, false, true
         end
     end
@@ -2017,6 +2165,8 @@ local function commit(self, prepared)
         recipeName = resolved.recipeName,
         spellId = resolved.spellId,
         snapshot = resolved.snapshot,
+        -- Read by `stoppedLanded` to tell a craft not yet reported from a proc.
+        reagents = resolved.reagents,
         completed = 0,
         failed = false,
         interrupted = false,
@@ -2106,13 +2256,19 @@ end
 --- also counts down the player's own queued row for the same recipe. A window past its
 --- deadline claims no new cast, whether or not a read has closed it yet.
 function BBB:CraftCastIsPlanLane(spellId, castGUID)
-    if castGUID ~= nil and not secret(castGUID) then
+    local id = readableNumber(spellId)
+    local named = castGUID ~= nil and not secret(castGUID)
+    -- A cast with neither a spell nor a GUID that can be read is nobody's.
+    if id == nil and not named then return false end
+    if named then
         for index = 1, #planCasts do
             if planCasts[index] == castGUID then return true end
         end
+    elseif planCastUnnamed.at ~= nil and planCastUnnamed.at == frameClock()
+        and planCastUnnamed.spell ~= nil and id == planCastUnnamed.spell then
+        return true
     end
     if pending == nil or pending.lane ~= "plan" or windowLapsed() then return false end
-    local id = readableNumber(spellId)
     return pending.spellId == nil or id == nil or id == pending.spellId
 end
 

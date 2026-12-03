@@ -546,8 +546,10 @@ function F.resumed()
     if source == SOURCE then
         pcall(stop, SOURCE)
     elseif source == FARM then
-        local okAt, at = pcall(BBB.FarmAt, BBB, plain(uiMap), plain(x), plain(y))
-        if F.farmsOff() or not (okAt and at == true) then pcall(stop, FARM) end
+        -- Asked of the yields only where Farms is on: FarmAt opens the document in use.
+        local okAt, at = false, false
+        if not F.farmsOff() then okAt, at = pcall(BBB.FarmAt, BBB, plain(uiMap), plain(x), plain(y)) end
+        if not (okAt and at == true) then pcall(stop, FARM) end
     end
 end
 

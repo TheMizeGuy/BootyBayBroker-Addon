@@ -2028,7 +2028,7 @@ local SALE_HAZARD_FRAMES = {
     "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame", "AuctionHouseFrame",
     "AuctionFrame", "ItemUpgradeFrame", "ObliterumForgeFrame", "ChallengesKeystoneFrame",
     "AzeriteRespecFrame", "RuneforgeFrame", "ScrappingMachineFrame", "ItemInteractionFrame",
-    "VoidStorageFrame", "ItemSocketingFrame",
+    "VoidStorageFrame", "ItemSocketingFrame", "ProfessionsCustomerOrdersFrame",
 }
 
 -- The interactions that take a bag click whether or not their frame is drawn, by
@@ -2037,7 +2037,7 @@ local SALE_HAZARD_INTERACTIONS = {
     "TradePartner", "Banker", "GuildBanker", "CharacterBanker", "AccountBanker",
     "MailInfo", "Auctioneer", "BlackMarketAuctioneer", "VoidStorageBanker",
     "ObliterumForge", "ScrappingMachine", "AzeriteRespec", "ItemInteraction",
-    "LegendaryCrafting", "ItemUpgrade",
+    "LegendaryCrafting", "ItemUpgrade", "ProfessionsCustomerOrder", "ProfessionsCustomerOrders",
 }
 
 -- The legacy slot tuple's sixth return (lootable), passed through.

@@ -7,8 +7,8 @@
 -- nobody observed, so the graph draws a gap rather than a zero balance.
 --
 -- The series lives in the per-character SavedVariables file (decision 18), is recorded
--- whatever the player shares, and is never uploaded: the helper reads none of it. It
--- touches no client API; every reading arrives already refused or accepted by its writer.
+-- whatever the player shares, and is never uploaded: the helper reads none of it. Its one
+-- client read is the realm's clock, which a reading may not be stamped ahead of.
 
 local _, BBB = ...
 
@@ -316,6 +316,18 @@ end
 
 -- ── The writer ──────────────────────────────────────────────────────────────
 
+-- How far a reading may be stamped past the realm's clock as it is filed.
+local CLOCK_LEAD_SECONDS = 60
+
+-- The realm's own clock (GetServerTime), or nil where it answers nothing usable. Not
+-- BBB:ServerNow, which falls back to the PC's clock: a reading that clock stamped days ahead
+-- would move `last` past every later reading, and writeCell refuses each of those.
+local function realmClock()
+    local seconds = BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetServerTime")))
+    if type(seconds) == "number" and seconds > 0 and seconds < math.huge then return seconds end
+    return nil
+end
+
 -- The character's series key: GetCharacterKey's, else on Retail and WoW Forever the same
 -- spelling under the known realm. The series is this computer's own history and never
 -- uploaded, so a realm the session knows without keying an upload by it may key a cell.
@@ -339,6 +351,8 @@ end
 function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
     if not validCopper(copper) then return nil end
     if not validIndex(at) then return nil end
+    local realm = realmClock()
+    if not realm or at > realm + CLOCK_LEAD_SECONDS then return nil end
     local key = seriesKey(self)
     if not key then return nil end
     local store = seriesStore(self)

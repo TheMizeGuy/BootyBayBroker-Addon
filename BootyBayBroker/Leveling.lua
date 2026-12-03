@@ -5415,10 +5415,21 @@ function M.keepMap()
     for _, list in ipairs(M.keepLists) do
         for lineId in pairs(list) do vms[lineId] = M.keepVm(lineId) end
     end
+    -- Each profession's keep is counted apart: one that raises adds none of its half-summed
+    -- count and keeps its last whole one until a change is heard.
     if on then
         state.ctx = {}
+        state.lines = state.lines or {}
         for _, p in ipairs(ask(BBB.LevelingProfessions, BBB) or {}) do
-            pcall(M.keepLine, p, need)
+            local own = {}
+            if pcall(M.keepLine, p, own) then
+                state.lines[p.line or 0] = own
+            else
+                own = state.lines[p.line or 0] or {}
+            end
+            for item, entry in pairs(own) do
+                M.keepAdd(need, item, entry.count, entry.line, entry.name)
+            end
         end
         state.ctx = nil
     end

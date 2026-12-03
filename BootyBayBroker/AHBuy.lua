@@ -497,18 +497,18 @@ end
 
 -- How many of a modern row's units are for sale to us, by the search adapter's own rule
 -- (`BBB:AHSearchModernRowShare`: the client's flags, its count of this character's units
--- and the name walk), so the re-read and the fill read a row exactly as the ranker that
--- offered it did. Answers whether none of it is, and how many are. A tier whose owner
--- went unread is not bought, and neither is a row the rule cannot read.
+-- and the name walk), so the addressed re-read reads a row exactly as the ranker that
+-- offered it did. Answers whether none of it is, how many are, and whether the rule could
+-- not read it at all (then none is).
 local function modernRowShare(self, info, commodity)
     local ok, own, competing, unread = pcall(self.AHSearchModernRowShare, self, info,
         commodity)
+    if not ok then return true, 0, true end
     competing = tonumber(competing)
-    if not ok or own ~= false or unread or competing == nil or competing <= 0 then
-        return true, 0
-    end
+    if own ~= false or unread or competing == nil or competing <= 0 then return true, 0 end
     return false, competing
 end
+
 
 local function validIndex(value)
     local index = tonumber(value)
@@ -599,7 +599,10 @@ local function readModernCommodityRow(self, indexOnPage, row)
     local quantity = tonumber(info.quantity)
     local unit = tonumber(info.unitPrice)
     if not quantity or not unit or not productSafe(unit, quantity) then return nil end
-    local own, competing = modernRowShare(self, info, true)
+    local own, competing, unreadable = modernRowShare(self, info, true)
+    -- A share the rule cannot read is not called the player's own here: the fill holds the
+    -- tier as an answer it cannot read.
+    if unreadable then own, competing = false, quantity end
     local count = own and quantity or competing
     return {
         itemId = itemId,
@@ -640,39 +643,70 @@ local eligibleReads = 0
 local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
     local ns = modernNamespace()
     if not ns or not callable(ns.GetNumCommoditySearchResults)
-        or not callable(ns.GetCommoditySearchResultInfo) then
+        or not callable(ns.GetCommoditySearchResultInfo) or not callable(self.AHSearchBuyWalk) then
         return nil, "unsupported_client"
     end
     local okCount, count = guarded(ns.GetNumCommoditySearchResults, itemId)
     local rows = okCount and (tonumber(count) or 0) or 0
     local ceiling = math.max(1, math.floor(tonumber(BBB.AH_BUY_COMMODITY_MAX_ROWS) or 200))
-    local units, eligible, ownUnits, aboveCap = {}, 0, 0, 0
-    for position = 1, math.min(rows, ceiling) do
+    local units, eligible, ownUnits, aboveCap, cheapestOver = {}, 0, 0, 0, nil
+    -- Every tier read as the ranker read it for this lane (BBB:AHSearchBuyWalk): this
+    -- character's own skipped, other sellers' units counted, and no unit at or past the
+    -- cheapest price the walk holds part of a fill, since the server fills from the cheapest.
+    local walk = self:AHSearchBuyWalk()
+    local read = math.min(rows, ceiling)
+    for position = 1, read do
         eligibleReads = eligibleReads + 1
         local ok, info = guarded(ns.GetCommoditySearchResultInfo, itemId, position)
-        if ok and type(info) == "table" then
-            local unit = tonumber(info.unitPrice)
-            local quantity = tonumber(info.quantity)
-            if unit and quantity and unit > 0 and quantity > 0 then
-                if unit > capCopper then
-                    aboveCap = aboveCap + quantity
-                else
-                    local own, competing = modernRowShare(self, info, true)
-                    if own then
-                        ownUnits = ownUnits + quantity
-                    else
-                        ownUnits = ownUnits + (quantity - competing)
-                        eligible = eligible + competing
-                        units[#units + 1] = { unit = unit, quantity = competing, at = position }
-                    end
-                end
+        local class, open, unit, quantity = walk.row(ok and info or nil)
+        if class == "own" then
+            ownUnits = ownUnits + quantity
+        elseif class == "open" then
+            ownUnits = ownUnits + (quantity - open)
+            if unit > capCopper then
+                aboveCap = aboveCap + open
+                if cheapestOver == nil or unit < cheapestOver then cheapestOver = unit end
+            else
+                eligible = eligible + open
+                units[#units + 1] = { unit = unit, quantity = open, at = position }
             end
         end
     end
+    local heldFrom, tierFrom = walk.finish(rows, read)
+    local heldUnits, cheapestHeld = 0, nil
+    if heldFrom ~= nil then
+        local before = {}
+        heldUnits, eligible = eligible, 0
+        for _, entry in ipairs(units) do
+            if entry.unit < heldFrom then
+                before[#before + 1] = entry
+                eligible = eligible + entry.quantity
+            elseif cheapestHeld == nil or entry.unit < cheapestHeld then
+                cheapestHeld = entry.unit
+            end
+        end
+        heldUnits = heldUnits - eligible
+        units = before
+    end
     if eligible <= 0 then
-        -- Two different sentences, because they have two different answers: raise
-        -- your cap, or wait for somebody else to list.
-        if ownUnits > 0 and aboveCap == 0 then
+        -- The refusal names what stopped the fill: a hold before the other sellers' units
+        -- (`at`, the cheapest it stopped, under the max price or else over it) or with none,
+        -- as the account's tier where one holds them, else as an answer it cannot read; else
+        -- the max price over them; else this character's own listing alone.
+        local stop, at = nil, cheapestHeld
+        if heldUnits <= 0 and cheapestOver ~= nil and heldFrom ~= nil
+            and heldFrom <= cheapestOver then
+            at = cheapestOver
+        end
+        if at ~= nil or (heldFrom ~= nil and cheapestOver == nil
+            and (tierFrom ~= nil or ownUnits == 0)) then
+            stop = (tierFrom ~= nil and (at == nil or at >= tierFrom)) and "tier" or "read"
+        end
+        if stop == "tier" then
+            return nil, "own_auction_only", { ownUnits = ownUnits, held = true }
+        elseif stop == "read" then
+            return nil, "client_error", { field = "rows" }
+        elseif ownUnits > 0 and aboveCap == 0 then
             return nil, "own_auction_only", { ownUnits = ownUnits }
         end
         return nil, "over_cap_only",
@@ -1053,6 +1087,12 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.LocaleLabel("AH_BUY_LISTING_MOVED",
             "that listing changed while you were reading it; search again")
     elseif reason == "own_auction_only" then
+        -- A fill a tier of the account's other characters stopped (solveCommodityFill).
+        if type(detail) == "table" and detail.held == true then
+            return BBB.LocaleLabel("SHOP_BUY_HELD_TIER", "Another of your characters is selling"
+                .. " at the cheapest price; buy in the auction house's own window or cancel"
+                .. " that listing.")
+        end
         return BBB.LocaleLabel("AH_BUY_OWN_AUCTION",
             "that listing is your own")
     elseif reason == "over_delivery_unconfirmed" then
@@ -2889,6 +2929,7 @@ local function hearLate(event, first)
         if event == MONEY_EVENT then
             local paid = entry.money ~= nil and entry.money - money == row.totalCopper
             entry.money = money
+            if paid then entry.heard = true end
             if busy then entry.tainted = true elseif paid then entry.paid = true end
         elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and named ~= nil then
             if named == tonumber(row.auctionId) then
@@ -2897,6 +2938,7 @@ local function hearLate(event, first)
                 entry.tainted = true
             end
         elseif event == "ITEM_PURCHASED" and named ~= nil and named == tonumber(row.itemId) then
+            entry.heard = true
             if busy then entry.tainted = true else entry.itemNamed = true end
         end
         local item = row.itemId or false
@@ -2945,8 +2987,10 @@ local function watchLate(row)
         local waiting = false
         for _, held in ipairs(late.rows) do waiting = waiting or held == entry end
         releaseLate(entry)
-        -- Nothing in the watch named the purchase: the failure the house reported stood.
-        if waiting and row.lane == "local" and callable(BBB.WatchDealUnprovenReleased) then
+        -- Nothing in the watch named the purchase: the failure the house reported stood. A
+        -- payment of its total or its item named, too tangled to book, may still be it.
+        if waiting and not entry.heard and row.lane == "local"
+            and callable(BBB.WatchDealUnprovenReleased) then
             pcall(BBB.WatchDealUnprovenReleased, BBB, row.taskUid)
         end
     end)
@@ -3158,6 +3202,12 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
     -- MAY have moved. A PLAN task only: a line on the player's own list has no task
     -- for a task-lane receipt to be about, and its record is the line's own count.
     local isLocal = prepared.lane == "local"
+    -- The pending-action token, taken before anything of the attempt is written, so a raise
+    -- in it leaves no receipt and no open window behind. Set before the protected call so
+    -- the global `ADDON_ACTION_*` events are attributed to THIS call and to nothing else;
+    -- both spellings of the function name normalise to one token inside Bridge, so a client
+    -- reporting `C_AuctionHouse.PlaceAuctionBid` is still ours.
+    local token = self:ArmWorkflowAction(prepared.taskUid, callName)
     if not isLocal then
         receipt(self, "action_attempted", {
             planSequence = prepared.planSequence,
@@ -3221,12 +3271,8 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnAHBuyLogout")
     end
 
-    -- The pending-action token, set immediately before the protected call so the
-    -- global `ADDON_ACTION_*` events can be attributed to THIS call and to nothing
-    -- else. Both spellings of the function name normalise to one token inside
-    -- Bridge, so a client reporting `C_AuctionHouse.PlaceAuctionBid` is still ours.
     local pending = attempt
-    pending.token = self:ArmWorkflowAction(prepared.taskUid, callName)
+    pending.token = token
 
     buyCalls = buyCalls + 1
     -- ONE CALL. Not a loop, not a retry, not a queue drain: whatever the client
@@ -3905,6 +3951,23 @@ function BBB:AHBuyRefusedConfirm(taskUid, word)
     return true
 end
 
+--- Whether the lane's item attempt for `taskUid` has shown its purchase (refusalWatch.bought:
+--- a confirmation, the listing named ours or the purse moved) while its window is open, or its
+--- window closed confirmed (Retail and WoW Forever). A refusal heard then settles nothing, on
+--- the press as on the lane.
+function BBB:AHBuyAttemptShown(taskUid)
+    if not updatedClient(self) or taskUid == nil then return false end
+    local row = attempt
+    if row == nil then
+        -- The window closed confirmed before the press heard of it: the purchase happened.
+        local last = lastOutcome
+        return last ~= nil and last.taskUid == taskUid and last.commodity ~= true
+            and last.outcome == "confirmed"
+    end
+    if row.commodity or row.taskUid ~= taskUid then return false end
+    return refusalWatch.bought(row) == true
+end
+
 --- Whether the game's message gate admits a purchase's message now: the readiness read
 --- click two waits on, absent or raising read open.
 function BBB:AHBuyGateOpen()
@@ -4168,13 +4231,19 @@ function BBB:AHBuyCommit(request)
     if request.readOnly == true then return false, "client_error" end
     local calls = buyCalls
     request.committing = true
-    local ok, why, detail = commitPress(self, request)
-    if ok then fillStep.note(self, request) end
+    -- Every exit, a raise included, leaves the request as it came and gives back what D1
+    -- spent for a press that made no money call.
+    local done, ok, why, detail = pcall(function()
+        local a, b, c = commitPress(self, request)
+        if a then fillStep.note(self, request) end
+        return a, b, c
+    end)
     local pressed = request.unprovenPressed
     request.committing, request.unprovenPressed = nil, nil
     if pressed and buyCalls == calls and callable(self.WatchDealUnprovenReleased) then
         pcall(self.WatchDealUnprovenReleased, self, request.taskUid)
     end
+    if not done then error(ok, 0) end
     return ok, why, detail
 end
 

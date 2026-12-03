@@ -43,12 +43,15 @@ local MAX_SLOT_ALTERNATIVES = 7
 
 -- Both caps live in Constants.lua and are read at call time, so lowering one is a
 -- constant change; an unreadable cap answers zero and the store takes nothing.
+-- What the saved-file budget bills each at: a field may lower a cap, never raise it.
+local BILLED_SCHEMATICS, BILLED_REAGENTS = 2000, 8
+
 local function schematicCap()
-    return readCount(BBB.PROFESSIONS_MAX_OBSERVED_SCHEMATICS) or 0
+    return math.min(readCount(BBB.PROFESSIONS_MAX_OBSERVED_SCHEMATICS) or 0, BILLED_SCHEMATICS)
 end
 
 local function reagentCap()
-    return readCount(BBB.PROFESSIONS_MAX_SCHEMATIC_REAGENTS) or 0
+    return math.min(readCount(BBB.PROFESSIONS_MAX_SCHEMATIC_REAGENTS) or 0, BILLED_REAGENTS)
 end
 
 local function scanCeiling(options)
@@ -779,6 +782,7 @@ local function evictOne(state)
         if state.section.schematics[key] ~= nil and evictable(state, key) then
             state.section.schematics[key] = nil
             state.section.schematicsSeen[key] = nil
+            state.changed = true
             state.count = state.count - 1
             state.result.evicted = state.result.evicted + 1
             state.section.schematicsTruncated = true
@@ -790,6 +794,8 @@ end
 
 local function storeRow(state, row)
     local key = row.key
+    local text = encodeSchematic(row)
+    if state.section.schematics[key] ~= text then state.changed = true end
     if state.section.schematics[key] == nil then
         if state.count >= state.cap then
             if not evictOne(state) then
@@ -802,13 +808,28 @@ local function storeRow(state, row)
         end
         state.count = state.count + 1
     end
-    state.section.schematics[key] = encodeSchematic(row)
+    state.section.schematics[key] = text
     if state.stamp then
         state.section.schematicsSeen[key] = state.stamp
     else
         stampsHeld[key] = state.generation
     end
     return true
+end
+
+-- The store's generation, and the one at which a stored row's bytes last changed as far as this
+-- session saw: a capture that writes every row as it stood moves the first (each row's stamp
+-- names it) and not the second.
+local unchanged = { generation = nil, since = nil }
+
+--- The schematic store's generation as a reader of its rows sees it: it moves where a stored
+--- row was written, changed or taken, not where a capture wrote each row back as it stood.
+--- nil where there is no store.
+function BBB:CraftSchematicsChangedAt()
+    local section = professionsSection(false)
+    local now = section and readCount(section.schematicsGeneration) or nil
+    if now ~= nil and unchanged.generation == now then return unchanged.since end
+    return now
 end
 
 -- ── The capture ─────────────────────────────────────────────────────────────
@@ -870,7 +891,8 @@ function BBB:CaptureCraftSchematics(options)
     local section = professionsSection(true)
     if not section then return result end
 
-    local generation = (readCount(section.schematicsGeneration) or 0) + 1
+    local before = readCount(section.schematicsGeneration)
+    local generation = (before or 0) + 1
     section.schematicsGeneration = generation
     local characterKey = self.GetCharacterKey and self:GetCharacterKey() or nil
     local owner, named = characterKey, type(self.KnownCharacterKey) == "function"
@@ -894,6 +916,12 @@ function BBB:CaptureCraftSchematics(options)
             row.stored = true
             result.stored = result.stored + 1
         end
+    end
+    if state.changed or before == nil then
+        unchanged.generation, unchanged.since = nil, nil
+    else
+        local since = unchanged.generation == before and unchanged.since or before
+        unchanged.generation, unchanged.since = generation, since
     end
 
     -- The store is account-wide and the wire object is per character, so exactly

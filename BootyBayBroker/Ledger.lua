@@ -3426,6 +3426,17 @@ function IF.peek(self)
     return store
 end
 
+-- ReleaseRulesetLedgerBinding's twin for this store, whose rows ship under its own market.
+function BBB:ReleaseRulesetItemFlowBinding()
+    if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
+        return
+    end
+    local store = IF.peek(self)
+    if not store then return end
+    local held = store.market
+    if type(held) == "table" and held.gameVersion == "forever" then store.market = nil end
+end
+
 -- Whether a row has nothing left to do here: the helper acknowledged it, or it was
 -- captured at or below the capture floor and so will never drain.
 function IF.spent(store, row, floor)

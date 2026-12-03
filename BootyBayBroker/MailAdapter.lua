@@ -1020,6 +1020,16 @@ local function attachmentCap()
     return cap
 end
 
+-- How many slots a read of the outgoing mail walks: every slot the client sends, whatever
+-- bounds the wire's items, since an item the player put past that bound still goes with the
+-- mail. Never fewer than the wire's twelve; a client's count is believed up to 32.
+local function sendSlotCount(cap)
+    local n = math.max(cap or attachmentCap(), 12)
+    local live = tonumber(_G.ATTACHMENTS_MAX_SEND)
+    if live and live >= 1 then n = math.max(n, math.floor(math.min(live, 32))) end
+    return n
+end
+
 -- The variant a STAGED slot's own link names, read the way the pickup check reads a
 -- bag slot's: through `Containers.ParseItemLink`, and `false` for "not read" where
 -- the client handed over no link, the parser could not read the one it did, or the
@@ -1687,7 +1697,7 @@ end
 -- that set, the refusal word where something else is in it, "empty" where it holds
 -- nothing, and false where it cannot be read.
 local function frameVerdict(row)
-    local held = stagedSlots(row.attachmentCap or attachmentCap())
+    local held = stagedSlots(sendSlotCount(row.attachmentCap))
     if held == nil then return false end
     if #held == 0 then return "empty" end
     return stagedVerdict(held, row.items)
@@ -1824,7 +1834,7 @@ local function guidedSendEvidence(row)
     -- whose link cannot be read never makes a set still in the frame look gone.
     local get = _G.GetSendMailItem
     if not callable(get) then return nil end
-    for index = 1, row.attachmentCap or attachmentCap() do
+    for index = 1, sendSlotCount(row.attachmentCap) do
         local ok, name, itemID = pcall(get, index)
         if not ok then return nil end
         if name ~= nil then
@@ -2256,7 +2266,7 @@ local function commit(prepared)
 
     local cap = prepared.attachmentCap or attachmentCap()
 
-    local held = stagedSlots(cap)
+    local held = stagedSlots(sendSlotCount(cap))
     -- The keys of the attachments this click makes itself, each pick proven free first.
     local own = {}
     if held == nil then
@@ -2366,7 +2376,7 @@ local function commit(prepared)
 
     -- The whole staged set, re-read and compared as a set (by item, variant and count): a
     -- per-slot check can silently unstage one attachment while verifying the next.
-    local verify = stagedSlots(cap)
+    local verify = stagedSlots(sendSlotCount(cap))
     if verify == nil then
         latched = true
         return done(commitRefusal(prepared, "adapter_unsupported"))

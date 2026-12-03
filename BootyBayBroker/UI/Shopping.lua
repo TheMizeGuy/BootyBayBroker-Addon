@@ -1561,6 +1561,13 @@ function own.settle()
     if own.confirmDelete ~= nil and own.listById(own.confirmDelete) == nil then
         own.confirmDelete = nil
     end
+    -- A purchase standing for a line that no longer stands selected, or no longer stands at
+    -- all, is handed back here, inside the call that moved the lines or the selection, before
+    -- any frame its press could be clicked in: no press over another line can finish it.
+    if own.updatedClient() then
+        own.releaseStanding(taskByUid(selected) ~= nil and selected or nil)
+    end
+    own.holdHiddenSearch()
     own.runWalkRead()
 end
 
@@ -2547,10 +2554,38 @@ function own.qtyTyped(text)
 end
 
 -- A repaint when the selected line's draft starts or stops mattering to the press
--- (and when the box starts or stops being readable), and not on every keystroke.
+-- (and when the box starts or stops being readable), and not on every keystroke; on a
+-- Watch item, whose verdicts read what a settle would save, whenever that figure changes.
 function own.draftSignature()
     return (own.draftPending(own.editorKey) and "p" or "-")
         .. ((own.capDraftBox ~= nil and not own.capDraftBox:IsValid()) and "i" or "-")
+        .. (own.isWatchUid(own.capDraftKey) and tostring(own.capDraftSaves()) or "-")
+        .. "|" .. (own.isWatchUid(own.qtyDraftKey) and tostring(own.qtyDraftSaves()) or "-")
+end
+
+-- The max price a settle would save from the max price box: its copper, false for none, or
+-- nil where it saves nothing (no draft, one that does not read or the line cannot hold, or a
+-- Watch item while Watch runs, asked of the session alone: WatchState walks the list, which
+-- reads these).
+function own.capDraftSaves()
+    local box = own.capDraftBox
+    if own.capDraftKey == nil or box == nil or not box:IsValid()
+        or (own.isWatchUid(own.capDraftKey) and ask("WatchRunning") == true) then
+        return nil
+    end
+    local copper = box:GetCopper()
+    if copper ~= nil and own.capRefusal(copper) ~= nil then return nil end
+    return copper or false
+end
+
+-- The quantity a settle would save from the quantity box, or nil where it saves nothing.
+function own.qtyDraftSaves()
+    local stepper = own.qtyDraftBox
+    if own.qtyDraftKey == nil or stepper == nil or stepper.box == nil
+        or (own.isWatchUid(own.qtyDraftKey) and ask("WatchRunning") == true) then
+        return nil
+    end
+    return own.qtyTyped(stepper.box:GetContents())
 end
 
 function own.noteDraft()
@@ -4707,8 +4742,10 @@ abandonReviews = function(uid, keep)
         local stage = call(button, "Stage")
         if type(stage) == "number" and stage > 1 then
             -- The player moved past it: no reason, which AHBuyQuote's last end reads as
-            -- the player's own cancel (never a quantity that changed).
-            ask("AHBuyCancelPurchase")
+            -- the player's own cancel (never a quantity that changed). Only the purchase
+            -- this press stands over: the client's one purchase may be another view's.
+            local quote = ask("AHBuyQuote")
+            if type(quote) == "table" and quote.taskUid == owner then ask("AHBuyCancelPurchase") end
         end
         call(button, "Disarm")
     end)
@@ -4903,6 +4940,25 @@ end
 -- as a pick would (own.runWalkRead), unless the player has picked since.
 function own.holdWalkRead(uid, said)
     own.walkRead = { uid = uid, serial = own.pickSerial, said = said }
+end
+
+-- A SEARCH OF OURS PARKED ON THE GAME'S GATE GOES WITH THE LAST MOUNT OF ITS LINE OUT OF SIGHT
+-- (Retail and WoW Forever): it would go out as the gate reopens, shutting it under a press on
+-- the tab the player took. A Shopping line's is held as the walk's read is, and read once a
+-- Shopping mount is back in sight; a Watch line's goes with the Watch tab, its Search press
+-- offered again there. Let go only while no request is in flight, which the coordinator's
+-- cancel would end.
+function own.holdHiddenSearch()
+    local uid = searchingUid
+    if uid == nil or not own.updatedClient() or (run ~= nil and run.running == true) then
+        return
+    end
+    local watchLine = own.isWatchUid(uid)
+    if (watchLine and own.watchViewVisible()) or (not watchLine and own.shopInSight()) then return end
+    local state = ask("AHCoordinatorState")
+    if type(state) ~= "table" or state.gateParked ~= true or state.active ~= nil then return end
+    pcall(BBB.AHCancel, BBB, nil, "surface_hidden")
+    if searchingUid == nil and selected == uid and not watchLine then own.holdWalkRead(uid, nil) end
 end
 
 function own.runWalkRead()
@@ -5216,6 +5272,12 @@ local function outcomeFor(view)
     end
 end
 
+-- A refusal of the item press stands only where the lane takes it too: not once the lane's
+-- attempt has shown its purchase, which the lane keeps unconfirmed (AHBuy.lua refusalWatch).
+function own.refusalStands(ctx)
+    return ask("AHBuyAttemptShown", type(ctx) == "table" and ctx.taskUid or nil) ~= true
+end
+
 -- On Retail and WoW Forever a Shopping mount's purchase presses are drawn not ready inside
 -- their settle (UI/Confirm.lua `opts.drawSettle`), and what a click would pay (the item,
 -- the quantity and the total) stands before a click acts (`opts.figuresOf`).
@@ -5504,6 +5566,7 @@ mountBuyConfirm = function(view)
         -- The game may name the item call refused a frame or more after it, past the lane's own
         -- token: the press takes the names the lane takes (AHBuy.lua refusalWatch).
         calls = own.updatedClient() and BBB.AH_BUY_ITEM_CALLS or nil,
+        refusalStands = own.refusalStands,
         caption = "BUY_NEXT",
         width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         onMechanismChanged = remount,
@@ -7395,7 +7458,8 @@ function own.paintBody(view)
                 local first = result.rows[1]
                 local key = "AH_BUY_NOT_BUYABLE"
                 local fallback = "nothing can be bought for this task"
-                if type(first) == "table" and first.ownerUnread == true then
+                if type(first) == "table"
+                    and (first.ownerUnread == true or first.buyHold == "tier") then
                     key = "SHOP_BUY_HELD_TIER"
                     fallback = "Another of your characters is selling at the cheapest price;"
                         .. " buy in the auction house's own window or cancel that listing."
@@ -8023,6 +8087,21 @@ end
 --- Save what is typed in the item editor's boxes onto its own line, as leaving the line does.
 function BBB:ShoppingSettleDrafts()
     own.settleDrafts()
+end
+
+--- What ShoppingSettleDrafts would save, by line key: { capCopper = copper or false for none,
+--- qty = n }, each only where its draft would be saved; nil where nothing would be.
+function BBB:ShoppingDraftFigures()
+    local out = nil
+    local cap = own.capDraftSaves()
+    if cap ~= nil then out = { [own.capDraftKey] = { capCopper = cap } } end
+    local key, typed = own.qtyDraftKey, own.qtyDraftSaves()
+    if typed ~= nil then
+        out = out or {}
+        out[key] = out[key] or {}
+        out[key].qty = typed
+    end
+    return out
 end
 
 --- What Watch holds on, answered for the Watch tab alone: the tab on screen, an item of

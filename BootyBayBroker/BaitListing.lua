@@ -279,6 +279,8 @@ function BBB:BaitLevelsOfSearchResult(result)
         and not (result.sortPinned == true and result.sortConfirmed == true) then
         return nil
     end
+    -- A capped answer's rows stop at its cap, so the depth past a run may be missing.
+    if result.capped == true then return nil end
     local levels = {}
     for _, row in ipairs(result.rows) do
         if type(row) ~= "table" then break end
@@ -286,7 +288,9 @@ function BBB:BaitLevelsOfSearchResult(result)
         if count and buyout then
             local unit = math.floor(buyout / count)
             local last = levels[#levels]
-            if unit < 1 or (last and unit < last.unit) then break end
+            -- Rows out of order are no ladder: judged short, a run and its wall could be any.
+            if last and unit < last.unit then return nil end
+            if unit < 1 then break end
             if last and last.unit == unit then
                 last.units = last.units + count
             else

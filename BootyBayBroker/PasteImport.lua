@@ -34,18 +34,26 @@ local function space(token, fallback)
     return fallback
 end
 
+-- The columns whose zero is a value the file line carries as 0: the service serves every
+-- row a number in each, save a confidence on a row with no listing, which no bound bit
+-- marks and so judges as 0 does.
+local ZERO_IS_A_VALUE = { numAuctions = true, valueFlags = true, confidence = true }
+
 -- One decoded kind-1 record as the chunk table the bridge reads. Pack writes a zero
 -- for an absent cell and "" for a finite delivery, where the file writes nothing, so
--- both come back as nil. `observedAt` is the record's own, the stamp the file line
--- carries, so a pasted chunk is dated and arbitrated exactly as the file's would be.
+-- both come back as nil, outside ZERO_IS_A_VALUE. `observedAt` is the record's own, the
+-- stamp the file line carries, so a pasted chunk is dated and arbitrated exactly as the
+-- file's would be.
 local function chunkFromRecord(rec)
     local width = #rec.fields
+    local keep = {}
+    for f = 2, width do keep[f] = ZERO_IS_A_VALUE[rec.fields[f]] == true end
     local data = {}
     for i, row in ipairs(rec.data) do
         local copy = { row[1] }
         for f = 2, width do
             local cell = row[f]
-            if cell ~= 0 then copy[f] = cell end
+            if cell ~= 0 or keep[f] then copy[f] = cell end
         end
         data[i] = copy
     end

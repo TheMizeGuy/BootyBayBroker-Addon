@@ -3583,6 +3583,11 @@ R.frame, R.listening = false, false
 R.recordsWanted, R.tipsWanted = false, false
 -- A follow-up owed at once: the reader finished its rows, or an event moved a fact.
 R.followNow = false
+-- An event moved a fact the mounts read since the last walk. A walk an event preceded reads
+-- no answered row again, for at most HOLD_TURNS walks in a row, so a burst of events costs
+-- one pass after its last and a stream that never pauses still reads a turn's budget at
+-- least every HOLD_TURNS + 1 turns; a row not read yet is read whatever came before.
+R.held, R.heldTurns, R.HOLD_TURNS = false, 0, 30
 -- The facts the events moved since the last walk marked them, and per item the facts
 -- moved since it was last read, as bits: 1 usable, 2 uncollected, 4 the upgrade.
 R.moved, R.stale = 0, {}
@@ -3600,15 +3605,16 @@ R.TIP_NAME = "BootyBayBrokerMarketScanTooltip"
 R.MAX_LINES = 64
 
 -- The events, and the facts each moves: 1 usable (and the upgrade measured from it),
--- 2 uncollected, 3 both, 4 the equipped levels an upgrade is measured against. The
+-- 2 uncollected, 3 both, 4 the equipped levels an upgrade is measured against. A
+-- collection moves both: the known line it can change is drawn in the client's red. The
 -- profession window's own list update is not one: it fires while the window is open, and
 -- the skill and recipe events already move what it would.
 R.EVENTS = { "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED",
     "PLAYER_EQUIPMENT_CHANGED", "TRANSMOG_COLLECTION_UPDATED", "NEW_MOUNT_ADDED",
     "NEW_PET_ADDED", "NEW_TOY_ADDED" }
 R.MOVES = { PLAYER_LEVEL_UP = 1, SKILL_LINES_CHANGED = 1, NEW_RECIPE_LEARNED = 3,
-    PLAYER_EQUIPMENT_CHANGED = 4, TRANSMOG_COLLECTION_UPDATED = 2, NEW_MOUNT_ADDED = 2,
-    NEW_PET_ADDED = 2, NEW_TOY_ADDED = 2 }
+    PLAYER_EQUIPMENT_CHANGED = 4, TRANSMOG_COLLECTION_UPDATED = 3, NEW_MOUNT_ADDED = 3,
+    NEW_PET_ADDED = 3, NEW_TOY_ADDED = 3 }
 
 -- Enum.InventoryType to the equipment slots an item of it goes in: both rings, both
 -- trinkets, a one-hand weapon either hand. A ranged type goes in the ranged slot where
@@ -3683,7 +3689,7 @@ R.onEvent = function(_, event)
         end
     end
     if any then
-        W.followOwed, R.followNow = true, true
+        W.followOwed, R.followNow, R.held = true, true, true
         if M.anyVisible() then M.arm() end
     end
 end
@@ -3746,14 +3752,14 @@ function R.reread(id, known, probe, want)
     return packed
 end
 
--- The first mount on screen whose filters still wait on rows or have rows to read again,
--- in the mounts' order.
-function R.next()
+-- The first mount on screen whose filters still wait on rows or, unless `held`, have rows
+-- to read again, in the mounts' order.
+function R.next(held)
     if M.state ~= "open" or not R.recordsWanted then return nil end
     local mounts = M.mounts
     for k = 1, #mounts do
         local p = mounts[k]
-        if p.fOn and (p.unreadAt <= p.unreadN or p.recheckAt <= p.recheckN)
+        if p.fOn and (p.unreadAt <= p.unreadN or (not held and p.recheckAt <= p.recheckN))
             and M.visible(p.list) then
             return p
         end
@@ -3776,16 +3782,20 @@ end
 -- records first, then a tooltip where its filters need one, under the turn's budgets and
 -- clock, which is read before the first row (the warmer or a rebuild may have spent it).
 -- Only a tooltip scan spends the tooltip budget. A fact read for one mount settles the
--- same item in every other, so each mount still waiting is redone at the follow-up. Then
--- the rows standing on a stale answer are read again under the same budgets.
+-- same item in every other, so each mount still waiting is redone at the follow-up. Then,
+-- on a walk not held (R.held), the rows standing on a stale answer are read again under the
+-- same budgets.
 function R.pass()
+    local held = R.held and R.heldTurns < R.HOLD_TURNS
+    R.heldTurns = held and R.heldTurns + 1 or 0
+    R.held = false
     if not R.hasWork() then return end
     if R.moved > 0 then R.markStale() end
     local tips = bound(BBB.MARKET_TOOLTIP_READS_PER_TURN, 40)
     local records = bound(BBB.MARKET_ITEM_READS_PER_TURN, 400)
     local ids, names, facts, metas, stale = M.live.ids, M.names, M.facts, M.meta, R.stale
     local any, changed, steps, stop = false, false, 0, false
-    local p = R.next()
+    local p = R.next(held)
     while p ~= nil and not stop do
         local f, unread = p.f, p.unread
         local wantTip = f.usable or f.uncollected or f.upgrades
@@ -3850,7 +3860,7 @@ function R.pass()
             M.noteReading(p)
         end
         local recheck, again = p.recheck, false
-        while not stop and p.recheckAt <= p.recheckN do
+        while not stop and not held and p.recheckAt <= p.recheckN do
             if M.t0 and steps % 8 == 0 and M.over() then
                 stop = true
                 break
@@ -3882,7 +3892,7 @@ function R.pass()
         if p.namesStale and p.recheckN > 0 and p.recheckAt > p.recheckN then
             R.followNow = true
         end
-        if not stop then p = R.next() end
+        if not stop then p = R.next(held) end
     end
     if not any then return end
     local mounts = M.mounts

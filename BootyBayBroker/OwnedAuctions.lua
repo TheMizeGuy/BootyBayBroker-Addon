@@ -779,8 +779,17 @@ local function contradicted(self, list)
         end
     end
     if named or #list == 0 then
+        -- A sold id's value counts the answers that lacked it: its row leaves the list
+        -- unannounced once its money is taken, so it holds a read back CONFIRM_MAX times at
+        -- most, on its own count, and is then believed gone.
+        local spent = BBB.StoredBudget(BBB.OWNED_AUCTIONS_CONFIRM_MAX)
         for _, id in ipairs(copyList(asker.createdOrder)) do
-            if ids[id] then forgetId(asker.created, asker.createdOrder, id) end
+            local sold = tonumber(asker.created[id])
+            if ids[id] or (sold ~= nil and sold >= spent) then
+                forgetId(asker.created, asker.createdOrder, id)
+            elseif sold ~= nil then
+                asker.created[id] = sold + 1
+            end
         end
         for _, id in ipairs(copyList(asker.cancelledOrder)) do
             if not ids[id] then forgetId(asker.cancelled, asker.cancelledOrder, id) end
@@ -876,11 +885,12 @@ local checkUnstoredAnswer
 local function closeVisit()
     -- Both the fan-out and the asker's frame can hear one close; the second changes nothing.
     if not asker.houseOpen then return end
-    local owed = copyList(asker.createdOrder)
+    local owed, sold = copyList(asker.createdOrder), {}
+    for _, id in ipairs(owed) do sold[id] = tonumber(asker.created[id]) end
     resetCoalescer()
     resetAsker(false)
     if #owed > 0 then
-        asker.carried = { at = frameNow(), ids = owed }
+        asker.carried = { at = frameNow(), ids = owed, sold = sold }
     else
         asker.carried = nil
     end
@@ -894,9 +904,10 @@ local function onAskerEvent(self, event, first, _, third)
         end
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" then
         if asker.houseOpen and soldNotification(first) then
-            -- The sold row stays listed, so its id is met, not removed.
+            -- The sold row stays listed, so its id is still owed a read that lists it, as an
+            -- answer can trail the sale; it is no longer a listing to wait for.
             local id = auctionIdOf(third)
-            if id then forgetId(asker.created, asker.createdOrder, id) end
+            if id and asker.created[id] then asker.created[id] = tonumber(asker.created[id]) or 0 end
             self:OnOwnedAuctionChanged(event, nil)
         end
     elseif event == "AUCTION_HOUSE_CLOSED" then
@@ -934,12 +945,15 @@ end
 
 --- A copy of the asker's state, for the cancel lane, `/bbb status` and tests.
 function BBB:OwnedAuctionsState()
-    local function copySet(set)
+    local function copySet(set, listingsOnly)
         local out = {}
-        for key, value in pairs(set) do out[key] = value end
+        for key, value in pairs(set) do
+            if not (listingsOnly and type(value) == "number") then out[key] = value end
+        end
         return out
     end
-    local created, cancelled = copySet(asker.created), copySet(asker.cancelled)
+    -- A sold auction is no listing for a lane to wait on; only the store waits to read its row.
+    local created, cancelled = copySet(asker.created, true), copySet(asker.cancelled)
     local pendingCreated, pendingCancelled = 0, 0
     for _ in pairs(created) do pendingCreated = pendingCreated + 1 end
     for _ in pairs(cancelled) do pendingCancelled = pendingCancelled + 1 end
@@ -1088,6 +1102,10 @@ function BBB:OnOwnedAuctionsShow()
         and now - carry.at <= BBB.StoredBound(BBB.OWNED_AUCTIONS_SETTLE_SECONDS, 3) * 4 then
         for _, id in ipairs(carry.ids) do
             rememberId(asker.created, asker.createdOrder, id)
+            -- A sold id keeps the count it had: a reopen grants it nothing.
+            if carry.sold and carry.sold[id] and asker.created[id] then
+                asker.created[id] = carry.sold[id]
+            end
         end
     end
     asker.lastStoredRows = storedLedgerRows(self)

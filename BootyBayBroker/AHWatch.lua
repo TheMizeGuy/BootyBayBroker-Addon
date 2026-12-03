@@ -473,11 +473,23 @@ local function lineVerdict(self, line)
     return nil, true
 end
 
--- The lines of Watch's own list in the store's order, each a fresh public line.
+-- The lines of Watch's own list in the store's order, each a fresh public line. Before a
+-- Start, a line carries what is typed in the editor for it, as Start's settle saves it.
 local function watchLines(self)
     local list = ask(self, "ShoppingLocalWatchList")
-    if type(list) == "table" and type(list.lines) == "table" then return list.lines end
-    return {}
+    if type(list) ~= "table" or type(list.lines) ~= "table" then return {} end
+    local drafts = W.session == nil and ask(self, "ShoppingDraftFigures") or nil
+    for _, line in ipairs(type(drafts) == "table" and list.lines or {}) do
+        local draft = drafts[line.key]
+        if type(draft) == "table" and draft.capCopper ~= nil then
+            line.capCopper, line.capBasis = draft.capCopper or nil, "manual"
+        end
+        if type(draft) == "table" and draft.qty ~= nil then
+            line.qty = draft.qty
+            line.remaining = math.max(0, draft.qty - (tonumber(line.bought) or 0))
+        end
+    end
+    return list.lines
 end
 
 -- The units of every purchase still unconfirmed at this market, by line: each may have
@@ -1533,6 +1545,11 @@ function BBB:WatchStart()
     end)
     refresh(self)
     return true
+end
+
+--- Whether a session runs, read without walking Watch's list.
+function BBB:WatchRunning()
+    return W.session ~= nil
 end
 
 --- End the running session with `word` (`player` for the player's own press): whether

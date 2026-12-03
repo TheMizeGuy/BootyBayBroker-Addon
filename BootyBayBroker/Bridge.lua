@@ -458,7 +458,9 @@ end
 -- recorded is the same policy, since the helper mints one tuple per sequence. A
 -- recording without `rule` saw neither the v4 key nor the two lanes' keys after it, one
 -- with `rule = 4` neither of those two, one with `rule = 5` all but the world-facts key;
--- any other is this build's own and is never compared this way.
+-- any other is this build's own and is never compared this way. A recording without
+-- `rule` may come from a build that stopped at an earlier version, and its own version
+-- says which keys it could see: v2 none of the v3 keys, v1 not the tasks key either.
 local function sameAsOlderRecording(payload, stored)
     if type(stored) ~= "table"
         or (stored.rule ~= nil and stored.rule ~= 4 and stored.rule ~= 5) then
@@ -468,7 +470,14 @@ local function sameAsOlderRecording(payload, stored)
     for key, value in pairs(payload) do older[key] = value end
     older.worldFactsSyncEnabled = nil
     if stored.rule ~= 5 then older.sightingsSyncEnabled = nil end
-    if stored.rule == nil then older.itemHistorySyncEnabled = nil end
+    if stored.rule == nil then
+        older.itemHistorySyncEnabled = nil
+        local version = stored.tupleVersion or "v1"
+        if version == "v1" or version == "v2" then
+            older.ledgerSyncEnabled, older.professionsSyncEnabled = nil, nil
+        end
+        if version == "v1" then older.taskSyncEnabled = nil end
+    end
     return sameAppInfoTuple(appInfoSemanticTuple(older), stored)
 end
 
@@ -670,11 +679,11 @@ end
 
 -- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua), the
 -- sightings capture (Sightings.lua) and the world-facts capture (WorldFacts.lua), which
--- listen for their events only while armed, and holds a whole-market read under way to
--- the lane as it now stands (ReplicateScan.lua).
+-- listen for their events only while armed, and holds a whole-market read and a page-by-page
+-- walk under way to the lane as it now stands (ReplicateScan.lua, BrowseWalk.lua).
 local function appInfoAccepted(self)
     for _, name in ipairs({ "ItemFlowPolicyChanged", "SightingsPolicyChanged",
-        "WorldFactsPolicyChanged", "ReplicateLaneMoved" }) do
+        "WorldFactsPolicyChanged", "ReplicateLaneMoved", "BrowseWalkLaneMoved" }) do
         local changed = self[name]
         if type(changed) == "function" then pcall(changed, self) end
     end
@@ -2130,8 +2139,9 @@ end
 -- surface. Only the current realm's chunk is decoded. An expired bucket stays resident
 -- but unreadable.
 local function currentBucket(self)
-    -- The kill switch here at the choke, before the pool memo (which caches success).
-    if not priceDeliveryEnabled(self) then return nil end
+    -- The kill switch here at the choke, before the pool memo (which caches success); read
+    -- in place, since every priced item of a paint passes here.
+    if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     -- A local AppData.lua is no proof of a serving lane: without the pool gate a stale
     -- or injected chunk could price plain Era. Only success is cached.
     if not pricePoolEligible then
@@ -2139,7 +2149,10 @@ local function currentBucket(self)
         pricePoolEligible = true
     end
     local key = dataKey(self)
-    local bucket = priceIndex[key] or resolvePending(self, key)
+    -- A line still waiting is read now even beside a resident delivery (one loaded outside a
+    -- live receive after the settle): resolvePending keeps the resident over an older one.
+    local bucket = priceIndex[key]
+    if pendingPrices[key] ~= nil then bucket = resolvePending(self, key) or priceIndex[key] end
     if not windowIsOpen(self, bucket) then return nil end
     return bucket
 end
@@ -2803,14 +2816,21 @@ end
 
 -- Value of a named column for an item on the current realm, or nil.
 function BBB:GetField(itemId, fieldName)
-    if UNPRICEABLE_ITEM_IDS[itemId] then return nil end
+    if not listableItemId(itemId) then return nil end
     local bucket = currentBucket(self)
     if not bucket then return nil end
     local row = bucket.rows[itemId]
     if not row then return nil end
     local col = bucket.fieldCol[fieldName]
     if not col then return nil end
-    return row[col]
+    -- A file, a paste or a slot may hold anything in a cell: only a whole number from zero
+    -- to MAX_COPPER is handed out.
+    local cell = row[col]
+    if type(cell) ~= "number" or cell ~= cell or cell < 0 or cell > MAX_COPPER
+        or cell ~= math.floor(cell) then
+        return nil
+    end
+    return cell
 end
 
 -- Convenience accessors (copper) for the current realm, or nil, kept as the published

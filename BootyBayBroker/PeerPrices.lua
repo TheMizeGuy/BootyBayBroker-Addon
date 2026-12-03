@@ -769,6 +769,13 @@ stepSend = function(self)
         lane.sending = nil
         return
     end
+    -- Each part is cut from a snapshot that must still be the one offered: a revocation, a
+    -- withheld lane or a newer sweep ends the transfer.
+    local _, at, key = snapshotFor(self, true)
+    if key ~= job.key or at ~= job.at then
+        lane.sending = nil
+        return
+    end
     local recent = lane.recentSends
     if #recent >= PEER_PARTS_PER_SECOND then
         local wait = 1 - (now - recent[#recent - PEER_PARTS_PER_SECOND + 1])
@@ -819,8 +826,8 @@ local function onTake(self, text, channel, sender)
         return
     end
     lane.nextId = ((lane.nextId or math.floor(frameNow() * 1000)) % 999999) + 1
-    lane.sending = { to = sender, parts = ready.parts, nextPart = 1, id = lane.nextId,
-        throttled = 0, slow = 0,
+    lane.sending = { to = sender, key = key, at = ready.at, parts = ready.parts, nextPart = 1,
+        id = lane.nextId, throttled = 0, slow = 0,
         deadline = frameNow() + #ready.parts / PEER_PARTS_PER_SECOND
             + PEER_DEADLINE_SLACK_SECONDS }
     -- The lane is on unless the player said off, so the first send of a session says

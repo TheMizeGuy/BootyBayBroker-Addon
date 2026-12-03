@@ -1040,8 +1040,11 @@ function UI.Value(parent, opts)
         ctl.markMuted(self, false)
         -- FLOORED, not formatted as-is: this cell renders quantities, and "%d" on a
         -- fraction is a truncation on Lua 5.1 and a raise on later ones, so doing
-        -- it here states which of the two we meant.
-        return applyText(self, ("%d"):format(math.floor(number)))
+        -- it here states which of the two we meant. "%.0f", since the Windows client's
+        -- "%d" goes through a 32-bit long; a floored zero is written without its sign.
+        local floored = math.floor(number)
+        if floored == 0 then floored = 0 end
+        return applyText(self, ("%.0f"):format(floored))
     end
 
     -- The untrusted sibling: a stored filter string, a plan-authored token. Same
@@ -1793,10 +1796,10 @@ function UI.RefreshTooltip(frame, under)
     local owned = false
     if type(tip.IsOwned) == "function" then
         local ok, answer = pcall(tip.IsOwned, tip, frame)
-        owned = ok and answer == true
+        owned = ok and BBB.PlainValue(answer) == true
     elseif type(tip.GetOwner) == "function" then
         local ok, owner = pcall(tip.GetOwner, tip)
-        owned = ok and owner == frame
+        owned = ok and owner ~= nil and BBB.PlainValue(owner) == frame
     end
     if not owned and under ~= true then return false end
     return (pcall(show, frame))
@@ -3111,7 +3114,9 @@ end
 function ctl.dropOwnedTip(owner)
     local tip = _G.GameTooltip
     local ok, current = call(tip, "GetOwner")
-    if ok and current ~= nil and current == owner then call(tip, "Hide") end
+    if ok and current ~= nil and owner ~= nil and BBB.PlainValue(current) == owner then
+        call(tip, "Hide")
+    end
 end
 
 function UI.TabBar(parent, opts)
@@ -10953,7 +10958,9 @@ function ctl.coinText(box)
         end
     end
     if not any then return "" end
-    return ctl.moneySpelling(total) or ""
+    -- Past what FormatMoney spells, the bare copper: no money reading takes it, so the field
+    -- reads unreadable rather than empty, which a caller would take as no amount.
+    return ctl.moneySpelling(total) or ("%.0f"):format(total)
 end
 
 -- The text the field itself holds, taken into the boxes: an amount fills them, nothing or

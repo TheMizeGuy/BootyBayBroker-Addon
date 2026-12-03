@@ -652,7 +652,8 @@ end
 local function recreatedRecord(entry)
     local rule = BBB.CharacterRecordRecreated
     if type(rule) ~= "function" then return false end
-    return rule(entry, BBB.ClientCall(_G.UnitLevel, "player")) and true or false
+    local _, _, class = BBB.ClientCallAll(_G.UnitClass, "player")
+    return rule(entry, BBB.ClientCall(_G.UnitLevel, "player"), class) and true or false
 end
 
 -- ── An owned listing's end of life ──────────────────────────────────────────

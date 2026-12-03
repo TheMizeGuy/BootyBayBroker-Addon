@@ -566,7 +566,11 @@ end
 -- The packed walk into the store; at most PAGE_SCAN_KEEP markets, the oldest first out.
 function PACK.assign(pack)
     local self, w = pack.self, pack.w
-    if ask(self, "ScanSweepAllowed", w.region) ~= true then return false end
+    if w.revoked or ask(self, "ScanSweepAllowed", w.region) ~= true
+        or ask(self, "RulesetAgrees", w.region) == false
+    then
+        return false
+    end
     local store = storeTable(self)
     if store == nil then return false end
     store[pack.key] = { at = w.firstAnswerAt, endedAt = pack.endedAt,
@@ -648,9 +652,11 @@ local function finish(self, reason)
         pcall(self.AHCancel, self, record.requestId, "cancelled")
     end
     local kept = false
-    -- Nothing is kept of a walk the lane has shut under.
-    if KEEPS[reason] and w.keyCount > 0 and w.firstAnswerAt ~= nil
+    -- Nothing is kept of a walk the lane has shut under, or one the live ruleset no longer
+    -- reads as the market it began in (a Hardcore character keyed as normal at login).
+    if KEEPS[reason] and w.keyCount > 0 and w.firstAnswerAt ~= nil and not w.revoked
         and ask(self, "ScanSweepAllowed", w.region) == true
+        and ask(self, "RulesetAgrees", w.region) ~= false
     then
         local ok, began = pcall(PACK.start, self, w, reason)
         if not ok then K.pack = nil end
@@ -660,6 +666,16 @@ local function finish(self, reason)
         at = ask(self, "ServerNow"), key = w.key, kept = kept,
         complete = kept and reason == "finished" }
     notify(self)
+end
+
+--- A policy the desktop app wrote was accepted (Bridge.lua appInfoAccepted). A revocation is
+--- a delete order: a walk under way and a reading still being packed keep nothing, whatever
+--- a later policy grants before their next step.
+function BBB:BrowseWalkLaneMoved()
+    local p = rawget(self, "appInfo")
+    if type(p) ~= "table" or p.marketCollectionEnabled ~= false then return end
+    if K.walk ~= nil then K.walk.revoked = true end
+    if K.pack ~= nil then K.pack.w.revoked = true end
 end
 
 -- A page of ours the walk will not read: its request is let go, and the walk ends with
@@ -848,7 +864,7 @@ end
 local function endWord(self, w, now)
     if BBB.AH_WALK_ENABLED == false then return "disabled" end
     -- The lane the walk began under, read again each step: a revocation keeps nothing.
-    if ask(self, "ScanSweepAllowed", w.region) ~= true then return "failed" end
+    if w.revoked or ask(self, "ScanSweepAllowed", w.region) ~= true then return "failed" end
     if ask(self, "IsAuctionHouseOpen") == false then return "closed" end
     if w.replaced then return "replaced" end
     if now - w.startedAt >= capped(BBB.AH_WALK_MAX_SECONDS, PAGE_SCAN_MAX_SECONDS) then

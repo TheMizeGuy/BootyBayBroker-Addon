@@ -1308,7 +1308,9 @@ function V.fillMaterials(provider, vm)
             end
         end
         probe:Clear()
-        if longest > 0 then nameWidth = math.ceil(longest) + M.ROW + 4 end
+        -- A name starts past the icon, which the list sizes to its row less 4, and the small
+        -- gap after it (UI.ItemCell's NameInset): the row's height in all.
+        if longest > 0 then nameWidth = math.ceil(longest) + M.ROW end
         if widest > 0 then haveWidth = math.ceil(widest) + 2 end
         if oldest > 0 then ageWidth = math.ceil(oldest) + 2 end
         if margin > 0 then spareWidth = math.ceil(margin) + 2 end
@@ -1326,7 +1328,11 @@ local function hideTip(owner)
     if type(tip) ~= "table" or not callable(tip.Hide) then return end
     if callable(tip.GetOwner) then
         local ok, current = pcall(tip.GetOwner, tip)
-        if ok and current ~= nil and current ~= owner then return end
+        -- An owner the client will not name is not ours to hide.
+        if ok and current ~= nil then
+            current = BBB.PlainValue(current)
+            if current == nil or current ~= owner then return end
+        end
     end
     pcall(tip.Hide, tip)
 end

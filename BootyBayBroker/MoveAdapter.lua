@@ -242,9 +242,12 @@ local function readSlot(api, bag, slot, into)
     end
     local held = byBag[slot]
     if held == nil then
-        held = BBB.Containers.readSlot(api, bag, slot) or false
+        local record, unreadable = BBB.Containers.readSlot(api, bag, slot)
+        held = record or (unreadable and "unreadable") or false
         byBag[slot] = held
     end
+    -- An unreadable slot keeps its second answer: it is no free slot.
+    if held == "unreadable" then return nil, true end
     return held or nil
 end
 
@@ -417,10 +420,10 @@ local function destinationSlot(api, containers, key, qty, exclude, requireFree)
         for slot = 1, slots do
             local skip = exclude and exclude.bag == bag and exclude.slot == slot
             if not skip then
-                local record = readSlot(api, bag, slot, scratch)
+                local record, unreadable = readSlot(api, bag, slot, scratch)
                 if record == nil then
-                    if takes == nil then takes = bagTakes(bag, key) end
-                    if takes then return { bag = bag, slot = slot, free = true } end
+                    if not unreadable and takes == nil then takes = bagTakes(bag, key) end
+                    if not unreadable and takes then return { bag = bag, slot = slot, free = true } end
                 elseif not requireFree and merge == nil and record.key == key
                     and not record.locked and not BBB.Containers.playerHeld(bag, slot) then
                     local ceiling = stackCeiling(record.link)
@@ -1482,9 +1485,9 @@ local function commit(self, prepared)
     -- The destination the player was shown, re-checked rather than re-chosen: a
     -- slot that filled between the arm and the click is a difference to show, not
     -- a neighbouring slot to substitute.
-    local live = readSlot(resolved.api, prepared.destination.bag,
+    local live, liveUnreadable = readSlot(resolved.api, prepared.destination.bag,
         prepared.destination.slot)
-    if prepared.destination.free and live ~= nil then
+    if prepared.destination.free and (live ~= nil or liveUnreadable) then
         return commitRefusal(self, prepared, "destination_full",
             diffFor("destination_full", { field("qty", resolved.qty, 0, "qty") }))
     end

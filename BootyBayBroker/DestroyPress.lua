@@ -36,8 +36,12 @@ local P = {}
 P.REFUSAL_SET = {}
 for _, word in ipairs(BBB.DESTROY_PRESS_REFUSALS) do P.REFUSAL_SET[word] = true end
 
--- The spells a press may name, by the method that casts them (DestroyAdapter.lua's).
-P.METHOD_SPELLS = { [13262] = 1, [31252] = 5, [51005] = 5 }
+-- The spells a press may name and the least stack each takes: the Destroy page's own table
+-- (DestroyLocal.lua, loaded first), so the press and the page never name two sets.
+P.METHOD_SPELLS = {}
+for _, entry in ipairs(type(BBB.DestroyLocal) == "table" and BBB.DestroyLocal.METHODS or {}) do
+    P.METHOD_SPELLS[entry.spellId] = entry.minStack
+end
 
 -- Heard on the private listener. The cast's own events, matched to the flight by the cast's
 -- GUID; the windows through which a stack can leave by other hands; and what disarms.

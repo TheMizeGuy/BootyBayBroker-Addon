@@ -120,7 +120,9 @@ function F.stampText(r, none)
         if text ~= nil then
             text = text .. count
         else
-            text = (count:gsub("^%s*·%s*", ""))
+            -- Its leading join is this client's own (BBB.JoinSeparator).
+            local mark = BBB.JoinSeparator():match("^%s*(.-)%s*$")
+            text = (count:gsub("^%s*" .. mark:gsub("%p", "%%%0") .. "%s*", ""))
         end
     end
     return text

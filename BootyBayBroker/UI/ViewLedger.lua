@@ -2005,7 +2005,10 @@ local function paintSummary()
     view.figuresTight = view.listTight()
     local figures = view.figures or {}
     local seen = view.classesSeen or {}
-    local anySeen = seen.sales or seen.purchases or seen.fees or seen.mailed
+    -- A figure the rows moved is never the dash: a cancel that cost nothing books the deposit
+    -- it gave back with no fee beside it.
+    local feesSeen = seen.fees or (tonumber(figures.fees) or 0) ~= 0
+    local anySeen = seen.sales or seen.purchases or feesSeen or seen.mailed
     local stored = (view.storedRows or 0) > 0
     local counts = classCounts(view.rangeRows or {})
     -- The table's own coin at either face (UI.CoinSize).
@@ -2019,7 +2022,8 @@ local function paintSummary()
             -- Net is recorded once any class it is made of is, gold mailed away
             -- included, which has no tile of its own.
             local unrecorded = not view.unreadable
-                and ((key == "net" and not anySeen) or (key ~= "net" and not seen[key]))
+                and ((key == "net" and not anySeen)
+                    or (key ~= "net" and not (key == "fees" and feesSeen or seen[key])))
             cell.unrecorded = unrecorded
             cell.backCount, cell.backMoney = nil, nil
             if unrecorded then
@@ -3864,6 +3868,10 @@ local function buildSummary(host)
     band._height = 0
     for i = 1, #SUMMARY_ORDER do buildTile(band, SUMMARY_ORDER[i], i) end
     function band:ContentHeight() return self._height or 0 end
+    -- The stack tells a block its width before it measures it, its trial without the
+    -- scrollbar's band included: laid out there, the tiles measure as they would stand, so
+    -- a sub-line that folds only beside the scrollbar does not keep the scrollbar.
+    function band:SetTextWidth(width) layoutSummary(width) end
     return band
 end
 

@@ -144,10 +144,18 @@ function BBB:LogisticsBlockedText(code, family, character)
     local entry = type(code) == "string" and BLOCKED_TEXT[code] or nil
     if not entry then return nil end
     -- Whose task it is, where the task list names them (the row's "For <name>"): the
-    -- name as the list gives it, stripped of escapes.
+    -- name as the list gives it, stripped of escapes. Named only beside the player's own
+    -- name read as another's: the check refuses the player's own task where their name did
+    -- not read, and an unread name cannot be told from the one the task names. The client
+    -- takes a name in any case, and a realm after it can be the player's own.
     if code == "wrong_character" and type(character) == "string" then
         local name = BBB.SafeEcho(character, 64)
         if name:find("%S") then
+            local okName, player = pcall(self.GetPlayerName, self)
+            local own = (name:match("^([^%-]+)%-") or name):match("^%s*(.-)%s*$")
+            if not okName or type(player) ~= "string" or own:lower() == player:lower() then
+                return label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here.")
+            end
             return BBB.FormatLabel("LOGISTICS_NAMED_WRONG_CHARACTER",
                 "that task belongs to %s.", name)
         end
@@ -2257,7 +2265,9 @@ end
 
 function S.lockLeave(owner)
     local tip = rawget(_G, "GameTooltip")
-    if type(tip) == "table" and call(tip, "GetOwner") == owner then call(tip, "Hide") end
+    if type(tip) == "table" and owner ~= nil and BBB.PlainValue(call(tip, "GetOwner")) == owner then
+        call(tip, "Hide")
+    end
 end
 
 -- A hover over `region` (a label of the section's), shown only while the lock leaves a row out.

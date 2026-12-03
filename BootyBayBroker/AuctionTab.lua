@@ -1649,7 +1649,10 @@ local function attachTooltip(button, caption, bodyKey, bodyText, reasonFn)
         -- showing another addon's content when this OnLeave runs.
         if type(tip.GetOwner) == "function" then
             local ok, owner = pcall(tip.GetOwner, tip)
-            if ok and owner ~= nil and owner ~= self then return end
+            if ok and owner ~= nil then
+                owner = BBB.PlainValue(owner)
+                if owner == nil or owner ~= self then return end
+            end
         end
         pcall(tip.Hide, tip)
     end)

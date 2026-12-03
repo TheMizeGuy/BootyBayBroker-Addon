@@ -50,20 +50,25 @@ local scanKeyMemo = nil
 local heldKey = { key = nil, at = nil, built = nil, rebuilding = false, telling = false }
 local KEY_HOLD_SECONDS = 1
 
--- One item's lowest unit buyout into a caller-owned map: positive and at most
--- SCAN_PRICE_MAX_COPPER, Bridge's MAX_COPPER render ceiling, or a snapshot could report an
--- open source that renders nothing. Scoped in a block.
+-- One item's lowest unit buyout into a caller-owned map: a whole number of copper above zero
+-- and at most SCAN_PRICE_MAX_COPPER, Bridge's MAX_COPPER render ceiling, or a snapshot could
+-- report an open source that renders nothing, under a whole item id from one under 2^31 (the
+-- client's ids, as Bridge.lua's listableItemId reads them). A summary read back from disk may
+-- hold anything, and a reader hands these figures out as they are. Scoped in a block.
 local recordScanPrice, scanCopper
 do
     local SCAN_PRICE_MAX_COPPER = 10 ^ 12
 
     scanCopper = function(copper)
         return type(copper) == "number" and copper == copper and copper > 0
-            and copper <= SCAN_PRICE_MAX_COPPER
+            and copper <= SCAN_PRICE_MAX_COPPER and copper == math.floor(copper)
     end
 
     recordScanPrice = function(prices, itemId, unitBuyout)
-        if type(itemId) ~= "number" or itemId ~= itemId then return end
+        if type(itemId) ~= "number" or itemId ~= itemId or itemId < 1 or itemId >= 2 ^ 31
+            or itemId ~= math.floor(itemId) then
+            return
+        end
         if not scanCopper(unitBuyout) then return end
         local held = prices[itemId]
         if held == nil or unitBuyout < held then prices[itemId] = unitBuyout end

@@ -106,7 +106,8 @@ local function carriedBags()
         or (_G.NUM_BAG_SLOTS == nil and bagSlotCount(inventoryCount("NumBagSlots"))) or 4
     for i = 1, count do bags[#bags + 1] = i end
     local reagent = reagentBagIndex()
-    if reagent ~= nil then bags[#bags + 1] = reagent end
+    -- An id the equipped bags already walk is no second container.
+    if reagent ~= nil and reagent > count then bags[#bags + 1] = reagent end
     return bags
 end
 
@@ -185,6 +186,12 @@ end
 local function bankContainersToScan()
     local ok, banks = pcall(bankWalk)
     if not ok or type(banks) ~= "table" then return {} end
+    -- A layout that names a carried container as the bank is an unknown one.
+    for _, carried in ipairs(carriedBags()) do
+        for _, bank in ipairs(banks) do
+            if bank == carried then return {} end
+        end
+    end
     return banks
 end
 
@@ -237,9 +244,10 @@ end
 -- unreadable, else the integer.
 local function linkNumber(field)
     if field == nil or field == "" then return nil end
-    local n = tonumber(field)
-    if not n or n ~= n or n ~= math.floor(n) then return false end
-    return n
+    -- Digits alone, which tonumber reads whole: it also reads "1e3" or "0x10", spellings no
+    -- client writes.
+    if not field:match("^%-?%d+$") then return false end
+    return tonumber(field)
 end
 
 -- ParseItemLink(link) -> id, variant, representable

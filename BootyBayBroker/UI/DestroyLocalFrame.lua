@@ -386,7 +386,9 @@ function F.tipLeave(owner)
     local tip = rawget(_G, "GameTooltip")
     if type(tip) ~= "table" then return end
     local ok, current = F.call(tip, "GetOwner")
-    if ok and current == owner then F.call(tip, "Hide") end
+    if ok and current ~= nil and owner ~= nil and BBB.PlainValue(current) == owner then
+        F.call(tip, "Hide")
+    end
 end
 
 -- ── The pane ────────────────────────────────────────────────────────────────

@@ -32,6 +32,9 @@ local SV_GLOBAL = "BootyBayBrokerCharDB"
 -- The structural ceiling under the published cap: a stored cap raised past it (by
 -- hand, or by AppData.lua) still cannot grow the file past what the budget measured.
 local ROWS_CEILING = 2000
+-- The highest merchant and name index a stored row is read with: the interned lists are held
+-- under them whatever cap is stored, so every row written reads back.
+local MERCHANT_INDEX_MAX, NAME_INDEX_MAX = 1000, 100000
 local NAME_BYTES = 64
 local MERCHANT_BYTES = 48
 -- Blizzard's buyback list holds this session's last twelve sales.
@@ -267,8 +270,8 @@ local function unpackRow(text)
         variant = whole(f[3], 0, 2 ^ 31), qty = whole(f[4], 1, 2 ^ 31),
         unit = whole(f[5], 0, 2 ^ 50), total = whole(f[6], 0, 2 ^ 50),
         quality = whole(f[7], 0, 20), flags = whole(f[8], 0, 255),
-        visit = whole(f[9], 0, 2 ^ 31), merchant = whole(f[10], 0, 1000),
-        name = whole(f[11], 0, 100000),
+        visit = whole(f[9], 0, 2 ^ 31), merchant = whole(f[10], 0, MERCHANT_INDEX_MAX),
+        name = whole(f[11], 0, NAME_INDEX_MAX),
     }
     for _, value in pairs({ row.at, row.itemId, row.variant, row.qty, row.unit, row.total,
         row.quality, row.flags, row.visit, row.merchant, row.name }) do
@@ -505,8 +508,9 @@ local function readBuyback()
             entry.linkId = link and tonumber(link:match("item:(%d+)")) or nil
             -- Kept only where it names a WoW Forever version: the sale is judged on it. A
             -- readable link naming none makes the entry a plain item.
-            if link and linkPriceVariant(BBB, entry.itemId or entry.linkId, link) then
-                entry.link = link
+            local version = link and linkPriceVariant(BBB, entry.itemId or entry.linkId, link) or nil
+            if version then
+                entry.link, entry.version = link, version
             elseif link then
                 entry.plain = true
             end
@@ -519,6 +523,8 @@ end
 local function sameEntry(a, b)
     if a == nil or b == nil then return false end
     if a.qty ~= b.qty or a.price ~= b.price then return false end
+    -- Two versions of one item at one count and price are two entries.
+    if a.version ~= nil and b.version ~= nil and a.version ~= b.version then return false end
     if a.itemId ~= nil and b.itemId ~= nil then return a.itemId == b.itemId end
     return a.name == b.name
 end
@@ -614,8 +620,8 @@ local function writeRow(self, sale)
     if visit ~= nil and visit.ordinal == nil then
         visit.ordinal = whole(store.nextVisit, 1, 2 ^ 31) or 1
         store.nextVisit = visit.ordinal + 1
-        visit.merchantIndex = intern(store.merchants,
-            math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_MERCHANTS, 64)),
+        visit.merchantIndex = intern(store.merchants, math.min(MERCHANT_INDEX_MAX,
+            math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_MERCHANTS, 64))),
             visit.merchant, MERCHANT_BYTES)
     end
     local flags = 0
@@ -631,8 +637,8 @@ local function writeRow(self, sale)
         quality = sale.quality or 0, flags = flags,
         visit = visit and visit.ordinal or 0,
         merchant = visit and visit.merchantIndex or 0,
-        name = intern(store.names, math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_NAMES, 400)),
-            sale.name, NAME_BYTES),
+        name = intern(store.names, math.min(NAME_INDEX_MAX,
+            math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_NAMES, 400))), sale.name, NAME_BYTES),
     }
     store.rows[#store.rows + 1] = packRow(row)
     listeners.generation = listeners.generation + 1
@@ -704,16 +710,18 @@ local function recordSale(self, sale)
         bookLedger(self, "vendor_sale_observed", sale.itemId, sale.name, sale.qty, sale.total)
     end
     local index, why = writeRow(self, sale)
+    -- Named as the version its link names, as the warning about it is. `version` is that
+    -- version's id, else the stack's own, as writeRow stores a row's.
+    local version = linkPriceVariant(self, sale.itemId, sale.link) or sale.variant or 0
     if index ~= nil then
         session[#session + 1] = { index = index, itemId = sale.itemId, name = sale.name,
-            entryName = sale.entryName, qty = sale.qty, total = sale.total, visit = visit }
+            entryName = sale.entryName, qty = sale.qty, total = sale.total, visit = visit,
+            version = version }
         while #session > BUYBACK_WINDOW do table.remove(session, 1) end
     end
     if visit ~= nil then
-        -- Named as the version its link names, as the warning about it is. `version` is that
-        -- version's id, else the stack's own, as writeRow stores a row's.
         local made = { index = index, itemId = sale.itemId, variant = sale.variant or 0,
-            version = linkPriceVariant(self, sale.itemId, sale.link) or sale.variant or 0,
+            version = version,
             qty = sale.qty, total = sale.total, bound = sale.bound, quality = sale.quality,
             name = linkName(sale.link) or sale.name, entryName = sale.entryName }
         visit.sales[#visit.sales + 1] = made
@@ -774,17 +782,21 @@ local function sayUnsaid(self)
 end
 
 -- Whether a buyback entry and a recorded sale are the same sale: quantity and price,
--- and the item by the client's own id where the entry carries one, by name otherwise.
-local function entryNamesSale(entry, sale)
+-- and the item by the client's own id where the entry carries one, by name otherwise;
+-- `version`, the one the entry's link names, where both it and the sale name one.
+local function entryNamesSale(entry, sale, version)
     if entry.qty ~= sale.qty or entry.price ~= sale.total then return false end
+    if (version or 0) ~= 0 and (sale.version or 0) ~= 0 and sale.version ~= version then return false end
     if entry.itemId ~= nil then return sale.itemId == entry.itemId end
     return entry.name ~= nil and (sale.name == entry.name or sale.entryName == entry.name)
 end
 
--- Whether stored row `row` is the sale `entry` names, and not already bought back.
-local function rowNamedBy(store, row, entry)
+-- Whether stored row `row` is the sale `entry` names, and not already bought back;
+-- `version`, the one the entry's link names, where both it and the row name one.
+local function rowNamedBy(store, row, entry, version)
     if row == nil or hasFlag(row.flags, FLAG_BOUGHT_BACK) then return false end
     if row.qty ~= entry.qty or row.total ~= entry.price then return false end
+    if (version or 0) ~= 0 and (row.variant or 0) ~= 0 and row.variant ~= version then return false end
     if entry.itemId ~= nil then return row.itemId == entry.itemId end
     if entry.name == nil then return false end
     local stored = store.names and row.name > 0 and store.names[row.name] or nil
@@ -793,11 +805,11 @@ end
 
 -- The newest stored row, among the last MATCH_ROWS, that `entry` names and `claimed`
 -- does not hold, or nil.
-local function newestRowFor(store, entry, claimed)
+local function newestRowFor(store, entry, claimed, version)
     local first = math.max(1, #store.rows - MATCH_ROWS + 1)
     for index = #store.rows, first, -1 do
         if not (claimed and claimed[index])
-            and rowNamedBy(store, unpackRow(store.rows[index]), entry) then
+            and rowNamedBy(store, unpackRow(store.rows[index]), entry, version) then
             return index
         end
     end
@@ -901,7 +913,7 @@ local function markBoughtBack(self, entry)
     if store == nil then return false end
     for i = #session, 1, -1 do
         local sale = session[i]
-        if entryNamesSale(entry, sale) and flagBoughtBack(store, sale.index, sale.visit) then
+        if entryNamesSale(entry, sale, named) and flagBoughtBack(store, sale.index, sale.visit) then
             table.remove(session, i)
             if sale.visit ~= visit then
                 bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
@@ -915,7 +927,7 @@ local function markBoughtBack(self, entry)
     if visit ~= nil then
         for i = #visit.sales, 1, -1 do
             local sale = visit.sales[i]
-            if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
+            if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale, named) then
                 sale.boughtBack = true
                 visit.boughtBack = visit.boughtBack + 1
                 unqueueBoughtBack()
@@ -929,7 +941,7 @@ local function markBoughtBack(self, entry)
         local sales = pastVisits[v].sales
         for i = #sales, 1, -1 do
             local sale = sales[i]
-            if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
+            if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale, named) then
                 sale.boughtBack = true
                 if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
                 keepBoughtBack(sale.itemId .. ":" .. sale.version)
@@ -941,7 +953,7 @@ local function markBoughtBack(self, entry)
         end
     end
     if takeFrom(inherited, entry) then
-        local index = newestRowFor(store, entry)
+        local index = newestRowFor(store, entry, nil, named)
         if index ~= nil then return flagBoughtBack(store, index) end
         -- A sale from before the /reload that the history could not keep: nothing to flag, and
         -- still the player's to keep at this visit.
@@ -1617,8 +1629,8 @@ local function afterClear(store, moved)
         if sale.index ~= nil then sale.index = moved[sale.index] end
     end
     if visit.open and visit.ordinal ~= nil then
-        visit.merchantIndex = intern(store.merchants,
-            math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_MERCHANTS, 64)),
+        visit.merchantIndex = intern(store.merchants, math.min(MERCHANT_INDEX_MAX,
+            math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_MERCHANTS, 64))),
             visit.merchant, MERCHANT_BYTES)
     end
 end
@@ -1646,8 +1658,10 @@ function BBB:VendorHistoryClear(before)
     -- The kept rows' names and merchants are interned afresh, so the strings only the
     -- forgotten sales used free their slots as well. A row this build cannot read is
     -- kept exactly as it was: it has no age to judge.
-    local nameCap = math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_NAMES, 400))
-    local merchantCap = math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_MERCHANTS, 64))
+    local nameCap = math.min(NAME_INDEX_MAX,
+        math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_NAMES, 400)))
+    local merchantCap = math.min(MERCHANT_INDEX_MAX,
+        math.floor(BBB.StoredBound(BBB.VENDOR_HISTORY_MAX_MERCHANTS, 64)))
     local names, merchants = type(store.names) == "table" and store.names or {},
         type(store.merchants) == "table" and store.merchants or {}
     local rows, keptNames, keptMerchants, moved, removed = {}, {}, {}, {}, 0
@@ -4747,7 +4761,15 @@ function saleBar.paint(owner, container)
             return saleBar.paintBatch(owner, container, press, batch)
         end
         container.batchLine = nil
-        if container.provider:count() == 0 then
+        local said = container.said
+        if container.provider:count() == 0 and said ~= nil and said.key == "batch"
+            and said.visit == visit and said.sold == #visit.sales
+            and not BBB.ActionKit.inCombat("open") then
+            -- A Sell all this visit refused, with no stack left to sell and nothing sold since: its
+            -- refusal still says why.
+            saleBar.standDown(container, press, said.kind,
+                { becauseResolver = said.because, failed = said.failed })
+        elseif container.provider:count() == 0 then
             -- Nothing to select: the empty list already says why.
             saleBar.standDown(container, press, "idle")
         else
@@ -5266,12 +5288,15 @@ function saleBar.buildBatch(owner, container)
                 if container.said ~= nil and container.said.key == "batch" then container.said = nil end
             elseif result == "blocked" then
                 -- The list itself follows the stop: a stack it let go leaves the rows, and a
-                -- stop with nothing left to sell stands the press down.
+                -- stop with nothing left to sell stands the press down, saying no earlier one.
+                if container.said ~= nil and container.said.key == "batch" then
+                    container.said.visit = nil
+                end
                 call(container, "RepaintSoon")
             elseif result == "failed" and code ~= "refused_by_client" and code ~= "batch_partial" then
                 local sentence = saleBar.batchFailureWords(owner, container, code)
-                container.said = { key = "batch", kind = "disarmed", failed = true,
-                    because = function() return sentence end }
+                container.said = { key = "batch", kind = "disarmed", failed = true, visit = visit,
+                    sold = visit and #visit.sales, because = function() return sentence end }
                 call(container, "RepaintSoon")
             elseif result == "unknown" and code == "no_outcome_observed" then
                 saleBar.observe(owner, container)
@@ -5326,7 +5351,10 @@ function saleBar.paintBatch(owner, container, press, batch)
             shownAt = line.at })
     end
     local said = container.said
-    if said ~= nil and said.key == "batch" and not BBB.ActionKit.inCombat("open") then
+    -- A refusal (the record that counts the visit's sales) is said at its own visit only, and no
+    -- longer once a later Sell all has stopped.
+    if said ~= nil and said.key == "batch" and (said.sold == nil or said.visit == visit)
+        and not BBB.ActionKit.inCombat("open") then
         bar:SetState(said.kind, { becauseResolver = said.because, failed = said.failed })
     end
 end
@@ -5408,7 +5436,9 @@ end
 
 function sell.lockLeave(tab)
     local tip = rawget(_G, "GameTooltip")
-    if type(tip) == "table" and call(tip, "GetOwner") == tab then call(tip, "Hide") end
+    if type(tip) == "table" and tab ~= nil and BBB.PlainValue(call(tip, "GetOwner")) == tab then
+        call(tip, "Hide")
+    end
 end
 
 -- The tabs' room on their row: what the settings press and a gap before it leave.

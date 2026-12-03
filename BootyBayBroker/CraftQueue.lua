@@ -31,14 +31,21 @@ local MAX_LINE_BYTES = 64
 -- Integers read back off disk are held under this, inside 2^53.
 local MAX_STORED_INT = 2 ^ 52
 
+-- The bound each store this file writes is billed at (SavedVarsBudget.lua's model): a field
+-- may lower one, never raise it.
+local BILLED = { CRAFT_QUEUE_MAX_ROWS = 100, CRAFT_QUEUE_MAX_QTY = 1000, CRAFT_KNOWN_MAX_LINES = 24,
+    CRAFT_KNOWN_MAX_CHARS = 20000, CRAFT_TYPED_RECIPES_MAX = 30, CRAFT_TYPED_PRICES_MAX = 8 }
+
 -- A positive integer cap from Constants.lua, or the shipped default when the field is
--- missing or poisoned (a namespace field another addon can overwrite).
+-- missing or poisoned (a namespace field another addon can overwrite), never past its bill.
 local function cap(name, default)
     local value = BBB[name]
     if type(value) ~= "number" or value ~= value or value < 1 or value ~= math.floor(value)
         or value > MAX_STORED_INT then
-        return default
+        value = default
     end
+    local billed = BILLED[name]
+    if billed ~= nil and value > billed then return billed end
     return value
 end
 
@@ -895,6 +902,8 @@ local function writeKnown(line, rows, complete, child, heal)
     -- groups list is kept once, in the first.
     local limit = knownCharsMax()
     local used, kept, taken, full = 0, {}, {}, false
+    -- Keys the bound or the line cap leaves out are still known: their typed prices stay.
+    local spared = {}
     for _, group in ipairs(groups) do
         if full then break end
         local tokens = {}
@@ -921,6 +930,11 @@ local function writeKnown(line, rows, complete, child, heal)
         if #tokens > 0 then
             used = groupUsed
             kept[#kept + 1] = { marker = marker, tokens = tokens }
+        end
+    end
+    for _, group in ipairs(groups) do
+        for _, key in ipairs(group.keys) do
+            if not taken[key] then spared[key] = true end
         end
     end
     -- The line's own keys lead, since a key before any `>` is the line's.
@@ -984,10 +998,11 @@ local function writeKnown(line, rows, complete, child, heal)
         for index = 2, #lines do
             if lines[index].at < lines[oldest].at then oldest = index end
         end
+        for _, key in ipairs(lineKeys(store[lines[oldest].name])) do spared[key] = true end
         store[lines[oldest].name] = nil
         table.remove(lines, oldest)
     end
-    forgetUnlisted(typedBefore)
+    forgetUnlisted(typedBefore, spared)
     pcall(KNOWN_BY.mirror)
     return true
 end
@@ -1117,8 +1132,10 @@ end
 -- starting again from row one where they do not; and a walk whose list heads otherwise at
 -- a later read, or at its end, files nothing.
 
--- The line each list's heading ids belong to, as a confirmed walk read them: one a line.
-local headLine, lineHead = {}, {}
+-- The line each list's heading ids belong to, as a confirmed walk read them: one a line. And the
+-- heads another player's book showed in this window since it last opened: a list still heading
+-- as one of them is not read as the character's own.
+local headLine, lineHead, foreignHead = {}, {}, {}
 
 local function ownHead(line, head)
     if line == nil or head == nil or head == "" then return end
@@ -1173,6 +1190,10 @@ end
 
 -- Whether a modern read may go ahead now; false where it is held back, the walk is over,
 -- or the read that was owed only confirmed the first rows.
+-- Reads an in-place switch holds while the list still heads as it did when the switch was seen;
+-- past them the list is taken as the new line's, the client having switched it before the ask.
+local SWITCH_HOLD = 8
+
 local function modernReadable(window)
     if listSettling() then
         holdRead()
@@ -1199,6 +1220,17 @@ local function modernReadable(window)
         end
     end
     if live.cursor == 1 then
+        if live.switchHead ~= nil then
+            if head == live.switchHead and live.switchHolds < SWITCH_HOLD then
+                live.switchHolds = live.switchHolds + 1
+                return false
+            end
+            live.switchHead = nil
+        end
+        if head ~= "" and foreignHead[head] then
+            holdRead()
+            return false
+        end
         local owner = head ~= "" and headLine[head] or nil
         if owner ~= nil and owner ~= live.line then
             if live.holds + 1 < HOLD_READS then
@@ -1236,7 +1268,7 @@ local function finishWalk(self)
         if live.named then
             local name, child = openLine(self)
             local complete = not live.cut and name == live.line and child == live.child
-                and authoritative(self)
+                and authoritative(self) and self:CraftForeignRead() == nil
             pcall(writeKnown, live.line, rows, complete, live.child, complete and modern)
         end
     end
@@ -1343,6 +1375,15 @@ continueLive = function(self)
             live.done = true
             return finishWalk(self)
         end
+        -- Another player's book opens in this window under the same profession name and can
+        -- head its list as this character's does: once it shows, the walk reads no more and
+        -- only adds what it read before.
+        if self:CraftForeignRead() ~= nil then
+            local head = listHead(rowsPerRead())
+            if head ~= nil and head ~= "" then foreignHead[head] = true end
+            live.done, live.cut = true, true
+            return finishWalk(self)
+        end
         readWindow(self)
         if not live.done then return continueLive(self) end
         finishWalk(self)
@@ -1359,7 +1400,15 @@ function BBB:CraftEnsureLive(restart)
     -- last own window's reading stands.
     if self:CraftForeignWindow() then return live.rows end
     local ok, family = pcall(self.CraftReadFamily, self)
-    if not ok or family == nil or family == "none" then return live.rows end
+    if not ok or family == nil or family == "none" then
+        -- A window the reader cannot walk yet (a list empty or not loaded) still owes the walk an
+        -- open or a switch asked for, so the next ask that can read it walks it.
+        if restart or openLine(self) ~= live.line then live.owed = true end
+        return live.rows
+    end
+    -- An open is spent only on a walk that can read its window.
+    local opened = live.opened == true
+    live.opened = false
     -- The Craft window serves Enchanting and Beast Training; only the first is a recipe
     -- book (`CraftIsEnchanting()`, failing closed). A window that positively says it is
     -- not heals the line an earlier build indexed off it.
@@ -1382,7 +1431,15 @@ function BBB:CraftEnsureLive(restart)
     -- most: an in-place switch raises no event, so a repaint's ask may be the only one.
     local again = not restart and live.done and live.moved and live.again < 3
         and live.line == line and live.child == child
-    if restart or again or live.line ~= line or live.child ~= child then
+    if restart or again or live.owed or live.line ~= line or live.child ~= child then
+        -- A profession clicked in place is named before its list follows, and no event says
+        -- when it has: the list as it heads now is the one shown before until it moves.
+        local switched = not opened and live.line ~= nil
+            and (live.line ~= line or live.child ~= child)
+        live.switchHead = switched and family == "modern" and name ~= nil
+            and listHead(rowsPerRead()) or nil
+        live.switchHolds = 0
+        live.owed = false
         live.again = again and live.again + 1 or 0
         live.line, live.named, live.rows, live.child = line, name ~= nil, {}, child
         live.unlearned = nil
@@ -1576,16 +1633,20 @@ function BBB:CraftKnownCapture(event, recipeId)
     local foreign = self:CraftForeignRead()
     if foreign ~= nil then
         self:CraftNoteCaptureRefused(foreign, event)
+        local head = listHead(rowsPerRead())
+        if head ~= nil and head ~= "" then foreignHead[head] = true end
         return false
     end
     refusal = nil
     local restart = learnt or event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW"
+    if event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW" then foreignHead = {} end
     if not restart and live.done and type(live.rows) == "table" and #live.rows == 0 then
         restart = true
     end
     -- The client may answer the recipe as learnt only by the list update after the learn.
     if not learnt and live.learnt then restart = true end
     live.learnt = learnt
+    if event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW" then live.opened = true end
     self:CraftEnsureLive(restart)
     return true
 end
@@ -2001,13 +2062,13 @@ typedListed = function()
     return out
 end
 
-forgetUnlisted = function(before)
+forgetUnlisted = function(before, spared)
     if before == nil then return end
     local store = typedStore(false)
     if store == nil then return end
     local known = knownKeySet(false)
     for key in pairs(before) do
-        if not known[key] then store[key] = nil end
+        if not known[key] and not (spared and spared[key]) then store[key] = nil end
     end
     dropEmptyTyped(store)
 end
@@ -2246,6 +2307,10 @@ end
 -- The account's schematic store's generation, which every capture that writes it moves on
 -- (CraftSchematics.lua's), or nil where there is none.
 local function schematicsGeneration()
+    if callable(BBB.CraftSchematicsChangedAt) then
+        local ok, at = pcall(BBB.CraftSchematicsChangedAt, BBB)
+        if ok then return at end
+    end
     local db = BBB.db
     local global = type(db) == "table" and db.global or nil
     local section = type(global) == "table" and rawget(global, "professions") or nil

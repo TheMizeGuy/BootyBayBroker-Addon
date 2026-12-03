@@ -824,7 +824,7 @@ end
 
 local function noteSlotFill(tooltip, bag, slot)
     lastSlotFill.tooltip = tooltip
-    lastSlotFill.owner = answerOf(methodOf(tooltip, "GetOwner"), tooltip)
+    lastSlotFill.owner = plainValue(answerOf(methodOf(tooltip, "GetOwner"), tooltip))
     lastSlotFill.bag, lastSlotFill.slot = bag, slot
     lastSlotFill.at = frameClock()
 end
@@ -873,7 +873,7 @@ end
 
 -- The (bag, slot) the legacy tooltip was filled from, or nil (rules 1-3 above).
 local function legacySlot(tooltip)
-    local owner = answerOf(methodOf(tooltip, "GetOwner"), tooltip)
+    local owner = plainValue(answerOf(methodOf(tooltip, "GetOwner"), tooltip))
     if type(owner) ~= "table" then return nil end
     -- A button showing a CACHED copy was filled from a link, whatever slot it names.
     local isCached = methodOf(owner, "IsCached")
@@ -979,8 +979,9 @@ local function addLastSeenLine(tooltip, fields, row, itemObservedAt)
     local money = BBB:FormatMoneyIcons(seen)
     if type(age) ~= "string" or not money then return end
     noteStillAgeChange(itemObservedAt)
-    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money) .. " · "
-        .. age .. " · " .. label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
+    local join = BBB.JoinSeparator()
+    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money) .. join
+        .. age .. join .. label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
 end
 
 -- THE SALES AND TREND ROWS (Retail and WoW Forever). Seven optional delivered columns, read
@@ -1164,7 +1165,8 @@ end
 -- row's palette, as a leading figure does.
 local function addTrendRow(tooltip, lead, text, figure)
     if lead then
-        tooltip:AddDoubleLine("BootyBayBroker · " .. text, figure, 1, 0.82, 0, 1, 1, 1)
+        tooltip:AddDoubleLine("BootyBayBroker" .. BBB.JoinSeparator() .. text, figure, 1, 0.82,
+            0, 1, 1, 1)
     else
         addFigureRow(tooltip, layout.block, text, figure)
     end
@@ -1318,7 +1320,7 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
         if quote and not same then
             ageQuery.asOf, ageQuery.fromScan = quote.buyout and quote.asOf or quote.marketAsOf, false
             local age = BBB:PriceAgeText(ageQuery, nil, true, true)
-            if type(age) == "string" then text = text .. " · " .. age end
+            if type(age) == "string" then text = text .. BBB.JoinSeparator() .. age end
         end
         local r, g, b = labelR, labelG, labelB
         if k <= lead then r, g, b = 1, 0.82, 0 end
@@ -1864,10 +1866,10 @@ local function flushHookRows(tooltip, lead)
         if kind == "age" then
             addAgeRow(tooltip, text)
         elseif lead and kind == "figure" then
-            tooltip:AddDoubleLine("BootyBayBroker · " .. text, hookRows.money[i], 1, 0.82, 0,
-                1, 1, 1)
+            tooltip:AddDoubleLine("BootyBayBroker" .. BBB.JoinSeparator() .. text,
+                hookRows.money[i], 1, 0.82, 0, 1, 1, 1)
         elseif lead then
-            tooltip:AddLine("BootyBayBroker · " .. text, 1, 0.82, 0)
+            tooltip:AddLine("BootyBayBroker" .. BBB.JoinSeparator() .. text, 1, 0.82, 0)
         elseif kind == "figure" then
             addFigureRow(tooltip, layout.block, text, hookRows.money[i])
         else
@@ -1979,10 +1981,16 @@ local function onTooltipHidden(self)
     countShown[self] = nil
 end
 
+-- One script hooked on a frame that takes it, contained: another addon can replace any of
+-- these globals, and a raise would cost every hook after it.
+local function hookScript(frame, script, fn)
+    if type(frame) ~= "table" or type(frame.HookScript) ~= "function" then return false end
+    return (pcall(frame.HookScript, frame, script, fn))
+end
+
 local function hookTooltipLifecycle(tooltip)
-    if type(tooltip) ~= "table" or type(tooltip.HookScript) ~= "function" then return end
-    tooltip:HookScript("OnTooltipCleared", onTooltipCleared)
-    tooltip:HookScript("OnHide", onTooltipHidden)
+    hookScript(tooltip, "OnTooltipCleared", onTooltipCleared)
+    hookScript(tooltip, "OnHide", onTooltipHidden)
 end
 
 -- Name capture ONLY, for the frames the player is not reading (on Classic the comparison
@@ -2000,15 +2008,18 @@ function BBB:InitTooltip()
     hookTooltipLifecycle(GameTooltip)
     hookTooltipLifecycle(ItemRefTooltip)
     if BBB.HAS_MODERN_TOOLTIP then
-        TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, onTooltipItem_Modern)
+        local processor, enum = rawget(_G, "TooltipDataProcessor"), rawget(_G, "Enum")
+        local types = type(enum) == "table" and enum.TooltipDataType or nil
+        if type(processor) == "table" and type(processor.AddTooltipPostCall) == "function"
+            and type(types) == "table" then
+            pcall(processor.AddTooltipPostCall, types.Item, onTooltipItem_Modern)
+        end
     else
-        GameTooltip:HookScript("OnTooltipSetItem", onTooltipItem_Legacy)
+        hookScript(GameTooltip, "OnTooltipSetItem", onTooltipItem_Legacy)
         -- The slot-fill record behind legacy rule 3 (see legacySlot). GameTooltip
         -- only: ItemRefTooltip shows links, which never have a stack.
         installSlotFillHooks(GameTooltip)
-        if ItemRefTooltip then
-            ItemRefTooltip:HookScript("OnTooltipSetItem", onTooltipItem_Legacy)
-        end
+        hookScript(ItemRefTooltip, "OnTooltipSetItem", onTooltipItem_Legacy)
         -- Built by explicit append: a nil hole in an array literal would truncate ipairs.
         local nameOnly = {}
         nameOnly[#nameOnly + 1] = _G.ShoppingTooltip1
@@ -2022,8 +2033,8 @@ function BBB:InitTooltip()
         nameOnly[#nameOnly + 1] = type(embeddedItem) == "table" and embeddedItem.Tooltip
             or nil
         for _, frame in ipairs(nameOnly) do
-            if type(frame) == "table" and frame.HookScript and frame.GetItem then
-                frame:HookScript("OnTooltipSetItem", onTooltipName_Legacy)
+            if type(frame) == "table" and type(frame.GetItem) == "function" then
+                hookScript(frame, "OnTooltipSetItem", onTooltipName_Legacy)
             end
         end
     end

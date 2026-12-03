@@ -3104,7 +3104,11 @@ local function navHoverLeave(row)
     if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
     if type(tip.GetOwner) == "function" then
         local ok, owner = pcall(tip.GetOwner, tip)
-        if ok and owner ~= nil and owner ~= row then return end
+        -- An owner the client will not name is not ours to hide.
+        if ok and owner ~= nil then
+            owner = BBB.PlainValue(owner)
+            if owner == nil or owner ~= row then return end
+        end
     end
     pcall(tip.Hide, tip)
 end
@@ -8422,7 +8426,7 @@ end
 function broker.tooltip(tip)
     if type(tip) ~= "table" or type(tip.AddLine) ~= "function" then return end
     grid.tipLine(tip, "title", TEXT.title())
-    local onRing = launcher ~= nil and call(tip, "GetOwner") == launcher
+    local onRing = launcher ~= nil and BBB.PlainValue(call(tip, "GetOwner")) == launcher
         and broker.canDrag(launcher)
     grid.tipLine(tip, "line", launcherHints(not onRing))
 end

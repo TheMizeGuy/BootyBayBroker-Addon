@@ -374,6 +374,35 @@ end
 
 -- ── The two acknowledgements (AHBuy.lua checks 7 and 8a) ────────────────────
 
+-- The two spans the stale max price question writes, both in the shared age form ("2 h ago",
+-- "1 h"), never a minutes-only count that reads "1440m ago" for a day. The age is its two
+-- largest units that are not none ("1 d 1 m ago", "1 d 30 s ago", "1 h 30 s ago") where the
+-- shared form would drop the lower one, so it never reads as the allowance it is past.
+function own.capStaleSpans(ageSeconds, maxSeconds)
+    ageSeconds = tonumber(ageSeconds) or 0
+    local age = BBB.AgeAgoText(ageSeconds, { units = 2 }) or ""
+    local whole = math.floor(ageSeconds)
+    local days, hours = math.floor(whole / 86400), math.floor(whole / 3600) % 24
+    local minutes, seconds = math.floor(whole / 60) % 60, whole % 60
+    local unit = BBB.DurationUnitText
+    local top, lower = nil, nil
+    if days > 0 and hours == 0 then
+        top = unit("day", days)
+        lower = (minutes > 0 and unit("minute", minutes))
+            or (seconds > 0 and unit("second", seconds)) or nil
+    elseif days == 0 and hours > 0 and minutes == 0 and seconds > 0 then
+        top, lower = unit("hour", hours), unit("second", seconds)
+    end
+    if top ~= nil and lower ~= nil then
+        age = BBB.FormatLabel("UI_AGE_AGO", "%s ago", top .. " " .. lower)
+    end
+    return age, BBB.AgeSpanText(maxSeconds) or BBB.AgeAgoText(maxSeconds) or ""
+end
+
+BBB._seams.ShoppingCapStaleSpans = function(ageSeconds, maxSeconds)
+    return own.capStaleSpans(tonumber(ageSeconds) or 0, tonumber(maxSeconds) or 0)
+end
+
 -- The question a live prompt asks, as a resolver, or nil.
 local function ackQuestion(prompt)
     if prompt == nil then return nil end
@@ -382,15 +411,9 @@ local function ackQuestion(prompt)
         return function() return TEXT.overDelivery(count, remaining) end
     end
     if prompt.kind == ACK.capStale then
-        -- Both spans in the shared age form ("2 h ago", "1 h"), never a minutes-only
-        -- count that reads "1440m ago" for a day. The age keeps its next unit down, so
-        -- it never reads as the allowance it is past.
-        local ageSeconds, maxSeconds = prompt.ageSeconds or 0, prompt.maxAgeSeconds or 0
-        return function()
-            local age = BBB.AgeAgoText(ageSeconds, { units = 2 }) or ""
-            local allowed = BBB.AgeSpanText(maxSeconds) or BBB.AgeAgoText(maxSeconds) or ""
-            return TEXT.capStale(age, allowed)
-        end
+        local ageSeconds = tonumber(prompt.ageSeconds) or 0
+        local maxSeconds = tonumber(prompt.maxAgeSeconds) or 0
+        return function() return TEXT.capStale(own.capStaleSpans(ageSeconds, maxSeconds)) end
     end
     if prompt.kind == ACK.capOverHeld and prompt.fill then
         local multiple = prompt.multiple or tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3
@@ -941,7 +964,10 @@ function own.hoverAlsoOn(row)
         if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
         if type(tip.GetOwner) == "function" then
             local ok, owner = pcall(tip.GetOwner, tip)
-            if ok and owner ~= nil and owner ~= self then return end
+            if ok and owner ~= nil then
+                owner = BBB.PlainValue(owner)
+                if owner == nil or owner ~= self then return end
+            end
         end
         pcall(tip.Hide, tip)
     end)

@@ -919,7 +919,7 @@ function BBB:CraftOverlayRowEnter(frame)
     if not rows or (held.drawn and detail) then return end
     held.said = true
     local okOwned, owned = call(tip, "IsOwned", frame)
-    if not (okOwned and owned) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
+    if not (okOwned and BBB.PlainValue(owned) == true) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
     -- The item tooltip's own register: the branded label in the game's gold, the figure
     -- in its hue, the source and age in the source line's ink.
     local rr, rg, rb = toneRGB(model.tone)
@@ -937,7 +937,7 @@ function BBB:CraftOverlayRowLeave(frame)
     held.said = false
     local tip = gameTooltip()
     local okOwned, owned = call(tip, "IsOwned", frame)
-    if okOwned and owned then call(tip, "Hide") end
+    if okOwned and BBB.PlainValue(owned) == true then call(tip, "Hide") end
 end
 
 --- Say `model` (a `paint:Cell` answer) on the game row `frame`'s own hover

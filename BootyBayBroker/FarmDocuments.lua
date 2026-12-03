@@ -1004,12 +1004,12 @@ function D.yieldsInUse(fileDoc, fileWhy)
         and type(fileDoc.generated) == "number"
     local st, doc, why = { copy = "none" }, fileDoc, fileWhy
     if off ~= nil and (off.parts.yields or off.parts.page) then
-        if text ~= nil then st.word = "part-off" elseif holds then st.held = true end
+        if text ~= nil or S.yieldsGone ~= nil then st.word = "part-off" elseif holds then st.held = true end
         settle("FARM_YIELDS", st)
         return Y.open(D.NO_YIELDS)
     end
     if holds then st.copy, st.date = "file", D.day(fileDoc.generated) end
-    st.word = text ~= nil and barred(off, nil, text) or nil
+    if text ~= nil then st.word = barred(off, nil, text) else st.word = S.yieldsGone end
     if text ~= nil and st.word == nil then
         local delivered = Y.open(text)
         if delivered == nil or type(delivered.generated) ~= "number" then
@@ -1310,6 +1310,14 @@ do
             elseif bridge.held.FARM_YIELDS ~= nil and D.withheld() then
                 local Y = rawget(BBB, "FarmYields")
                 if type(Y) == "table" and type(Y.shipped) == "function" then pcall(Y.shipped) end
+            elseif bridge.held.FARM_YIELDS ~= nil then
+                -- No off list read beside the yields, or one that turns them off: nothing can
+                -- use them this session, so their text goes now and their row keeps the word.
+                local okOff, off = pcall(D.offInUse)
+                if okOff and (off == nil or off.parts.yields) then
+                    S.yieldsGone = off == nil and "no-off-list" or "part-off"
+                    bridge.held.FARM_YIELDS = nil
+                end
             end
             pcall(self.UnregisterEvent, self, "PLAYER_LOGIN")
         end)

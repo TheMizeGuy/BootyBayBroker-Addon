@@ -212,6 +212,19 @@ function L.keysNear(a, aLoose, b, bLoose)
     return L.keysMatch(a, aLoose or not a:find(":", 3, true), b, bLoose or not b:find(":", 3, true))
 end
 
+-- Whether two links can name one version of their item: by the version each names where both
+-- read one, else by the links themselves; a missing link says nothing.
+function L.sameVersion(a, b)
+    if type(a) ~= "string" or type(b) ~= "string" then return true end
+    local read = BBB.Containers and BBB.Containers.LinkVersionOf
+    if L.callable(read) then
+        local ida, va = read(a)
+        local idb, vb = read(b)
+        if ida ~= nil and idb ~= nil then return ida == idb and va == vb end
+    end
+    return a == b
+end
+
 -- One ItemLocation, reused for every read.
 function L.location()
     local api = rawget(_G, "ItemLocation")
@@ -910,8 +923,9 @@ function L.reconcile(records, s0, s1, ctx)
         return { records = out, added = added, ended = ended, away = away, why = {} }
     end
 
-    -- Rules 1 to 3. `handLoss`: a lock a hand pickup named lost units in this look.
-    local loss, missing, handLoss, shrank, lost = 0, {}, false, false, false
+    -- Rules 1 to 3. `handLoss`: a lock a hand pickup named lost units in this look; `losers`,
+    -- every lock that lost units.
+    local loss, missing, handLoss, shrank, lost, losers = 0, {}, false, false, false, {}
     for _, r in ipairs(out) do
         local stack, was = now[r.guid], before[r.guid]
         local high = was and math.max(was.count, ctx.peak and ctx.peak[r.guid] or 0)
@@ -922,12 +936,14 @@ function L.reconcile(records, s0, s1, ctx)
         if stack then
             if was and stack.count < high then
                 loss, shrank = loss + high - stack.count, true
+                losers[#losers + 1] = r
             end
             L.found(r, stack)
         else
             if was and not (ctx.equipped and ctx.equipped[r.guid]) then
                 loss = loss + high
                 missing[#missing + 1] = r
+                losers[#losers + 1] = r
                 lost = lost or not was.kept
             end
             if not r.away then away[#away + 1] = r.guid end
@@ -1012,13 +1028,38 @@ function L.reconcile(records, s0, s1, ctx)
     -- new stacks hold more than they gave.
     local every = not ctx.hold or shrank or lost
     local fromNew = ctx.returning and (vanished > 0 or (gave > 0 and grewNew > gave))
+    -- Units keep their version: a stack took none from a lock where either names its version
+    -- only by its link and the two links name different versions.
+    local function mayTake(stack)
+        for _, r in ipairs(losers) do
+            if not (r.loose or stack.loose) or r.link == nil or stack.link == nil
+                or L.sameVersion(r.link, stack.link) then
+                return true
+            end
+        end
+        return #losers == 0
+    end
+    -- Inside a loading screen's span, a hold for units of the span's base locks not seen at any
+    -- look since, with no lock seen losing units, is held in doubt as the span rule's own are. A
+    -- lock whose bag reads no slot now is unread, not seen losing units.
+    local span, spanMade = ctx.span, {}
+    local doubted = span ~= nil and not span.left
+    for _, r in ipairs(losers) do
+        local bag = ctx.snap and r.lastBag ~= nil and ctx.snap.bags[r.lastBag] or nil
+        if not (bag and bag.slots == 0) and (now[r.guid] ~= nil
+            or not (span and span.held and span.held[r.guid])
+            or (span and span.seen and span.seen[r.guid])) then
+            doubted = false
+        end
+    end
     if loss > 0 then
         for _, stack in ipairs(grown) do
             local was = before[stack.guid]
-            if not claimed[stack.guid]
+            if not claimed[stack.guid] and mayTake(stack)
                 and (every or (was and was.kept) or (was == nil and fromNew)) then
                 local r = L.newRecord(stack, ctx)
                 out[#out + 1], added[#added + 1], claimed[stack.guid] = r, r, true
+                if doubted then spanMade[#spanMade + 1] = r end
             end
         end
     end
@@ -1029,7 +1070,6 @@ function L.reconcile(records, s0, s1, ctx)
     -- through which they may have left. Units of the key the bags no longer carry may be the
     -- missing ones, still to come or gone, so only the rest of the shortfall can stand in
     -- those stacks.
-    local span, spanMade = ctx.span, {}
     if span ~= nil and not span.left then
         local base, short, absent = {}, 0, 0
         for _, stack in ipairs(span.stacks or {}) do
@@ -1067,6 +1107,9 @@ function L.reconcile(records, s0, s1, ctx)
             end
         end
     end
+    -- Locked units the bags show moving while the span is in doubt, or a window opened in it (an
+    -- away lock's units may come through): every hold of the key made in doubt stands.
+    local sure = (loss > 0 and not doubted) or (span ~= nil and span.left)
 
     -- Rule 5: a missing lock ends once its units are accounted for: by the growth that covers
     -- the loss, or, with no window open, by what the key's locks gained over the units the
@@ -1132,7 +1175,7 @@ function L.reconcile(records, s0, s1, ctx)
     for _, r in ipairs(added) do made[r.guid] = true end
     L.settleHomes(out, made, ended, nil, ctx.snap)
     return { records = out, added = added, ended = ended, away = away, byHand = handLoss,
-        why = why, spanMade = spanMade }
+        why = why, spanMade = spanMade, sure = sure }
 end
 
 -- ── The settled look ────────────────────────────────────────────────────────
@@ -1506,7 +1549,15 @@ function L.look()
                 for _, r in ipairs(byKey[key] or {}) do
                     if not r.away and at[r.guid] then held[r.guid] = at[r.guid].count end
                 end
-                span = { stacks = prev.stacks, exit = prev.exit, held = held }
+                span = { stacks = prev.stacks, exit = prev.exit, held = held, seen = {} }
+            end
+            -- A base lock seen at a look of the span and gone at a later one lost units the bags
+            -- showed: no hold for them is held in doubt.
+            if span then
+                for guid in pairs(span.held) do
+                    local stack = snap.byGuid[guid]
+                    if stack and stack.key == key then span.seen[guid] = true end
+                end
             end
             if #mine > 0 then
                 -- What is on the character is read only for a lock that is not in the bags.
@@ -1527,7 +1578,7 @@ function L.look()
                 if before ~= nil and not hold then before = L.dropKept(before, snap) end
                 local since
                 if span then
-                    since = { stacks = span.stacks, held = span.held,
+                    since = { stacks = span.stacks, held = span.held, seen = span.seen,
                         left = span.exit ~= L.exit.count or L.exitOpen() or L.exit.closed }
                 end
                 local result = L.reconcile(mine, before, stacks, {
@@ -1589,6 +1640,9 @@ function L.look()
                 -- units, the ordinary rules follow the key for the rest of the grace, and what
                 -- the span held while in doubt is free again. Past the span its holds stand.
                 for _, r in ipairs(result.spanMade or {}) do L.spanMade[r.guid] = true end
+                if result.sure then
+                    for _, r in ipairs(result.records) do L.spanMade[r.guid] = nil end
+                end
                 if span and not L.world.inside then
                     local whole = true
                     for guid, count in pairs(span.held) do

@@ -578,6 +578,7 @@ local RULESET_RETRACTIONS = {
     "RetractRulesetCharacter",            -- Collectors.lua
     "RetractRulesetDashboard",            -- Dashboard.lua
     "ReleaseRulesetLedgerBinding",        -- Ledger.lua
+    "ReleaseRulesetItemFlowBinding",      -- Ledger.lua
     "ReleaseRulesetProfessionsIdentity",  -- Professions.lua
     "RetractRulesetSightings",            -- Sightings.lua
     "RetractRulesetWorldFacts",           -- WorldFacts.lua
@@ -640,15 +641,31 @@ function BBB:OnRulesetCheckpoint()
     if type(self.ConfirmRulesetKey) == "function" then self:ConfirmRulesetKey() end
 end
 
+-- The flush is the last moment a normal binding can be withdrawn: a reading that turned
+-- Hardcore with no edge, no loading screen and no write that disagreed has run no
+-- retraction yet. Each retraction asks the reading itself. After every logout writer and
+-- before SavedVarsBudget.lua's net.
+function BBB:OnRulesetLogout()
+    if self:GetGameVersion() ~= "forever" then return end
+    for _, name in ipairs(RULESET_RETRACTIONS) do
+        local run = self[name]
+        if type(run) == "function" then pcall(run, self) end
+    end
+end
+
 -- The ruleset watch: the checkpoint above on the fan-out (PLAYER_ENTERING_WORLD is
 -- shared), listed on every client at OnEnable so the identity edge never adds a front
--- entry mid-dispatch; and GAME_RULES_CHANGED on Forever, presence-checked through
--- C_EventUtils.IsEventValid where available, then pcall'd. Both are idempotent.
+-- entry mid-dispatch; and on Forever the logout pass and GAME_RULES_CHANGED, the event
+-- presence-checked through C_EventUtils.IsEventValid where available, then pcall'd. All
+-- are idempotent.
 function BBB:WireRulesetWatch()
     if type(self.AddEventListener) == "function" then
         pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnRulesetCheckpoint", -10)
     end
     if self:GetGameVersion() ~= "forever" then return end
+    if type(self.AddEventListener) == "function" then
+        pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnRulesetLogout", 80)
+    end
     local utils = _G.C_EventUtils
     if type(utils) == "table" then
         local read, isValid = pcall(function() return utils.IsEventValid end)
@@ -4658,14 +4675,16 @@ function slash.logisticsAllow(self, verb, nameArg, ctx)
             end
         end
         if verb == "forget" then
+            -- The list folds a realm's spellings into one entry, so the store is asked about
+            -- this spelling rather than the listed one.
             local okDrop, dropped = false, false
-            if held[typedName] and type(self.ForgetMailRecipient) == "function" then
+            if type(self.ForgetMailRecipient) == "function" then
                 okDrop, dropped = pcall(self.ForgetMailRecipient, self, shown)
             end
             if okDrop and dropped then
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_REMOVED",
                     "%s will not be offered as a mail recipient any more.", shown))
-            elseif not held[typedName] then
+            elseif okDrop and okList and type(listed) == "table" and not held[typedName] then
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_FORGET_ABSENT",
                     "%s is not on this realm's mail list.", shown))
             else
@@ -4768,16 +4787,16 @@ end
 function slash.arms.logistics(self, arg, ctx)
     if not ctx.logisticsReadable then return false end
     -- The class is bytes, not ASCII letters: `%a` is ASCII-only, so UTF-8 names (bytes
-    -- 128-255), hyphens, realm digits and a realm's apostrophe are admitted;
+    -- 128-255), hyphens, realm digits and a realm's apostrophe and parentheses are admitted;
     -- AllowMailRecipient decides what a name may be.
-    local allowArg = arg:match("^allow([%w%-'\128-\255]*)$")
+    local allowArg = arg:match("^allow([%w%-'()\128-\255]*)$")
     if allowArg ~= nil and not slash.ALLOW_RESERVED[allowArg]
         and self.AllowMailRecipient and self.MailRecipientAllowlist then
         slash.logisticsAllow(self, "allow", allowArg, ctx)
         return true
     end
     -- Removing only ever narrows the list, so `forget` needs no reserved words.
-    local forgetArg = arg:match("^forget([%w%-'\128-\255]*)$")
+    local forgetArg = arg:match("^forget([%w%-'()\128-\255]*)$")
     if forgetArg ~= nil and self.ForgetMailRecipient and self.MailRecipientAllowlist then
         slash.logisticsAllow(self, "forget", forgetArg, ctx)
         return true
