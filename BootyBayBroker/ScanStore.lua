@@ -163,7 +163,7 @@ do
     end
 end
 
--- ── Export-stored listeners: the screen export's own seam ──
+-- ── Export-stored listeners ──
 --
 -- (key, envelope) after each upload-store write, (nil) on withdrawal: the snapshot seam
 -- installs only when a sweep priced something. A listener is handed the stored envelope

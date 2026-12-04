@@ -185,7 +185,7 @@ end
 
 -- ── Snapshot listeners: the lanes that act when the scan-fresh snapshot moves ──
 --
--- Lanes that need the envelope (the peer share, the screen export) get (key, envelope)
+-- Lanes that need the envelope (the peer share) get (key, envelope)
 -- on install and (nil) on withdrawal, each pcall'd, after Bags.lua's OnScanSnapshotChanged;
 -- then the open section repaints, as Bridge.lua's NotifyPriceSourcesChanged does.
 local snapshotListeners = {}

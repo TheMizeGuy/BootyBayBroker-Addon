@@ -1420,14 +1420,6 @@ function BBB:HelperPasteToken()
     return nil
 end
 
---- Whether the desktop app reads the screen-export strip (`APP_INFO.screenCapture`,
---- true only when its kill switch, capability and the player's setting are all on).
---- Only an explicit `true` counts. A capability, outside the semantic tuple.
-function BBB:HelperScreenCapture()
-    local p = policy(self)
-    return p ~= nil and p.screenCapture == true
-end
-
 --- The highest ledger wire schema the helper composes (`APP_INFO.maxLedgerSchema`), or 1.
 --- Item-flow capture (Ledger.lua BBB:ItemFlowArmed) needs 2, so an older helper that
 --- would skip the item store never meets a row of it. A capability, outside
@@ -1478,19 +1470,6 @@ end
 function BBB:HelperDeliveryWithoutScan()
     local p = policy(self)
     return p ~= nil and p.deliveryWithoutScan == true
-end
-
---- The newest scan stamp the desktop app has received off the game window for market
---- `key` (`APP_INFO.screenReceivedThrough[key]`), or nil. An acknowledgement of what
---- reached the desktop app, never an authorization, and outside the semantic tuple like
---- the upload acknowledgements.
-function BBB:HelperScreenReceivedThrough(key)
-    local p = policy(self)
-    local received = p and p.screenReceivedThrough
-    if type(key) ~= "string" or type(received) ~= "table" then return nil end
-    local ok, stamp = pcall(function() return received[key] end)
-    if ok and validSafeInteger(stamp) then return stamp end
-    return nil
 end
 
 -- Called under pcall: AppData.lua is addon code, so the list may be any value at all.

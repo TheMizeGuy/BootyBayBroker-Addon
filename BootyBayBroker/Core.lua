@@ -812,17 +812,6 @@ local function reloadUi()
     return false
 end
 
--- The strip pass (ScreenExport.lua) a sync press last held back for, by its session
--- number: the next press for that pass reloads, and a later pass is held again.
-local syncHeldPass
-
--- Whether a sync press skips that hold: Retail and WoW Forever, the clients addon updates
--- reach, where the reload's flush carries the same scan. An unreadable version holds.
-function BBB:SyncRetailOrForever()
-    local ok, version = pcall(BBB.GetGameVersion, BBB)
-    return ok and (version == "retail" or version == "forever")
-end
-
 -- The player asking for their collected data to be written now (`/bbb sync` and the
 -- auction-house tab's Sync now button). C_UI.Reload/ReloadUI are restricted: they need
 -- the hardware event of the caller's own keypress or click and fail SILENTLY outside
@@ -834,20 +823,6 @@ function BBB:RequestSync()
     if BBB.ActionKit.inCombat("open") then
         self:Print(BBB.LocaleLabel("CMD_SYNC_COMBAT", "Not while you're in combat."))
         return
-    end
-    -- A strip pass still drawing sends the sweep without a reload, and a reload now
-    -- would cut it short: the first press for that pass says so and reloads nothing.
-    -- The second press is the player's own answer, and its own hardware event.
-    if type(self.ScreenExportSending) == "function" and not self:SyncRetailOrForever() then
-        local okPass, pass = pcall(self.ScreenExportSending, self)
-        if okPass and type(pass) == "table" and pass.pass ~= nil
-            and pass.pass ~= syncHeldPass then
-            syncHeldPass = pass.pass
-            self:Print(BBB.FormatLabel("CMD_SYNC_SCREEN_SENDING",
-                "Still sending this scan, about %d s left. Press or type it again to reload now.",
-                tonumber(pass.secondsLeft) or 1))
-            return
-        end
     end
     -- Announced before the call: a successful reload never returns. Not refused while
     -- a scan runs: every finished sweep is already banked by StoreExport.
@@ -1942,23 +1917,8 @@ function BBB:SyncHintText()
     return BBB.LocaleLabel("SCANMSG_SYNC_HINT", "/reload or log out to sync.")
 end
 
--- The capture line's save instruction, and true when it is the screen lane's. Where the
--- strip carries a sweep out (ScreenExport.lua), a reload while it draws only cuts its
--- pass short, so the line says the scan is on its way. A Retail scan is kept on every
--- install, the desktop app's included, so it never goes by the strip.
+-- The capture line's save instruction.
 function BBB:ScanSyncHintText()
-    local okRetail, retail = false, nil
-    if type(self.RetailOwnScanMarket) == "function" then
-        okRetail, retail = pcall(self.RetailOwnScanMarket, self)
-    end
-    if not (okRetail and retail == true) and not keptLocally(self) and not sweepKept(self)
-        and type(self.ScreenExportCarriesScans) == "function" then
-        local ok, carries = pcall(self.ScreenExportCarriesScans, self)
-        if ok and carries == true then
-            return BBB.LocaleLabel("SCANMSG_CHAT_SENDING",
-                "Sending: keep the game in front."), true
-        end
-    end
     return BBB.LocaleLabel("SCANMSG_CHAT_SAVE", "/reload to save."), false
 end
 
@@ -1974,21 +1934,13 @@ function BBB:ScanCaptureText(outcome)
     local rows = shareCount(outcome.rows)
     if not rows or rows == 0 then return nil end
     local captured = self:ListingPhrase(rows)
-    local hint, sending
-    if outcome.origin ~= nil then
-        -- Kept on this computer alone (another addon's answer, or a sweep read while the
-        -- market lane was withheld): no strip carries it.
-        hint, sending = BBB.LocaleLabel("SCANMSG_CHAT_SAVE", "/reload to save."), false
-    else
-        hint, sending = self:ScanSyncHintText()
-    end
+    local hint = self:ScanSyncHintText()
     if capturedEverything(outcome) then
         return BBB.FormatLabel("SCANMSG_CAPTURE_COMPLETE", "Scan complete: %s. %s", captured, hint)
     end
     -- How much of the house a stopped sweep read, by the shared percentage rule, where
-    -- the house's total is known; beside the strip's longer instruction it is left out, so
-    -- the line keeps to two chat rows.
-    local percent = not sending and outcome.total and self:ScanSharePercent({
+    -- the house's total is known.
+    local percent = outcome.total and self:ScanSharePercent({
         total = outcome.total, seen = outcome.seen, rows = rows })
     if percent and percent >= 100 then percent = nil end
     if percent and percent >= 1 then
@@ -2046,20 +1998,14 @@ local SECTION_WORDS = {
 }
 
 -- closedSubcommandText's rungs for the commands that read a profile section of their own
--- or open the window, and for `/bbb screen` where ScreenExport.lua does not load: each a
--- real command, so none may answer that it is not one. Nil for anything else.
+-- or open the window: each a real command, so none may answer that it is not one. Nil
+-- for anything else.
 local function closedSectionText(self, ctx)
     local input, arm = ctx.token, ctx.arm
     if input == "locations" and self.LocationsState and not ctx.locationsReadable then
         return BBB.LocaleLabel("CMD_CLOSED_LOCATIONS_UNREADABLE",
             "This install's saved item locations are unreadable, so the locations"
             .. " command is unavailable.")
-    end
-    -- The Retail TOC loads no ScreenExport.lua: the strip carries scans to the desktop
-    -- app, and a Retail scan never leaves this computer.
-    if arm == "screen" and BBB.IS_RETAIL and not self.ScreenExportStatusText then
-        return BBB.LocaleLabel("CMD_CLOSED_SCREEN_RETAIL",
-            "Screen export is not used on Retail: Retail scans stay on this computer.")
     end
     local logisticsWord = arm == "logistics" or arm == "warehouse" or arm == "mail"
         or arm == "vendor" or arm == "destroy"
@@ -3731,12 +3677,6 @@ function slash.statusReport(self)
         local okBags, bagsLine = pcall(self.BagLineNoticeText, self)
         if okBags and type(bagsLine) == "string" then report({ bagsLine }) end
     end
-    -- The screen export's row, only when switched off, a scan was sent, or the newest
-    -- scan waits for a /reload because the strip cannot carry it.
-    if self.ScreenExportStatusText then
-        local okScreen, screenLine = pcall(self.ScreenExportStatusText, self, true)
-        if okScreen and type(screenLine) == "string" then report({ screenLine }) end
-    end
     -- The live-slot lane's row (LiveSlots.lua), only where the desktop app offers
     -- the slots: which slot loaded last and when, and when the next is due.
     if self.LiveStatusText then
@@ -3921,7 +3861,7 @@ end
 -- The rows a plain `/bbb help` keeps where FirstOpen.lua loaded, in the block's own order;
 -- `/bbb help all` lists every row.
 slash.HELP_SHORT = { status = true, market = true, scan = true, autoscan = true,
-    screen = true, tooltip = true, bags = true, help = true }
+    tooltip = true, bags = true, help = true }
 
 -- `/bbb help`, `/bbb ?`, and the answer to everything no arm took. `ctx` is the
 -- handler's reading of the input and of the preferences its arms gate on; `all` is
@@ -4131,17 +4071,6 @@ function slash.helpBlock(self, ctx, all)
                     end
                 end
             end
-        end
-    end
-    -- The screen export's row, offered where a sweep can reach the upload store at
-    -- all (ScreenExportOffered); its arm reads no `scanner` preference.
-    if self.ScreenExportStatusText and self.ScreenExportOffered then
-        local okOffered, offered = pcall(self.ScreenExportOffered, self)
-        if okOffered and offered == true then
-            commands[#commands + 1] = { "screen",
-                BBB.LocaleLabel("CMD_HELP_MEANING_SCREEN",
-                    "the strip at the top of the screen that saves each scan without a /reload;"
-                    .. " /bbb screen on or /bbb screen off sets it") }
         end
     end
     -- The paste row, on its handler arm's own condition with the shell's
@@ -5163,29 +5092,6 @@ function slash.arms.pace(self, arg, ctx)
                 "Auction scan pace: %s (this install only)", current))
         end
     end
-    return true
-end
-
--- The screen export (ScreenExport.lua), gated on its own published reader; `on`/`off`
--- SET the player toggle, then every form prints the state, which still says what
--- holds when the set raised. `send`, off the help list like `record`, is a support
--- form: it draws the newest stored export again to test the desktop app's read.
-function slash.arms.screen(self, arg)
-    if arg == "send" and self.ScreenExportSendNow then
-        local line = self:ScreenExportSendNow()
-        if type(line) == "string" then self:Print(line) end
-        return true
-    end
-    if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
-    if not (self.ScreenExportStatusText and self.SetScreenExportEnabled) then
-        return false
-    end
-    if arg ~= "" then
-        pcall(self.SetScreenExportEnabled, self, arg == "on")
-        slash.changed(self, "screen")
-    end
-    local line = self:ScreenExportStatusText()
-    if type(line) == "string" then self:Print(line) end
     return true
 end
 

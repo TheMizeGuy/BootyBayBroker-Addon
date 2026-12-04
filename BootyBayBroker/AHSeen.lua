@@ -3,8 +3,8 @@
 -- (BBB:AHSeenPrice). Two feeds: the answer to a per-item search of the addon's that the
 -- player pressed or picked for (AHSearch.lua hands it here), and the game's own item and
 -- commodity results on the page that shows them. A reading with no depth to tell a bait
--- by keeps nothing. Nothing here is saved, exported, uploaded, offered to peers, drawn on
--- the strip or read by a quote, total, mark or other decision, and nothing here sends an
+-- by keeps nothing. Nothing here is saved, exported, uploaded, offered to peers,
+-- or read by a quote, total, mark or other decision, and nothing here sends an
 -- auction-house message: its client calls are reads and post-hooks.
 
 local _, BBB = ...

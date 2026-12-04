@@ -4,7 +4,7 @@
 -- where only their own Buy next press acts on it. Four invariants:
 --   (1) it searches, and never buys, posts, cancels or asks the house for more results;
 --   (2) a frame paces a search and nothing else, and no timer or event reaches a press;
---   (3) never a scan: no result is banked, exported, uploaded, shared, drawn on the strip
+--   (3) never a scan: no result is banked, exported, uploaded, shared,
 --       or logged with a figure;
 --   (4) it yields to every other auction call, the addon's own lanes' and anyone else's.
 -- Every search goes through AHSearch.lua's BBB:AHSearchWatch on the coordinator's band W,

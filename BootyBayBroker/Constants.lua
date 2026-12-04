@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.83.4"
+BBB.PACKAGE_VERSION = "0.83.5"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -581,11 +581,6 @@ end
 -- chunk carries its own `expiresAt`, re-checked at read time in Bridge.lua. False
 -- severs every price source at once and deletes nothing. Read at call time.
 BBB.IN_GAME_PRICE_DELIVERY_ENABLED = true
-
--- ── Screen export (lane D) ──────────────────────────────────────────────────
--- Kill switch over ScreenExport.lua's strip: false draws nothing, whatever the
--- player's `/bbb screen` says. Read at call time; the helper has its own switch.
-BBB.SCREEN_EXPORT_ENABLED = true
 
 -- ── Kill switch: the farm documents ────────────────────────────────────────
 -- False and Bridge.lua takes none of the four farm documents' lines, so every farm surface
@@ -1696,7 +1691,7 @@ end
 
 -- A Retail market whose own sweep prices the player's surfaces and stays on this
 -- computer: the local store only (ScanStore.lua StoreExport), never an export, upload,
--- screen strip, peer share or collector signal, beside a delivered pool that stays open
+-- peer share or collector signal, beside a delivered pool that stays open
 -- (unlike LocalSweepOnlyMarket, whose readers take it to mean nothing is delivered).
 -- Only on a positive Retail reading, since a WoW Forever client whose build is unread
 -- reads `retail` until it answers, and only in the regions Retail is priced in.

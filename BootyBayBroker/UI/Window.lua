@@ -318,10 +318,6 @@ local TEXT = {
     peers = function()
         return label("UI_SETTINGS_PEERS", "Share auction scans with your guild and group")
     end,
-    screen = function()
-        return label("UI_SETTINGS_SCREEN",
-            "Turn reading scans from the game window on or off")
-    end,
     -- When the whole-house scan starts, never whether a scan is shared: `on` and `off`
     -- set this install's automatic scan, and nothing here stops what is uploaded.
     autoscan = function()
@@ -518,7 +514,6 @@ local HELP_COMMANDS = {
     tooltip = function() return "/bbb tooltip" end,
     bags = function() return "/bbb bags" end,
     peers = function() return "/bbb peers" end,
-    screen = function() return "/bbb screen" end,
     -- The bare command only reports; the row's text names the two forms that set it. The
     -- label stays short because every locale's meaning column starts after the widest label.
     autoscan = function() return "/bbb autoscan" end,
@@ -559,10 +554,6 @@ HELP_COMMANDS.gate.autoscan = function()
     if type(BBB.ProfileTable) ~= "function" then return false end
     local ok, pref = pcall(BBB.ProfileTable, BBB, "scanner")
     return ok and type(pref) == "table"
-end
-HELP_COMMANDS.gate.screen = function()
-    return type(BBB.SetScreenExportEnabled) == "function"
-        and HELP_COMMANDS.answers("ScreenExportOffered")
 end
 
 -- The ids in nav order, and the closed set a stored `section` is checked against.
@@ -1798,8 +1789,7 @@ end
 -- THE RELOAD PRESS: C_UI.Reload and ReloadUI are restricted to a hardware event, so this
 -- runs synchronously from the player's own click (as Core.lua's RequestSync does). In a
 -- fight it is refused: greyed with its reason, and the click re-checks. Where FirstOpen.lua
--- loaded it is RequestSync itself, so a running scan is warned of and, off Retail and WoW
--- Forever, a sending screen export holds the first press.
+-- loaded it is RequestSync itself, so a running scan is warned of.
 local function reloadFromClick()
     if inCombat() then return false end
     if BBB.FIRST_OPEN == true and type(BBB.RequestSync) == "function" then
@@ -5775,7 +5765,6 @@ end
 -- `help.<name>Key` and `help.<name>`. The bindings' second row has an empty key: it says
 -- where the first row's two are set.
 local HELP_ROWS = { "slash", "slashHelp", "status", "autoscan", "tooltip", "bags", "peers",
-    "screen",
     "binding", "bindingWhere" }
 -- Statements about THIS client, each shown only while true, under their own
 -- "does without" heading that shows only while one of them does.

@@ -1072,24 +1072,6 @@ declare({
     end,
 })
 
-declare({
-    id = "screen", page = "auction", group = "scan", kind = "toggle", default = true,
-    command = "/bbb screen", account = true,
-    offered = function(self)
-        return answers(self, "ScreenExportOffered") and callable(self.SetScreenExportEnabled)
-            and callable(self.ScreenExportEnabled)
-    end,
-    read = function(self) return self:ScreenExportEnabled() end,
-    write = function(self, on) return self:SetScreenExportEnabled(on) == true end,
-    label = function() return label("PREF_SCREEN_LABEL", "Saving scans") end,
-    text = function() return label("PREF_SCREEN", "Save each scan without a reload") end,
-    hint = function()
-        return label("PREF_SCREEN_HINT",
-            "Saves each scan through a thin strip along the top of the game window. When this is"
-            .. " off, a scan is saved at your next reload or logout.")
-    end,
-})
-
 -- The price the game's own Sell slot takes for a variant of gear (AHSellSlot.lua, WoW
 -- Forever only), and its line under the box. Off, the game's own price stays.
 declare({

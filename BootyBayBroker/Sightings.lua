@@ -404,8 +404,8 @@ function S.nextSeq()
     return S.seq
 end
 
--- One play session's number, ScreenExport.lua newMessageId's recipe: the RNG's own next
--- value mixed into the seed, so a repeated clock never replays a sequence.
+-- One play session's number: the RNG's own next value mixed into the seed, so a repeated
+-- clock never replays a sequence.
 function S.mintSession()
     local seed = (tonumber(S.guarded(BBB, "ServerNow")) or 0) + (S.frameNow() or 0) * 1000
         + math.random(0, 1048575)

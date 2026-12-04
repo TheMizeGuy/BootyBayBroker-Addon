@@ -2149,15 +2149,7 @@ local function buildPanel(af)
                     return label("AH_TAB_SYNC_TIP_RUNNING",
                         "A scan is running. Reloading now ends it.")
                 end
-                -- A strip pass still drawing (ScreenExport.lua): RequestSync's first
-                -- press only says so, so the press stays offered and the hover warns.
-                if type(BBB.ScreenExportSending) ~= "function" then return nil end
-                local okPass, pass = pcall(BBB.ScreenExportSending, BBB)
-                if not okPass or type(pass) ~= "table" then return nil end
-                return BBB.FormatLabel("AH_TAB_SYNC_TIP_SENDING",
-                    "Sending this scan from the game window, about %d s left. Reloading now"
-                        .. " cuts it short; press twice to reload anyway.",
-                    tonumber(pass.secondsLeft) or 1)
+                return nil
             end)
     end
     frame.syncButton = sync

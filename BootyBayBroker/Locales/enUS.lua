@@ -484,8 +484,7 @@ L["SCANMSG_SYNC_HINT"] = "/reload or log out to sync."
 -- What the sweep just captured, in chat, while the auction house is still open: the
 -- listing count (STATUS_LISTING_*) and the one thing still owed. The two arms are
 -- completeness only; what the scan priced is the Scan tab's to say. The trailing "%s" is
--- SCANMSG_CHAT_SAVE or SCANMSG_CHAT_SENDING, a conversion so a translation can put the
--- instruction first.
+-- SCANMSG_CHAT_SAVE, a conversion so a translation can put the instruction first.
 L["SCANMSG_CAPTURE_COMPLETE"] = "Scan complete: %s. %s"
 L["SCANMSG_CAPTURE_STOPPED"] = "Scan stopped early: %s. %s"
 -- The stopped line where the house's own listing total is known and the save instruction
@@ -494,11 +493,8 @@ L["SCANMSG_CAPTURE_STOPPED"] = "Scan stopped early: %s. %s"
 -- scanned.
 L["SCANMSG_CAPTURE_STOPPED_SHARE"] = "Scan stopped early: %s, %d%% of this house. %s"
 L["SCANMSG_CAPTURE_STOPPED_SHARE_SMALL"] = "Scan stopped early: %s, under 1%% of this house. %s"
--- The capture line's instruction, synced or kept alike. Where the desktop app reads the
--- scan from the game window the SENDING line stands instead, since a reload then cuts the
--- send short.
+-- The capture line's instruction, synced or kept alike.
 L["SCANMSG_CHAT_SAVE"] = "/reload to save."
-L["SCANMSG_CHAT_SENDING"] = "Sending: keep the game in front."
 -- After UI_DOCK_SCAN_PRICED under the dock's "Scan complete" title on a Retail scan, where
 -- one price per item cannot describe an item whose listings differ: weapons, armor,
 -- profession gear, battle pets and caged pets get no price from the scan. "Battle pets" is
@@ -1069,9 +1065,6 @@ L["CMD_STATUS_OWNED_ASKER_CHECKING"] = "your auctions: checking a recent change"
 -- `%s` visible so the player recognises what they typed, in SINGLE quotes: the locale
 -- tests read these values as plain double-quoted literals.
 L["CMD_UNKNOWN"] = "'%s' isn't a BootyBayBroker command."
--- /bbb screen on Retail: the strip carries a scan to the desktop app, and a Retail scan
--- is kept on the player's computer and sent nowhere, so there is nothing for it to carry.
-L["CMD_CLOSED_SCREEN_RETAIL"] = "Screen export is not used on Retail: Retail scans stay on this computer."
 -- /bbb scan, autoscan and pace on a Retail client in a region no scan runs in (or one
 -- whose region cannot be read). It names no sharing: a Retail scan is never shared.
 L["CMD_CLOSED_SCAN_REGION"] = "This addon does not scan the auction house in this region."
@@ -2103,14 +2096,13 @@ L["UI_SETTINGS_SLASH"] = "Open or close this window"
 L["UI_SETTINGS_SLASH_HELP"] = "List the commands"
 -- The command rows after it, each shown only where its command answers: /bbb status,
 -- the two display switches (/bbb tooltip, /bbb bags; no "price" word on this page,
--- which offers no price control), the guild and group sharing (/bbb peers) and the
--- screen strip (/bbb screen). The bindings rows name both key bindings, each with its
--- key or "not bound", and where they are set.
+-- which offers no price control) and the guild and group sharing (/bbb peers). The
+-- bindings rows name both key bindings, each with its key or "not bound", and where
+-- they are set.
 L["UI_SETTINGS_STATUS"] = "What the addon is doing on this realm, and anything switched off"
 L["UI_SETTINGS_TOOLTIP"] = "Show or hide the BootyBayBroker line on item tooltips"
 L["UI_SETTINGS_BAGS"] = "Show or hide the bag value line"
 L["UI_SETTINGS_PEERS"] = "Share auction scans with your guild and group"
-L["UI_SETTINGS_SCREEN"] = "Turn reading scans from the game window on or off"
 -- The automatic scan's command (/bbb autoscan on|off), offered where it answers: WHEN
 -- the whole-house scan starts, `on` and `off` naming the two choices as typed. It never
 -- says sharing: it does not stop what is uploaded.
@@ -2339,9 +2331,6 @@ L["PREF_PACE_FAST"] = "Fast"
 L["PREF_PEERS_LABEL"] = "Guild and group"
 L["PREF_PEERS"] = "Share auction scans with your guild and group"
 L["PREF_PEERS_HINT"] = "Sends your newest scan to guildmates and party or raid members who ask for it, and you can use the scans they share. When this is off, scans are neither sent nor received."
-L["PREF_SCREEN_LABEL"] = "Saving scans"
-L["PREF_SCREEN"] = "Save each scan without a reload"
-L["PREF_SCREEN_HINT"] = "Saves each scan through a thin strip along the top of the game window. When this is off, a scan is saved at your next reload or logout."
 -- WoW Forever (AHSellSlot.lua): the price the game fills in when a weapon or armor piece
 -- goes in the auction house's own Sell slot. "min buyout" and "variant" are the tooltip's
 -- words (TOOLTIP_LABEL, TOOLTIP_VARIANT_UNPRICED_LABEL): use the words your file uses
@@ -5832,51 +5821,6 @@ L["UI_STATE_ERROR_NEXT_STANDALONE"] = "Reload to read it again."
 -- read. A whole sentence with its period, like its twin.
 L["SCANMSG_SAVE_HINT_STANDALONE"] = "/reload or log out to keep it."
 
--- ── Screen export (lane D) ──────────────────────────────────────────────────
---
--- ScreenExport.lua's strip: the player's own sweep, drawn at the top of the screen for
--- the desktop app to read without a /reload; the strip itself carries no words. No line
--- names a recipient or the website. SCREEN_STATUS, SCREEN_STATUS_RECEIVED, SCREEN_OFF
--- and SCREEN_NOTHING are what /bbb screen prints
--- (lowercase, no closing stop), and the first three are also its /bbb status row: the
--- market key last sent, the age of that scan ("5 min ago"), and whether the desktop app
--- has said it received it. CMD_HELP_MEANING_SCREEN is the /bbb help row.
-L["SCREEN_STATUS"] = "screen export: %s, scanned %s: sent, unconfirmed"
-L["SCREEN_STATUS_RECEIVED"] = "screen export: %s, scanned %s: received by the desktop app"
-L["SCREEN_OFF"] = "screen export: off"
-L["SCREEN_NOTHING"] = "screen export: on, nothing to send yet"
-L["CMD_HELP_MEANING_SCREEN"] = "the strip at the top of the screen that saves each scan without a /reload;"
-    .. " /bbb screen on or /bbb screen off sets it"
--- What /bbb screen prints, in the same lowercase form, when the strip is switched on but
--- can never draw: the desktop app is not reading the game window (its setting and page
--- are named in English, as that app shows them: "Read scans from the game window" on
--- "Settings"), or this install runs without the desktop app.
-L["SCREEN_NOT_READ"] = "screen export: on, but the desktop app is not reading the game window; turn on Read scans from the game window in its Settings"
-L["SCREEN_STANDALONE"] = "screen export: not used, since this install runs without the desktop app"
--- /bbb screen on a game version or region with no scan lane (plain Classic Era): there is
--- never a scan to send, so the strip is not used. Worded as STATUS_SCAN_UNSUPPORTED.
-L["SCREEN_NO_SCAN_LANE"] = "screen export: not used, since auction scan sharing is not"
-    .. " available for this game version or region"
--- /bbb screen after this session's latest sweep was too large to draw within a minute (a
--- narrow display, or a client that could not compress it): the strip skipped it, and the
--- player's next /reload is what carries it out. Same lowercase form as SCREEN_NOT_READ.
-L["SCREEN_LEFT_TO_RELOAD"] = "screen export: on, but the last scan is too large to draw; /reload sends it"
--- /bbb screen send (a support command off the help list) when no scan is stored yet.
-L["CMD_SCREEN_SEND_NONE"] = "No scan to send yet; scan the auction house first."
--- Its answer as the scan is drawn again for the desktop app: %d the frames, then the seconds.
-L["CMD_SCREEN_SEND_DRAWING"] = "Drawing the last scan along the top edge for the desktop app: %d frames, about %d seconds."
--- Printed once that pass's last frame has shown; the acknowledgement reaches /bbb screen later.
-L["CMD_SCREEN_SEND_DONE"] = "Drawn. If the desktop app read it, /bbb screen says so within a minute."
--- Printed instead when the desktop app acknowledged the scan while it was drawing.
-L["CMD_SCREEN_SEND_READ"] = "The desktop app read the scan from the game window."
--- Printed instead of a reload by the first press of /bbb sync or of any press that
--- reloads (Sync now, Reload to save, a section's Reload) while that scan is still
--- drawing, %d the seconds left; repeating that same press or command reloads, which
--- "Press again" stands for whichever printed it.
-L["CMD_SYNC_SCREEN_SENDING"] = "Still sending this scan, about %d s left. Press or type it again to reload now."
--- The hover of the auction house's save press while that scan is still drawing, %d the
--- seconds left. The press stays live: its first press only prints the line above.
-L["AH_TAB_SYNC_TIP_SENDING"] = "Sending this scan from the game window, about %d s left. Reloading now cuts it short; press twice to reload anyway."
 -- ── Peer prices (lane B) ────────────────────────────────────────────────────
 --
 -- PeerPrices.lua: a guildmate's or groupmate's own scan, carried over addon messages.
