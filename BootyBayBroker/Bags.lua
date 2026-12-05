@@ -776,13 +776,13 @@ function foot.tipLine(tip, role, text, figure)
 end
 
 -- The shared tooltip, handed to `owner` and emptied, or nil where it cannot be filled.
-function foot.openTip(owner)
+function foot.openTip(owner, anchor)
     local tip = rawget(_G, "GameTooltip")
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
         or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
         return nil
     end
-    if not pcall(tip.SetOwner, tip, owner, "ANCHOR_LEFT") then return nil end
+    if not pcall(tip.SetOwner, tip, owner, anchor or "ANCHOR_LEFT") then return nil end
     return tip
 end
 
@@ -1767,6 +1767,412 @@ refresh = function(force)
     end
 end
 
+-- ── What the bank holds (Retail and WoW Forever) ────────────────────────────
+--
+-- The bag line's split walk over the character's own bank containers (Containers.lua
+-- bankContainersToScan: never a Warband tab), one line hung under the bank window's bottom
+-- edge (`bank.spot`), under the bag line's switch. It reads only the bank this character
+-- has open, so nothing is added across characters or game versions. Its own frame, events
+-- and deadline, so the bag line's draw state is never shared: the bank's containers answer
+-- only between BANKFRAME_OPENED and BANKFRAME_CLOSED. Built only where the split loaded;
+-- the Classic manifests get nothing. The line is the window's child, so a window another
+-- addon keeps out of sight takes it along, and one off the screen is walked for nothing.
+local bank = {
+    -- The line's room under the window: its right edge in from the window's, and the gap.
+    INSET = 8, GAP = 2,
+    -- What the walk listens for while the bank is open, beside the open and close edges.
+    EVENTS = { "PLAYERBANKSLOTS_CHANGED", "BAG_UPDATE_DELAYED", "BANK_TABS_CHANGED",
+        "GET_ITEM_INFO_RECEIVED" },
+    open = false,     -- between BANKFRAME_OPENED and BANKFRAME_CLOSED
+    frame = nil,      -- the line once built; false where it could not be
+    events = nil,     -- the private event frame
+    hooked = {},      -- bank windows whose OnShow and OnHide carry ours
+    parts = nil,      -- the drawn figure's parts, for the hover
+    due = nil,        -- the pending redraw at the figure's next deadline: { live }
+    queued = false,   -- a redraw waits for the next frame
+    unread = false,   -- the last walk met a vendor value the client had not cached
+}
+
+-- The split total over the open bank, as carriedValue answers it for the bags. The bag
+-- line's unread flag is the bag walk's own, so it is put back as it was. A slot any of whose
+-- reads is a secret adds to neither part and a container whose size is one adds nothing, so
+-- one such answer never costs the rest of the bank its line.
+function bank.value(addon)
+    if not canValue(addon) then return nil end
+    local containers = addon.Containers
+    if type(containers) ~= "table" then return nil end
+    local numSlots, slotItem = containers.numSlots, containers.slotItem
+    local list = containers.bankContainersToScan
+    if type(numSlots) ~= "function" or type(slotItem) ~= "function"
+        or type(list) ~= "function" then
+        return nil
+    end
+    local bagsUnread = walkMetUnread
+    walkMetUnread = false
+    local tally = newTally(true)
+    local ok, refused = pcall(function()
+        for _, bag in ipairs(list()) do
+            local sized, size = pcall(numSlots, bag)
+            local slots = sized and tonumber(BBB.PlainValue(size)) or 0
+            if slots ~= slots or slots < 0 then slots = 0 end
+            if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
+            for slot = 1, math.floor(slots) do
+                local rawId, rawCount, isBound, noValue, link = slotItem(bag, slot)
+                local itemId = tonumber(BBB.PlainValue(rawId))
+                local stack = itemId and stackOf(BBB.PlainValue(rawCount))
+                link = BBB.PlainValue(link)
+                if itemId and stack and not secretAnswer(isBound) and not secretAnswer(noValue)
+                    and not tallyRow(addon, tally, itemId, stack, isBound, bag, slot, noValue,
+                        type(link) == "string" and link or nil) then
+                    return true
+                end
+            end
+        end
+        return false
+    end)
+    bank.unread = walkMetUnread
+    walkMetUnread = bagsUnread
+    if not ok or refused then return nil end
+    return tallyResult(tally)
+end
+
+-- The oldest auction figure's age as the hover names it, whatever its age: "oldest price
+-- 12 m ago". nil where it cannot be said.
+function bank.ageWords(addon, oldestAt)
+    if type(oldestAt) ~= "number" or type(addon.AgeSinceText) ~= "function" then return nil end
+    local age = addon:AgeSinceText(oldestAt, STILL_AGE)
+    if type(age) ~= "string" then return nil end
+    local words = BBB.FormatLabel("BAG_OLDEST_PRICE", " · oldest price %s", age)
+        :gsub(bagInk.leadingJoin(), "")
+    return words
+end
+
+--- What the open bank holds, priced as the bag line prices the bags: the line, its parts
+--- `{ auction, vendor, vendorOnly, oldest }` (the first two sum to the figure, `oldest` the
+--- oldest auction figure's age in words, nil where no auction figure counted), and the
+--- instant the line next reads differently. nil while the bank is shut, where the bag line's
+--- switch or the kill switch is off, where no source is open or nothing there can be
+--- valued, and on every client where the bag value is not split. Total by construction.
+function BBB:BankValueText()
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or not bank.open or not foot.split() then
+        return nil
+    end
+    local readable, enabled = pcall(bagLineEnabled, self)
+    if not (readable and enabled) then return nil end
+    local ok, total, unpriced, counted, oldestAt, parts = pcall(bank.value, self)
+    if not ok or type(total) ~= "number" or total ~= total or type(unpriced) ~= "number"
+        or type(counted) ~= "number" or type(parts) ~= "table" or counted < 1 then
+        return nil
+    end
+    if unpriced >= counted then
+        local none
+        if counted == 1 then
+            none = BBB.FormatLabel("BAG_NONE_PRICED_ONE", "no price for %d item", counted)
+        else
+            none = BBB.FormatLabel("BAG_NONE_PRICED_MANY", "no prices for %d items", counted)
+        end
+        return BBB.FormatLabel("BAG_BANK_TOTAL_LABEL", "BootyBayBroker · bank value: %s",
+            bagInk.note(none))
+    end
+    if type(self.FormatMoneyIcons) ~= "function" then return nil end
+    local money = self:FormatMoneyIcons(total)
+    if not money then return nil end
+    local drawn = BBB.FormatLabel("BAG_BANK_TOTAL_LABEL", "BootyBayBroker · bank value: %s",
+        bagInk.figure(money))
+    local count
+    if unpriced == 1 then
+        count = BBB.FormatLabel("BAG_UNPRICED_ONE", " (%d item unpriced)", unpriced)
+    elseif unpriced > 1 then
+        count = BBB.FormatLabel("BAG_UNPRICED_MANY", " (%d items unpriced)", unpriced)
+    end
+    if count then
+        local gap, words = count:match("^(%s*)(.-)$")
+        drawn = drawn .. gap .. bagInk.note(words)
+    end
+    local okAge, clause = pcall(oldestClause, self, oldestAt)
+    if okAge and type(clause) == "string" then
+        local gap, words = clause:match("^(%s*)(.-)$")
+        drawn = drawn .. gap .. bagInk.note(words)
+    end
+    local okWords, words = pcall(bank.ageWords, self, oldestAt)
+    parts.oldest = okWords and words or nil
+    local okNext, ageAt = pcall(oldestClauseChangesAt, self, oldestAt)
+    return drawn, parts, okNext and ageAt or nil
+end
+
+-- The bank window the line hangs under while it stands on the screen; nil otherwise.
+function bank.host()
+    local host = rawget(_G, "BankFrame")
+    if type(host) ~= "table" or not BBB.OnScreen(host, false) then return nil end
+    return host
+end
+
+function bank.build()
+    if bank.frame ~= nil then return bank.frame or nil end
+    bank.frame = false
+    local create = rawget(_G, "CreateFrame")
+    if type(create) ~= "function" then return nil end
+    local ok, frame = pcall(create, "Frame", nil, rawget(_G, "UIParent"))
+    if not ok or type(frame) ~= "table" then return nil end
+    showRegion(frame, false)
+    if type(frame.CreateFontString) ~= "function" then return nil end
+    local okFs, fs = pcall(frame.CreateFontString, frame, nil, "ARTWORK", "GameFontNormalSmall")
+    if not okFs or type(fs) ~= "table" then return nil end
+    if type(fs.SetPoint) == "function" then pcall(fs.SetPoint, fs, "CENTER", frame, "CENTER", 0, 0) end
+    if type(fs.SetJustifyH) == "function" then pcall(fs.SetJustifyH, fs, "RIGHT") end
+    if type(fs.SetWordWrap) == "function" then pcall(fs.SetWordWrap, fs, false) end
+    frame.text = fs
+    -- The pointer's motion only: a click falls through to whatever is under the line.
+    if type(frame.SetScript) == "function" and type(frame.EnableMouse) == "function" then
+        pcall(frame.SetScript, frame, "OnEnter", function(self) pcall(bank.fillParts, self) end)
+        pcall(frame.SetScript, frame, "OnLeave", function(self) pcall(foot.hideTip, self) end)
+        pcall(frame.EnableMouse, frame, true)
+        if type(frame.SetMouseClickEnabled) == "function" then
+            pcall(frame.SetMouseClickEnabled, frame, false)
+        end
+    end
+    bank.frame = frame
+    return frame
+end
+
+-- The hover: the figure's two parts, the oldest auction figure's age and what a vendor
+-- carried for want of an auction figure.
+function bank.fillParts(owner)
+    local parts = bank.parts
+    if not parts or type(BBB.FormatMoneyIcons) ~= "function" then return end
+    local auction = BBB:FormatMoneyIcons(parts.auction)
+    local vendor = BBB:FormatMoneyIcons(parts.vendor)
+    if not auction or not vendor then return end
+    local tip = foot.openTip(owner, "ANCHOR_BOTTOM")
+    if not tip then return end
+    foot.tipLine(tip, "title", BBB.LocaleLabel("BAG_BANK_HOVER_TITLE", "Bank value"))
+    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
+    foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
+    if type(parts.oldest) == "string" and parts.auction > 0 then
+        foot.tipLine(tip, "note", parts.oldest)
+    end
+    if parts.vendorOnly == 1 then
+        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_ONE",
+            "%d item has no auction price here and is counted at vendor price.",
+            parts.vendorOnly))
+    elseif parts.vendorOnly > 1 then
+        foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_MANY",
+            "%d items have no auction price here and are counted at vendor price.",
+            parts.vendorOnly))
+    end
+    pcall(tip.Show, tip)
+    foot.tipOwner = owner
+end
+
+function bank.hide()
+    if bank.due then bank.due.live = false end
+    bank.due, bank.parts = nil, nil
+    local frame = bank.frame
+    if not frame then return end
+    foot.hideTip(frame)
+    showRegion(frame, false)
+end
+
+-- One screen edge of a frame, or nil: any plain finite number, zero included.
+function bank.edge(frame, method)
+    if type(frame) ~= "table" or type(frame[method]) ~= "function" then return nil end
+    local ok, value = pcall(frame[method], frame)
+    value = ok and BBB.PlainValue(value) or nil
+    if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+        return nil
+    end
+    return value
+end
+
+-- What hangs from the bank window's bottom edge where the line would go, as rectangles:
+-- the window's own tab row (Retail's Bank and Warband tabs) and the toggle of our dock
+-- beside the bank.
+function bank.obstacles(host)
+    local out = {}
+    local function add(frame)
+        if type(frame) ~= "table" or not isShown(frame) then return end
+        local left, right = bank.edge(frame, "GetLeft"), bank.edge(frame, "GetRight")
+        local top, bottom = bank.edge(frame, "GetTop"), bank.edge(frame, "GetBottom")
+        if left and right and top and bottom then
+            out[#out + 1] = { left = left, right = right, top = top, bottom = bottom }
+        end
+    end
+    local okTabs, tabs = pcall(function() return host.TabSystem end)
+    if okTabs then add(tabs) end
+    local kit = BBB.UI
+    local dock = type(kit) == "table" and type(kit.DockById) == "function" and kit.DockById("bank")
+    if type(dock) == "table" and type(dock.Toggle_) == "function" then
+        local ok, toggle = pcall(dock.Toggle_, dock)
+        if ok then add(toggle) end
+    end
+    return out
+end
+
+-- Under the window's bottom-right corner, else its bottom-left, wherever the line meets
+-- nothing that hangs there; else under the lowest of those, at the right.
+function bank.spot(host, width, height)
+    local left, right = bank.edge(host, "GetLeft"), bank.edge(host, "GetRight")
+    local bottom = bank.edge(host, "GetBottom")
+    if not (width and left and right and bottom) then return "TOPRIGHT", -bank.INSET, -bank.GAP end
+    local obstacles = bank.obstacles(host)
+    local top = bottom - bank.GAP
+    local spots = { { "TOPRIGHT", -bank.INSET, right - bank.INSET - width },
+        { "TOPLEFT", bank.INSET, left + bank.INSET } }
+    for _, spot in ipairs(spots) do
+        local from, to = spot[3], spot[3] + width
+        local clear = true
+        for _, o in ipairs(obstacles) do
+            if from < o.right and to > o.left and top - height < o.top and top > o.bottom then
+                clear = false
+            end
+        end
+        if clear then return spot[1], spot[2], -bank.GAP end
+    end
+    local lowest = bottom
+    for _, o in ipairs(obstacles) do
+        if o.bottom < lowest then lowest = o.bottom end
+    end
+    return "TOPRIGHT", -bank.INSET, -(bottom - lowest + bank.GAP)
+end
+
+function bank.place(frame, host, text)
+    if type(frame.SetParent) == "function" then pcall(frame.SetParent, frame, host) end
+    if type(host.GetFrameLevel) == "function" and type(frame.SetFrameLevel) == "function" then
+        local ok, level = pcall(host.GetFrameLevel, host)
+        level = ok and tonumber(BBB.PlainValue(level)) or nil
+        if level and level >= 0 and level < math.huge then
+            pcall(frame.SetFrameLevel, frame, level + 2)
+        end
+    end
+    setText(frame.text, text)
+    local width = stringWidth(frame.text)
+    -- Two units a side above and below: the client's face can draw a line taller than the
+    -- height it reports.
+    local height = (measure(frame.text, "GetStringHeight") or FALLBACK_TEXT_HEIGHT) + 4
+    if width then
+        width = width + 2 * TEXT_PAD
+        if type(frame.SetSize) == "function" then pcall(frame.SetSize, frame, width, height) end
+    end
+    local point, x, y = bank.spot(host, width, height)
+    if type(frame.ClearAllPoints) == "function" then pcall(frame.ClearAllPoints, frame) end
+    if type(frame.SetPoint) == "function" then
+        pcall(frame.SetPoint, frame, point, host, "BOTTOM" .. point:sub(4), x, y)
+    end
+end
+
+-- The redraw at the figure's next deadline: a price window's close, or the instant the
+-- oldest-price words read differently. One pending; a redraw stands the last one down.
+function bank.arm(ageAt)
+    if bank.due then bank.due.live = false end
+    bank.due = nil
+    local deadline, openEnded
+    if type(BBB.PriceSurfaceExpiresAt) == "function" then
+        deadline, openEnded = BBB:PriceSurfaceExpiresAt()
+    end
+    if openEnded or type(deadline) ~= "number" or (type(ageAt) == "number" and ageAt < deadline) then
+        deadline = ageAt
+    end
+    local now = type(BBB.ServerNow) == "function" and BBB:ServerNow() or nil
+    if type(deadline) ~= "number" or type(now) ~= "number" then return end
+    local delay = deadline - now
+    -- A deadline already past is a source the walk still drew: the coarse fallback, never a
+    -- redraw a frame.
+    if delay ~= delay or delay <= 0 then delay = FALLBACK_TICK_SECONDS end
+    local mine = { live = true }
+    if BBB.ClientAfter(delay, function()
+        if mine.live then pcall(bank.refresh) end
+    end) then
+        bank.due = mine
+    end
+end
+
+-- Walk the open bank and draw, or hide: the one render path.
+function bank.refresh()
+    if not bank.open then return bank.hide() end
+    local host = bank.host()
+    if not host then return bank.hide() end
+    local frame = bank.build()
+    if not (frame and frame.text) then return end
+    local text, parts, ageAt = BBB:BankValueText()
+    if not text then return bank.hide() end
+    bank.parts = type(parts) == "table" and type(parts.auction) == "number"
+        and type(parts.vendor) == "number" and type(parts.vendorOnly) == "number"
+        and parts or nil
+    bank.place(frame, host, text)
+    showRegion(frame, true)
+    if foot.tipIsOurs(frame) then
+        if bank.parts then bank.fillParts(frame) else foot.hideTip(frame) end
+    end
+    bank.arm(ageAt)
+end
+
+-- A redraw on the next frame, coalesced: the bank window shows after the event that
+-- opens it, and a burst of bag events walks once.
+function bank.queue()
+    if bank.queued or not bank.open then return end
+    bank.queued = BBB.ClientAfter(0, function()
+        bank.queued = false
+        pcall(bank.refresh)
+    end) and true or false
+end
+
+-- HookScript chains, so each script is hooked once per window, and one that raised is
+-- tried again at the next open.
+function bank.hook(host)
+    if type(host) ~= "table" or type(host.HookScript) ~= "function" then return end
+    local landed = bank.hooked[host] or {}
+    bank.hooked[host] = landed
+    if not landed.OnShow then
+        landed.OnShow = pcall(host.HookScript, host, "OnShow", function() pcall(bank.queue) end) or nil
+    end
+    if not landed.OnHide then
+        landed.OnHide = pcall(host.HookScript, host, "OnHide", function() pcall(bank.hide) end) or nil
+    end
+end
+
+function bank.listen(on)
+    local events = bank.events
+    if not events then return end
+    for _, event in ipairs(bank.EVENTS) do
+        local method = on and events.RegisterEvent or events.UnregisterEvent
+        if type(method) == "function" then pcall(method, events, event) end
+    end
+end
+
+function bank.onEvent(_, event)
+    if event == "BANKFRAME_OPENED" then
+        bank.open = true
+        bank.hook(rawget(_G, "BankFrame"))
+        bank.listen(true)
+        bank.queue()
+    elseif event == "BANKFRAME_CLOSED" or event == "PLAYER_ENTERING_WORLD" then
+        bank.open = false
+        bank.listen(false)
+        bank.hide()
+    elseif event ~= "GET_ITEM_INFO_RECEIVED" or bank.unread then
+        bank.queue()
+    end
+end
+
+-- The bank's events, on a frame of this file's own: Inventory.lua and Dashboard.lua hold
+-- the bank's edges for their own reads.
+function bank.wire()
+    if bank.events ~= nil or not foot.split() then return end
+    bank.events = false
+    local create = rawget(_G, "CreateFrame")
+    if type(create) ~= "function" then return end
+    local ok, events = pcall(create, "Frame")
+    if not ok or type(events) ~= "table" or type(events.RegisterEvent) ~= "function"
+        or type(events.SetScript) ~= "function" then
+        return
+    end
+    bank.events = events
+    pcall(events.SetScript, events, "OnEvent", function(...) pcall(bank.onEvent, ...) end)
+    for _, event in ipairs({ "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYER_ENTERING_WORLD" }) do
+        pcall(events.RegisterEvent, events, event)
+    end
+end
+
 -- ── A bag addon in place of Blizzard's window ───────────────────────────────
 --
 -- A bag addon opens a window of its own and keeps Blizzard's off the screen (never lets it
@@ -1839,6 +2245,12 @@ end
 -- accessor: every path runs BagValueText, so it cannot produce a figure the gates refused.
 function BBB:RefreshBagValue()
     if refresh then refresh(true) end
+    if bank.open then bank.refresh() end
+end
+
+--- Whether this client draws the bank's worth under the bank window (the Settings hint).
+function BBB:BankValueOffered()
+    return foot.split()
 end
 
 -- The player's own sweep changed (Scanner.lua: the scan-fresh snapshot adopted, withdrawn
@@ -1854,8 +2266,9 @@ function BBB:OnScanSnapshotChanged()
             refresh(true)
         end)
     end
-    -- The marks stand on the same sources, with or without a line.
+    -- The marks stand on the same sources, with or without a line, and so does the bank's.
     requestMarks()
+    bank.queue()
     -- The pinned item window is the other surface left standing (Tooltip.lua).
     if type(BBB.RefreshPinnedItemWindow) == "function" then
         pcall(BBB.RefreshPinnedItemWindow, BBB)
@@ -2010,6 +2423,7 @@ function BBB:InitBags()
     -- Every candidate is hooked: retail switches between the merged bag and the pool
     -- without a reload, and on Classic any pooled frame can hold a bag.
     hookBagFrames()
+    bank.wire()
     -- The bag highlight's switch and rules, changed from the tickbox or the Settings
     -- page: the box shows the setting and the marks follow it.
     if foot.split() and type(self.OnPreferenceChanged) == "function" then

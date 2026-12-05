@@ -1791,6 +1791,21 @@ local function anyPriceOffer(self, request, uid)
     return unit, total, count
 end
 
+-- Which of the addon's presses a purchase is made through, named on its Ledger row's side for
+-- the Ledger's profit: a deal of Watch's Deals mode, a line of Watch's list, a line of a list
+-- made from the Market's deals (the line carries its list's `origin`), else Shopping's.
+-- Retail and WoW Forever alone: the Classic manifests keep no press record.
+local function pressOf(self, inputs)
+    if not updatedClient(self) then return nil end
+    if inputs.lane ~= "local" then return "shopping" end
+    if inputs.deal ~= nil then return "watch_deals" end
+    local line = inputs.line
+    if type(line) ~= "table" then return "shopping" end
+    if line.watch == true then return "watch" end
+    if line.origin == "deals" then return "market_deals" end
+    return "shopping"
+end
+
 localInputs = function(self, request, uid)
     -- L1. A line on the player's own list, else a deal line of Watch's Deals mode.
     local line, deal = nil, nil
@@ -2365,6 +2380,7 @@ sharedChecks = function(self, request, uid, row, inputs)
         shownRemaining = shown,
         generation = generation,
         family = family,
+        press = pressOf(self, inputs),
         itemId = fresh.itemId,
         -- The name a buyer invoice will carry, resolved while it is warm: the legacy
         -- row states it, and the modern rows carry none, so the client's own item
@@ -2796,6 +2812,7 @@ local function bookConfirmed(self, row)
             totalCopper = total,
             -- Only where the division is EXACT, as on the invoice path.
             unitCopper = (count > 0 and total % count == 0) and (total / count) or nil,
+            press = row.press,
         })
     end
     -- Every lane sends a buyer invoice afterwards (the commodity lane included, on WoW
@@ -2850,6 +2867,7 @@ local function pendingRow(self, row, failedOnError)
         baseName = row.baseName,
         count = row.count,
         buyoutCopper = row.totalCopper,
+        press = row.press,
         at = row.at,
         -- WHOSE mailbox may confirm this. `pending` is account-wide while an
         -- invoice is read on one character standing at one mailbox, and Classic
@@ -3247,6 +3265,7 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         itemId = prepared.itemId,
         itemName = prepared.itemName,
         baseName = prepared.baseName,
+        press = prepared.press,
         auctionId = prepared.auctionId,
         count = prepared.count,
         totalCopper = prepared.totalCopper,
@@ -4830,6 +4849,7 @@ local function confirmFromInvoice(self, held, index, count, paid)
             -- the whole stack, and a rounded per-unit price is arithmetic nobody
             -- observed — which is the one thing a ledger may not carry.
             unitCopper = (count > 0 and paid % count == 0) and (paid / count) or nil,
+            press = held.press,
         })
     end
 end

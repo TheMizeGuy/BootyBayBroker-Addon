@@ -1921,6 +1921,77 @@ local function addHookedRows(tooltip, itemId, drew)
     if wrote and type(tooltip.Show) == "function" then tooltip:Show() end
 end
 
+-- ── The player's own max price (Retail and WoW Forever) ─────────────────────
+--
+-- An item on one of the player's Shopping lists carries one row: the max price of the first
+-- line holding it in the lists' own order (a line of gear only for its own version, a line
+-- naming none only for a link naming none), or "Any price" where that line has none. The
+-- player's own figure, not market data, so it names no source or age; it draws under the
+-- Prices switch whatever the price windows say, never on a bare owner. The lines are read
+-- through ShoppingLists.lua's accessor, once a write.
+local listIndex = { generation = false, byItem = nil }
+
+local function listLines(itemId)
+    local read, generation = BBB.ShoppingLocalLists, nil
+    if type(read) ~= "function" then return nil end
+    if type(BBB.ShoppingLocalGeneration) == "function" then
+        generation = BBB:ShoppingLocalGeneration()
+    end
+    if listIndex.byItem == nil or listIndex.generation ~= generation then
+        local byItem = {}
+        for _, list in ipairs(read(BBB) or {}) do
+            for _, line in ipairs(type(list) == "table" and list.lines or {}) do
+                local id = tonumber(line.itemId)
+                if id ~= nil then
+                    byItem[id] = byItem[id] or {}
+                    byItem[id][#byItem[id] + 1] = line
+                end
+            end
+        end
+        listIndex.generation, listIndex.byItem = generation, byItem
+    end
+    return listIndex.byItem[itemId]
+end
+
+local function listLineFor(lines, itemId, variant)
+    for _, line in ipairs(lines) do
+        local suffix = tonumber(line.suffix)
+        if suffix == nil or suffix == 0 then
+            if variant == nil then return line end
+        elseif variant ~= nil and type(BBB.ItemSuffixBonus) == "function"
+            and BBB:ItemSuffixBonus(itemId, suffix) == variant then
+            return line
+        end
+    end
+    return nil
+end
+
+-- Answers whether the row drew. `drew`: the price block drew above, so this row ranks under
+-- it; else it carries the brand. An item on no list returns before anything is built, since
+-- Retail re-dispatches the post-call many times a second while a tooltip is up.
+local function addListRow(tooltip, itemId, drew)
+    if not itemId or tooltip ~= GameTooltip or not retailOrForever(BBB) then return false end
+    local lines = listLines(itemId)
+    if lines == nil or bareOwner(tooltip) then return false end
+    local readable, enabled = pcall(tooltipSwitches, BBB)
+    if not (readable and enabled) then return false end
+    local line = listLineFor(lines, itemId, priceVariantOf(shownLink(tooltip), itemId))
+    if line == nil then return false end
+    local cap = wholeNumber(line.capCopper)
+    local figure = cap and BBB:FormatMoneyIcons(cap)
+        or label("SHOP_WATCH_ANY_PRICE", "Any price")
+    if type(figure) ~= "string" then return false end
+    local text = label("TOOLTIP_SHOP_MAX", "your max price each")
+    if drew then
+        addFigureRow(tooltip, layout.block, text, figure)
+    else
+        tooltip:AddDoubleLine("BootyBayBroker" .. BBB.JoinSeparator() .. text, figure,
+            1, 0.82, 0, 1, 1, 1)
+    end
+    if type(tooltip.Show) == "function" then tooltip:Show() end
+    return true
+end
+
 -- The item's public id->name mapping for the desktop's name index (Names.lua); a showing
 -- tooltip has the item cached, so GetItemInfo resolves at once.
 local function noteItemName(itemId)
@@ -1950,7 +2021,8 @@ local function onTooltipItem_Modern(tooltip, data)
     noteItemName(itemId)
     if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
     local drew = addPriceLine(tooltip, itemId, modernSlot)
-    addHookedRows(tooltip, itemId, drew)
+    local listed = addListRow(tooltip, itemId, drew)
+    addHookedRows(tooltip, itemId, drew or listed)
 end
 
 -- Legacy (every Classic flavor: Era/TBC/Mists)

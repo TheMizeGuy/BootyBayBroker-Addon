@@ -604,6 +604,8 @@ COLS.justify = {
 COLS.priority = {
     unitPrice = 1, total = 1, quantity = 1,
     seller = 2, capHeadroom = 2, timeLeft = 3, stacks = 3,
+    -- The ladder's mark (own.paintMark) outlasts every chosen column but the three.
+    mark = 1.5,
 }
 
 -- The client's own time-left enum, rendered as a WORD. A bare 1..4 on a money
@@ -2008,8 +2010,12 @@ end
 
 --- Add an item to the list showing (else the selected line's list, the first, or a
 --- new one), and select its line so the editor opens on it. `suffix` names one version
---- of a piece of gear (WoW Forever; 0 for gear with one). Answers the line key.
-function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix)
+--- of a piece of gear (WoW Forever; 0 for gear with one). `opts.notDeals`: never onto the
+--- Market's deals list (`origin = "deals"`), the next of the player's lists or a new one
+--- taking its place; `opts.keep`: a line of the player's lists already holding the item and
+--- version is written nothing, only picked, and answered with "held". Answers the line key.
+function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix, opts)
+    opts = type(opts) == "table" and opts or {}
     -- On WoW Forever every door puts a piece of gear on as one version, by the finder's rule
     -- (own.versionOfPick): a piece of one version as that one, and a green that comes in
     -- versions not at all, the refusal for its caller to say.
@@ -2020,11 +2026,41 @@ function BBB:ShoppingAddItem(itemId, qty, capCopper, basis, suffix)
         end
         suffix = named
     end
+    if opts.keep then
+        -- The list an add would fill first, then the rest in the player's order.
+        local target = own.filterListId(own.filter)
+        local lists = own.lists()
+        for pass = 1, 2 do
+            for _, list in ipairs(lists) do
+                if (pass == 1) == (list.id == target) then
+                    for _, line in ipairs(list.lines or {}) do
+                        if line.itemId == itemId and own.sameVersion(line.suffix, suffix) then
+                            BBB:ShoppingSelect(line.key)
+                            return line.key, "held"
+                        end
+                    end
+                end
+            end
+        end
+    end
     local picked = taskByUid(selected)
     local made = own.filterListId(own.filter) == nil
         and not (isLocal(picked) and own.scopeOf(picked) == "shopping")
         and own.lists()[1] == nil
     local listId, code, sentence = own.answer(own.targetList())
+    if listId ~= nil and opts.notDeals and (own.listById(listId) or {}).origin == "deals" then
+        listId = nil
+        for _, list in ipairs(own.lists()) do
+            if list.origin ~= "deals" then
+                listId = list.id
+                break
+            end
+        end
+        if listId == nil then
+            made = true
+            listId, code, sentence = own.answer(BBB:ShoppingLocalCreateList(TEXT.defaultListName()))
+        end
+    end
     if listId == nil then
         BBB:ShoppingRefresh()
         return nil, code, sentence
@@ -3159,6 +3195,13 @@ function BBB:ShoppingSearch(runToken)
         endOnWinnersPage = true,
         band = type(runToken) == "string" and "P0b" or nil,
         runToken = type(runToken) == "string" and runToken or nil,
+        -- A search the house never answered goes out once more by itself (Retail and WoW
+        -- Forever), only while this line still waits on it in sight (AHSearch.lua).
+        resendOnce = (own.updatedClient() and type(runToken) ~= "string") or nil,
+        resendWanted = function()
+            return selected == uid and searchingUid == uid and own.shopInSight()
+                and not own.purchaseAfoot()
+        end,
         onDone = function(ok, result, why)
             if searchingUid == uid then searchingUid = nil end
             local reading
@@ -6080,6 +6123,7 @@ end
 -- whether one press finishes the task or five do.
 local function stacksAt(entry)
     if entry.purchase then return nil end
+    if entry.step then return entry.listings end
     local unit = unitOf(entry)
     if unit == nil or not searched() then return nil end
     local count = 0
@@ -6615,18 +6659,212 @@ end
 function own.bandEntries()
     local band = BBB:ShoppingListingBand()
     local first = band[1]
-    if first == nil or not isCommodityRow(first) then return band end
+    if first ~= nil and isCommodityRow(first) then
+        local purchase = own.purchaseEntry()
+        if purchase ~= nil then return { purchase } end
+    end
+    return own.ladderSteps() or band
+end
+
+-- The commodity purchase standing for the selected task, as one band row, or nil.
+function own.purchaseEntry()
     local quote = ask("AHBuyQuote")
     local task = taskByUid(selected)
     if type(quote) ~= "table" or task == nil or quote.taskUid ~= task.taskUid
         or quote.taskRevision ~= task.revision or quote.reason == "quote_expired" then
-        return band
+        return nil
     end
     local quantity = tonumber(quote.quantity)
     local total = (quote.totalSource == "quote" and tonumber(quote.totalCopper))
         or tonumber(quote.estimateCopper) or tonumber(quote.agreedCopper)
-    if quantity == nil or quantity <= 0 or total == nil then return band end
-    return { { count = quantity, buyoutCopper = total, commodity = true, purchase = true } }
+    if quantity == nil or quantity <= 0 or total == nil then return nil end
+    return { count = quantity, buyoutCopper = total, commodity = true, purchase = true }
+end
+
+-- ── The ladder (Retail and WoW Forever) ─────────────────────────────────────
+--
+-- On a line of the player's own Shopping list read at the modern house, the band draws the
+-- reading's price steps (PriceSteps.lua): every unit the answer read at each price, the
+-- player's own and a bait run marked, and each step a pick that sets the line's max price
+-- under BBB.PriceStepBuyCap. The current task's own answer, bounded as the band is.
+
+-- What a pick is held against where the line has no max price the player typed: check 8c's
+-- figure (the item's held figure, else the cheapest unit another seller lists that the lane
+-- would buy), its multiple, and whether it is the held figure.
+function own.stepRef(task, steps)
+    local held = own.heldFigureFor(task.taskUid, task.itemId)
+    local ref = type(held) == "table" and tonumber(held.copper) or nil
+    local fromHeld = ref ~= nil
+    if ref == nil then
+        for _, step in ipairs(steps) do
+            if not step.held and (step.units or 0) > (step.own or 0) then
+                ref = step.unit
+                break
+            end
+        end
+    end
+    return ref, math.max(1, math.floor(tonumber(BBB.AH_BUY_CAP_HELD_MULTIPLIER) or 3)), fromHeld
+end
+
+-- A step's mark, the most telling first, its word and its ink.
+own.STEP_MARKS = {
+    bait = function() return label("SHOP_STEP_BAIT", "Bait") end,
+    yours = function() return label("SHOP_STEP_YOURS", "Yours") end,
+    over = function() return label("SHOP_STEP_OVER", "Over max") end,
+    held = function() return label("SHOP_STEP_HELD", "Held") end,
+}
+own.STEP_INK = { bait = "tip.reason", yours = "accent", over = "text.low", held = "text.low" }
+
+function own.stepMark(step)
+    if type(step) ~= "table" then return nil end
+    if step.bait then return "bait" end
+    if (tonumber(step.own) or 0) > 0 then return "yours" end
+    if step.held then return "held" end
+    if step.why == "over_max" then return "over" end
+    return nil
+end
+
+function TEXT.stepPick(copper)
+    return BBB.FormatLabel("SHOP_STEP_PICK", "Buy up to %s each.", moneyText(copper) or "")
+end
+
+function TEXT.stepOver()
+    return label("SHOP_STEP_OVER_TIP", "Over your max price; type a higher one to buy here.")
+end
+
+function TEXT.stepFar(multiple, fromHeld)
+    if fromHeld then
+        return BBB.FormatLabel("SHOP_STEP_FAR_HELD",
+            "Over %d times your in-game price; type it as your max price to buy here.", multiple)
+    end
+    return BBB.FormatLabel("SHOP_STEP_FAR_LISTED",
+        "Over %d times the cheapest listed; type it as your max price to buy here.", multiple)
+end
+
+function TEXT.stepNothing()
+    return label("SHOP_STEP_NOTHING", "Nothing here to buy.")
+end
+
+function TEXT.stepBaitTip()
+    return label("SHOP_STEP_BAIT_TIP", "A few units far under the next price.")
+end
+
+function TEXT.stepYoursTip(count)
+    return BBB.FormatLabel("SHOP_STEP_YOURS_TIP", "%d of them are yours.", count)
+end
+
+function TEXT.lineWaiting()
+    return label("SHOP_LINE_WAITING", "not while this line's purchase waits for the game.")
+end
+
+-- Why a step's press takes no click, as the press's reason (a key and its resolver), or nil
+-- where it picks.
+function own.stepWhy(step)
+    if type(step) ~= "table" then return nil end
+    if step.pick ~= nil then
+        if own.purchaseAfoot() then return { "SHOP_LINE_WAITING", TEXT.lineWaiting } end
+        return nil
+    end
+    local why = step.why
+    if why == "over_max" then return { "SHOP_STEP_OVER_TIP", TEXT.stepOver } end
+    if why == "far_over" then
+        return { "SHOP_STEP_FAR_HELD", function()
+            return TEXT.stepFar(step.multiple or 3, step.fromHeld)
+        end }
+    end
+    if why == "held" then return { "SHOP_BUY_HELD_TIER", TEXT.idle.heldTier } end
+    return { "SHOP_STEP_NOTHING", TEXT.stepNothing }
+end
+
+-- A step's hover beside its press's reason: what a pick sets, and what its mark means.
+function own.stepHint(step)
+    if type(step) ~= "table" then return nil end
+    local lines = {}
+    if step.pick ~= nil and own.stepWhy(step) == nil then lines[#lines + 1] = TEXT.stepPick(step.pick) end
+    if step.bait then lines[#lines + 1] = TEXT.stepBaitTip() end
+    if (tonumber(step.own) or 0) > 0 then lines[#lines + 1] = TEXT.stepYoursTip(step.own) end
+    if #lines == 0 then return nil end
+    return table.concat(lines, "\n")
+end
+
+-- A step's press, clicked: the pick (BBB:ShoppingPickStep); one refused repaints the row.
+function own.pickPressed(hit)
+    local step = type(hit) == "table" and hit._step or nil
+    if type(step) ~= "table" then return end
+    if not BBB:ShoppingPickStep(step.unit) then BBB:ShoppingRefresh() end
+end
+
+-- The ladder's steps for the band, each shaped as a band row (`count`, `buyoutCopper`) and
+-- carrying its pick (`pick`, the max price it sets, else `why` not), or nil where the band
+-- draws its listings.
+function own.ladderSteps()
+    if not searched() or type(BBB.PriceStepBuyCap) ~= "function" then return nil end
+    local task = taskByUid(selected)
+    -- A line bought in full has nothing a pick could buy: its band says so as before.
+    if not isLocal(task) or not own.keepsReadings(task) or own.boughtOut(task) then return nil end
+    -- One reading of the steps a paint: the layout asks again for the same rows.
+    local kept = own.ladderMemo
+    if kept ~= nil and kept.result == snapshot.result and kept.paint == paintCount
+        and kept.revision == task.revision and kept.cap == task.capCopper
+        and kept.basis == task.capBasis then
+        return kept.steps
+    end
+    local steps = ask("PriceStepsOf", snapshot.result, UI.SHOPPING_LISTING_ROWS)
+    if type(steps) ~= "table" or #steps == 0 then steps = nil end
+    if steps ~= nil then
+        local ref, multiple, fromHeld = own.stepRef(task, steps)
+        local exact = tonumber(BBB.MAX_EXACT_PRODUCT) or 2 ^ 53
+        for _, step in ipairs(steps) do
+            if step.units > exact / step.unit then
+                steps = nil
+                break
+            end
+            step.count, step.buyoutCopper, step.step = step.units, step.unit * step.units, true
+            local ok, pick, why = pcall(BBB.PriceStepBuyCap, step, task, ref, multiple)
+            step.pick = ok and pick or nil
+            step.why = ok and why or "unreadable"
+            step.ref, step.multiple, step.fromHeld = ref, multiple, fromHeld
+        end
+    end
+    own.ladderMemo = { result = snapshot.result, paint = paintCount, revision = task.revision,
+        cap = task.capCopper, basis = task.capBasis, steps = steps }
+    return steps
+end
+
+--- A step of the selected line's ladder picked to buy (Retail and WoW Forever): the line's max
+--- price becomes that step's price, where BBB.PriceStepBuyCap allows it against the line as it
+--- stands now, and the reading on screen is ranked again under it (no search). Answers true, or
+--- nil and the word: `no_ladder`, `step_gone`, `purchase_waits`, or the rule's own.
+function BBB:ShoppingPickStep(unitCopper)
+    local unit = tonumber(unitCopper)
+    local task = taskByUid(selected)
+    if unit == nil or task == nil then return nil, "no_ladder" end
+    -- The rule is judged afresh at the click, against the line and its figure as they stand.
+    own.ladderMemo = nil
+    local steps = own.ladderSteps()
+    if steps == nil then return nil, "no_ladder" end
+    -- A purchase of the line on its way: its outcome books onto the line as it was.
+    if own.purchaseAfoot() or own.pendingNow(task.taskUid) then return nil, "purchase_waits" end
+    local found = nil
+    for _, step in ipairs(steps) do
+        if step.unit == unit then found = step end
+    end
+    if found == nil then return nil, "step_gone" end
+    if found.pick == nil then return nil, found.why end
+    if task.capCopper == found.pick and (task.capBasis or "manual") == "manual" then return true end
+    -- The max price box lets go of the keyboard first, its draft with it: the pick is the
+    -- figure the player chose last.
+    own.capDraftKey, own.capDraftBox, own.capInvalid, own.capRefused = nil, nil, nil, nil
+    for _, view in ipairs(views) do
+        local editRow = type(view.detail) == "table" and view.detail.editRow or nil
+        if editRow ~= nil then
+            local was = own.painting
+            own.painting = true
+            call(editRow.cap, "ClearFocus")
+            own.painting = was
+        end
+    end
+    return BBB:ShoppingSetLineCap(task.taskUid, found.pick, "manual")
 end
 
 -- The band's caption: what its rows are and when the house was read, the figures Buy
@@ -6649,7 +6887,8 @@ function own.bandTitle()
         age = BBB.AgeAgoText(seconds)
     end
     if type(age) ~= "string" then return nil end
-    if own.anyPrice(taskByUid(selected)) then
+    -- The ladder draws the steps past the max price too.
+    if own.anyPrice(taskByUid(selected)) or first.step then
         return BBB.FormatLabel("SHOP_BAND_TITLE_ANY", "Listings · read %s", age)
     end
     return BBB.FormatLabel("SHOP_BAND_TITLE",

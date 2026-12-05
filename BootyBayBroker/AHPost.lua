@@ -2817,6 +2817,11 @@ local function ageOf(at)
     return math.floor(now - at)
 end
 
+--- A row model's reading stamp (`ladderAt`) as its age now, in whole seconds, or nil.
+function BBB:AHPostReadingAge(at)
+    return ageOf(at)
+end
+
 -- A row waiting for a search nobody has run yet, or one the sweep or the spent budget
 -- held, that the price quote prices: in this lane's visit (`steps.visitOpen`, from
 -- BBB:OnAHPostShow to BBB:AHPostVisitClosed), with no live reading, its estimate measured
@@ -3015,6 +3020,12 @@ local function rowModel(row)
         estimate = estimateFor(BBB, row, read),
         -- For the sold per day cell alone (steps.salesQuoteFor).
         salesQuote = read or nil,
+        -- The reading's price levels, the bait it passed and when it was read on the lane's
+        -- clock (BBB:AHPostReadingAge), for the steps a post price is picked from
+        -- (UI/PostSteps.lua). Read only.
+        ladder = row.snap and row.snap.ladder or nil,
+        ladderBait = row.snap and row.snap.bait or nil,
+        ladderAt = row.snap and row.snap.at or nil,
     }
     if type(row.diff) == "table" then
         local diff = {}

@@ -2502,9 +2502,10 @@ end
 local function paintChips()
     local chips = view.chips
     if chips == nil then return false end
-    -- The Holdings chip and the ranges read as one choice: one of them stands chosen.
-    call(chips, "Select", (not view.holdShown) and view.range or nil, true)
+    -- The Holdings and Profit chips and the ranges read as one choice: one stands chosen.
+    call(chips, "Select", (not view.holdShown and not view.profitShown) and view.range or nil, true)
     call(view.holdChips, "Select", view.holdShown and HOLD.ID or nil, true)
+    call(view.profitChips, "Select", view.profitShown and "profit" or nil, true)
     return true
 end
 
@@ -2523,6 +2524,12 @@ end
 local function paintMeta()
     local header = view.header
     if header == nil then return false end
+    if view.profitShown then
+        local ok, said = call(view.profitPane, "MetaText")
+        said = ok and type(said) == "string" and said or nil
+        header:SetMeta(said and function() return said end or nil)
+        return true
+    end
     if view.holdShown then
         local held = view.holdRows and #view.holdRows or 0
         header:SetMeta(function() return TEXT.metaText(TEXT.holdingsText(), held) end)
@@ -2698,6 +2705,9 @@ end
 function view.tabsWidth()
     local width = view.chips and view.chips:Width() or 0
     if view.holdChips ~= nil then width = width + themeSpace("md", 8) + view.holdChips:Width() end
+    if view.profitChips ~= nil then
+        width = width + themeSpace("md", 8) + view.profitChips:Width()
+    end
     return width
 end
 
@@ -2719,7 +2729,7 @@ local function layoutHeader(width)
     end
     if width ~= nil then call(header, "SetTextWidth", width) end
     local tabs = view.tabsWidth()
-    if view.holdChips ~= nil and header._ledgerTabsWidth ~= tabs then
+    if (view.holdChips ~= nil or view.profitChips ~= nil) and header._ledgerTabsWidth ~= tabs then
         header._ledgerTabsWidth = tabs
         call(header, "Mount", "tabs", view.chips, tabs)
     end
@@ -3322,6 +3332,17 @@ end
 layoutSection = function()
     local stack = view.stack
     if view.container == nil or stack == nil then return false end
+    -- The Profit view lays itself out; the header's edge follows its scrollbar's band.
+    if view.profitShown and view.profitPane ~= nil then
+        local pane = view.profitPane
+        local ok, band = call(pane.stack, "ScrollBand")
+        placeHeaderEdge(ok and tonumber(band) or 0)
+        local okW, width = call(pane, "GetWidth")
+        width = okW and measured(width) or nil
+        layoutHeader(width and width - ((ok and tonumber(band)) or 0) or nil)
+        pane:Layout()
+        return true
+    end
     -- TWICE AT MOST. The bands are laid out at the width beside the band in hand, and
     -- the reflow is what takes the band or gives it back (`scrollBand = "auto"`): a
     -- pass whose reflow moved it lays the header and every band out again at the new
@@ -3458,6 +3479,11 @@ end
 function BBB:RefreshLedgerView()
     if view.container == nil then return false end
     view.state = ledgerState()
+    if view.profitShown then
+        if view.buildProfit() ~= nil then return view.refreshProfit() end
+        view.profitShown = false
+    end
+    view.showProfit(false)
     if view.holdShown then
         if view.buildHold() ~= nil then return view.refreshHold() end
         view.holdShown = false
@@ -3673,11 +3699,87 @@ function view.refreshHold()
     return true
 end
 
+-- ── The Profit view (Retail and WoW Forever) ────────────────────────────────
+--
+-- UI/ViewProfit.lua's pane, shown in the section's place under the header while the Profit
+-- chip stands chosen; never stored, so a reload opens the range the player chose.
+function view.profitOn()
+    return type(BBB.ProfitBuildPane) == "function" and type(UI.Profit) == "table"
+        and type(BBB.LedgerProfit) == "function"
+end
+
+function view.buildProfit()
+    if view.profitPane ~= nil then return view.profitPane end
+    local container = view.container
+    if container == nil or not view.profitOn() then return nil end
+    local ok, pane = pcall(BBB.ProfitBuildPane, container)
+    if not ok or type(pane) ~= "table" then return nil end
+    local header = view.header
+    call(pane, "ClearAllPoints")
+    call(pane, "SetPoint", "TOPLEFT", header or container, header and "BOTTOMLEFT" or "TOPLEFT",
+        0, header and -themeSpace("md", 8) or 0)
+    call(pane, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+    view.profitPane, container.profitPane = pane, pane
+    return pane
+end
+
+-- The Profit pane on screen in the section's place, or put away and CLEARED.
+function view.showProfit(on)
+    local pane = view.profitPane
+    on = on == true
+    if pane == nil or view.profitVisible == on then return end
+    view.profitVisible = on
+    local search = view.list and view.list.search or nil
+    if on then
+        call(view.stack, "Hide")
+        call(search, "Hide")
+        call(pane, "Show")
+        return
+    end
+    pcall(pane.Clear, pane)
+    call(pane, "Hide")
+    call(view.stack, "Show")
+    call(search, "Show")
+end
+
+function view.refreshProfit()
+    view.painted = nil
+    dropDrill()
+    view.showHold(false)
+    view.showProfit(true)
+    pcall(view.profitPane.Refresh, view.profitPane)
+    paintChips()
+    paintMeta()
+    paintFilter()
+    layoutSection()
+    view.dirty = false
+    refreshNavMark()
+    return true
+end
+
+--- Show the Profit view where it is offered, or with false the range the player chose. A
+--- PLAYER press (the chip's), never stored.
+function BBB:SetLedgerProfit(on)
+    on = on == true
+    if on and not view.profitOn() then return false end
+    view.profitShown = on
+    if on then view.holdShown = false end
+    self:RefreshLedgerView()
+    return true
+end
+
+--- The Profit view's period moved (UI/ViewProfit.lua): the header's meta follows it.
+function BBB:NotifyLedgerProfitMeta()
+    if view.profitShown then paintMeta() end
+    return true
+end
+
 --- Switch the range chip. A PLAYER write, which is what makes the stored choice
 --- worth keeping: nothing restores a range through here.
 function BBB:SetLedgerRange(id)
     if RANGE_BY_ID[id] == nil then return false end
     view.holdShown = false
+    view.profitShown = false
     view.range = id
     view.playerRange = nil
     storeRange(id)
@@ -3696,7 +3798,7 @@ local function showOlder()
     if scope == nil or scope.before == nil then return end
     view.playerRange = view.playerRange or view.range
     view.range = ALL_RANGE
-    view.holdShown = false
+    view.holdShown, view.profitShown = false, false
     dropDrill()
     view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
     view.showBefore = scope.before
@@ -3705,7 +3807,9 @@ end
 
 --- Drill into one item, or out of it with nil.
 function BBB:SetLedgerItem(itemKey)
-    if view.provider == nil or (view.holdShown and itemKey ~= nil) then return false end
+    if view.provider == nil or ((view.holdShown or view.profitShown) and itemKey ~= nil) then
+        return false
+    end
     view.provider:SetItem(itemKey)
     if view.list ~= nil then view.list:Invalidate() end
     paintDrill()
@@ -3719,8 +3823,8 @@ end
 --- drill overrides is cleared.
 function BBB:DrillLedgerItem(itemKey, span)
     if view.provider == nil then return false end
-    if view.holdShown then
-        view.holdShown = false
+    if view.holdShown or view.profitShown then
+        view.holdShown, view.profitShown = false, false
         self:RefreshLedgerView()
     end
     local reach = tonumber(span)
@@ -3750,6 +3854,7 @@ function BBB:SetLedgerHoldings(on)
     on = on == true
     if on and not view.holdingsOn() then return false end
     view.holdShown = on
+    if on then view.profitShown = false end
     self:RefreshLedgerView()
     return true
 end
@@ -4294,6 +4399,20 @@ local function buildHeader(container)
             view.holdChips:Select(nil, true)
             call(view.holdChips, "ClearAllPoints")
             call(view.holdChips, "SetPoint", "LEFT", view.chips, "RIGHT", themeSpace("md", 8), 0)
+        end
+    end
+    -- The Profit chip after them, where UI/ViewProfit.lua is loaded.
+    if view.chips ~= nil and view.profitOn() then
+        view.profitChips = UI.ChipGroup(header.slots and header.slots.tabs or header, {
+            chips = { { id = "profit", text = UI.Profit.chipText } },
+            onSelect = function(id) if id == "profit" then BBB:SetLedgerProfit(true) end end,
+        })
+        container.profitChips = view.profitChips
+        if view.profitChips ~= nil then
+            view.profitChips:Select(nil, true)
+            call(view.profitChips, "ClearAllPoints")
+            call(view.profitChips, "SetPoint", "LEFT", view.holdChips or view.chips, "RIGHT",
+                themeSpace("md", 8), 0)
         end
     end
     if view.chips ~= nil then

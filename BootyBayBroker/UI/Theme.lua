@@ -1687,6 +1687,7 @@ local ICONS = {
     shopping   = "Interface\\GossipFrame\\VendorGossipIcon",
     auctioning = "Interface\\Minimap\\Tracking\\Auctioneer",
     cancel     = "Interface\\GossipFrame\\IncompleteQuestIcon",
+    myauctions = "Interface\\Icons\\INV_Misc_Note_01",
     market     = "Interface\\Icons\\INV_Misc_Spyglass_02",
     crafting   = "Interface\\GossipFrame\\TrainerGossipIcon",
     leveling   = "Interface\\Icons\\Trade_BlackSmithing",

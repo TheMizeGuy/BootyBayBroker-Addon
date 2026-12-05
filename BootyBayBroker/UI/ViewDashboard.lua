@@ -206,6 +206,11 @@ local TEXT = {
             "Auctions are not tracked in this version of WoW.")
     end,
     todoTitle = function() return label("UI_DASH_TODO_TITLE", "To do") end,
+    -- Sale gold on its way to the mailbox (SaleNotices.lua): the character playing's alone.
+    comingTitle = function() return label("UI_DASH_COMING_TITLE", "Gold on the way") end,
+    comingTotal = function() return label("UI_DASH_COMING_TOTAL", "After the cut") end,
+    comingSales = function() return label("UI_DASH_COMING_SALES", "Sales") end,
+    comingNext = function() return label("UI_DASH_COMING_NEXT", "Next arrives") end,
     statusTitle = function() return label("UI_DASH_STATUS_TITLE", "Prices and sync") end,
     -- Two names for two ages: the price data's (on WoW Forever, the delivery's "last
     -- scanned") and the player's own sweep's, which "Prices" over "Your last scan"
@@ -4296,39 +4301,7 @@ function lay.page()
     if view.start then place(view.start, surface, bx, by, half, otherH) end
     y = y + (narrow and (flowH + rowGap + otherH + rowGap) or (flowH + rowGap))
 
-    -- The trio, ABOVE the recent table (To do is the card a player acts on), each as tall
-    -- as its content; side by side the row takes the tallest, never under a title and two
-    -- lines.
-    local trio = { view.auctions, view.todo, view.status }
-    local third = narrow and width or math.floor((width - 2 * GAP) / 3)
-    local heights = {}
-    for i, card in ipairs(trio) do
-        if card then
-            local x = narrow and 0 or ((i == 3) and (width - third) or ((i - 1) * (third + GAP)))
-            place(card, surface, x, y, third)
-        end
-    end
-    heights[1] = view.auctions and layoutLines(view.auctions, third) or 0
-    heights[2] = view.todo and layoutTodo(view.todo, third) or 0
-    heights[3] = view.status and layoutLines(view.status, third) or 0
-    if narrow then
-        for i, card in ipairs(trio) do
-            if card then
-                local h = math.max(TRIO_MIN_H, heights[i])
-                place(card, surface, 0, y, third, h)
-                y = y + h + rowGap
-            end
-        end
-    else
-        local rowH = math.max(TRIO_MIN_H, heights[1], heights[2], heights[3])
-        for i, card in ipairs(trio) do
-            if card then
-                local x = (i == 3) and (width - third) or ((i - 1) * (third + GAP))
-                place(card, surface, x, y, third, rowH)
-            end
-        end
-        y = y + rowH + rowGap
-    end
+    y = lay.trio(y, width, narrow, rowGap)
 
     -- Recent sales and purchases.
     if view.recent then
@@ -4398,6 +4371,121 @@ end
 -- page ends on its last card's foot. The room is what the page would spare at its own
 -- height; the page is laid again only when that share moved.
 lay.GOLD_SPARE_MOST = 160
+
+-- THE TRIO, ABOVE the recent table (To do is the card a player acts on), each as tall as its
+-- content; side by side the row takes the tallest, never under a title and two lines. Where
+-- sale gold is on its way its card joins the row after Your auctions: two by two side by side,
+-- one under another in one column.
+function lay.trio(y, width, narrow, rowGap)
+    local surface = view.surface
+    local coming = view.comingShown == true and view.coming or nil
+    show(view.coming, coming ~= nil)
+    local function measure(card, w)
+        if card == nil then return 0 end
+        if card == view.todo then return layoutTodo(card, w) end
+        return layoutLines(card, w)
+    end
+    if coming ~= nil and not narrow then
+        local half = math.floor((width - GAP) / 2)
+        local pairs2 = { { view.auctions, coming }, { view.todo, view.status } }
+        for _, pair in ipairs(pairs2) do
+            place(pair[1], surface, 0, y, half)
+            place(pair[2], surface, width - half, y, half)
+            local h = math.max(TRIO_MIN_H, measure(pair[1], half), measure(pair[2], half))
+            place(pair[1], surface, 0, y, half, h)
+            place(pair[2], surface, width - half, y, half, h)
+            y = y + h + rowGap
+        end
+        return y
+    end
+    local trio = { view.auctions, view.todo, view.status }
+    local third = narrow and width or math.floor((width - 2 * GAP) / 3)
+    for i, card in ipairs(trio) do
+        if card then
+            local x = narrow and 0 or ((i == 3) and (width - third) or ((i - 1) * (third + GAP)))
+            place(card, surface, x, y, third)
+        end
+    end
+    local heights = { measure(view.auctions, third), measure(view.todo, third),
+        measure(view.status, third) }
+    if narrow then
+        if coming ~= nil then
+            place(coming, surface, 0, y, width)
+            table.insert(trio, 2, coming)
+            table.insert(heights, 2, measure(coming, width))
+        end
+        for i, card in ipairs(trio) do
+            if card then
+                local h = math.max(TRIO_MIN_H, heights[i])
+                place(card, surface, 0, y, third, h)
+                y = y + h + rowGap
+            end
+        end
+        return y
+    end
+    local rowH = math.max(TRIO_MIN_H, heights[1], heights[2], heights[3])
+    for i, card in ipairs(trio) do
+        if card then
+            local x = (i == 3) and (width - third) or ((i - 1) * (third + GAP))
+            place(card, surface, x, y, third, rowH)
+        end
+    end
+    return y + rowH + rowGap
+end
+
+-- The Gold on the way card: what the character playing's sales bring after the house's cut,
+-- how many, and when the next one's mail is due; hidden while nothing is on its way.
+function lay.paintComing(model)
+    local card = view.coming
+    if card == nil then return end
+    local coming = type(model) == "table" and type(model.coming) == "table" and model.coming or nil
+    view.comingShown = coming ~= nil and (tonumber(coming.count) or 0) > 0
+    if not view.comingShown then
+        clearLines(card, 1)
+        setText(card.empty, nil)
+        setText(card.foot, nil)
+        return
+    end
+    setText(card.empty, nil)
+    paintLine(card, 1, TEXT.comingTotal, nil, coming.copper)
+    paintLine(card, 2, TEXT.comingSales, tostring(coming.count))
+    local due = type(BBB.SaleNoticesDueText) == "function" and BBB:SaleNoticesDueText(coming) or nil
+    paintLine(card, 3, TEXT.comingNext, due)
+    setText(card.foot, nil)
+end
+
+-- The card's hover: each sale on its way, its net and when its mail is due.
+function lay.comingTooltip(tip)
+    local model = view.model
+    local coming = type(model) == "table" and type(model.coming) == "table" and model.coming or nil
+    if coming == nil then return false end
+    tips.head(tip, TEXT.comingTitle())
+    for i, entry in ipairs(coming.entries or {}) do
+        if i > 12 then break end
+        local net = moneyString(entry.net, nil)
+        local due = BBB:SaleNoticesDueText({ nextDue = entry.due, nextExact = entry.exact,
+            now = coming.now })
+        tips.row(tip, ("%d %s"):format(entry.qty, entry.name), net)
+        if due then tips.note(tip, due, true) end
+    end
+    return true
+end
+
+-- One repaint a second after the next sale's mail is due, when the card leaves it.
+function lay.armComing(model)
+    local coming = type(model) == "table" and model.coming or nil
+    local due = type(coming) == "table" and tonumber(coming.nextDue) or nil
+    local at = type(coming) == "table" and tonumber(coming.now) or nil
+    if due == nil or at == nil or view.comingArmedFor == due then return false end
+    view.comingArmedFor = due
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    return (pcall(timer.After, math.max(0, due - at + 1), function()
+        if view.comingArmedFor ~= due then return end
+        view.comingArmedFor = nil
+        BBB:NotifyDashboardItems()
+    end))
+end
 
 local function layout()
     local y = lay.page()
@@ -4926,6 +5014,12 @@ local function buildSection(container, win)
     view.recent = buildRecentCard(surface)
     view.auctions = newCard(surface, TEXT.auctionsTitle)
     if view.auctions then buildLines(view.auctions, TRIO_LINES) end
+    view.coming = newCard(surface, TEXT.comingTitle)
+    if view.coming then
+        buildLines(view.coming, 3)
+        hookTooltip(view.coming, function(tip) return lay.comingTooltip(tip) end)
+        show(view.coming, false)
+    end
     view.todo = buildTodoCard(surface)
     view.status = newCard(surface, TEXT.statusTitle)
     if view.status then
@@ -4949,7 +5043,7 @@ local function buildSection(container, win)
         profitTile = view.tiles.profit, valueTile = view.tiles.value, graph = view.gold,
         flowCard = view.flow, topCard = view.top, recentCard = view.recent,
         auctionsCard = view.auctions, todoCard = view.todo, statusCard = view.status,
-        charsCard = view.chars, startCard = view.start,
+        charsCard = view.chars, startCard = view.start, comingCard = view.coming,
     }
     for key, frame in pairs(handles) do
         surface[key] = frame
@@ -5005,6 +5099,7 @@ local function paintAll(model)
     paintStart(model)
     paintRecent(model)
     paintAuctions(model)
+    lay.paintComing(model)
     paintTodo(model)
     paintStatus(model)
     paintChars(model)
@@ -5099,6 +5194,7 @@ function BBB:RefreshDashboardView()
     view.dirty = false
     armRetraction(model)
     armPlanExpiry(model)
+    lay.armComing(model)
     view.mark = painted and lay.reading(model, {}) or nil
     view.paints = (view.paints or 0) + 1
     return painted
@@ -5146,6 +5242,7 @@ function lay.ages(model, recent)
     pcall(paintStatus, model)
     if recent then pcall(paintRecent, model) end
     pcall(paintAuctions, model)
+    pcall(lay.paintComing, model)
     pcall(paintChars, model)
     pcall(layout)
     if lay.goldMoved() then pcall(paintGold, model) end
@@ -5165,7 +5262,7 @@ lay.MARKED = { "ledger", "gold", "deadline", "openEnded", "scanAt", "autoscan", 
     "unwritten", "standalone", "delivered", "generation", "app", "planStatus",
     "planSequence", "planExpires", "planTasks", "taskSync", "pricesOn", "ledgerOn", "clock",
     "day", "ended", "posted", "roster", "row", "rowGold", "rowGoldAt", "mailGold",
-    "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems", "identity" }
+    "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems", "identity", "coming" }
 
 -- The roster row's fields the model reads with no notice of their own, by reading key.
 lay.ROW = { rowGold = "gold", rowGoldAt = "goldAt", mailGold = "mailGold",
@@ -5229,6 +5326,10 @@ function lay.reading(model, out)
     local identity = ask("IdentityHealth")
     out.identity = type(identity) == "table" and (tostring(identity.fault) .. ":"
         .. table.concat(type(identity.missing) == "table" and identity.missing or {}, ",")) or nil
+    -- Sale gold on its way leaves it when its mail is due, which sends no notice.
+    local coming = ask("SaleNoticesComing")
+    out.coming = type(coming) == "table" and (tostring(coming.count) .. ":" .. tostring(coming.copper)
+        .. ":" .. tostring(coming.nextDue)) or nil
     lay.own(out)
     return out
 end

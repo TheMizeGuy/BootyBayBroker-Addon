@@ -493,6 +493,9 @@ local function buildBand(detail, parent)
     detail.bandHost = host
     detail.bandHead = {}
     detail.band = {}
+    -- Measures the ladder's mark words; never shown.
+    detail.markProbe = UI.Label(host, { font = "small" })
+    call(detail.markProbe, "Hide")
     -- ALL SEVEN built, whatever the player has chosen: WoW frames cannot be destroyed,
     -- so a band rebuilt on every column change would leak a full set of regions per
     -- change. The layout places the chosen ones that fit and the paint CLEARS the
@@ -524,6 +527,27 @@ local function buildBand(detail, parent)
             -- A named handle on the pane as well, which is what the suites read.
             detail["band" .. index .. token] = cell
         end
+        -- The ladder's (Retail and WoW Forever, own.ladderSteps): a word marking the step,
+        -- and the row itself a press that picks it, under the cells it lies over.
+        row.mark = UI.Label(host, { font = "small", color = "text.mid", cell = true,
+            width = 72, justify = "LEFT" })
+        call(row.mark, "Hide")
+        detail["band" .. index .. "mark"] = row.mark
+        -- A press of no ground of its own: a ground on it would cover the cells, so its light
+        -- under the pointer is a texture on the well, beneath them.
+        row.hit = UI.Button(host, { kind = "ghost", border = false, material = false,
+            sound = false, height = LAYOUT.BAND_ROW_HEIGHT,
+            onClick = function(self) own.pickPressed(self) end })
+        row.light = own.rowLight(host)
+        if row.hit ~= nil then
+            row.hit._hintFn = function() return own.stepHint(row.hit._step) end
+            row.hit._light = row.light
+            call(row.hit, "HookScript", "OnEnter", own.stepLightOn)
+            call(row.hit, "HookScript", "OnLeave", own.stepLightOff)
+            call(row.hit, "HookScript", "OnHide", own.stepLightOff)
+            call(row.hit, "Hide")
+        end
+        detail["band" .. index .. "hit"] = row.hit
         detail.band[index] = row
     end
     return band
@@ -3281,7 +3305,16 @@ end
 local function fitColumns(detail, width)
     local fitted = detail._bandColumns or {}
     for index = #fitted, 1, -1 do fitted[index] = nil end
-    for index, token in ipairs(BBB:ShoppingColumns()) do fitted[index] = token end
+    -- A step of the ladder is every listing at one price: no seller or time left of its own,
+    -- and a mark of its own after the figures.
+    local first = own.bandEntries()[1]
+    local ladder = type(first) == "table" and first.step == true
+    for _, token in ipairs(BBB:ShoppingColumns()) do
+        if not (ladder and (token == "seller" or token == "timeLeft")) then
+            fitted[#fitted + 1] = token
+        end
+    end
+    if ladder then fitted[#fitted + 1] = "mark" end
     own.measureBandHeads(detail)
     local gap = themeSpace("sm", 4)
     local function total()
@@ -3328,6 +3361,17 @@ function own.measureBandHeads(detail)
         end
         widths[token] = width
     end
+    -- The ladder's mark column, as wide as its widest word in the player's language.
+    local probe = detail.markProbe
+    local mark = 0
+    if probe ~= nil then
+        for _, word in pairs(own.STEP_MARKS) do
+            setResolver(probe, word)
+            mark = math.max(mark, math.ceil(textWidth(probe)))
+        end
+        clearLabel(probe)
+    end
+    widths.mark = math.max(mark, 24)
 end
 
 function own.bandColumnWidth(detail, token)
@@ -3371,9 +3415,59 @@ local function paintCell(cell, token, entry, capCopper)
     end
 end
 
+-- ── The ladder's marks and presses ──────────────────────────────────────────
+
+-- A step's mark in its word and ink, or the cell cleared.
+function own.paintMark(cell, step)
+    local mark = own.stepMark(step)
+    if mark == nil then
+        clearLabel(cell)
+        return
+    end
+    call(cell, "SetInk", own.STEP_INK[mark] or "text.mid")
+    setResolver(cell, own.STEP_MARKS[mark])
+end
+
+-- A step's press offered, or greyed with why it takes no click.
+function own.armStep(hit, step)
+    local why = own.stepWhy(step)
+    if why == nil then
+        call(hit, "SetReason", nil)
+    else
+        call(hit, "SetReason", why[1], why[2])
+    end
+end
+
+-- The light under the pointer on a step: a texture on the well under the cells, which a
+-- ground on the press would cover.
+function own.rowLight(host)
+    if type(host) ~= "table" or type(host.CreateTexture) ~= "function" then return nil end
+    local ok, texture = pcall(host.CreateTexture, host, nil, "BORDER")
+    if not ok or type(texture) ~= "table" then return nil end
+    local r, g, b = 0.19, 0.2, 0.22
+    if type(BBB.PaletteRGB) == "function" then r, g, b = BBB.PaletteRGB("token", "bg.hover", r, g, b) end
+    call(texture, "SetColorTexture", r, g, b, 1)
+    call(texture, "Hide")
+    return texture
+end
+
+function own.stepLightOn(hit)
+    local light = hit._light
+    if light == nil or not hit:IsUIEnabled() then return end
+    call(light, "ClearAllPoints")
+    call(light, "SetAllPoints", hit)
+    call(light, "Show")
+end
+
+function own.stepLightOff(hit)
+    if hit._light ~= nil then call(hit._light, "Hide") end
+end
+
 -- Every band region CLEARED and hidden (rule 2): the columns the player turned off,
--- the rows the pane has no room for, and the whole band outside state (c).
-local function clearBand(detail)
+-- the rows the pane has no room for, and the whole band outside state (c). `keepHits`: a
+-- fill that places the step presses again leaves them standing, so a repaint takes no hover
+-- from under the pointer; the fill hides what it does not place (own.placeSteps).
+local function clearBand(detail, keepHits)
     clearLabel(detail.bandTitle)
     call(detail.bandTitle, "Hide")
     call(detail.bandFrame.well, "Hide")
@@ -3395,15 +3489,45 @@ local function clearBand(detail)
                 end
                 call(row[token], "Hide")
             end
+            clearLabel(row.mark)
+            call(row.mark, "Hide")
+            if row.hit ~= nil and not keepHits then
+                row.hit._step = nil
+                call(row.hit, "Hide")
+            end
+        end
+    end
+end
+
+-- The step presses over the band's first `count` rows of `band` (the ladder's steps; any
+-- other row has none), and every other press hidden and emptied.
+function own.placeSteps(detail, band, count, top)
+    local frame, inset = detail.bandHost, own.bandInset(detail)
+    for index = 1, UI.SHOPPING_LISTING_ROWS do
+        local hit = detail.band[index] and detail.band[index].hit or nil
+        local step = index <= count and band[index] or nil
+        if hit ~= nil and type(step) == "table" and step.step then
+            hit._step = step
+            call(hit, "SetSize", math.max(1, (detail._bandInner or 0)), LAYOUT.BAND_ROW_HEIGHT)
+            pin(hit, "TOPLEFT", frame, "TOPLEFT", inset,
+                -(top + LAYOUT.BAND_HEAD_HEIGHT + (index - 1) * LAYOUT.BAND_ROW_HEIGHT))
+            own.armStep(hit, step)
+            call(hit, "Show")
+        elseif hit ~= nil then
+            hit._step = nil
+            call(hit, "Hide")
         end
     end
 end
 
 -- The band's heads and cells placed for the fitted columns and rows, then filled.
 local function fillBand(detail)
-    clearBand(detail)
+    clearBand(detail, true)
     local rows = detail._bandRows or 0
-    if not detail._bandLive or rows <= 0 then return own.standPaneWell(detail) end
+    if not detail._bandLive or rows <= 0 then
+        own.placeSteps(detail, {}, 0, 0)
+        return own.standPaneWell(detail)
+    end
     local band = own.bandEntries()
     local frame = detail.bandHost
     local capCopper = detail._capCopper
@@ -3446,12 +3570,18 @@ local function fillBand(detail)
                 call(cell, "SetWidth", width)
                 pin(cell, "TOPLEFT", frame, "TOPLEFT", x,
                     -(top + LAYOUT.BAND_HEAD_HEIGHT + (index - 1) * LAYOUT.BAND_ROW_HEIGHT + 3))
-                paintCell(cell, token, band[index], capCopper)
+                if token == "mark" then
+                    own.paintMark(cell, band[index])
+                else
+                    paintCell(cell, token, band[index], capCopper)
+                end
                 call(cell, "Show")
             end
         end
         x = x + width + gap
     end
+    -- Each step of the ladder is a press over its row: it picks the step, or says why not.
+    own.placeSteps(detail, band, math.min(rows, #band), top)
     return true
 end
 

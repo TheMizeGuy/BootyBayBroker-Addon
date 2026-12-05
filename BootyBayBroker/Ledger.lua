@@ -326,6 +326,10 @@ end
 -- moves (BBB:LedgerRevision), and the rest is the scope the last mark found the stores in.
 local views = { n = 0, records = setmetatable({}, { __mode = "k" }) }
 
+-- The profit's model and the press record (filled under "Profit", below), declared here so
+-- the admission chokepoint can name a purchase's press.
+local PF = {}
+
 -- The character this file belongs to, as the client spells it. It is a REQUIRED
 -- cell: the reader drops a row whose `charIdx` resolves to nothing, so a client
 -- that cannot name the character cannot file a row at all.
@@ -1968,6 +1972,10 @@ function BBB:RecordLedgerObservation(kind, details)
             end
         end
         store.nextOrdinal = ordinal + 1
+        -- Which of the addon's presses bought it, beside the row: never a cell of it.
+        if kind == "purchase_observed" and details.press ~= nil then
+            PF.tag(at, ordinal, details.press)
+        end
     end
     -- An open Dashboard and Ledger section repaint on their next debounce, after a refusal
     -- too (the counts they show moved). Contained: a producer never pays for a view's fault.
@@ -2713,6 +2721,7 @@ local function summaryRowOf(store, held)
         itemName = itemName,
         itemKey = itemKeyOf(itemName, itemId),
         qty = decoded[6],
+        outputQty = LEDGER_OUTPUT_QTY_KINDS[kind] and decoded[13] or nil,
         gross = gross, fee = fee, net = net,
         sale = sale, purchase = purchase, cost = cost, mailed = mailed,
         returned = returned,
@@ -2938,6 +2947,133 @@ end
 -- store's helpers, below).
 local flowLeaves
 
+-- The most purchases the press record names; the SavedVariables budget reads it off this
+-- declaration. Every row both ledger stores can hold.
+local MAX_LEDGER_PRESS_TAGS = 2000
+
+-- ── Profit: the cost basis by period, and where each sale's units came from ─
+--
+-- `BBB:LedgerCostBasis` and `BBB:LedgerProfit` walk the same rows through one function
+-- (`PF.walk`), so a period's profit is the cost basis's own matching. The press record names
+-- which of the addon's presses bought each purchase row; the row itself cannot say, since the
+-- desktop app's reader holds it to its cells.
+-- The presses a purchase row may name, by their code in the press record.
+PF.PRESSES = { "shopping", "watch", "watch_deals", "market_deals" }
+PF.KEY = "ledgerPress"
+PF.SHAPE = 1
+-- Where a unit came from. The first group carries a cost (the running average); a split's
+-- leftover unit goes to the first origin in this order on a tie. The second carries none.
+PF.COSTED = { "shopping", "watch", "watch_deals", "market_deals", "house", "frame", "vendor" }
+PF.FREE = { "crafted", "looted", "mailed", "unpriced" }
+-- The periods a profit is read over: how many periods back, and which length.
+PF.PERIODS = {
+    week = { 0, "week" }, lastweek = { 1, "week" },
+    month = { 0, "month" }, lastmonth = { 1, "month" },
+}
+PF.parsed = {}
+PF.PRESS_CODE = {}
+for code, press in ipairs(PF.PRESSES) do PF.PRESS_CODE[press] = code end
+
+-- The press record, `{ v, rows = "<at>:<ordinal>:<code>;..." }`, oldest first: one entry for
+-- each purchase row a press of the addon booked, named by the row's stamp and ordinal (the two
+-- stores and each era count ordinals from 1; with the stamp they name one row). The desktop app
+-- reads none of it; a record of another shape is read as none and never written over.
+function PF.record(create)
+    local db = characterDb(create)
+    if type(db) ~= "table" then return nil end
+    local held = db[PF.KEY]
+    if held == nil and create then
+        held = { v = PF.SHAPE, rows = "" }
+        db[PF.KEY] = held
+    end
+    if type(held) ~= "table" or held.v ~= PF.SHAPE or type(held.rows) ~= "string" then
+        return nil
+    end
+    return held
+end
+
+-- The record's entries, parsed once per string: `map` (stamp:ordinal to press) and `list`
+-- (each well-formed entry's text, oldest first). A malformed entry is skipped.
+function PF.entries(held)
+    local text = held and held.rows or ""
+    local memo = PF.parsed
+    if memo.text == text and memo.map ~= nil then return memo end
+    local map, list = {}, {}
+    for entry in text:gmatch("[^;]+") do
+        local at, ordinal, code = entry:match("^(%d+):(%d+):(%d+)$")
+        at, ordinal, code = tonumber(at), tonumber(ordinal), tonumber(code)
+        local press = code and PF.PRESSES[code]
+        if press and validSafeInteger(at) and validSafeInteger(ordinal) then
+            map[at .. ":" .. ordinal] = press
+            list[#list + 1] = entry
+        end
+    end
+    memo.text, memo.map, memo.list = text, map, list
+    return memo
+end
+
+-- Name the press that bought the row admitted at `at` with `ordinal`; past the cap the oldest
+-- entry leaves. Answers whether it was written.
+function PF.tag(at, ordinal, press)
+    local code = PF.PRESS_CODE[press]
+    if code == nil or not validSafeInteger(at) or not validSafeInteger(ordinal) then
+        return false
+    end
+    local held = PF.record(true)
+    if held == nil then return false end
+    local list = {}
+    local kept = PF.entries(held).list
+    for i = 1, #kept do list[i] = kept[i] end
+    list[#list + 1] = ("%.0f:%.0f:%d"):format(at, ordinal, code)
+    local from = #list > MAX_LEDGER_PRESS_TAGS and #list - MAX_LEDGER_PRESS_TAGS + 1 or 1
+    held.rows = table.concat(list, ";", from)
+    return true
+end
+
+-- Where a purchase row's units came from: the press the record names, the auction house for a
+-- press the record does not name, the game's own window (or another addon) for a buyer's
+-- invoice no press of the addon booked, a merchant for a vendor's.
+function PF.boughtVia(map, row)
+    if row.kind == "vendor_purchase_observed" then return "vendor" end
+    if row.kind == "purchase_observed" then
+        return map[row.at .. ":" .. row.ordinal] or "house"
+    end
+    return "frame"
+end
+
+-- Take `n` of `total` units out of `tally` (origin to units, summing to `total`) in
+-- proportion: whole units, the leftover by largest remainder, a tie to the earlier origin in
+-- `order`. Answers what it took, origin to units.
+function PF.take(tally, total, n, order)
+    local taken = {}
+    if n <= 0 or total <= 0 then return taken end
+    if n > total then n = total end
+    local given, rests = 0, {}
+    for i = 1, #order do
+        local origin = order[i]
+        local units = tally[origin] or 0
+        if units > 0 then
+            local share = math.floor(units * n / total)
+            taken[origin] = share
+            given = given + share
+            rests[#rests + 1] = { origin = origin, rest = units * n - share * total, i = i }
+        end
+    end
+    table.sort(rests, function(a, b)
+        if a.rest ~= b.rest then return a.rest > b.rest end
+        return a.i < b.i
+    end)
+    for k = 1, n - given do
+        local origin = rests[k].origin
+        taken[origin] = taken[origin] + 1
+    end
+    for origin, units in pairs(taken) do
+        tally[origin] = tally[origin] - units
+        if units == 0 then taken[origin] = nil end
+    end
+    return taken
+end
+
 --- Each item this character's rows trade, by the average-cost method over every row the file
 --- holds, never ranged, in time order: a purchase adds its units at its price; units that left
 --- by a recorded way take the running average with them, which the units left keep. A sale
@@ -2952,6 +3088,16 @@ local flowLeaves
 --- A row with no item id takes the id another row of its item carries, and none where two ids
 --- share its name (Retail's quality tiers); a craft's name is the recipe's.
 function BBB:LedgerCostBasis(since)
+    return (PF.walk(self, since, false))
+end
+
+-- The cost basis's walk. `deep` also follows where units came from: each purchase's units by
+-- the press or place that bought them in the running average, and beside it the units on record
+-- with no cost (crafted, looted, mailed in, bought with no price). A sale takes its matched units
+-- from the first in proportion and the rest from the second, any still past them from no
+-- record; a removal takes from the two the same way. Answers the cost basis and, when deep,
+-- `{ sales, leaves, rows }`: each sale's record, each removal, and the rows walked.
+function PF.walk(self, since, deep)
     local summary = self:LedgerSummary()
     if type(summary) ~= "table" then return nil end
     local rows, live = summary.rows, BBB.KeptOwner()
@@ -2994,6 +3140,10 @@ function BBB:LedgerCostBasis(since)
             events[#events + 1] = { at = flow[i].at, seq = #rows + i, flow = flow[i] }
         end
     end
+    local ins = deep and PF.inflows(self, live) or {}
+    for i = 1, #ins do
+        events[#events + 1] = { at = ins[i].at, seq = #rows + #flow + i, inflow = ins[i] }
+    end
     table.sort(events, function(a, b)
         if a.at ~= b.at then return a.at < b.at end
         return a.seq < b.seq
@@ -3008,19 +3158,67 @@ function BBB:LedgerCostBasis(since)
         item.units, item.cost = item.units - matched, item.cost - cost
         return matched, cost
     end
+    -- Deep only: each item's units by origin, those with a cost (`costed`, summing to the
+    -- item's units) and those without (`free`, summing to `freeUnits`).
+    local pools, trail = {}, deep and { sales = {}, leaves = {}, rows = rows } or nil
+    local map = deep and PF.entries(PF.record(false)).map or nil
+    local function pool(id)
+        local held = pools[id]
+        if held == nil then
+            held = { costed = {}, free = {}, freeUnits = 0 }
+            pools[id] = held
+        end
+        return held
+    end
+    -- `n` units with no cost on record out of `id`'s, into `from`; answers how many it held.
+    local function takeFree(id, n, from)
+        local held = pool(id)
+        if n > held.freeUnits then n = held.freeUnits end
+        for origin, units in pairs(PF.take(held.free, held.freeUnits, n, PF.FREE)) do
+            from[origin] = (from[origin] or 0) + units
+        end
+        held.freeUnits = held.freeUnits - n
+        return n
+    end
     for p = 1, #events do
         local event = events[p]
         local row = event.row
         local id, qty
-        if row == nil then
+        if event.inflow ~= nil then
+            id, qty = event.inflow.itemId, event.inflow.qty
+        elseif row == nil then
             id, qty = event.flow.itemId, event.flow.qty
         else
             id = row.itemId or (row.itemKey ~= nil and idOf[row.itemKey]) or nil
             qty = tonumber(row.qty) or 0
         end
-        if row == nil or row.kind == "mail_sent_observed" then
+        if event.inflow ~= nil then
+            local held = pool(id)
+            local origin = event.inflow.origin
+            held.free[origin] = (held.free[origin] or 0) + qty
+            held.freeUnits = held.freeUnits + qty
+        elseif row == nil or row.kind == "mail_sent_observed" then
             local item = id ~= nil and out.items[id] or nil
-            if item ~= nil and qty > 0 then item.left = item.left + (leave(item, qty)) end
+            local took = 0
+            if item ~= nil and qty > 0 then
+                local before = item.units
+                took = leave(item, qty)
+                item.left = item.left + took
+                if deep then PF.take(pool(id).costed, before, took, PF.COSTED) end
+            end
+            if deep and id ~= nil and qty > 0 then
+                took = took + takeFree(id, qty - took, {})
+                trail.leaves[#trail.leaves + 1] = { at = event.at, itemId = id, qty = qty,
+                    known = took }
+            end
+        elseif deep and row.kind == "craft_observed" then
+            -- What a craft made, by the item it made; the recipe's name is never an item's.
+            local made = tonumber(row.outputQty) or 0
+            if row.itemId ~= nil and made > 0 then
+                local held = pool(row.itemId)
+                held.free.crafted = (held.free.crafted or 0) + made
+                held.freeUnits = held.freeUnits + made
+            end
         else
             local bought = row.purchase > 0
             local unpriced = row.buyer and not bought
@@ -3041,12 +3239,22 @@ function BBB:LedgerCostBasis(since)
                         if since ~= nil and row.at > since then
                             item.boughtSince = item.boughtSince + qty
                         end
+                        if deep then
+                            local costed = pool(id).costed
+                            local origin = PF.boughtVia(map, row)
+                            costed[origin] = (costed[origin] or 0) + qty
+                        end
+                    elseif deep then
+                        local held = pool(id)
+                        held.free.unpriced = (held.free.unpriced or 0) + qty
+                        held.freeUnits = held.freeUnits + qty
                     end
                     if row.kind ~= "vendor_purchase_observed" then item.auction = true end
                 else
                     -- The deposit a sale's mail brings back was the post's, so it is left out.
                     local brought = row.sale
                     if row.kind == "sale_invoice_observed" then brought = brought - row.fee end
+                    local proceeds, before = brought, item.units
                     local matched, cost = leave(item, qty)
                     if matched > 0 then
                         if matched < qty then brought = math.floor(brought * matched / qty + 0.5) end
@@ -3059,11 +3267,27 @@ function BBB:LedgerCostBasis(since)
                         item.unmatched = item.unmatched + qty - matched
                         out.unmatched = out.unmatched + qty - matched
                     end
+                    if deep then
+                        local from = PF.take(pool(id).costed, before, matched, PF.COSTED)
+                        local rest = qty - matched - takeFree(id, qty - matched, from)
+                        if rest > 0 then from.none = rest end
+                        trail.sales[#trail.sales + 1] = { at = row.at, itemId = id,
+                            itemName = item.itemName, qty = qty, matched = matched, cost = cost,
+                            brought = matched > 0 and brought or 0, proceeds = proceeds,
+                            vendor = row.kind == "vendor_sale_observed", from = from }
+                    end
                 end
+            elseif deep and id == nil and qty > 0 and row.sale > 0 then
+                -- A sale whose name two ids share: its proceeds, no cost and no record.
+                local proceeds = row.sale
+                if row.kind == "sale_invoice_observed" then proceeds = proceeds - row.fee end
+                trail.sales[#trail.sales + 1] = { at = row.at, itemName = row.itemName, qty = qty,
+                    matched = 0, cost = 0, brought = 0, proceeds = proceeds,
+                    vendor = row.kind == "vendor_sale_observed", from = { none = qty } }
             end
         end
     end
-    return out
+    return out, trail
 end
 
 -- The rows the helper may read: above the watermark and the capture floor, under an active
@@ -3765,6 +3989,328 @@ flowLeaves = function(self, live)
         end
     end
     return out
+end
+
+-- How far a loot the session heard may stand from the item-flow row that holds the same loot.
+PF.LOOT_SLACK = 60
+
+-- Units this character took in with no cost on record, as `{ at, itemId, qty, origin }`: what
+-- the item-flow record holds as looted (until the desktop app collects it) or, where that
+-- record is not kept, this session's loot as the loot session heard it (ItemFlow.lua); and the
+-- items of mail it opened from a player or the game, never an auction's mail, whose units a
+-- purchase or a post already names. Where the record stopped being kept mid-session, a loot
+-- both hold is counted once, at the session's own stamp: a row's units the session heard of
+-- the item from the row's first stamp to its last (a merged row spans several loots) leave it.
+PF.inflows = function(self, live)
+    local out, rows = {}, {}
+    local store = IF.peek(self)
+    for i = 1, store and #store.rows or 0 do
+        local record = IF.decode(store, store.rows[i])
+        if record ~= nil and record.kind == "loot_observed"
+            and (live == nil or BBB.KeptStanding(record.character, live) == "mine") then
+            rows[#rows + 1] = { at = record.at, itemId = record.itemId, qty = record.qty,
+                last = record.lastObservedAt or record.at }
+        end
+    end
+    if not self:ItemFlowArmed() and type(self.ItemFlowSessionLoot) == "function" then
+        local ok, loot = pcall(self.ItemFlowSessionLoot, self)
+        for _, entry in ipairs(ok and type(loot) == "table" and loot or {}) do
+            local left = entry.qty
+            for _, row in ipairs(rows) do
+                if left > 0 and row.qty > 0 and row.itemId == entry.itemId
+                    and entry.at >= row.at - PF.LOOT_SLACK and entry.at <= row.last + PF.LOOT_SLACK then
+                    local both = math.min(left, row.qty)
+                    row.qty, left = row.qty - both, left - both
+                end
+            end
+            out[#out + 1] = { at = entry.at, itemId = entry.itemId, qty = entry.qty,
+                origin = "looted" }
+        end
+    end
+    for _, row in ipairs(rows) do
+        if row.qty > 0 then
+            out[#out + 1] = { at = row.at, itemId = row.itemId, qty = row.qty, origin = "looted" }
+        end
+    end
+    local okMail, letters = false, nil
+    if type(self.MailHistoryRows) == "function" then
+        okMail, letters = pcall(self.MailHistoryRows, self, { kind = "opened" })
+    end
+    for _, letter in ipairs(okMail and type(letters) == "table" and letters or {}) do
+        if (letter.letterKind == "player" or letter.letterKind == "system")
+            and validSafeInteger(letter.at) and type(letter.items) == "table" then
+            for _, item in ipairs(letter.items) do
+                if validItemId(item.itemId) and validCount(item.count, PG_INT4_MAX) and item.count > 0 then
+                    out[#out + 1] = { at = letter.at, itemId = item.itemId, qty = item.count,
+                        origin = "mailed" }
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- The player's local day of an instant (GoldSeries.lua's), else its UTC day.
+function PF.day(at)
+    if type(BBB.LocalDayIndex) == "function" then
+        local ok, day = pcall(BBB.LocalDayIndex, at)
+        if ok and type(day) == "number" then return day end
+    end
+    return math.floor(at / DAY_SECONDS)
+end
+
+-- A day index (days since 1970-01-01) as its year, month and day of the month: the proleptic
+-- Gregorian calendar, by arithmetic alone.
+function PF.civil(day)
+    local z = day + 719468
+    local era = math.floor(z / 146097)
+    local doe = z - era * 146097
+    local yoe = math.floor((doe - math.floor(doe / 1460) + math.floor(doe / 36524)
+        - math.floor(doe / 146096)) / 365)
+    local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
+    local mp = math.floor((5 * doy + 2) / 153)
+    local d = doy - math.floor((153 * mp + 2) / 5) + 1
+    local m = mp < 10 and mp + 3 or mp - 9
+    local y = yoe + era * 400
+    if m <= 2 then y = y + 1 end
+    return y, m, d
+end
+
+function PF.monthDays(y, m)
+    if m == 2 then
+        local leap = (y % 4 == 0 and y % 100 ~= 0) or y % 400 == 0
+        return leap and 29 or 28
+    end
+    return (m == 4 or m == 6 or m == 9 or m == 11) and 30 or 31
+end
+
+-- The first weekday Blizzard_Calendar's Localization.lua sets by the client's language when it
+-- loads; CALENDAR_FIRST_WEEKDAY holds 1 (Sunday) until then.
+PF.CALENDAR_WEEK_STARTS = { deDE = 2, enGB = 2, esES = 2, esMX = 1, frFR = 2, itIT = 2, ruRU = 2 }
+
+-- The day the game's calendar starts a week on, 1 for Sunday: its global once the calendar has
+-- loaded, else what loading it will set, so a week never moves when the calendar first opens.
+-- Its table is keyed by UI_LOCALE; an English (UK) client's GetLocale answers enUS.
+function PF.firstWeekday()
+    local addons = rawget(_G, "C_AddOns")
+    local isLoaded = type(addons) == "table" and addons.IsAddOnLoaded or nil
+    if type(isLoaded) ~= "function" then isLoaded = rawget(_G, "IsAddOnLoaded") end
+    if type(isLoaded) == "function" then
+        local ok, any, done = pcall(isLoaded, "Blizzard_Calendar")
+        local state = nil
+        if ok then state = BBB.PlainValue(done) end
+        if ok and state == nil then state = BBB.PlainValue(any) end
+        if state == true or state == 1 then
+            local first = BBB.PlainValue(rawget(_G, "CALENDAR_FIRST_WEEKDAY"))
+            if type(first) == "number" and first >= 1 and first <= 7 and first == math.floor(first) then
+                return first
+            end
+        end
+    end
+    local locale = BBB.PlainValue(rawget(_G, "UI_LOCALE"))
+    if type(locale) ~= "string" then
+        local getLocale = rawget(_G, "GetLocale")
+        local ok = false
+        if type(getLocale) == "function" then ok, locale = pcall(getLocale) end
+        locale = ok and BBB.PlainValue(locale) or nil
+    end
+    return type(locale) == "string" and PF.CALENDAR_WEEK_STARTS[locale] or 1
+end
+
+-- The first and last day of a period holding `today`, `back` periods before it. A week starts
+-- on the game's calendar's first weekday.
+function PF.span(spec, today)
+    local back, length = spec[1], spec[2]
+    if length == "week" then
+        local first = PF.firstWeekday() - 1
+        local start = today - ((today + 4 - first) % 7) - 7 * back
+        return start, start + 6
+    end
+    local _, _, d = PF.civil(today)
+    local start = today - (d - 1)
+    for _ = 1, back do
+        local _, _, prior = PF.civil(start - 1)
+        start = start - prior
+    end
+    local y, m = PF.civil(start)
+    return start, start + PF.monthDays(y, m) - 1
+end
+
+-- `amount` split over `parts` (origin to units, summing to `total`) in whole copper, the
+-- leftover by largest remainder in `order`; the parts sum to `amount`, signed as it is. The
+-- amount is taken as whole multiples of `total` and a rest under it, so no product passes
+-- 2^53 for a total under 2^26 units.
+function PF.split(amount, parts, total, order)
+    local out = {}
+    if total <= 0 then return out end
+    local sign = amount < 0 and -1 or 1
+    local whole = sign * amount
+    local rest = math.fmod(whole, total)
+    local each = (whole - rest) / total
+    local given, rests = 0, {}
+    for i = 1, #order do
+        local units = parts[order[i]] or 0
+        if units > 0 then
+            local part = math.floor(rest * units / total)
+            out[order[i]] = each * units + part
+            given = given + each * units + part
+            rests[#rests + 1] = { origin = order[i], rest = rest * units - part * total, i = i }
+        end
+    end
+    table.sort(rests, function(a, b)
+        if a.rest ~= b.rest then return a.rest > b.rest end
+        return a.i < b.i
+    end)
+    for k = 1, math.min(whole - given, #rests) do
+        out[rests[k].origin] = out[rests[k].origin] + 1
+    end
+    for origin, share in pairs(out) do out[origin] = sign * share end
+    return out
+end
+
+-- The day a period's figures run from where rows have left the Ledger (its overflow counts)
+-- and the oldest row it still holds is later than the period's first day; nil where it holds
+-- the period whole as far as it can say.
+function PF.heldFrom(self, rows, firstDay)
+    local ok, state = pcall(self.LedgerState, self)
+    if not ok or type(state) ~= "table" then return nil end
+    local left = (tonumber(state.overflowSent) or 0) + (tonumber(state.overflowLost) or 0)
+    if left <= 0 then return nil end
+    local oldest = nil
+    for i = 1, #rows do
+        local at = rows[i].at
+        if type(at) == "number" and (oldest == nil or at < oldest) then oldest = at end
+    end
+    if oldest == nil then return nil end
+    local day = PF.day(oldest)
+    if day <= firstDay then return nil end
+    local y, m, d = PF.civil(day)
+    return { year = y, month = m, day = d, dayIndex = day }
+end
+
+--- One period of this character's profit, from its own records alone (no market price):
+--- `periodId` is "week", "lastweek", "month" or "lastmonth" on the player's own calendar,
+--- each sale filed on the local day its row was booked; `period.heldFrom` (year, month, day,
+--- dayIndex) is the later day the Ledger holds the period from where rows have left it. Over
+--- the cost basis's own matching:
+---   `realised`  each sale's proceeds after the cut less the cost of the units it took off
+---               the running average; units with no cost on record book nothing;
+---   `matchedCost` what those units cost, which `realised` is a return on;
+---   `proceeds`  every sale's proceeds after the cut, `unmatched` the part of them units with
+---               no cost on record brought;
+---   `spent`, `purchases`, `cut`, `deposits` the period's purchases (auction and merchant), the
+---               house's cut, and what posting and cancelling cost less the deposits returned;
+---   `gains`, `losses` the items whose matched sales booked more or less than they cost;
+---   `used`      units that left with no sale (salvaged, opened, handed in, destroyed, given);
+---   `byOrigin`  for each press or place that bought units, the units sold and what they booked;
+---   `items`     one entry an item sold: units, `matched`, `cost`, `brought`, `proceeds`,
+---               `realised`, `sales` and `from` (origin to units, "none" for no record), the
+---               items with a matched sale first, most profit first, then by proceeds;
+---   `sold`      each sale in time order: `at`, `itemId`, `qty`, `matched`, `cost`, `brought`
+---               (what the matched units brought), `proceeds`, `vendor` and `from`.
+--- Each sale's units are split over its origins in proportion, in whole units. nil where no
+--- store or clock reads, or for another period id.
+function BBB:LedgerProfit(periodId)
+    local spec = PF.PERIODS[periodId]
+    if spec == nil then return nil end
+    local now = addonClock(self)
+    if now == nil then return nil end
+    local basis, trail = PF.walk(self, nil, true)
+    if basis == nil or trail == nil then return nil end
+    local firstDay, lastDay = PF.span(spec, PF.day(now))
+    local function inside(at)
+        local day = PF.day(at)
+        return day >= firstDay and day <= lastDay
+    end
+    local fy, fm, fd = PF.civil(firstDay)
+    local ly, lm, ld = PF.civil(lastDay)
+    local out = {
+        period = { id = periodId, kind = spec[2], firstDay = firstDay, lastDay = lastDay,
+            first = { year = fy, month = fm, day = fd }, last = { year = ly, month = lm, day = ld },
+            heldFrom = PF.heldFrom(self, trail.rows, firstDay) },
+        realised = 0, matchedCost = 0, proceeds = 0, unmatched = 0,
+        spent = 0, purchases = 0, cut = 0, deposits = 0,
+        sales = 0, units = 0, gains = 0, losses = 0, used = 0,
+        byOrigin = {}, items = {}, sold = {}, recorded = #trail.rows > 0,
+    }
+    local live = BBB.KeptOwner()
+    for _, row in ipairs(trail.rows) do
+        if (live == nil or BBB.KeptStanding(row.character, live) == "mine") and inside(row.at) then
+            local seller = row.kind == "sale_invoice_observed" and not row.buyer
+            if row.purchase > 0 then
+                out.spent = out.spent + row.purchase
+                out.purchases = out.purchases + 1
+            end
+            if seller then out.cut = out.cut + row.fee end
+            out.deposits = out.deposits + row.cost - (seller and row.fee or 0)
+        end
+    end
+    local byKey, order = {}, {}
+    for _, sale in ipairs(trail.sales) do
+        if inside(sale.at) then
+            local booked = sale.brought - sale.cost
+            out.sold[#out.sold + 1] = sale
+            out.sales = out.sales + 1
+            out.units = out.units + sale.qty
+            out.proceeds = out.proceeds + sale.proceeds
+            out.unmatched = out.unmatched + sale.proceeds - sale.brought
+            out.realised = out.realised + booked
+            out.matchedCost = out.matchedCost + sale.cost
+            local key = sale.itemId or ("n:" .. tostring(sale.itemName))
+            local item = byKey[key]
+            if item == nil then
+                item = { itemId = sale.itemId, itemName = sale.itemName, units = 0, matched = 0,
+                    cost = 0, brought = 0, proceeds = 0, realised = 0, sales = 0, from = {} }
+                byKey[key] = item
+                order[#order + 1] = item
+            end
+            item.itemName = item.itemName or sale.itemName
+            item.units = item.units + sale.qty
+            item.matched = item.matched + sale.matched
+            item.cost = item.cost + sale.cost
+            item.brought = item.brought + sale.brought
+            item.proceeds = item.proceeds + sale.proceeds
+            item.realised = item.realised + booked
+            item.sales = item.sales + 1
+            for origin, units in pairs(sale.from) do
+                item.from[origin] = (item.from[origin] or 0) + units
+            end
+            if sale.matched > 0 then
+                local shares = PF.split(booked, sale.from, sale.matched, PF.COSTED)
+                for origin, share in pairs(shares) do
+                    local held = out.byOrigin[origin]
+                    if held == nil then
+                        held = { units = 0, realised = 0 }
+                        out.byOrigin[origin] = held
+                    end
+                    held.units = held.units + sale.from[origin]
+                    held.realised = held.realised + share
+                end
+            end
+        end
+    end
+    for _, leave in ipairs(trail.leaves) do
+        if inside(leave.at) then out.used = out.used + leave.qty end
+    end
+    for _, item in ipairs(order) do
+        if item.matched > 0 and item.realised > 0 then out.gains = out.gains + 1 end
+        if item.matched > 0 and item.realised < 0 then out.losses = out.losses + 1 end
+    end
+    table.sort(order, function(a, b)
+        local am, bm = a.matched > 0, b.matched > 0
+        if am ~= bm then return am end
+        if am and a.realised ~= b.realised then return a.realised > b.realised end
+        if a.proceeds ~= b.proceeds then return a.proceeds > b.proceeds end
+        if (a.itemName or "") ~= (b.itemName or "") then return (a.itemName or "") < (b.itemName or "") end
+        return (a.itemId or 0) < (b.itemId or 0)
+    end)
+    out.items = order
+    return out
+end
+
+-- The profit's pure split, for its property (BBB._introspect.LedgerProfitSplit).
+BBB._seams.LedgerProfitSplit = function()
+    return { split = PF.split }
 end
 
 -- The current generation's item rows, decoded, oldest first (BBB._introspect.ItemFlowRows).

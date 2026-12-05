@@ -1789,7 +1789,49 @@ local function readModernRows(self, search, request)
     return search.rows
 end
 
-local function issueModernSearch(self, search)
+-- ── A search the house never answered, sent once more ───────────────────────
+--
+-- Where the caller asked (`resendOnce`), a search the coordinator cancelled `timeout` with
+-- nothing read goes out once more by itself, a second later: a query a timer paces, never an
+-- action. Only while the caller still wants it (`resendWanted`) and no Post, Buy next or Cancel
+-- next is on offer anywhere, since a message of ours would shut the game's gate under it (a
+-- registry of presses that cannot be read counts as one on offer); at the second's end that is
+-- asked again, and a search no longer wanted ends `timeout` as it would have.
+local RESEND_FAMILIES = { buy = true, post = true, cancel = true }
+local issueModernSearch
+
+local function resendWanted(search)
+    if search.done or active ~= search then return false end
+    if callable(search.resendWanted) then
+        local ok, wanted = pcall(search.resendWanted)
+        if not ok or wanted ~= true then return false end
+    end
+    local ui = BBB.UI
+    local read = type(ui) == "table" and ui.ConfirmPressOnOffer or nil
+    if not callable(read) then return false end
+    local ok, offered = pcall(read, RESEND_FAMILIES)
+    return ok and offered == false
+end
+
+local function resendOnce(self, search)
+    if search.resendOnce ~= true or search.resent then return false end
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or not callable(timer.After) or not resendWanted(search) then
+        return false
+    end
+    search.resent = true
+    local seconds = math.max(0, tonumber(BBB.AH_SEARCH_RESEND_SECONDS) or 1)
+    return (pcall(timer.After, seconds, function()
+        if search.done or active ~= search then return end
+        if not resendWanted(search) then
+            return finish(self, search, false, nil, refusalFor(self, "timeout"))
+        end
+        search.resume, search.page = false, 0
+        issueModernSearch(self, search)
+    end))
+end
+
+issueModernSearch = function(self, search)
     local ns = modernNamespace()
     if not ns then return finish(self, search, false, nil, "adapter_disabled") end
     -- A watch search is one first page outside the page ledger: it never pages, parks or
@@ -1839,6 +1881,7 @@ local function issueModernSearch(self, search)
             if search.done then return end
             if not ok then
                 if search.pagesRead > 0 then return completeSearch(self, search) end
+                if reason == "timeout" and resendOnce(self, search) then return end
                 return finish(self, search, false, nil,
                     refusalFor(self, reason))
             end
@@ -2196,6 +2239,9 @@ newSearch = function(self, request, generation)
         runToken = request.runToken,
         taskUid = request.taskUid,
         onDone = request.onDone,
+        -- A search the house never answered is sent once more (resendOnce), modern only.
+        resendOnce = request.resendOnce == true and not request.watch or nil,
+        resendWanted = callable(request.resendWanted) and request.resendWanted or nil,
         generation = generation,
         page = tonumber(request.page) or 0,
         rows = {},

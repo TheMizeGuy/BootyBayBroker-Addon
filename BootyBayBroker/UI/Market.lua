@@ -293,8 +293,10 @@ function M.visibleProvider()
     return nil
 end
 
+-- The Deals view's list stands in its mount's table while it shows (DL.mount): the model
+-- keeps working, ticking and held behind it as behind the table.
 function M.anyVisible()
-    return M.visibleProvider() ~= nil
+    return M.visibleProvider() ~= nil or (M.dealsList ~= nil and M.visible(M.dealsList))
 end
 
 -- ── The warm-up ─────────────────────────────────────────────────────────────
@@ -1947,7 +1949,7 @@ end
 -- ── Views ───────────────────────────────────────────────────────────────────
 
 function M.filtering(p)
-    return p.linkId or p.node or p.text ~= "" or p.fOn
+    return p.linkId or p.node or p.text ~= "" or p.fOn or p.idSet
 end
 
 -- Row `i`'s item key (M.keyOf), or false: the set's column first, else the item's meta
@@ -2086,7 +2088,7 @@ end
 function M.narrows(p)
     local text = p.text
     return text ~= "" and p.builtText ~= "" and not (p.digitsId or p.linkId or p.namesStale)
-        and not (p.exact or p.builtExact or p.fOn) and p.builtF == p.fGen
+        and not (p.exact or p.builtExact or p.fOn or p.idSet or p.builtIdSet) and p.builtF == p.fGen
         and p.node == p.builtNode
         and p.viewGen == M.gen and p.builtPerm == M.permGen
         and p.builtOrder == p.orderField and p.builtDir == p.sortDir
@@ -2111,8 +2113,8 @@ function M.rebuildView(p)
     local previous = p.orderField
     p.orderField = p.sortField
     local text, exact = p.text, p.exact
-    local linkId, node, fOn = p.linkId, p.node, p.fOn
-    local searchOnly = text ~= "" and not (linkId or node or fOn)
+    local linkId, node, fOn, idSet = p.linkId, p.node, p.fOn, p.idSet
+    local searchOnly = text ~= "" and not (linkId or node or fOn or idSet)
     local pre, un, rn = 0, 0, 0
     if M.state == "open" and set.n > 0 and not p.detached then
         local perm, cut = M.permFor(p, previous)
@@ -2166,7 +2168,9 @@ function M.rebuildView(p)
                         kept = (f and find(f, text, 1, true)) or (digitsId and ids[i] == digitsId)
                     end
                 elseif mode == 3 then
-                    if linkId then
+                    if idSet and not idSet[ids[i]] then
+                        kept = false
+                    elseif linkId then
                         kept = ids[i] == linkId
                     else
                         if accept then
@@ -2242,7 +2246,7 @@ function M.rebuildView(p)
     p.preN = fOn and pre or n
     p.builtText = (text ~= "" and not linkId) and text or ""
     p.builtExact, p.builtF = exact, p.fGen
-    p.builtNode = node
+    p.builtNode, p.builtIdSet = node, idSet or false
     p.builtPerm, p.builtOrder, p.builtDir = M.permGen, p.orderField, p.sortDir
     p.namesStale = false
     -- The new view's unnamed rows go first in line; with every name known there is no
@@ -2962,9 +2966,18 @@ function M.footprint()
     return live.high + back.high, orders, names
 end
 
-function M.detailQuote(id, into)
+-- `variant`, a WoW Forever price variant the item page names (one the player carries).
+function M.detailQuote(id, into, variant)
     if type(into) ~= "table" then return nil end
-    return BBB:ItemPriceQuote(id, into)
+    return BBB:ItemPriceQuote(id, into, variant)
+end
+
+-- The view held to the ids `set` holds (a table of id -> true), or (nil) to none: the
+-- Starred view. A new set is a new table, so the view is built again from the model.
+function M.setIdSet(p, set)
+    if type(p) ~= "table" then return false end
+    p.idSet = type(set) == "table" and set or false
+    return M.remask(p)
 end
 
 function M.counts(p)
@@ -4210,9 +4223,339 @@ function M.byDayHeld()
     return ok and held == true
 end
 
+-- ── Deals (Retail and WoW Forever) ──────────────────────────────────────────
+--
+-- The Deals view's rows: each held item's quote, read in slices of the model's own rows,
+-- judged by MarketDeals.lua on the player's own half alone. A view over held prices like
+-- the rest of the Market: no auction query, no press that moves money. A pass starts when
+-- the view asks, whenever the model swaps and when the minimum changes; between swaps a row
+-- the freshness floor has passed leaves at that instant. Nothing here is saved.
+
+local DL = { rows = {}, next = {}, state = "idle", gen = 0, wanted = false, cursor = 1,
+    stale = 0, nextStale = 0, q = {}, pq = {}, own = {}, fns = {}, sortKey = "profit",
+    sortDir = "desc", armed = false, paid = nil, paidGen = nil, wakeGen = 0, wakeArmed = false,
+    wakeAt = nil }
+
+function DL.rule()
+    local rule = BBB.MarketDeals
+    return type(rule) == "table" and type(rule.judge) == "function" and rule or nil
+end
+
+-- Whether this client offers Deals: the rule loaded (Retail and WoW Forever).
+function DL.offered()
+    return DL.rule() ~= nil and not M.switchedOff()
+end
+
+function DL.tell(reason)
+    DL.gen = DL.gen + 1
+    for k = 1, #DL.fns do pcall(DL.fns[k], reason) end
+end
+
+-- The vendor history's generation, false where it cannot be read.
+function DL.historyGeneration()
+    if type(BBB.VendorHistoryGeneration) ~= "function" then return false end
+    local ok, generation = pcall(BBB.VendorHistoryGeneration, BBB)
+    if ok and generation ~= nil then return generation end
+    return false
+end
+
+-- What a merchant last paid this character for one of each item (its plain version), from
+-- one walk of the vendor history, newest sale first, a sale bought back or proved by the
+-- money alone left out (BBB:VendorLastPaid's rule): made again only when the history
+-- moves, so a pass reads the history once however many items it judges.
+function DL.paidIndex()
+    local generation = DL.historyGeneration()
+    if DL.paid ~= nil and DL.paidGen == generation then return DL.paid end
+    local index = {}
+    if BBB.VENDOR_HISTORY_ENABLED ~= false and type(BBB.VendorHistoryRows) == "function" then
+        local ok, rows = pcall(BBB.VendorHistoryRows, BBB, { names = false })
+        for _, row in ipairs(ok and type(rows) == "table" and rows or {}) do
+            if type(row) == "table" and not row.byItemValue and not row.boughtBack
+                and (row.variant or 0) == 0 and index[row.itemId] == nil then
+                local unit = row.unitCopper
+                if type(unit) == "number" and unit >= 0 and unit == math.floor(unit) then
+                    index[row.itemId] = unit
+                end
+            end
+        end
+    end
+    DL.paid, DL.paidGen = index, generation
+    return index
+end
+
+-- What the item data says a merchant pays for one, read only for an item the client
+-- holds: a read of any other would ask the server.
+function DL.dataPrice(id)
+    local items = _G.C_Item
+    local cached = type(items) == "table" and items.IsItemDataCachedByID or nil
+    if type(cached) == "function" then
+        local ok, held = pcall(cached, id)
+        if not ok or BBB.PlainValue(held) ~= true then return nil end
+    end
+    local ok, data = pcall(BBB.VendorSellValue, BBB, id)
+    data = ok and BBB.PlainValue(data) or nil
+    if type(data) ~= "number" or data ~= data or data <= 0 or data >= 2 ^ 53 then return nil end
+    return math.floor(data)
+end
+
+-- What a merchant pays for one, and whether a sale of this character's proved it: Watch
+-- Deals' own rule, the lower of the item data's figure and what a merchant last paid
+-- this character, proven, else the item data's alone.
+function DL.vendorOf(id)
+    local data = DL.dataPrice(id)
+    if data == nil then return nil, false end
+    local paid = DL.paidIndex()[id]
+    if paid ~= nil then return math.min(paid, data), true end
+    return data, false
+end
+
+-- Whether a sale of this character's proves what a merchant pays for the item.
+function DL.vendorProven(id)
+    return DL.paidIndex()[id] ~= nil
+end
+
+-- The item's version kind (MarketDeals.lua's reading over the model's own class read).
+function DL.kindOf(id)
+    local rule = DL.rule()
+    if rule == nil or type(rule.kindOf) ~= "function" then return nil end
+    return rule.kindOf(BBB, id, W.instantClass)
+end
+
+-- One item's deal under `ctx`, its quote read into `into` and its kind and what a merchant
+-- pays read now: the row, or nil and why not ("unpriced" where no open source prices it).
+function DL.judge(rule, ctx, id, into, item)
+    local q = BBB:ItemPriceQuote(id, into)
+    if q == nil then return nil, "unpriced" end
+    if not q.ownBuyout then return nil, "own" end
+    item.itemId, item.kind = id, DL.kindOf(id)
+    item.vendor, item.proven = nil, false
+    if item.kind == "item" or item.kind == "plain" then
+        item.vendor, item.proven = DL.vendorOf(id)
+    end
+    return rule.judge(q, ctx, item)
+end
+
+-- Shop these' judgment: each of `ids` judged again on what holds now (a fresh context, its
+-- quote, its kind, what a merchant pays), never on the pass's reading. Answers the deals in
+-- the order given and the ids that are none now.
+function DL.judgeNow(ids)
+    local rows, gone = {}, {}
+    local rule = DL.rule()
+    local ctx = rule ~= nil and not M.switchedOff() and rule.context(BBB) or nil
+    local item = {}
+    for _, id in ipairs(type(ids) == "table" and ids or {}) do
+        local row = nil
+        if ctx ~= nil then row = DL.judge(rule, ctx, id, DL.pq, item) end
+        if row then rows[#rows + 1] = row else gone[#gone + 1] = id end
+    end
+    return rows, gone
+end
+
+-- Start a pass over the model's rows; a pass under way starts again.
+function DL.start()
+    local rule = DL.rule()
+    if rule == nil then return false end
+    DL.wanted = true
+    if M.state ~= "open" or M.switchedOff() then
+        -- A model still building is waited for: its swap starts the pass.
+        local state = M.state
+        if M.switchedOff() then
+            state = "off"
+        elseif state ~= "closed" and state ~= "error" and state ~= "off" then
+            state = "waiting"
+        end
+        DL.state, DL.rows, DL.stale = state, {}, 0
+        DL.tell("state")
+        return true
+    end
+    DL.state, DL.cursor, DL.nextStale = "building", 1, 0
+    DL.next = {}
+    DL.ctx = rule.context(BBB)
+    DL.from, DL.passGen = M.live, M.gen
+    -- A history whose generation cannot be read is read again once a pass.
+    if DL.paidGen == false then DL.paid = nil end
+    DL.tell("state")
+    DL.turn()
+    return true
+end
+
+DL.turnFn = function()
+    DL.armed = false
+    DL.turn()
+end
+
+-- One slice of the pass: rows while the turn's clock budget and row cap hold, the rest on
+-- the next frame through one timer at a time. An item no open source prices is passed
+-- over; a model that closed or a switched-off lane ends the pass.
+function DL.turn()
+    while DL.state == "building" do
+        if DL.passGen ~= M.gen or DL.from ~= M.live then return DL.start() end
+        local rule, set, ctx = DL.rule(), DL.from, DL.ctx
+        local perTurn = bound(BBB.MARKET_DEALS_ROWS_PER_TURN, 600)
+        local budget = bound(BBB.MARKET_WORK_BUDGET_MS, 2)
+        local t0 = M.clockNow()
+        local item, done = {}, 0
+        while DL.cursor <= set.n and done < perTurn do
+            if t0 ~= nil and done > 0 then
+                local now = M.clockNow()
+                if now == nil or now < t0 or now - t0 > budget then break end
+            end
+            local id = set.ids[DL.cursor]
+            DL.cursor, done = DL.cursor + 1, done + 1
+            local row, why = DL.judge(rule, ctx, id, DL.q, item)
+            if row then
+                DL.next[#DL.next + 1] = row
+            elseif why == "stale" then
+                DL.nextStale = DL.nextStale + 1
+            elseif why == "unpriced" and (M.switchedOff() or M.state ~= "open") then
+                return DL.start()
+            end
+        end
+        if DL.cursor > set.n then
+            DL.rows, DL.stale, DL.next = DL.next, DL.nextStale, {}
+            rule.sort(DL.rows, DL.sortKey, DL.sortDir)
+            DL.state = "open"
+            DL.tell("rows")
+            DL.armWake()
+            return
+        end
+        -- A slice already waits for the next frame: it carries the pass on.
+        if DL.armed then return end
+        DL.armed = true
+        if BBB.ClientAfter(0, DL.turnFn) then return end
+        DL.armed = false
+    end
+end
+
+-- The model's ages moved: a row the floor has passed leaves, counted as stale.
+function DL.age()
+    local rule = DL.rule()
+    if rule == nil or DL.state ~= "open" then return end
+    local ok, now = pcall(BBB.ServerNow, BBB)
+    if not ok or type(now) ~= "number" then return end
+    local fresh = DL.ctx and DL.ctx.fresh or 3600
+    local kept, moved = {}, false
+    for _, row in ipairs(DL.rows) do
+        if now - row.stamp > fresh then
+            DL.stale, moved = DL.stale + 1, true
+        else
+            kept[#kept + 1] = row
+        end
+    end
+    if moved then
+        DL.rows = kept
+        DL.tell("rows")
+    end
+    DL.armWake()
+end
+
+-- The list's own wake at the first instant a listed row passes the freshness floor, so the
+-- row leaves then and not at the age words' next tick, which a delivery of one stamp sets
+-- at the floor itself. It ages the list and decides nothing else. One at a time: a later
+-- arm or the view left leaves the one in flight doing nothing, and one that wakes before
+-- its time (a harness draining every timer at once) does nothing and arms nothing.
+function DL.armWake()
+    local first = nil
+    if DL.wanted and DL.state == "open" then
+        for _, row in ipairs(DL.rows) do
+            local stamp = row.stamp
+            if type(stamp) == "number" and (first == nil or stamp < first) then first = stamp end
+        end
+    end
+    if first == nil then
+        DL.wakeGen, DL.wakeArmed = DL.wakeGen + 1, false
+        return
+    end
+    local at = first + (DL.ctx and DL.ctx.fresh or 3600) + 1
+    if DL.wakeArmed and DL.wakeAt == at then return end
+    local ok, now = pcall(BBB.ServerNow, BBB)
+    local frame = M.frameNow()
+    if not ok or type(now) ~= "number" or frame == nil then return end
+    local delay = math.max(1, at - now)
+    local gen, due = DL.wakeGen + 1, frame + delay
+    if BBB.ClientAfter(delay, function()
+        if gen ~= DL.wakeGen then return end
+        DL.wakeArmed = false
+        local clock = M.frameNow()
+        if clock and clock < due - 0.5 then return end
+        DL.age()
+    end) then
+        DL.wakeGen, DL.wakeArmed, DL.wakeAt = gen, true, at
+    end
+end
+
+function DL.onModel(reason)
+    if not DL.wanted then return end
+    if reason == "swap" or reason == "closed" or reason == "error" or reason == "released" then
+        DL.start()
+    elseif reason == "tick" then
+        DL.age()
+    end
+end
+M.onChange(DL.onModel)
+
+-- The minimum is Watch Deals' setting: a change while the view wants rows starts the pass
+-- again under it.
+function DL.onPreference(id)
+    if id ~= "watch.deals.profit" or not DL.wanted then return end
+    local rule = DL.rule()
+    if rule == nil or (DL.ctx ~= nil and DL.ctx.least == rule.minProfit(BBB)) then return end
+    DL.start()
+end
+if type(BBB.OnPreferenceChanged) == "function" then BBB:OnPreferenceChanged(DL.onPreference) end
+
+-- The Deals view's reads for the frames: the rows in order (fresh copies are not made:
+-- the frames only draw them), the pass's state, the rows the floor held back, the
+-- minimum in force and a generation that moves whenever any of them does.
+function DL.read()
+    return DL.rows, DL.state, DL.stale, DL.ctx and DL.ctx.least or nil, DL.gen
+end
+
+-- The view is out of sight: no further pass until it asks again.
+function DL.stop()
+    DL.wanted = false
+    if DL.state == "building" then DL.state = "idle" end
+    DL.wakeGen, DL.wakeArmed = DL.wakeGen + 1, false
+end
+
+-- The frames' Deals list: the model counts it as a shown mount (M.anyVisible), and its hide
+-- and show are the model's as the table's are.
+function DL.mount(list)
+    if type(list) ~= "table" or M.dealsList == list then return false end
+    M.dealsList = list
+    if type(list.HookScript) == "function" then
+        pcall(list.HookScript, list, "OnHide", function() M.onHidden() end)
+        pcall(list.HookScript, list, "OnShow", function()
+            M.hiddenAt = false
+            if M.workRemains() then M.arm() end
+            if M.state == "open" then M.armTick() end
+        end)
+    end
+    return true
+end
+
+function DL.onChange(fn)
+    if type(fn) ~= "function" then return false end
+    for k = 1, #DL.fns do
+        if DL.fns[k] == fn then return true end
+    end
+    DL.fns[#DL.fns + 1] = fn
+    return true
+end
+
 -- ── The seam UI/MarketFrames.lua takes ──────────────────────────────────────
 
 BBB._marketShared = {
+    dealsOffered = DL.offered,
+    dealsStart = DL.start,
+    dealsStop = DL.stop,
+    dealsRead = DL.read,
+    dealsOnChange = DL.onChange,
+    dealsMount = DL.mount,
+    dealsJudge = DL.judgeNow,
+    vendorProven = DL.vendorProven,
+    vendorData = DL.dataPrice,
+    setIdSet = M.setIdSet,
     attach = M.attach,
     detach = M.detach,
     validate = M.validate,

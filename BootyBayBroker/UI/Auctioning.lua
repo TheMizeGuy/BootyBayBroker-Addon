@@ -8427,6 +8427,11 @@ local function paintEditor(view, row)
     end
     view.editorLines = lines
     surface.paintEditorSold(view, editor, row, lines, width)
+    -- The price steps the row's own reading found, picked to post at (UI/PostSteps.lua).
+    if UI.PostSteps ~= nil then
+        UI.PostSteps.paint(editor, row, lines, width, surface.takePrice,
+            surface.priceLineWidth(editor))
+    end
     return true
 end
 

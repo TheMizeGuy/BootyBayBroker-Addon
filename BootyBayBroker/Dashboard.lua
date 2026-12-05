@@ -314,6 +314,7 @@ local function claimSession()
         session.auctions = stored.parts.auctions
         session.mail = stored.parts.mail
         session.mailGold = stored.parts.mailGold
+        session.sales = stored.sales
     end
     session.seeded = true
     return session
@@ -605,6 +606,9 @@ end
 -- The auction house a snapshot was read beside, as one field: "D:<data key>". Its
 -- letter is no part's, so a reader that predates it skips it.
 local MARKET_LETTER = "D"
+-- SaleNotices.lua's own record and the sale gold on its way, packed by that file, last and
+-- only where it fits: "S:<payload>".
+local SALES_LETTER = "S"
 
 local function packItems(parts, at)
     local cap = itemChars()
@@ -621,6 +625,10 @@ local function packItems(parts, at)
             out[#out + 1] = packed
             used = used + #packed + 1
         end
+    end
+    if type(parts.sales) == "string" and parts.sales ~= "" and not parts.sales:find("|", 1, true) then
+        local field = SALES_LETTER .. ":" .. parts.sales
+        if used + #field + 1 <= cap then out[#out + 1] = field end
     end
     return table.concat(out, "|")
 end
@@ -660,6 +668,8 @@ parseItems = function(packed)
         local head, payload = fields[i]:match("^([^:]*):(.*)$")
         if head == MARKET_LETTER then
             if payload ~= "" then out.market = payload end
+        elseif head == SALES_LETTER then
+            if payload ~= "" then out.sales = payload end
         else
             local part = head and PART_BY_LETTER[head:sub(1, 1)] or nil
             if part then out.parts[part] = unpackPart(part, head, payload) end
@@ -712,7 +722,12 @@ local function writeItems()
     if bags ~= nil then s.bags = bags end
     local parts = { bags = s.bags, bank = s.bank, auctions = s.auctions, mail = s.mail,
         mailGold = s.mailGold }
-    local any = false
+    local sales = answer("SaleNoticesPacked")
+    if type(sales) == "string" then
+        parts.sales = sales
+        s.sales = sales
+    end
+    local any = parts.sales ~= nil
     for _, part in ipairs(PART_ORDER) do
         if parts[part] ~= nil then any = true end
     end
@@ -811,6 +826,12 @@ local function knownMailGold(key)
         return rosterCopper, type(entry) == "table" and entry.mailGoldTruncated == true
     end
     return nil, nil
+end
+
+--- SaleNotices.lua's packed record as this character's snapshot last held it, or nil.
+function BBB:DashboardStoredSales()
+    local s = claimSession()
+    return s and s.sales or nil
 end
 
 --- The live mailbox gold this file read, for Gold.lua's local sampler.
@@ -2022,6 +2043,26 @@ end
 
 local ITEM_PARTS = { "bags", "bank", "auctions", "mail" }
 
+--- The character playing's last reading of its own listings, as the items block reads it
+--- (`characterParts`, listings past their end dropped): `{ at, rows, partial }`, each row
+--- `{ itemId, count, stackTotal, band }`, or nil where none was ever read. A copy; reads no
+--- price.
+function BBB:DashboardOwnListings()
+    local key = currentKey()
+    if key == nil then return nil end
+    local roster = rosterTable()
+    local entry = type(roster) == "table" and roster[key] or nil
+    local parts = characterParts({ key = key, current = true,
+        roster = type(entry) == "table" and entry or nil })
+    local listings = parts.auctions
+    if type(listings) ~= "table" then return nil end
+    local rows = {}
+    for i, row in ipairs(listings.rows or {}) do
+        rows[i] = { row[1], row[2], row[3], row[4] }
+    end
+    return { at = listings.at, rows = rows, partial = listings.partial }
+end
+
 --- This character's carried and banked counts by item id, read as the items block reads them
 --- (`characterParts`): `{ [itemId] = count }` and whether a bank reading stands behind them,
 --- or nil where the client cannot name the character or read its bags; then what its last
@@ -2514,6 +2555,8 @@ function BBB:DashboardModel(rangeId, scope)
     model.auctions = guarded(auctionsBlock, chars, model.ledger)
     model.todo = guarded(todoBlock)
     model.status = guarded(statusBlock)
+    -- Sale gold on its way is the character playing's alone.
+    if chosen == "all" or chosen == currentKey() then model.coming = answer("SaleNoticesComing") end
     model.itemsGeneration = itemsGeneration
     return model
 end

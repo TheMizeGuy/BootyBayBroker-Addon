@@ -30,6 +30,9 @@ local PEER_MIN_PARTS_PER_SECOND = 1
 local PEER_SLOW_PARTS = 5
 local PEER_MAX_THROTTLES = 6
 local PEER_ROSTER_WAIT_SECONDS = 5
+-- How long after the first loading screen the login ask may still go out: the realm, the
+-- guild and the roster each arrive in their own time, and an ask past this is no login's.
+local PEER_LOGIN_ASK_SECONDS = 120
 local PEER_ROSTER_STALE_SECONDS = 60
 local PEER_COMBAT_POLL_SECONDS = 1
 local PEER_MAX_ROSTER = 2000
@@ -81,6 +84,9 @@ local lane = {
     recentSends = {},
     nextId = nil,
     rosterAsk = nil,
+    -- The login ask: nil before the first loading screen, the frame time it lapses at
+    -- while it waits to be made, false once made or lapsed.
+    loginDue = nil,
     hooked = false,
     listening = false,
     -- The once-a-session line that this client is sending its scan has been printed.
@@ -1131,14 +1137,43 @@ askAfterRoster = function(self, pending)
     ask(self, pending.manual, true)
 end
 
+-- The one ask a session makes at login, an unasked one like the auction house's. It waits
+-- for what the want needs (the lane open, this market's key, a guild or group to ask) until
+-- PEER_LOGIN_ASK_SECONDS have passed, tried again as the guild and its roster arrive; an ask
+-- that went out, or one inside the interval, spends it.
+local function loginAsk(self)
+    local due = lane.loginDue
+    if not due then return end
+    if frameNow() > due then
+        lane.loginDue = false
+        return
+    end
+    local outcome = ask(self, false)
+    if outcome == "asked" or outcome == "wait" then lane.loginDue = false end
+end
+
 function BBB:OnPeerAuctionHouseShow()
     ask(self, false)
+end
+
+-- The first loading screen of the session: the login ask's start.
+function BBB:OnPeerEnteringWorld()
+    if lane.loginDue ~= nil or not self:PeerLoginOffered() then return end
+    lane.loginDue = frameNow() + PEER_LOGIN_ASK_SECONDS
+    loginAsk(self)
 end
 
 -- The roster arrived: guild trust can be read now, so a want held for it goes out.
 function BBB:OnPeerGuildRoster()
     guildNames.dirty = true
     if lane.rosterAsk then askAfterRoster(self, lane.rosterAsk) end
+    loginAsk(self)
+end
+
+-- The guild became known after login: the login ask may have found no one to ask.
+function BBB:OnPeerGuildUpdate()
+    guildNames.dirty = true
+    loginAsk(self)
 end
 
 function BBB:OnPeerAddonMessage(_, prefix, text, channel, sender)
@@ -1172,6 +1207,12 @@ function BBB:PeerLaneAvailable()
     return lane.live and capable(self) and poolOpen(self)
 end
 
+--- Whether this client also asks at login and its Settings row names the lane by the prices it
+--- brings: WoW Forever alone. The Classic clients keep the lane as it stood.
+function BBB:PeerLoginOffered()
+    return capable(self) and liveVersion(self) == "forever"
+end
+
 function BBB:InitPeerLane()
     if not capable(self) then return false end
     if not lane.live then
@@ -1183,6 +1224,10 @@ function BBB:InitPeerLane()
         pcall(self.AddEventListener, self, "CHAT_MSG_ADDON", "OnPeerAddonMessage")
         pcall(self.AddEventListener, self, "AUCTION_HOUSE_SHOW", "OnPeerAuctionHouseShow", 60)
         pcall(self.AddEventListener, self, "GUILD_ROSTER_UPDATE", "OnPeerGuildRoster")
+        if self:PeerLoginOffered() then
+            pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnPeerEnteringWorld")
+            pcall(self.AddEventListener, self, "PLAYER_GUILD_UPDATE", "OnPeerGuildUpdate")
+        end
     end
     -- The roster cache stays empty until something asks; a want from a guildmate that
     -- arrives before it lands goes unanswered.
@@ -1269,13 +1314,20 @@ function BBB:PeerSlashCommand(word)
         return true
     end
     say(self, BBB.LocaleLabel("PEER_STATUS", "Sharing auction scans with your guild and group is on."))
-    local _, at, _, from = self:OpenPeerPrices()
-    if at and from and type(self.PriceAgeText) == "function" then
-        local ok, sentence = pcall(self.PriceAgeText, self,
-            { source = "peer", asOf = at, peerFrom = from })
-        if ok and type(sentence) == "string" then
-            say(self, BBB.FormatLabel("PEER_STATUS_HOLDING", "In use here: %s", sentence))
-        end
-    end
+    local holding = self:PeerHoldingText()
+    if holding then say(self, holding) end
     return true
+end
+
+--- Whose scan prices this market now and how old it is, as `/bbb peers` and the Settings
+--- row say it ("In use here: Seller's scan · updated 12 m ago"), and the instant that scan's
+--- window closes; nil where no guild or group member's scan prices anything here. The name is
+--- the one the stored scan carries.
+function BBB:PeerHoldingText()
+    local _, at, endsAt, from = self:OpenPeerPrices()
+    if not at or not from or type(self.PriceAgeText) ~= "function" then return nil end
+    local ok, sentence = pcall(self.PriceAgeText, self,
+        { source = "peer", asOf = at, peerFrom = from })
+    if not ok or type(sentence) ~= "string" or sentence == "" then return nil end
+    return BBB.FormatLabel("PEER_STATUS_HOLDING", "In use here: %s", sentence), endsAt
 end

@@ -3,9 +3,10 @@
 -- (BBB:AHSeenPrice). Two feeds: the answer to a per-item search of the addon's that the
 -- player pressed or picked for (AHSearch.lua hands it here), and the game's own item and
 -- commodity results on the page that shows them. A reading with no depth to tell a bait
--- by keeps nothing. Nothing here is saved, exported, uploaded, offered to peers,
--- or read by a quote, total, mark or other decision, and nothing here sends an
--- auction-house message: its client calls are reads and post-hooks.
+-- by keeps nothing. Nothing here is saved, exported, uploaded, offered to peers, or read
+-- by a quote, total, mark or other decision (a price alert's toast, PriceAlerts.lua, reads
+-- it at one site), and nothing here sends an auction-house message: its client calls are
+-- reads and post-hooks.
 
 local _, BBB = ...
 
@@ -223,6 +224,15 @@ local function figureOf(result)
     return whole(levels[1].unit)
 end
 
+-- The functions told, with the item and its variant and no figure, that a reading was kept.
+local keptListeners = {}
+
+local function told(itemId, variant)
+    for i = 1, #keptListeners do
+        pcall(keptListeners[i], itemId, variant ~= 0 and variant or nil)
+    end
+end
+
 local function note(version, itemId, suffix, result)
     local id = whole(itemId)
     if not id or not describable(version, id) then return false end
@@ -230,7 +240,17 @@ local function note(version, itemId, suffix, result)
     if variant == nil then return false end
     local unit, at = figureOf(result), serverNow()
     if not unit or not at then return false end
-    return keep(id, variant, unit, at)
+    local kept = keep(id, variant, unit, at)
+    if kept then told(id, variant) end
+    return kept
+end
+
+--- Call `fn(itemId, variant)` after a reading is kept (`variant` nil for the item's own), each
+--- pcall'd: what was kept is read through BBB:AHSeenPrice. Answers true once registered.
+function BBB:RegisterAHSeenListener(fn)
+    if not callable(fn) then return false end
+    keptListeners[#keptListeners + 1] = fn
+    return true
 end
 
 -- ── Feed 1: the addon's own searches ────────────────────────────────────────
@@ -494,8 +514,8 @@ end
 --- BBB:AHSeenPrice(itemId, variant) -> unit, at
 --- The figure the auction house showed the player for one item this session, past any
 --- bait, and the server instant it answered; `variant` a WoW Forever price variant (a
---- bonus list id), read only as itself, never as its item. For the item tooltip alone: no
---- quote, total, mark or other decision reads it. Nil behind either kill switch, off
+--- bonus list id), read only as itself, never as its item. For the item tooltip and a price
+--- alert's toast alone: no quote, total, mark or other decision reads it. Nil behind either kill switch, off
 --- Retail and WoW Forever, for another market than the one the figures were read at, and
 --- for an item or variant the house showed nothing of.
 function BBB:AHSeenPrice(itemId, variant)

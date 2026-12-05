@@ -1186,6 +1186,7 @@ function F.build(container, host)
         return answer
     end
     F.buildBand(view, root)
+    F.buildViews(view, root)
     view.noMatch = F.noMatchModel(view, false)
     view.noMatchFilters = F.noMatchModel(view, true)
     view.scanModel = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedScan,
@@ -1221,6 +1222,7 @@ function F.build(container, host)
             view.measured, view.categoryFor, view.captionW = nil, nil, nil
             view.paneWant, view.blockNeed = nil, nil
             F.UPD.known, F.floorKnown = false, false
+            F.call(view.chips, "Refresh")
             F.relayout(view)
         end
         UI.OnThemeChange(root)
@@ -1525,10 +1527,14 @@ function F.layout(view)
     view.byDayFits = false
     local set = open and view.fset or nil
     local legacy = set ~= nil and set.house == "legacy"
-    local paneW = open and F.paneWidth(view, kind, width) or nil
+    -- Deals span every category and the item page stands alone: neither takes the
+    -- categories or the filters. The chip row costs a row only where the field's is absent.
+    local plain = view.mode ~= "deals" and view.page == nil
+    local chipRow = open and view.chips ~= nil
+    local paneW = (open and plain) and F.paneWidth(view, kind, width) or nil
     local inPane, paneNeed = false, nil
     if paneW ~= nil then
-        local paneTop = F.titleHeight(view) + md
+        local paneTop = F.titleHeight(view) + md + (chipRow and (sm + ctrl) or 0)
         local listH = F.tableRoom(view, kind, width, height, paneTop)
         local least = UI.MARKET_PANE_MIN_ROWS * F.navRow()
         if listH < least then paneW = nil end
@@ -1538,11 +1544,11 @@ function F.layout(view)
         if paneW ~= nil then paneNeed = inPane and (least + F.blockHeight(view) + md) or least end
     end
     view.paneW = paneW
-    local field = open and paneW == nil
+    local field = open and plain and paneW == nil
     F.shown(view.category, field)
     -- The legacy house's filters stand in the pane, else behind the toolbar's Filters
     -- press; the modern house's behind its Filter press beside the search.
-    local button = set ~= nil and not inPane
+    local button = plain and set ~= nil and not inPane
     view.filterPlace = set ~= nil and (inPane and "pane" or "button") or nil
     F.shown(view.filterButton, button)
     if not button then F.closeFilterMenu(view) end
@@ -1565,16 +1571,28 @@ function F.layout(view)
     F.line(view.meta, root, right - searchW - md - metaW, mid, metaW)
     F.line(view.title, root, 0, mid, math.max(1, right - searchW - md - metaW - md))
     local top = titleH
-    if field then
+    if view.chips ~= nil and not chipRow then F.shown(view.chips, false) end
+    if field or chipRow then
         top = top + sm
-        local fieldButton = (button and legacy) and (buttonW + md) or 0
-        local catW = math.min(F.categoryWidth(view, 180), width - fieldButton)
-        F.place(view.category, root, 0, -top, catW, ctrl)
-        F.fitCaption(view, catW)
-        if fieldButton > 0 then F.place(view.filterButton, root, catW + md, -top, buttonW, ctrl) end
+        local x = 0
+        if field then
+            local fieldButton = (button and legacy) and (buttonW + md) or 0
+            local catW = math.min(F.categoryWidth(view, 180), width - fieldButton)
+            F.place(view.category, root, 0, -top, catW, ctrl)
+            F.fitCaption(view, catW)
+            if fieldButton > 0 then F.place(view.filterButton, root, catW + md, -top, buttonW, ctrl) end
+            x = catW + md + fieldButton
+        end
+        if chipRow then F.placeChips(view, x, top, width) end
         top = top + ctrl
     end
     top = top + md
+    if view.page ~= nil and view.itemPage then
+        F.placePage(view, top, width, height)
+        view.laidKind, view.laidWidth = kind, width
+        return true
+    end
+    F.call(view.itemPage, "Close")
     F.decideByDay(view, kind, width, height, top, paneNeed, wasByDay)
     F.placeTable(view, kind, width, height, top, paneW)
     view.laidKind, view.laidWidth = kind, width
@@ -1737,6 +1755,7 @@ end
 -- The rows the table shows now (its filter applied).
 function F.shownRows(view)
     local p = view.p
+    if view.mode == "deals" and view.dp ~= nil then p = view.dp end
     if p == nil or type(p.count) ~= "function" then return 0 end
     local ok, n = pcall(p.count, p)
     return ok and tonumber(n) or 0
@@ -1764,6 +1783,15 @@ function F.placeTable(view, kind, width, height, top, paneW)
     listH = math.max(F.rowHeight() + 22, listH)
     local x = paneW ~= nil and (paneW + md) or 0
     F.placeList(view.list, view.root, x, -top, width - x, listH)
+    -- Deals stands in the table's own room, the Market's table out of sight under it.
+    -- Where the chips stand the page may have put the table away: it stands again here.
+    if view.chips ~= nil then
+        local deals = view.dealList
+        local on = deals ~= nil and view.mode == "deals"
+        if on then F.placeList(deals, view.root, x, -top, width - x, listH) end
+        F.shown(deals, on)
+        F.shown(view.list, not on)
+    end
     F.holdNames(view, width - x)
     F.placePane(view, paneW, top, listH)
     F.shown(view.band, bandShown)
@@ -3184,6 +3212,7 @@ function F.onQuery(view, query, link)
         market.setLinkFilter(view.p, id, name)
     end
     F.call(view.list, "SetFilter", query)
+    if view.dp ~= nil then F.call(view.dealList, "SetFilter", query) end
     F.paint(view)
 end
 
@@ -3209,7 +3238,7 @@ end
 -- the selection is kept and checked by its id, so a held key never walks the view.
 function F.step(view, delta)
     local p = view.p
-    if p == nil then return end
+    if p == nil or view.mode == "deals" or view.page ~= nil then return end
     local n = p:count()
     if n <= 0 then return end
     local at = 0
@@ -3277,6 +3306,7 @@ function F.onSelect(view, announced)
     -- A pick may build the market value by day's row (F.paintByDay).
     view.byDayMayBuild = true
     local ok, err = pcall(F.paintBand, view)
+    F.paintPresses(view)
     F.relayout(view)
     view.byDayMayBuild = false
     if not ok then error(err, 0) end
@@ -4276,6 +4306,12 @@ function F.menuEntries(view, id)
     if F.itemCounts(id) > 0 and F.canGo("auctioning") then
         entries[#entries + 1] = view.menuGo
     end
+    -- The star, where the alerts loaded (PriceAlerts.lua) and one figure describes the item.
+    if view.chips ~= nil and F.starOffered(id) then
+        view.menuStar = view.menuStar or { onPress = function() F.menuPress(view, "star") end }
+        view.menuStar.text = F.isStarred(id) and TEXT.unstar or TEXT.star
+        entries[#entries + 1] = view.menuStar
+    end
     return entries
 end
 
@@ -4285,6 +4321,9 @@ function F.menuPress(view, what)
     if id == nil then return end
     if what == "add" then
         F.addToList(view, id)
+    elseif what == "star" then
+        F.setStar(id, not F.isStarred(id))
+        F.onAlerts(view)
     elseif what == "shopping" then
         F.showInShopping(view, F.listsHolding(id))
     else
@@ -4511,8 +4550,10 @@ function F.paintState(view)
         variant = "error"
         model = type(UI.StateModel) == "function" and UI.StateModel("error", SECTION_ID) or nil
     elseif state == "open" then
-        local rows = market.counts(view.p)
-        if rows > 0 and F.filtering(view) then
+        local rows, shown = market.counts(view.p)
+        if view.mode == "starred" and shown == 0 and view.query == "" and view.starredNone then
+            variant, model = "empty", view.starredNone
+        elseif rows > 0 and F.filtering(view) then
             local blame = F.blame(view)
             -- Rows still read may list: the model's working state stands.
             if blame == "reading" then return end
@@ -4533,7 +4574,7 @@ end
 
 function F.filtering(view)
     return view.query ~= "" or view.linkId ~= false or view.nodeKey ~= false
-        or F.filtersOn(view)
+        or F.filtersOn(view) or view.mode == "starred"
 end
 
 -- Whether `model` is one of the mount's no-match states, whose words read the view.
@@ -4560,6 +4601,14 @@ function F.metaForms(view)
     for k = #forms, 1, -1 do forms[k] = nil end
     view.metaAged = false
     if market.state() ~= "open" then return forms end
+    if view.mode == "deals" and view.dp ~= nil then
+        -- With no row the list's own state says why; a count of nothing is not a fact.
+        if view.dp.phase == "open" and view.dp:count() > 0 then
+            forms[1] = TEXT.dealsCount(view.dp:count(), view.dp.stale)
+            if view.dp.stale > 0 then forms[2] = TEXT.dealsCount(view.dp:count()) end
+        end
+        return forms
+    end
     local rows, shown, _, _, newest = market.counts(view.p)
     if rows <= 0 then return forms end
     local count = TEXT.meta(rows, shown)
@@ -4739,10 +4788,13 @@ function F.paint(view)
     end
     F.applyColumns(view, (F.size(view)))
     F.paintState(view)
+    if view.mode == "deals" then F.paintDealState(view) end
     F.paintMeta(view)
     F.paintReset(view)
     view.byDayHeld = F.askByDay(view)
     F.paintBand(view)
+    F.paintPresses(view)
+    if view.page ~= nil then F.call(view.itemPage, "Refresh") end
     pcall(F.layout, view)
     F.armRetraction(view)
     return true
@@ -4916,6 +4968,723 @@ function F.recount(view)
     end
 end
 market.onChange(F.onModel)
+
+-- ── Views: All, Deals and Starred (Retail and WoW Forever) ─────────────────
+--
+-- Where MarketDeals.lua loaded, a chip row under the title: All, the Market as it stands;
+-- Deals, the held items whose min buyout pays the player's minimum profit, a list of its own
+-- the model fills; Starred, the Market held to the items the player starred, where the
+-- alerts are offered. It shares the Category field's row where that stands, else takes a row
+-- of its own. Its right end carries the presses on what is picked: Shop these, in Deals, and
+-- Details, the item page (UI/MarketItem.lua). Nothing here buys, posts or asks the house.
+
+TEXT.chipAll = function() return label("MARKET_CHIP_BROWSE", "Browse") end
+TEXT.chipDeals = function() return label("MARKET_CHIP_DEALS", "Deals") end
+TEXT.chipStarred = function() return label("MARKET_CHIP_STARRED", "Starred") end
+TEXT.chipDealsHint = function()
+    return label("MARKET_CHIP_DEALS_HINT", "Items whose min buyout pays your minimum profit.")
+end
+TEXT.shop = function() return label("MARKET_SHOP_THESE", "Shop these") end
+TEXT.details = function() return label("MARKET_DETAILS", "Details") end
+TEXT.back = function() return label("MARKET_BACK", "Back") end
+TEXT.colProfit = function() return label("MARKET_COL_PROFIT", "Profit") end
+TEXT.colProfitHint = function()
+    return label("MARKET_COL_PROFIT_HINT", "What one brings, less its min buyout.")
+end
+TEXT.flip = function() return label("MARKET_DEAL_FLIP", "Flip") end
+TEXT.vendor = function() return label("MARKET_DEAL_VENDOR", "Vendor") end
+TEXT.flipHint = function()
+    return label("MARKET_DEAL_FLIP_HINT", "Market value after the house's cut, less the min buyout.")
+end
+TEXT.vendorHint = function()
+    return label("MARKET_DEAL_VENDOR_HINT", "What a merchant pays, less the min buyout.")
+end
+TEXT.oneCheap = function() return label("MARKET_DEAL_ONE_CHEAP", "one cheap listing") end
+TEXT.oneCheapHint = function()
+    return label("MARKET_DEAL_ONE_CHEAP_HINT",
+        "Far under this item's usual level, so not confirmed. It may be gone.")
+end
+TEXT.unproven = function() return label("MARKET_DEAL_UNPROVEN", "unconfirmed") end
+TEXT.unprovenHint = function()
+    return label("MARKET_DEAL_UNPROVEN_HINT",
+        "Not yet confirmed by a sale of yours. One such item a press.")
+end
+TEXT.dealsReading = function() return label("MARKET_DEALS_READING", "Finding deals") end
+TEXT.dealsNoneTitle = function() return label("MARKET_DEALS_NONE_TITLE", "No deals right now") end
+TEXT.dealsNone = function()
+    local least = (BBB.MarketDeals and BBB.MarketDeals.minProfit(BBB)) or nil
+    local money = least and F.ask("FormatChatMoney", least) or nil
+    if type(money) ~= "string" then return label("MARKET_DEALS_NONE_PLAIN",
+        "Nothing pays your minimum profit.") end
+    return BBB.FormatLabel("MARKET_DEALS_NONE", "Nothing pays your minimum profit of %s.", money)
+end
+TEXT.dealsStaleTitle = function() return label("MARKET_DEALS_STALE_TITLE", "No fresh deals") end
+TEXT.dealsStale = function()
+    return label("MARKET_DEALS_STALE", "Deals use prices from the last hour.")
+end
+TEXT.dealsStaleHouse = function()
+    return label("MARKET_DEALS_STALE_HOUSE", "Scan the auction house.")
+end
+TEXT.scanTab = function() return label("MARKET_DEALS_SCAN_TAB", "Go to Scan") end
+TEXT.shopLeft = function()
+    return label("MARKET_SHOP_LEFT", "Left out: not yet confirmed by a sale of yours. One a press.")
+end
+TEXT.shopLeftHeld = function()
+    return label("MARKET_SHOP_LEFT_HELD",
+        "Left out: your deals list already holds one unconfirmed deal.")
+end
+TEXT.shopGone = function() return label("MARKET_SHOP_GONE", "No longer a deal.") end
+TEXT.starredEmptyTitle = function()
+    return label("MARKET_STARRED_EMPTY_TITLE", "No starred items")
+end
+TEXT.starredEmpty = function()
+    return label("MARKET_STARRED_EMPTY", "Star an item from its row menu or its page.")
+end
+TEXT.star = function() return label("MARKET_STAR", "Star") end
+TEXT.unstar = function() return label("MARKET_UNSTAR", "Unstar") end
+
+function TEXT.dealsCount(n, stale)
+    local text
+    if n == 1 then
+        text = BBB.FormatLabel("MARKET_DEALS_COUNT_ONE", "%s deal", TEXT.count(n))
+    else
+        text = BBB.FormatLabel("MARKET_DEALS_COUNT", "%s deals", TEXT.count(n))
+    end
+    if (stale or 0) > 0 then
+        text = TEXT.join(text, BBB.FormatLabel("MARKET_DEALS_STALE_COUNT", "%s stale",
+            TEXT.count(stale)))
+    end
+    return text
+end
+
+-- The deals list's columns: every row says its profit, min buyout and auction count, and
+-- its kind and its min buyout's source and age on the subline under the item.
+F.DEAL_COLUMNS = {
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, minWidth = 104,
+        sortable = false },
+    { key = "profit", titleKey = "MARKET_COL_PROFIT", titleFallback = "Profit", cell = "money",
+        required = true, hint = TEXT.colProfitHint },
+    { key = "buyout", titleKey = "MARKET_COL_BUYOUT", titleFallback = "Min buyout",
+        cell = "money", required = true },
+    { key = "auctions", titleKey = "MARKET_COL_AUCTIONS", titleFallback = "Auctions",
+        cell = "num", sample = "9,999", required = true, sortable = false },
+}
+F.DEAL_FIELDS = { "name" }
+
+function F.chipsOffered()
+    return type(market.dealsOffered) == "function" and market.dealsOffered() == true
+end
+
+-- Whether the alerts lane's calls loaded (PriceAlerts.lua): the Starred chip and the star
+-- presses stand only then.
+function F.alertsOn()
+    return type(BBB.IsStarred) == "function" and type(BBB.SetStarred) == "function"
+        and type(BBB.StarredKeys) == "function" and type(BBB.AlertItemKey) == "function"
+end
+
+function F.buildViews(view, root)
+    view.mode = "all"
+    if not F.chipsOffered() or type(UI.ChipGroup) ~= "function" then return end
+    local chips = UI.ChipGroup(root, { height = F.control(), selected = "all",
+        chips = { { id = "all", text = TEXT.chipAll }, { id = "deals", text = TEXT.chipDeals },
+            { id = "starred", text = TEXT.chipStarred } },
+        onSelect = function(id) F.setMode(view, id) end })
+    if chips == nil then return end
+    view.chips, root.views = chips, chips
+    chips:Select("all", true)
+    if type(UI.AttachTooltip) == "function" and chips:Chip("deals") ~= nil then
+        pcall(UI.AttachTooltip, chips:Chip("deals"), { bodyFn = TEXT.chipDealsHint })
+    end
+    view.dealsWorking = { titleResolver = TEXT.dealsReading }
+    view.dealsNone = { titleResolver = TEXT.dealsNoneTitle, becauseResolver = TEXT.dealsNone }
+    view.starredNone = { titleResolver = TEXT.starredEmptyTitle,
+        becauseResolver = TEXT.starredEmpty }
+    if type(market.dealsOnChange) == "function" then
+        market.dealsOnChange(function() F.onDeals(view) end)
+    end
+    if F.alertsOn() and type(BBB.RegisterAlertsChanged) == "function" then
+        pcall(BBB.RegisterAlertsChanged, BBB, "BootyBayBrokerMarket", function() F.onAlerts(view) end)
+    end
+end
+
+-- The chip row's two presses, each built the first time it would stand, so a Market opened
+-- on Browse builds neither.
+function F.press(view, which)
+    local built = which == "shop" and "shopBuilt" or "detailsBuilt"
+    if view[built] then return view[which] end
+    view[built] = true
+    local press
+    if which == "shop" then
+        press = UI.Button(view.root, { kind = "secondary", fit = true, height = F.control(),
+            onClick = function() F.shopThese(view) end })
+        F.call(press, "SetWords", TEXT.shop)
+    else
+        press = UI.Button(view.root, { kind = "secondary", fit = true, height = F.control(),
+            onClick = function() F.toggleDetails(view) end })
+        F.call(press, "SetWords", TEXT.details)
+    end
+    view[which], view.root[which] = press, press
+    F.shown(press, false)
+    return press
+end
+
+-- The Deals list, built the first time Deals is chosen, so a Market opened on Browse or
+-- Starred builds none of it.
+function F.dealList(view)
+    if view.dealsBuilt then return view.dealList end
+    view.dealsBuilt = true
+    local root = view.root
+    local deals = UI.List(root, {
+        selectionMode = "multi", stateFill = true, columnsId = "marketDeals", subline = true,
+        noMatchState = true, height = 240, width = 600, follow = false,
+        emptyState = view.dealsNone,
+        onSelectionChanged = function(list) F.onDealSelect(view, list) end,
+        onContext = function(id) F.onContext(view, id) end,
+    })
+    view.dealList, root.dealList = deals, deals
+    if deals == nil then return nil end
+    view.dp = F.dealProvider(view)
+    F.call(deals, "SetSubline", true)
+    pcall(deals.SetProvider, deals, view.dp)
+    F.shown(deals, false)
+    if type(market.dealsMount) == "function" then market.dealsMount(deals) end
+    if type(view.query) == "string" and view.query ~= "" then
+        F.call(deals, "SetFilter", view.query)
+    end
+    return deals
+end
+
+-- An item's name from the client's own cache, for the deals list's search.
+function F.dealName(id)
+    local ns = _G.C_Item
+    local read = type(ns) == "table" and ns.GetItemNameByID or nil
+    if type(read) == "function" then
+        local ok, name = pcall(read, id)
+        name = ok and BBB.PlainValue(name) or nil
+        if type(name) == "string" and name ~= "" then return name end
+    end
+    return ""
+end
+
+function F.dealProvider(view)
+    local p = { columns = F.DEAL_COLUMNS, cache = UI.RowCache(F.DEAL_COLUMNS), rows = {},
+        index = {}, sortKey = "profit", sortDir = "desc", filter = "", phase = "idle",
+        stale = 0, defaultSort = { key = "profit", dir = "desc" }, hoverHeadKeys = { item = true } }
+    local function field(i, key)
+        local row = p.rows[i]
+        if row == nil then return nil end
+        if key == "name" then return F.dealName(row.itemId) end
+        return row[key]
+    end
+    function p:count() return #self.index end
+    function p:idFor(i)
+        local row = self.rows[self.index[i]]
+        return row and row.itemId or nil
+    end
+    function p:indexOfId(id)
+        for k = 1, #self.index do
+            local row = self.rows[self.index[k]]
+            if row ~= nil and row.itemId == id then return k end
+        end
+        return nil
+    end
+    function p:idIsStable() return true end
+    function p:sort(key, dir)
+        local rule = BBB.MarketDeals
+        if rule == nil or not rule.sortable(key) then return false end
+        self.sortKey, self.sortDir = key, dir == "asc" and "asc" or "desc"
+        rule.sort(self.rows, self.sortKey, self.sortDir)
+        self.cache:InvalidateAll()
+        return self:setFilter(self.filter)
+    end
+    function p:setFilter(text)
+        self.filter = type(text) == "string" and text or ""
+        return self.cache:FilterIndex(self.index, #self.rows, F.DEAL_FIELDS, self.filter, field)
+    end
+    function p:bind(row, i) F.bindDeal(self, row, i) end
+    function p:hoverLines(id, _, write) F.dealHover(self, id, write) end
+    return p
+end
+
+-- The quote shape PriceAgeText words a row's figures from.
+F.DEAL_AGE = {}
+
+-- One of the row's figures in the player's words: nil for the one the row is dated by (the
+-- older of a flip's two), "own" its min buyout, "market" its market value, "row" the
+-- delivered row its auction count was read in. `bare` drops the verb.
+function F.dealPhrase(row, figure, bare)
+    local q = F.DEAL_AGE
+    q.source, q.asOf, q.fromScan, q.fetchedAt = row.source, row.asOf, row.fromScan == true,
+        row.fetchedAt
+    q.marketSource, q.marketAsOf = row.marketSource, row.marketAsOf
+    q.rowSource, q.rowAsOf = row.rowSource, row.rowAsOf
+    q.fromPeer, q.peerFrom = false, nil
+    local which = nil
+    if figure == "own" then
+        q.source, q.asOf, q.fromScan = row.ownSource, row.ownAsOf, row.ownFromScan == true
+    elseif figure == "market" or figure == "row" then
+        which = figure
+    end
+    local ok, text = pcall(BBB.PriceAgeText, BBB, q, which, true, bare ~= false)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
+end
+
+function F.dealSubline(row)
+    local text = row.kind == "flip" and TEXT.flip() or TEXT.vendor()
+    local phrase = F.dealPhrase(row)
+    if phrase then text = TEXT.join(text, phrase) end
+    if row.unconfirmed then text = TEXT.join(text, TEXT.oneCheap()) end
+    if row.kind == "vendor" and not row.proven then text = TEXT.join(text, TEXT.unproven()) end
+    return text
+end
+
+function F.bindMoney(cell, copper)
+    if cell == nil then return end
+    if type(cell.BindCopper) == "function" then
+        cell:BindCopper(copper)
+    elseif type(cell.SetCopper) == "function" then
+        cell:SetCopper(copper)
+    end
+end
+
+function F.bindDeal(p, row, i)
+    local model, cells = p.rows[p.index[i]], row.cells
+    if model == nil or type(cells) ~= "table" then return end
+    if cells.item ~= nil and type(cells.item.SetItem) == "function" then
+        cells.item:SetItem(model.itemId, market.qualityOf(model.itemId))
+    end
+    F.bindMoney(cells.profit, model.profit)
+    F.bindMoney(cells.buyout, model.buyout)
+    local count = cells.auctions
+    if count ~= nil then
+        if type(count.BindCount) == "function" then
+            count:BindCount(model.auctions)
+        elseif type(count.SetUntrusted) == "function" then
+            count:SetUntrusted(model.auctions and tostring(model.auctions) or "")
+        end
+    end
+    local sub = row.subline
+    if sub ~= nil and type(sub.SetUntrusted) == "function" then
+        sub:SetUntrusted(F.dealSubline(model))
+    end
+end
+
+function F.dealRow(p, id)
+    for _, row in ipairs(p.rows) do
+        if row.itemId == id then return row end
+    end
+    return nil
+end
+
+-- What the row's profit stands on, each figure with its own source and age, the auction
+-- count by the delivered row it was read in, then what its words mean.
+function F.dealHover(p, id, write)
+    local row = F.dealRow(p, id)
+    if row == nil or type(write) ~= "table" then return end
+    local buyout = F.money(row.buyout)
+    if buyout then
+        write:Pair(label("SHOP_LOWEST_BUYOUT", "Min buyout"), buyout)
+        write:Age(F.dealPhrase(row, "own", false))
+    end
+    local marketText = row.kind == "flip" and F.money(row.market) or nil
+    if marketText then
+        write:Pair(label("SHOP_MARKET_VALUE", "Market value"), marketText)
+        write:Age(F.dealPhrase(row, "market", false))
+    end
+    if type(row.auctions) == "number" then
+        local count = tostring(row.auctions)
+        if type(BBB.GroupDigits) == "function" then count = BBB.GroupDigits(count) end
+        write:Pair(label("MARKET_COL_AUCTIONS", "Auctions"), count)
+        write:Age(F.dealPhrase(row, "row", false))
+    end
+    write:Text(row.kind == "flip" and TEXT.flipHint() or TEXT.vendorHint())
+    if row.unconfirmed then write:Text(TEXT.oneCheapHint()) end
+    if row.kind == "vendor" and not row.proven then write:Text(TEXT.unprovenHint()) end
+end
+
+-- The model's rows into the provider, in the order the player chose, and the list told.
+function F.fillDeals(view)
+    local p, list = view.dp, view.dealList
+    if p == nil or list == nil or type(market.dealsRead) ~= "function" then return end
+    local rows, state, stale = market.dealsRead()
+    local copy = {}
+    for k = 1, #(rows or {}) do copy[k] = rows[k] end
+    local rule = BBB.MarketDeals
+    if rule ~= nil then rule.sort(copy, p.sortKey, p.sortDir) end
+    p.rows, p.phase, p.stale = copy, state, tonumber(stale) or 0
+    p.cache:InvalidateAll()
+    F.call(list, "SetFilter", p.filter)
+    F.call(list, "Refresh")
+end
+
+function F.onDeals(view)
+    if view.dp == nil then return end
+    F.fillDeals(view)
+    if view.mode ~= "deals" then return end
+    if F.visible(view) then
+        F.paintDealState(view)
+        F.paintMeta(view)
+        F.paintPresses(view)
+        pcall(F.layout, view)
+    else
+        view.dirty = true
+    end
+end
+
+-- The deals list's own state: the model's closed and switched-off states, the pass under
+-- way, and with no row the reason none stands: every deal's min buyout older than the
+-- floor, or none paying the minimum.
+function F.paintDealState(view)
+    local list, p = view.dealList, view.dp
+    if list == nil or p == nil then return end
+    local state = market.state()
+    local variant, model = nil, nil
+    if state == "off" then
+        variant, model = "empty", F.OFF
+    elseif state == "closed" then
+        variant, model = F.closedModel(view)
+    elseif state == "error" then
+        variant = "error"
+        model = type(UI.StateModel) == "function" and UI.StateModel("error", SECTION_ID) or nil
+    elseif p.phase ~= "open" then
+        variant, model = "working", view.dealsWorking
+    elseif #p.rows == 0 then
+        if p.stale > 0 then
+            variant, model = "empty", F.staleModel(view)
+        else
+            variant, model = "empty", view.dealsNone
+        end
+    end
+    F.call(list, "SetState", variant, model)
+end
+
+-- No fresh deal: at an open house whose dock carries the Scan tab its one press goes there,
+-- a step of navigation that scans nothing by itself; elsewhere, where to scan.
+function F.staleModel(view)
+    local model = view.dealsStale
+    if model == nil then
+        model = { titleResolver = TEXT.dealsStaleTitle, becauseResolver = TEXT.dealsStale }
+        view.dealsStale = model
+        view.scanTabAction = { captionResolver = TEXT.scanTab,
+            onClick = function() F.showScanTab() end }
+    end
+    local house = F.canGoScan()
+    model.nextResolver = house and TEXT.dealsStaleHouse or TEXT.closedScanNext
+    model.action = house and view.scanTabAction or nil
+    return model
+end
+
+-- The auction house's dock where a house is open and the dock carries the Scan tab (its own
+-- rule: WoW Forever, or a client whose replicate lane runs), else nil.
+function F.scanDock()
+    if not F.answers("IsAuctionHouseOpen") then return nil end
+    if F.ask("GetGameVersion") ~= "forever" and not F.answers("ReplicateLaneSupported") then
+        return nil
+    end
+    local byId = UI.DockById
+    if type(byId) ~= "function" then return nil end
+    local ok, dock = pcall(byId, "auction")
+    if not ok or type(dock) ~= "table" or type(dock.Show) ~= "function"
+        or type(dock.Select) ~= "function" then
+        return nil
+    end
+    return dock
+end
+
+function F.canGoScan()
+    return F.scanDock() ~= nil
+end
+
+-- The dock up on its Scan tab through its own Show and Select, the calls the window's
+-- hand-off press makes, and the window put away.
+function F.showScanTab()
+    local dock = F.scanDock()
+    if dock == nil then return false end
+    local ok, shown = pcall(dock.Show, dock, "scan")
+    if not ok or shown ~= true then return false end
+    pcall(dock.Select, dock, "scan")
+    if type(BBB.HideUIWindow) == "function" then pcall(BBB.HideUIWindow, BBB) end
+    return true
+end
+
+function F.setMode(view, id)
+    if id ~= "deals" and id ~= "starred" then id = "all" end
+    if view.page ~= nil then F.closePage(view, true) end
+    local was = view.mode
+    if view.chips ~= nil and view.chips:Selected() ~= id then view.chips:Select(id, true) end
+    if was == id then return F.paint(view) end
+    view.mode, view.refusal = id, nil
+    F.closeMenu(view)
+    local selection
+    if id == "deals" then
+        F.dealList(view)
+        if type(market.dealsStart) == "function" then market.dealsStart() end
+        selection = F.call(view.dealList, "Selection")
+        view.selectedId = type(selection) == "table" and selection[#selection] or nil
+    else
+        if type(market.dealsStop) == "function" then market.dealsStop() end
+        selection = F.call(view.list, "Selection")
+        view.selectedId = type(selection) == "table" and selection[1] or nil
+    end
+    if (id == "starred" or was == "starred") and view.p ~= nil then
+        market.setIdSet(view.p, id == "starred" and F.starredSet() or nil)
+    end
+    view.room, view.measured = nil, nil
+    F.paint(view)
+end
+
+function F.onDealSelect(view, list)
+    if view.mode ~= "deals" then return end
+    local picked = F.call(list or view.dealList, "Selection")
+    local id = type(picked) == "table" and picked[#picked] or nil
+    if id ~= view.selectedId then view.addedAt = nil end
+    if view.menuFor ~= nil and view.menuFor ~= id then F.closeMenu(view) end
+    view.selectedId = id
+    if id ~= nil then view.goneId, view.goneFresh = nil, false end
+    if view.refusal ~= nil and view.refusal.id ~= id then view.refusal = nil end
+    view.byDayMayBuild = true
+    local ok, err = pcall(F.paintBand, view)
+    view.byDayMayBuild = false
+    F.paintPresses(view)
+    F.relayout(view)
+    if not ok then error(err, 0) end
+end
+
+-- Whether the player's deals list already holds an unconfirmed vendor deal not yet bought:
+-- a line not held to a market value whose item a merchant buys and no sale of this
+-- character's has proven. A line the player edited off a market value counts as one.
+function F.dealsListHoldsUnproven()
+    local lists = F.ask("ShoppingLocalLists")
+    for _, record in ipairs(type(lists) == "table" and lists or {}) do
+        if type(record) == "table" and record.origin == "deals" then
+            for _, line in ipairs(type(record.lines) == "table" and record.lines or {}) do
+                if type(line) == "table" and line.capBasis ~= "market"
+                    and (tonumber(line.bought) or 0) < (tonumber(line.qty) or 0)
+                    and type(market.vendorData) == "function" and market.vendorData(line.itemId)
+                    and not (type(market.vendorProven) == "function"
+                        and market.vendorProven(line.itemId)) then
+                    return true
+                end
+            end
+            return false
+        end
+    end
+    return false
+end
+
+-- The picked deals onto the player's deals list (ShoppingLists.lua), each judged again at
+-- the press on what holds now and its line's max price the most that still pays the minimum
+-- then, and at most one unconfirmed vendor deal on that list until it is bought. All on,
+-- Shopping opens on that list; one left out or no longer a deal stays picked, said on the
+-- band.
+function F.shopThese(view)
+    local rule, p, list = BBB.MarketDeals, view.dp, view.dealList
+    if rule == nil or p == nil or list == nil or view.mode ~= "deals" then return end
+    local picked = F.call(list, "Selection")
+    if type(picked) ~= "table" or #picked == 0 then return end
+    local want, ids = {}, {}
+    for _, id in ipairs(picked) do want[id] = true end
+    for _, row in ipairs(p.rows) do
+        if want[row.itemId] then ids[#ids + 1] = row.itemId end
+    end
+    local rows, gone = {}, ids
+    if type(market.dealsJudge) == "function" then rows, gone = market.dealsJudge(ids) end
+    if #rows == 0 then
+        view.refusal = { id = view.selectedId, text = TEXT.shopGone(), code = "gone" }
+        F.paint(view)
+        return
+    end
+    local held = F.dealsListHoldsUnproven()
+    local lines, left = rule.lines(rows, F.ask("ServerNow"), held)
+    local leftWords = held and TEXT.shopLeftHeld or TEXT.shopLeft
+    if #lines == 0 then
+        view.refusal = { id = view.selectedId, text = leftWords(), code = "unproven" }
+        F.paint(view)
+        return
+    end
+    local ok, listId, code, sentence = pcall(BBB.ShoppingLocalAddDeals, BBB, lines)
+    if not ok or listId == nil then
+        view.refusal = { id = view.selectedId, code = code,
+            text = type(sentence) == "string" and sentence or leftWords() }
+        F.paint(view)
+        return
+    end
+    -- What stays picked: a deal gone, then one left out, the last picked being the one the
+    -- band's words are about.
+    local keep, words, why = {}, nil, nil
+    for _, id in ipairs(gone) do keep[#keep + 1] = id end
+    for _, row in ipairs(left) do keep[#keep + 1] = row.itemId end
+    if #left > 0 then
+        words, why = leftWords, "unproven"
+    elseif #gone > 0 then
+        words, why = TEXT.shopGone, "gone"
+    end
+    F.call(list, "SetSelection", keep)
+    F.ask("ShoppingRefresh")
+    if words ~= nil then
+        view.refusal = { id = view.selectedId, text = words(), code = why }
+        F.paint(view)
+        return
+    end
+    F.showInShopping(view, { listId = listId })
+end
+
+-- ── Starred ─────────────────────────────────────────────────────────────────
+
+-- The item a star's key names: its leading number (PriceAlerts.lua's AlertItemKey).
+function F.starItem(key)
+    if type(key) == "number" then return key end
+    if type(key) ~= "string" then return nil end
+    return tonumber(key:match("^(%d+)"))
+end
+
+function F.starredSet()
+    local set = {}
+    if not F.alertsOn() then return set end
+    local ok, keys = pcall(BBB.StarredKeys, BBB)
+    if not ok or type(keys) ~= "table" then return set end
+    for _, key in ipairs(keys) do
+        local id = F.starItem(key)
+        if id ~= nil then set[id] = true end
+    end
+    return set
+end
+
+-- Whether a star and its lines are offered for the item: the alerts loaded, and the item
+-- does not come in versions whose figures differ, whose held figure describes none of them
+-- (as Deals leaves such an item out).
+function F.starOffered(id)
+    if not F.alertsOn() then return false end
+    local rule = BBB.MarketDeals
+    if type(rule) == "table" and type(rule.versionsDiffer) == "function" then
+        local ok, differ = pcall(rule.versionsDiffer, BBB, id)
+        if not ok or differ then return false end
+    end
+    return true
+end
+
+function F.starKey(id)
+    if not F.alertsOn() then return nil end
+    local ok, key = pcall(BBB.AlertItemKey, BBB, id, nil)
+    return ok and key or nil
+end
+
+function F.isStarred(id)
+    local key = F.starKey(id)
+    if key == nil then return false end
+    local ok, on = pcall(BBB.IsStarred, BBB, key)
+    return ok and on == true
+end
+
+function F.setStar(id, on)
+    local key = F.starKey(id)
+    if key == nil then return false end
+    local ok = pcall(BBB.SetStarred, BBB, key, on == true)
+    return ok
+end
+
+function F.onAlerts(view)
+    if view.mode == "starred" and view.p ~= nil then market.setIdSet(view.p, F.starredSet()) end
+    if view.page ~= nil and view.itemPage then F.call(view.itemPage, "Refresh") end
+    if F.visible(view) then F.paint(view) else view.dirty = true end
+end
+
+-- ── The item page ───────────────────────────────────────────────────────────
+
+-- What the page reads through the model, which names every reader: the frames hand it on.
+function F.pageSeam(view)
+    return {
+        quote = market.detailQuote, byDay = market.byDay, byDayHeld = market.byDayHeld,
+        qualityOf = market.qualityOf, counts = F.itemCounts,
+        starred = F.isStarred, setStar = F.setStar, alertsOn = F.alertsOn,
+        starOffered = F.starOffered,
+        close = function() F.closePage(view) end,
+    }
+end
+
+function F.toggleDetails(view)
+    if view.page ~= nil then return F.closePage(view) end
+    if view.selectedId ~= nil then F.openPage(view, view.selectedId) end
+end
+
+function F.openPage(view, id)
+    local kit = UI.MarketItemPage
+    if type(kit) ~= "table" or type(kit.build) ~= "function" or id == nil then return end
+    if view.itemPage == nil then
+        view.itemPage = kit.build(view.root, F.pageSeam(view)) or false
+        view.root.itemPage = view.itemPage or nil
+    end
+    if not view.itemPage then return end
+    F.closeMenu(view)
+    view.page = id
+    F.call(view.itemPage, "ShowItem", id)
+    F.paint(view)
+end
+
+function F.closePage(view, quiet)
+    if view.page == nil then return end
+    view.page = nil
+    F.call(view.itemPage, "Close")
+    if not quiet then F.paint(view) end
+end
+
+-- The page in the room under the chip row: the table, the categories and the band stand
+-- aside for it.
+function F.placePage(view, top, width, height)
+    F.shown(view.list, false)
+    F.shown(view.dealList, false)
+    F.shown(view.band, false)
+    if view.pane then F.shown(view.pane, false) end
+    if view.block then F.shown(view.block, false) end
+    F.call(view.itemPage, "Place", view.root, 0, -top, width, math.max(1, height - top))
+end
+
+-- ── The chip row's presses and its place ────────────────────────────────────
+
+function F.paintPresses(view)
+    if view.chips == nil then return end
+    local open = not view.noSource
+    -- The group lays itself out again on every call: asked only when the answer moves.
+    local starred = F.alertsOn()
+    if view.starredShown ~= starred then
+        view.starredShown = starred
+        F.call(view.chips, "SetChipShown", "starred", starred)
+    end
+    if view.mode == "starred" and not F.alertsOn() then return F.setMode(view, "all") end
+    local picked = view.mode == "deals" and F.call(view.dealList, "Selection") or nil
+    local shop = open and view.mode == "deals" and view.page == nil
+        and type(picked) == "table" and #picked > 0
+    F.shown(shop and F.press(view, "shop") or view.shop, shop)
+    local paged = view.page ~= nil
+    local details = open and type(UI.MarketItemPage) == "table"
+        and (paged or view.selectedId ~= nil)
+    if details then F.press(view, "details") end
+    F.call(view.details, "SetWords", paged and TEXT.back or TEXT.details)
+    F.shown(view.details, details)
+end
+
+-- The chips from `x` on the row at `top`, the presses from its right end. Answers the
+-- width the chips take.
+function F.placeChips(view, x, top, width)
+    local root, sm, ctrl = view.root, F.space("sm", 4), F.control()
+    local chips = view.chips
+    local chipsW = tonumber(F.call(chips, "Width")) or 0
+    if chipsW <= 0 then chipsW = tonumber(F.call(chips, "Layout")) or 0 end
+    F.place(chips, root, x, -top, chipsW, ctrl)
+    F.shown(chips, true)
+    local right = width
+    for _, which in ipairs({ "details", "shop" }) do
+        local press = view[which]
+        if press ~= nil and press._mkShown then
+            local w = math.ceil(tonumber(F.call(press, "FitWidth")) or 80)
+            right = right - w
+            F.place(press, root, right, -top, w, ctrl)
+            right = right - sm
+        end
+    end
+    return chipsW
+end
 
 -- ── The registration ────────────────────────────────────────────────────────
 

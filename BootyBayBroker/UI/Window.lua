@@ -91,7 +91,7 @@ local DOCK_MOUNTS = { auto = true, companion = true }
 
 -- ── The sidebar nav ─────────────────────────────────────────────────────────
 --
--- Fifteen sections, Leveling's and Farm routes' optional, in five groups (headers not selectable). The
+-- Sixteen sections, My auctions', Leveling's and Farm routes' optional, in five groups (headers not selectable). The
 -- ORDER is the contract, in one array the builder, the walker and the tests read. Every
 -- label is a resolver holding its literal key and fallback (the shape test_locales reads).
 -- An `optional` row is a section only once a file registers it (UI.RegisterSection): on a
@@ -111,6 +111,8 @@ local NAV = {
       text = function() return label("UI_NAV_AUCTIONING", "Auctioning") end },
     { id = "cancel", icon = "cancel",
       text = function() return label("UI_NAV_CANCEL", "Cancel scan") end },
+    { id = "myauctions", icon = "myauctions", optional = true,
+      text = function() return label("UI_NAV_MY_AUCTIONS", "My auctions") end },
     { group = "production",
       text = function() return label("UI_GROUP_PRODUCTION", "Production") end },
     { id = "crafting", icon = "crafting",
@@ -166,6 +168,10 @@ local NAV_HINT = {
     cancel = function()
         return label("UI_NAV_HINT_CANCEL",
             "Checks your own auctions for undercuts while the auction house is open.")
+    end,
+    myauctions = function()
+        return label("UI_NAV_HINT_MY_AUCTIONS",
+            "Your listings as the auction house last showed them, and sale gold on its way.")
     end,
     market = function()
         return label("UI_NAV_HINT_MARKET",
@@ -3152,8 +3158,11 @@ end
 -- not (at the minimum height a bottom anchor would land on the Ledger row). Decided from
 -- the sidebar's height when it changes, latched. Where even the flow is taller than the
 -- sidebar, the group headers' slots give way first, down to the small face's line, and
--- past it their words, so the last row stays inside it.
+-- past it their words, so the last row stays inside it. Before either, the rows give up to
+-- NAV_ROW_GIVE units each where that keeps the headers' words, else where it keeps the
+-- groups NAV_GAP_LEAST apart.
 local NAV_FOOT = { settings = true }
+grid.NAV_GAP_LEAST, grid.NAV_ROW_GIVE = 4, 2
 
 local function placeNavFoot(win, sidebarHeight)
     if type(win.navRows) ~= "table" or win._navFlowEnd == nil then return end
@@ -3172,6 +3181,29 @@ local function placeNavFoot(win, sidebarHeight)
         end
         local slot, away = rowHeight, false
         local room = height - pad - rows * rowHeight
+        local pitch = rowHeight
+        if groups > 0 and rows > 0 and room < groups * math.ceil(rowHeight * 0.6) then
+            local least = rowHeight - grid.NAV_ROW_GIVE
+            for _, need in ipairs({ "words", "gap" }) do
+                for p = rowHeight - 1, least, -1 do
+                    local per = need == "words" and math.ceil(p * 0.6) or grid.NAV_GAP_LEAST
+                    if height - pad - rows * p >= groups * per then
+                        pitch = p
+                        break
+                    end
+                end
+                if pitch ~= rowHeight or room >= groups * grid.NAV_GAP_LEAST then break end
+            end
+            if pitch == rowHeight and room < groups * grid.NAV_GAP_LEAST then pitch = least end
+            room = height - pad - rows * pitch
+        end
+        if win._navPitch ~= pitch then
+            win._navPitch, win._navHeaderSlot = pitch, nil
+            for i = 1, #flow do
+                if not flow[i].group then call(flow[i].frame, "SetHeight", pitch) end
+            end
+        end
+        rowHeight = pitch
         if groups > 0 and room < groups * rowHeight then
             slot = math.floor(room / groups)
             -- Under the small face's line the words give way and their slots stay as bare
@@ -3492,7 +3524,8 @@ function grid.navFlow(win)
         call(frame, (sidebarExpanded(win) and not win._navHeadersAway and not frame._navEmpty)
             and "Show" or "Hide")
     end
-    win._navFlowEnd, win._navHeaderSlot, win._navFootPlaced = 0, nil, nil
+    -- A row built just now stands at the theme's height: the pitch is set on every row again.
+    win._navFlowEnd, win._navHeaderSlot, win._navFootPlaced, win._navPitch = 0, nil, nil, nil
     placeNavFoot(win)
 end
 
@@ -3679,7 +3712,7 @@ grid.SETTINGS_TABS = {
     { id = "auction", page = "auction",
       groups = { "scan", "share", "house", "sell", "auctioning", "highlight", "deals" } },
     { id = "locks", page = "locks", groups = { "locks" } },
-    { id = "sections", page = "sections", groups = { "sections" } },
+    { id = "sections", page = "sections", groups = { "sections", "alerts" } },
     { id = "help", groups = { "help", "news" } },
 }
 
@@ -3697,6 +3730,7 @@ grid.PREF_GROUPS = {
     scan = function() return label("PREF_GROUP_SCAN", "Scanning") end,
     share = function() return label("PREF_GROUP_SHARE", "Sharing") end,
     sell = function() return label("PREF_GROUP_SELL", "Sell tab") end,
+    alerts = function() return label("PREF_GROUP_ALERTS", "Alerts") end,
 }
 
 -- The page's measures: every control the window's press height (grid.controlHeight), an
@@ -6193,6 +6227,47 @@ function grid.prefs.ask(method, ...)
     return nil
 end
 
+-- A switch's status line as it reads now, or nil where it says nothing; and the server
+-- instant it next reads differently, where its declaration answers one.
+function grid.prefs.status(def)
+    if type(def.status) ~= "function" then return nil end
+    local ok, text, changes = pcall(def.status)
+    if not ok or type(text) ~= "string" or text == "" then return nil end
+    if type(changes) ~= "number" or changes ~= changes then changes = nil end
+    return text, changes
+end
+
+-- A status line read again at the instant it next reads differently (a guildmate's scan
+-- closes by the clock, which fires no event): one callback a row at that instant, never a
+-- poll, standing down once the line says nothing; each paint arms it anew.
+function grid.prefs.statusDue(row)
+    local due = row.statusDue
+    local _, changes = grid.prefs.status(row.def)
+    local now = grid.prefs.ask("ServerNow")
+    local delay = changes ~= nil and type(now) == "number" and changes - now or nil
+    if delay == nil or delay ~= delay or delay <= 0 or row.shown ~= true then
+        if due ~= nil then due.live = false end
+        row.statusDue = nil
+        return
+    end
+    -- An earlier callback reads the line again and arms the next itself.
+    if due ~= nil and due.at <= changes then return end
+    if due ~= nil then due.live = false end
+    local mine = { at = changes, live = true }
+    row.statusDue = mine
+    local armed = BBB.ClientAfter(delay, function()
+        if row.statusDue == mine then row.statusDue = nil end
+        if not mine.live or row.status == nil then return end
+        row.status:Refresh()
+        local section = row.section
+        if call(section, "IsVisible") == true and type(section.Reflow) == "function" then
+            section:Reflow()
+        end
+        grid.prefs.statusDue(row)
+    end)
+    if not armed then row.statusDue = nil end
+end
+
 -- An entry's hint as a line of its own, or nil.
 function grid.prefs.hint(def)
     if type(def.hint) ~= "function" then return nil end
@@ -6224,7 +6299,7 @@ function grid.prefs.tip(row, control)
     if control == nil or type(UI.AttachTooltip) ~= "function" then return end
     local def = row.def
     UI.AttachTooltip(control, {
-        captionFn = (def.kind == "toggle" and def.text) or def.label,
+        captionFn = def.caption or (def.kind == "toggle" and def.text) or def.label,
         bodyFn = function() return grid.prefs.body(def) end,
         reasonFn = function() return row.reason end,
         reasonOnly = true,
@@ -6320,6 +6395,10 @@ function grid.prefs.row(section, panel, tab, id, def)
             panel["pref:" .. id] = row.check
             grid.prefs.tip(row, row.check)
         end
+        if type(def.status) == "function" then
+            row.status = sentence(panel, nil, "text.low")
+            if row.status then panel["status:" .. id] = row.status end
+        end
         grid.prefs.addLabel(section, tab, row.label)
     else
         grid.prefs.choice(section, row)
@@ -6382,6 +6461,15 @@ function grid.prefs.fill(row, offered)
         end
         call(row.hint, offered and "Show" or "Hide")
     end
+    if row.status ~= nil then
+        if offered then
+            row.status:SetResolver(function() return grid.prefs.status(def) end)
+        else
+            row.status:Clear()
+            grid.prefs.statusDue(row)
+        end
+        call(row.status, offered and "Show" or "Hide")
+    end
 end
 
 -- One row as the registry answers now: offered or not, the value in force set quietly,
@@ -6406,6 +6494,10 @@ function grid.prefs.paint(row)
     row.reason = row.refusal
     if row.check ~= nil then
         row.check:SetChecked(value == true)
+        if row.status ~= nil then
+            row.status:Refresh()
+            grid.prefs.statusDue(row)
+        end
         local usable = grid.prefs.ask("PreferenceUsable", id) == true
         row.check:SetUIEnabled(usable)
         if not usable and def.needs ~= nil then
@@ -6496,6 +6588,10 @@ function grid.prefs.layout(section, panel, width)
                 lines[row.id] = { y = y }
                 y = layoutCheck(panel, row.label, row.check, x, width, y)
                 lines[row.id].right = x + (tonumber(call(row.check, "GetWidth")) or 0)
+                if row.status ~= nil then
+                    y = grid.placeUnder(row.status, panel,
+                        x + UI.CHECK_BOX_SIZE + themeSpace("sm", 4), y, width)
+                end
             else
                 y = layoutChoices(panel, row.choice, column, width, y)
                 y = grid.placeUnder(row.hint, panel, row.choice._x or column, y, width)
@@ -6633,7 +6729,7 @@ function grid.prefs.tabSpecs(section)
     if section.locks ~= nil then
         tabs[#tabs + 1] = { id = "locks", key = "UI_SETTINGS_ITEM_LOCK", fallback = "Locked items" }
     end
-    if section.sections ~= nil then
+    if section.sections ~= nil or section.alerts ~= nil then
         tabs[#tabs + 1] = { id = "sections", key = "UI_SETTINGS_TAB_SECTIONS", fallback = "Sections" }
     end
     tabs[#tabs + 1] = { id = "help", key = "UI_SETTINGS_TAB_HELP", fallback = "Help" }
@@ -8058,6 +8154,10 @@ local LAUNCHER_TEXT = {
     drag = function()
         return label("UI_LAUNCHER_HINT_DRAG", "Drag: move this button around the minimap")
     end,
+    -- Sale gold on its way to the mailbox (SaleNotices.lua), above the hints while there is any.
+    coming = function(money, due)
+        return BBB.FormatLabel("UI_LAUNCHER_COMING", "Gold on the way: %s, next %s", money, due)
+    end,
 }
 
 local launcher = nil
@@ -8070,8 +8170,25 @@ local broker = {}
 -- a click does is body, never the reason slot).
 local function launcherHints(noDrag)
     local hints = LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more()
-    if noDrag then return hints end
-    return hints .. "\n" .. LAUNCHER_TEXT.drag()
+    if not noDrag then hints = hints .. "\n" .. LAUNCHER_TEXT.drag() end
+    local coming = broker.comingLine()
+    if coming ~= nil then return coming .. "\n" .. hints end
+    return hints
+end
+
+-- The character playing's sale gold on its way and when the next of it is due, or nil.
+function broker.comingLine()
+    if type(BBB.SaleNoticesComing) ~= "function" or type(BBB.FormatMoneyIcons) ~= "function" then
+        return nil
+    end
+    local ok, coming = pcall(BBB.SaleNoticesComing, BBB)
+    if not ok or type(coming) ~= "table" then return nil end
+    local okMoney, money = pcall(BBB.FormatMoneyIcons, BBB, coming.copper)
+    local okDue, due = pcall(BBB.SaleNoticesDueText, BBB, coming)
+    if not (okMoney and okDue) or type(money) ~= "string" or type(due) ~= "string" then
+        return nil
+    end
+    return LAUNCHER_TEXT.coming(money, due)
 end
 
 -- What the Settings section says about a client with no minimap. Published rather

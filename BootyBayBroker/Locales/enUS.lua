@@ -8029,7 +8029,225 @@ L["CRAFT_LEARN_KNOWN_BY"] = "Known by"
 -- in place of where this character saw it. `%s` is how long ago it was read ("2 h ago").
 L["TRAINER_FEE_SEEN_BY_OTHER"] = "seen by another character · %s"
 L["TRAINER_FEE_BY_OTHER"] = "seen by another character"
+-- Starred items and their price alerts (PriceAlerts.lua, UI/AlertToast.lua).
+L["ALERTS_REFUSE_MARKET"] = "Your realm is not known yet, so nothing changed."
+L["ALERTS_REFUSE_STORE"] = "Your starred items could not be read, so nothing changed."
+L["ALERTS_REFUSE_FULL"] = "You have %d starred items here, the most kept. Unstar one first."
+L["ALERTS_REFUSE_MARKETS"] = "Stars are kept on %d realms at most. Unstar everything on another first."
+L["ALERTS_REFUSE_LINES"] = "The line under must be below the line over."
+L["ALERTS_REFUSE_ITEM"] = "That item cannot be starred."
+L["ALERT_TOAST_TITLE"] = "Price alert"
+L["ALERT_TOAST_TITLE_MANY"] = "%d price alerts"
+L["ALERT_TOAST_UNDER"] = "Under %s"
+L["ALERT_TOAST_OVER"] = "Over %s"
+L["ALERT_TOAST_MORE"] = "%d more"
+L["ALERT_TOAST_SHOP"] = "Add to Shopping"
+L["ALERT_TOAST_ADDED_TO"] = "Added to %s"
+L["ALERT_TOAST_ADDED"] = "Added to Shopping"
+L["PREF_GROUP_ALERTS"] = "Alerts"
+L["PREF_ALERTS_LABEL"] = "Price alerts"
+L["PREF_ALERTS"] = "Show a note when a starred item crosses its line"
+L["PREF_ALERTS_HINT"] = "Set lines on a starred item in the Market. No sound and no chat."
+-- The Market's Deals and Starred views and its item page (decisions 105 and 106).
+L["MARKET_CHIP_BROWSE"] = "Browse"
+L["MARKET_CHIP_DEALS"] = "Deals"
+L["MARKET_CHIP_STARRED"] = "Starred"
+L["MARKET_CHIP_DEALS_HINT"] = "Items whose min buyout pays your minimum profit."
+L["MARKET_SHOP_THESE"] = "Shop these"
+L["MARKET_DETAILS"] = "Details"
+L["MARKET_BACK"] = "Back"
+L["MARKET_COL_PROFIT"] = "Profit"
+L["MARKET_COL_PROFIT_HINT"] = "What one brings, less its min buyout."
+L["MARKET_DEAL_FLIP"] = "Flip"
+L["MARKET_DEAL_VENDOR"] = "Vendor"
+L["MARKET_DEAL_FLIP_HINT"] = "Market value after the house's cut, less the min buyout."
+L["MARKET_DEAL_VENDOR_HINT"] = "What a merchant pays, less the min buyout."
+L["MARKET_DEAL_ONE_CHEAP"] = "one cheap listing"
+L["MARKET_DEAL_ONE_CHEAP_HINT"] = "Far under this item's usual level, so not confirmed. It may be gone."
+L["MARKET_DEAL_UNPROVEN"] = "unconfirmed"
+L["MARKET_DEAL_UNPROVEN_HINT"] = "Not yet confirmed by a sale of yours. One such item a press."
+L["MARKET_DEALS_READING"] = "Finding deals"
+L["MARKET_DEALS_NONE_TITLE"] = "No deals right now"
+L["MARKET_DEALS_NONE_PLAIN"] = "Nothing pays your minimum profit."
+L["MARKET_DEALS_NONE"] = "Nothing pays your minimum profit of %s."
+L["MARKET_DEALS_STALE_TITLE"] = "No fresh deals"
+L["MARKET_DEALS_STALE"] = "Deals use prices from the last hour."
+L["MARKET_DEALS_STALE_HOUSE"] = "Scan the auction house."
+L["MARKET_DEALS_SCAN_TAB"] = "Go to Scan"
+L["MARKET_SHOP_LEFT"] = "Left out: not yet confirmed by a sale of yours. One a press."
+L["MARKET_STARRED_EMPTY_TITLE"] = "No starred items"
+L["MARKET_STARRED_EMPTY"] = "Star an item from its row menu or its page."
+L["MARKET_STAR"] = "Star"
+L["MARKET_UNSTAR"] = "Unstar"
+L["MARKET_DEALS_COUNT_ONE"] = "%s deal"
+L["MARKET_DEALS_COUNT"] = "%s deals"
+L["MARKET_DEALS_STALE_COUNT"] = "%s stale"
+L["MARKET_DEALS_LIST_NAME"] = "Deals"
+L["MARKET_ITEM_OWN_BUYOUT"] = "Your own min buyout"
+L["MARKET_ITEM_VENDOR"] = "Vendor pays"
+L["MARKET_ITEM_COST"] = "Average cost"
+L["MARKET_ITEM_YOU"] = "you"
+L["MARKET_ITEM_VERSIONS"] = "Your versions"
+L["MARKET_ITEM_NO_PRICE"] = "no price"
+L["MARKET_ITEM_ALERT_BELOW"] = "Alert below"
+L["MARKET_ITEM_ALERT_ABOVE"] = "Alert above"
+L["MARKET_ITEM_ALERT_SET"] = "Set"
+L["MARKET_ITEM_ALERT_CLEAR"] = "Clear"
+L["MARKET_ITEM_COPY_LINK"] = "Copy link"
+L["MARKET_ITEM_SHARE"] = "Share"
+L["MARKET_ITEM_SHARE_HINT"] = "Puts this item in your chat box for you to send."
+L["MARKET_ITEM_SHARE_BUYOUT"] = "min buyout %s"
+L["MARKET_ITEM_SHARE_MARKET"] = "market value %s"
+L["MARKET_ITEM_KNOWN_BY"] = "Known by: %s"
 
+-- Sales (SaleNotices.lua, MyAuctionsView.lua; Retail and WoW Forever). The sale line,
+-- one a turn and at most 100 characters: SALE_LINE_ONE's `%d` is the units sold, its
+-- first `%s` the item, its second the price each and its third what the sale brings
+-- after the house's cut; SALE_LINE_MANY's `%d` is the sales and `%s` their net. The
+-- SALE_DUE_* words are when sale gold reaches the mailbox ("in about 40 m"), and
+-- UI_LAUNCHER_COMING's first `%s` is that gold, its second one of them.
+L["SALE_LINE_ONE"] = "Sold %d %s at %s each, %s after the cut"
+L["SALE_LINE_MANY"] = "Sold %d auctions, %s after the cut"
+L["SALE_DUE_IN"] = "in %s"
+L["SALE_DUE_ABOUT"] = "in about %s"
+L["SALE_DUE_NOW"] = "any moment"
+L["PREF_CHAT_SALES_LABEL"] = "Sales"
+L["PREF_CHAT_SALES"] = "Say in chat what each auction sold for"
+L["PREF_CHAT_SALES_HINT"] = "Only where your own listings settle the count and price."
+L["UI_DASH_COMING_TITLE"] = "Gold on the way"
+L["UI_DASH_COMING_TOTAL"] = "After the cut"
+L["UI_DASH_COMING_SALES"] = "Sales"
+L["UI_DASH_COMING_NEXT"] = "Next arrives"
+L["UI_LAUNCHER_COMING"] = "Gold on the way: %s, next %s"
+L["UI_NAV_MY_AUCTIONS"] = "My auctions"
+L["UI_NAV_HINT_MY_AUCTIONS"] = "Your listings as the auction house last showed them, and sale gold on its way."
+L["MYAUC_EMPTY_TITLE"] = "No auctions read yet"
+L["MYAUC_EMPTY"] = "Visit an auctioneer and your listings show here."
+L["MYAUC_NONE_TITLE"] = "Nothing listed"
+L["MYAUC_NONE"] = "As of your last visit to the auction house."
+L["MYAUC_READ"] = "Read %s"
+L["MYAUC_TIME_UP_TO"] = "up to %s"
+-- The depth at the house (decision 110, Retail and WoW Forever). TOOLTIP_SHOP_MAX: the item
+-- tooltip's row for an item on one of the player's Shopping lists; its figure is that line's
+-- max price, or "Any price". SHOP_STEP_*: the Shopping ladder, the band's rows as price steps:
+-- four one-word marks in a narrow column (a bait run, the player's own units, a price past
+-- the line's max price, a price the buy lane never buys at), then a step's hover sentences:
+-- what a pick sets (`%s` the step's price), why a step takes no pick (`%d` a multiple), and
+-- what its mark means. AUC_STEPS_LEAD and AUC_STEP_PICK: the Auctioning editor's price line,
+-- a lead word before the steps a post price is picked from, and a step's hover (`%s` its
+-- price, `%d` how many are listed there).
+L["TOOLTIP_SHOP_MAX"] = "your max price each"
+L["SHOP_STEP_BAIT"] = "Bait"
+L["SHOP_STEP_YOURS"] = "Yours"
+L["SHOP_STEP_OVER"] = "Over max"
+L["SHOP_STEP_HELD"] = "Held"
+L["SHOP_STEP_PICK"] = "Buy up to %s each."
+L["SHOP_STEP_OVER_TIP"] = "Over your max price; type a higher one to buy here."
+L["SHOP_STEP_FAR_HELD"] = "Over %d times your in-game price; type it as your max price to buy here."
+L["SHOP_STEP_FAR_LISTED"] = "Over %d times the cheapest listed; type it as your max price to buy here."
+L["SHOP_STEP_NOTHING"] = "Nothing here to buy."
+L["SHOP_STEP_BAIT_TIP"] = "A few units far under the next price."
+L["SHOP_STEP_YOURS_TIP"] = "%d of them are yours."
+L["AUC_STEPS_LEAD"] = "Match"
+L["AUC_STEP_PICK"] = "Post at %s each, matching %d listed."
+
+-- ── Bank worth and guild prices ─────────────────────────────────────────────
+-- The bank's worth (Bags.lua, Retail and WoW Forever): the line under the bank window, as
+-- BAG_TOTAL_LABEL is the bag line's; `%s` is the figure. Keep the bag label's join.
+L["BAG_BANK_TOTAL_LABEL"] = "BootyBayBroker · bank value: %s"
+-- The bank line's hover title, above its auction and vendor parts.
+L["BAG_BANK_HOVER_TITLE"] = "Bank value"
+-- The bag line switch's hover (Preferences.lua), after PREF_BAGS_HINT, where the bank line
+-- is drawn too.
+L["PREF_BAGS_HINT_BANK"] = "Another under the bank window: what the items in your bank would sell for."
+-- The guild price lane's switch on the Settings page (Preferences.lua): what the player gets
+-- from it, named plainly. PREF_PEERS stays its hover title.
+L["PREF_PEERS_PRICES"] = "Prices from your guild's scans"
+-- The Ledger's Profit view (Retail and WoW Forever): one week's or month's profit from this
+-- character's own sales, each matched to what its units cost. "the cut" is the auction house's
+-- share of a sale; "Watch" and "Deals" name the addon's Watch tab and its Deals mode; "Game's
+-- window" is the game's own auction house window; a "deposit" is what posting an auction
+-- costs. UI_PROFIT_SHARE_LINE goes in the chat box for the player to send and must stay under
+-- 100 characters with the longest date span and gold figure: keep it as short as the English.
+L["UI_PROFIT_CHIP"] = "Profit"
+L["UI_PROFIT_WEEK"] = "This week"
+L["UI_PROFIT_LAST_WEEK"] = "Last week"
+L["UI_PROFIT_MONTH"] = "This month"
+L["UI_PROFIT_LAST_MONTH"] = "Last month"
+L["UI_PROFIT_SHARE"] = "Share"
+L["UI_PROFIT_SHARE_TIP"] = "Puts this line in your chat box to send."
+L["UI_PROFIT_SHARE_NO_CHAT"] = "Open your chat box, then press again."
+L["UI_PROFIT_SHARE_NOTHING"] = "No sale matched to a cost in this period."
+L["UI_PROFIT_TILE_PROFIT"] = "Profit"
+L["UI_PROFIT_TILE_SPENT"] = "Spent"
+L["UI_PROFIT_TILE_CUT"] = "House's cut"
+L["UI_PROFIT_TILE_GAINS"] = "Gains"
+L["UI_PROFIT_RETURN"] = "%s return"
+L["UI_PROFIT_NO_COST"] = "No cost on record"
+L["UI_PROFIT_PURCHASES_ONE"] = "%d purchase"
+L["UI_PROFIT_PURCHASES"] = "%d purchases"
+L["UI_PROFIT_DEPOSITS"] = "Deposits %s"
+L["UI_PROFIT_DEPOSITS_BACK"] = "Deposits back %s"
+L["UI_PROFIT_LOSSES_ONE"] = "%d loss"
+L["UI_PROFIT_LOSSES"] = "%d losses"
+L["UI_PROFIT_TIP_PROFIT"] = "Sales after the cut, less what the units sold cost you."
+L["UI_PROFIT_TIP_GAINS"] = "Items that sold for more than they cost you; losses sold for less."
+L["UI_PROFIT_TIP_UNMATCHED"] = "Not counted: %s from units with no cost on record."
+L["UI_PROFIT_TIP_USED"] = "%d units left with no sale."
+L["UI_PROFIT_EMPTY_TITLE"] = "No sales in this period"
+L["UI_PROFIT_EMPTY"] = "Your sales show here, matched to what the items cost you."
+L["UI_PROFIT_META_ONE"] = "%s · %d sale"
+L["UI_PROFIT_META_MANY"] = "%s · %d sales"
+-- Where rows have left the Ledger and it holds the period only from a later day: the meta
+-- line above (%s, the span and its sales) and that day (%s, as UI_DASH_DATE_* writes it).
+L["UI_PROFIT_META_FROM"] = "%s · records from %s"
+L["UI_PROFIT_SPAN"] = "%s – %s"
+L["UI_PROFIT_SHARE_LINE"] = "BootyBayBroker · %s: %s profit, %s return"
+L["UI_PROFIT_SHARE_LINE_PLAIN"] = "BootyBayBroker · %s: %s profit"
+L["UI_PROFIT_COL_SOLD"] = "Sold"
+L["UI_PROFIT_COL_FROM"] = "From"
+L["UI_PROFIT_COL_BROUGHT"] = "Brought"
+L["UI_PROFIT_COL_COST"] = "Cost"
+L["UI_PROFIT_COL_PROFIT"] = "Profit"
+L["UI_PROFIT_COL_RETURN"] = "Return"
+L["UI_PROFIT_FROM_MORE"] = "%s +%d"
+L["UI_PROFIT_FROM_SHOPPING"] = "Shopping"
+L["UI_PROFIT_FROM_WATCH"] = "Watch"
+L["UI_PROFIT_FROM_WATCH_DEALS"] = "Watch deals"
+L["UI_PROFIT_FROM_MARKET_DEALS"] = "Market deals"
+L["UI_PROFIT_FROM_HOUSE"] = "Auction house"
+L["UI_PROFIT_FROM_FRAME"] = "Game's window"
+L["UI_PROFIT_FROM_VENDOR"] = "Merchant"
+L["UI_PROFIT_FROM_CRAFTED"] = "Crafted"
+L["UI_PROFIT_FROM_LOOTED"] = "Looted"
+L["UI_PROFIT_FROM_MAILED"] = "Mailed in"
+L["UI_PROFIT_FROM_UNPRICED"] = "Bought, no price"
+L["UI_PROFIT_FROM_NONE"] = "No record"
+
+-- The Recipes tab's Known list (Crafting.lua, Retail and WoW Forever): the head of the column
+-- that shows each recipe's profit per craft as a percent of its cost per craft, and its hover.
+L["CRAFT_COL_MARGIN"] = "Margin"
+L["CRAFT_COL_MARGIN_HINT"] = "Profit each as a share of cost each."
+-- A margin as a percent (CraftOverview.lua): %s is the whole number in the client's grouping,
+-- with its minus where it is a loss ("34", "-12", "1,250"); "%%" is one percent sign.
+L["CRAFT_MARGIN_PERCENT"] = "%s%%"
+-- The overview band over the Recipes tab's Known list (UI/CraftOverviewBand.lua): how many of
+-- the listed recipes with a profit figure make more than they cost (the first %d) of how many
+-- have one (the second %d), and the middle of their margins (%s, "34%"); the bare form where none
+-- has a margin. Then the head of the five recipes that make the most each, and the band's hover.
+L["CRAFT_OVERVIEW_HEAD"] = "%d of %d pay · median margin %s"
+L["CRAFT_OVERVIEW_HEAD_BARE"] = "%d of %d pay"
+L["CRAFT_OVERVIEW_BEST"] = "Best"
+L["CRAFT_OVERVIEW_HINT"] = "Of the listed recipes with a profit figure, how many make more than they cost. Margin is profit each over cost each."
+
+-- The Market's Shop these (UI/MarketFrames.lua), said on the band: a picked deal left out
+-- because the player's deals list already holds an unconfirmed vendor deal not yet bought,
+-- and every picked deal gone from the Deals view when the press came.
+L["MARKET_SHOP_LEFT_HELD"] = "Left out: your deals list already holds one unconfirmed deal."
+L["MARKET_SHOP_GONE"] = "No longer a deal."
+-- The price alert toast (UI/AlertToast.lua) after its press, where a list already held the
+-- item: %s is that list's name. Nothing was written to it.
+L["ALERT_TOAST_ALREADY_ON"] = "Already on %s"
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────
 --
@@ -8042,6 +8260,3 @@ _G.BINDING_NAME_BBB_TOGGLE_WINDOW = "Toggle the BootyBayBroker window"
 -- The second row: a key that presses the auction bar's Buy next, Post or
 -- Cancel next ("button" is the press on the bar under the BootyBayBroker tab).
 _G.BINDING_NAME_BBB_PRESS_AUCTION_BAR = "Press the auction bar's button"
-
-
-

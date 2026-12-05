@@ -450,12 +450,23 @@ local function nameTaken(lists, name, exceptId)
     return false
 end
 
+-- Where a list came from, as its record says: a word this build writes, else nil.
+local ORIGINS = { deals = true }
+
+local function originOf(record)
+    local origin = type(record) == "table" and record.origin or nil
+    if type(origin) == "string" and ORIGINS[origin] then return origin end
+    return nil
+end
+
 -- A line as the API hands it out: a fresh copy with its key, its list and what is
--- left to buy. `watch` true marks a line of Watch's list, and is absent elsewhere.
-local function publicLine(listId, listName, line, watch)
+-- left to buy. `watch` true marks a line of Watch's list, and is absent elsewhere;
+-- `origin` is its list's (originOf).
+local function publicLine(listId, listName, line, watch, origin)
     local remaining = line.qty - line.bought
     if remaining < 0 then remaining = 0 end
     return {
+        origin = origin,
         key = lineKey(listId, line.id),
         listId = listId,
         listName = listName,
@@ -488,21 +499,23 @@ end
 -- ── Reads ───────────────────────────────────────────────────────────────────
 
 local function listEntry(id, record, watch)
+    local origin = originOf(record)
     local entry = {
-        id = id, name = record.name,
+        id = id, name = record.name, origin = origin,
         createdAt = nonNegativeInt(record.at), updatedAt = nonNegativeInt(record.up),
         lines = {},
     }
     for _, line in ipairs(readableLines(record)) do
-        entry.lines[#entry.lines + 1] = publicLine(id, record.name, line, watch)
+        entry.lines[#entry.lines + 1] = publicLine(id, record.name, line, watch, origin)
     end
     return entry
 end
 
 --- Every readable list of the player's own, in the player's order, as fresh copies:
---- `{ id, name, createdAt, updatedAt, lines = { line, ... } }`, each line
+--- `{ id, name, origin, createdAt, updatedAt, lines = { line, ... } }`, each line
 --- `{ key, listId, listName, id, itemId, qty, bought, remaining, capCopper,
---- capBasis, capSetAt, rev, suffix, watch }`. An empty array when there are none. Watch's
+--- capBasis, capSetAt, rev, suffix, watch, origin }`; `origin` "deals" marks a list the
+--- Market's Shop these made (ShoppingLocalAddDeals). An empty array when there are none. Watch's
 --- list is never in it (ShoppingLocalWatchList reads that one), so no line here has
 --- `watch`; a line of gear carries `suffix`.
 function BBB:ShoppingLocalLists()
@@ -545,7 +558,9 @@ function BBB:ShoppingLocalLine(key)
         if not record then return nil end
         local watch = listId == watchListId(lists)
         for _, line in ipairs(readableLines(record)) do
-            if line.id == lineId then return publicLine(listId, record.name, line, watch) end
+            if line.id == lineId then
+                return publicLine(listId, record.name, line, watch, originOf(record))
+            end
         end
         return nil
     end)
@@ -809,6 +824,112 @@ function BBB:ShoppingLocalAddItems(listName, rows)
         for _, row in ipairs(wanted) do
             addOne(lists, listId, record, row.itemId, row.qty, row.capCopper, row.basis,
                 row.setAt)
+        end
+        touched(record)
+        return listId, #wanted
+    end)
+end
+
+-- The name the deals list is made with: the first free of "Deals", "Deals 2" to "Deals 9".
+local function dealsListName(lists)
+    local base = cleanName(type(BBB.LocaleLabel) == "function"
+        and BBB.LocaleLabel("MARKET_DEALS_LIST_NAME", "Deals") or nil) or "Deals"
+    if not nameTaken(lists, base) then return base end
+    for n = 2, 9 do
+        local numbered = cleanName(("%s %d"):format(base, n))
+        if numbered and not nameTaken(lists, numbered) then return numbered end
+    end
+    return nil
+end
+
+--- Put the Market's picked deals on the player's deals list: the first of their lists marked
+--- `origin = "deals"`, else one made at the end of their order (ShoppingLocalLists answers
+--- its `origin`). `rows`: `{ itemId, qty, capCopper, basis, capSetAt?, suffix? }`. An item and
+--- version already on that list keeps its quantity and takes the row's max price only where
+--- that is lower, so a press never raises what a line pays or doubles what it buys; a line
+--- already bought out is left the row's quantity to buy. Any other row is appended. All or
+--- nothing. Answers the list id and how many rows were written.
+function BBB:ShoppingLocalAddDeals(rows)
+    return guarded(function()
+        if type(rows) ~= "table" or #rows == 0 then return refuse("item_invalid") end
+        local wanted, byKey = {}, {}
+        for _, row in ipairs(rows) do
+            if type(row) ~= "table" then return refuse("item_invalid") end
+            local id, count, capValue, basisValue, setAt =
+                addArguments(row.itemId, row.qty, row.capCopper, row.basis, row.capSetAt)
+            if not id then return nil, count, capValue end
+            if not capValue then return refuse("cap_invalid") end
+            local suffix = row.suffix
+            if suffix ~= nil then
+                suffix = type(suffix) == "number" and nonNegativeInt(suffix, SUFFIX_MAX) or nil
+                if suffix == nil then return refuse("item_invalid") end
+            end
+            local key = id .. ":" .. (suffix or 0)
+            local entry = byKey[key]
+            if entry == nil then
+                entry = {}
+                byKey[key] = entry
+                wanted[#wanted + 1] = entry
+            end
+            entry.itemId, entry.qty, entry.capCopper, entry.basis = id, count, capValue, basisValue
+            entry.setAt, entry.suffix = setAt, suffix
+        end
+        local lists = writableLists(self)
+        if not lists then return refuse("store_unreadable") end
+        local listId
+        for _, id in ipairs(ordinaryIds(lists)) do
+            if originOf(lists.byId[id]) == "deals" then
+                listId = id
+                break
+            end
+        end
+        local record = listId and lists.byId[listId] or nil
+        local present = {}
+        if record then
+            for _, line in ipairs(readableLines(record)) do
+                present[line.itemId .. ":" .. (line.suffix or 0)] = line
+            end
+        elseif countLists(lists) >= listsMax() then
+            return refuseFull("lists_full", lists)
+        end
+        local fresh = 0
+        for _, row in ipairs(wanted) do
+            if present[row.itemId .. ":" .. (row.suffix or 0)] == nil then fresh = fresh + 1 end
+        end
+        if (record and #record.lines or 0) + fresh > linesPerListMax() then
+            return refuse("list_full")
+        end
+        if totalLines(lists) + fresh > linesTotalMax() then return refuseFull("lines_full", lists) end
+        if not record then
+            local name = dealsListName(lists)
+            if not name then return refuse("name_taken") end
+            listId = nextId(lists, "nextList", largestListId(lists))
+            local now = stamp()
+            record = { name = name, at = now, up = now, lines = {}, origin = "deals" }
+            lists.byId[listId] = record
+            lists.order[#lists.order + 1] = listId
+        end
+        for _, row in ipairs(wanted) do
+            local line = present[row.itemId .. ":" .. (row.suffix or 0)]
+            if line then
+                local moved = false
+                if line.capCopper == nil or row.capCopper < line.capCopper then
+                    line.capCopper, line.capBasis = row.capCopper, row.basis
+                    line.capSetAt = row.setAt or stamp()
+                    moved = true
+                end
+                if line.bought >= line.qty then
+                    local again = math.min(qtyMax(), line.bought + row.qty)
+                    if again > line.qty then line.qty, moved = again, true end
+                end
+                if moved then
+                    line.rev = line.rev + 1
+                    record.lines[line.index] = encodeLine(line)
+                end
+            else
+                addOne(lists, listId, record, row.itemId, row.qty, row.capCopper, row.basis,
+                    row.setAt, row.suffix)
+            end
         end
         touched(record)
         return listId, #wanted

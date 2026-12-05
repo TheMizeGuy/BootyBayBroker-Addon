@@ -1881,6 +1881,10 @@ local COUNT_SORT = { counts = {
     end,
     -- A To learn row's payback: its crafts, "never" and unknown last.
     payback = function(row) return type(row.payback) == "number" and row.payback or nil end,
+    -- A Known row's margin (CraftOverview.lua), none last.
+    margin = function(row)
+        return type(BBB.CraftMargin) == "function" and BBB:CraftMargin(row) or nil
+    end,
     -- The Recipes Status cell: how many the bags make, then the share of materials held.
     short = function(row)
         local need = tonumber(row.need) or 0
@@ -3337,15 +3341,25 @@ local BOM_COLUMNS = {
     { key = "sold", titleId = "SOLD", width = 44, cell = "text", justify = "RIGHT",
         priority = 7, sortable = false, figure = true,
         sample = function() return view.soldSample or "" end },
+    -- The Known list's profit each over cost each (CraftOverview.lua): it gives way before
+    -- every other column, and stands only where it costs none a word (`view.bomMarginFit`).
+    { key = "margin", titleKey = "CRAFT_COL_MARGIN", titleFallback = "Margin", width = 52,
+        cell = "text", justify = "RIGHT", priority = 9, figure = true,
+        sample = function() return view.marginSample or "" end,
+        hint = function()
+            return label("CRAFT_COL_MARGIN_HINT", "Profit each as a share of cost each.")
+        end },
 }
 BBB.CRAFT_BOM_COLUMNS = BOM_COLUMNS
-BOM_COLUMNS.figureKeys = { age = true, profit = true, cost = true, learn = true, payback = true }
+BOM_COLUMNS.figureKeys = { age = true, profit = true, cost = true, learn = true, payback = true,
+    margin = true }
 -- Sized to what they hold: the age and the shortfall sentence, which outlasts the
 -- counters, so the counters give way to it before it cuts. The payback is measured from its
 -- widest cell (`sample`) and gives way whole.
 BOM_COLUMNS.fitKeys = { age = true, short = true }
 -- Each view's columns in their order: Known, and To learn, which has nothing to make.
-BOM_COLUMNS.known = { "recipe", "profession", "short", "age", "profit", "cost", "makes", "sold" }
+BOM_COLUMNS.known = { "recipe", "profession", "short", "age", "profit", "cost", "margin", "makes",
+    "sold" }
 BOM_COLUMNS.toLearn = { "recipe", "profession", "age", "profit", "learn", "payback", "cost",
     "sold" }
 -- The To learn view's every-recipe view: its Status cell says where each recipe stands.
@@ -3354,9 +3368,9 @@ BOM_COLUMNS.learnAll = { "recipe", "profession", "short", "age", "profit", "lear
 -- What no caption press may order the rows by.
 BOM_COLUMNS.unsorted = { sold = true }
 -- On Retail and WoW Forever, the columns a first press orders most first (UI.List's
--- `firstSort`): the profit, how many the bags make and the Status cell that counts them.
--- Every other column opens ascending.
-BOM_COLUMNS.firstSort = { profit = "desc", makes = "desc", short = "desc" }
+-- `firstSort`): the profit, how many the bags make, the Status cell that counts them and the
+-- margin. Every other column opens ascending.
+BOM_COLUMNS.firstSort = { profit = "desc", makes = "desc", short = "desc", margin = "desc" }
 -- The Known list's column of crosses (Retail and WoW Forever): each row's own Hide, a press laid
 -- over its cell (`view.bindHideCross`). Last, with no caption, nothing to sort by, and in no
 -- declared set: it is added only where it costs no other column its place, nor a name or a
@@ -3367,7 +3381,8 @@ view.HIDE_COLUMN = { key = "hide", cell = "num", width = 20, sortable = false, r
 -- with the Sold per day column only where some row has an estimate (`sold`); and the To
 -- learn view's (`learn` true, or "all" for its every-recipe view with each row's word),
 -- with its Learn cost and Pays back only where some row's learn cost is known (`costed`);
--- and the Known list's with its crosses last (`crossed`), which `view.bomPlace` tries.
+-- and the Known list's with its crosses last (`crossed`), which `view.bomPlace` tries, and with
+-- its Margin column only where some row has a margin (`margin`).
 -- One table per combination, so a repaint hands the list the set it already holds.
 view.bomColumnsFor = (function()
     local byKey, held = {}, {}
@@ -3387,15 +3402,17 @@ view.bomColumnsFor = (function()
         if key == "short" then return flags[2] end
         if key == "sold" then return not flags[3] end
         if key == "learn" or key == "payback" then return not flags[5] end
+        if key == "margin" then return not flags[8] end
         return false
     end
-    return function(manyLines, withoutStatus, sold, learn, costed, crossed)
+    return function(manyLines, withoutStatus, sold, learn, costed, crossed, margin)
         local all = learn == "all"
         local flags = { manyLines == true, withoutStatus == true, sold == true,
             learn == true or all, (learn == true or all) and costed == true, all,
-            crossed == true and not (learn == true or all) }
+            crossed == true and not (learn == true or all), margin == true }
         local id = table.concat({ tostring(flags[1]), tostring(flags[2]), tostring(flags[3]),
-            tostring(flags[4]), tostring(flags[5]), tostring(flags[6]), tostring(flags[7]) }, "|")
+            tostring(flags[4]), tostring(flags[5]), tostring(flags[6]), tostring(flags[7]),
+            tostring(flags[8]) }, "|")
         local set = held[id]
         if set ~= nil then return set end
         set = { figureKeys = BOM_COLUMNS.figureKeys, fitKeys = BOM_COLUMNS.fitKeys }
@@ -3438,7 +3455,7 @@ function view.bomFit(provider, width, crossed)
         local set = view.ladder(provider, declared, width, tonumber(status.priority) or 1)
         if set ~= nil then return set end
         declared = view.bomColumnsFor(provider.several, true, flags.sold, flags.learn,
-            flags.costed, crossed)
+            flags.costed, crossed, flags.margin)
     end
     local set = view.ladder(provider, declared, width)
     if set ~= nil then return set end
@@ -3657,15 +3674,139 @@ function view.bomSoldFit(list, provider)
     return true
 end
 
---- THE COLUMN OF CROSSES' PLACE. The first to give way: the Known list takes its set with the
---- crosses last, laid and with the Sold per day column placed as the set without them is, only
---- where every column it shows without them still stands, in the same money form, and every
---- recipe name and Status sentence keeps every word it shows without them (`view.wordsKept`).
---- The detail's Hide does the same work wherever they do not. Answers whether the Sold per day
---- column stands.
+--- The Known list's rows as the list shows them after its search box, the overview band's rows:
+--- `rows` itself where the list holds another reading or has none.
+function view.bomShown(rows)
+    local provider = view.bomProvider
+    if provider == nil or provider.rows ~= rows or type(provider.index) ~= "table" then
+        return rows
+    end
+    local shown = {}
+    for k = 1, #provider.index do shown[k] = rows[provider.index[k]] end
+    return shown
+end
+
+--- `set` without its Margin column, once per set; `set` itself where it has none.
+function view.bomMarginless(provider, set)
+    provider.marginSets = provider.marginSets or {}
+    local held = provider.marginSets[set]
+    if held ~= nil then return held end
+    held = set
+    for _, column in ipairs(set) do
+        if column.key == "margin" then held = nil end
+    end
+    if held == nil then
+        held = { figureKeys = set.figureKeys, fitKeys = set.fitKeys }
+        for _, column in ipairs(set) do
+            if column.key ~= "margin" then held[#held + 1] = column end
+        end
+    end
+    provider.marginSets[set] = held
+    return held
+end
+
+--- THE MARGIN COLUMN'S PLACE. Laid after the Sold per day column and the crosses have taken what
+--- they may, it gives way before every other column: the list takes the set with it, after Cost
+--- each, only where the crosses stand (where the list draws them) and every column it shows
+--- without it still stands, in the same money form, and every recipe name and Status sentence
+--- keeps every word it shows without it (`view.wordsKept`), its room the Recipe column's slack
+--- alone. A Margin the player hid stays in the set, hidden, so the header's menu can offer it
+--- back. Answers whether it stands.
+function view.bomMarginFit(list, provider)
+    local rule = { stands = false }
+    provider.marginRule = rule
+    local before = provider.columns
+    if type(before) ~= "table" then return false end
+    local bare = view.bomMarginless(provider, before)
+    if bare ~= before then
+        provider.columns = bare
+        call(list, "SetProvider", provider)
+    end
+    if provider.hideOn and call(list, "ColumnShown", "hide") ~= true then return false end
+    local declared = nil
+    for _, column in ipairs((provider.flags or {}).margin and provider.declared or {}) do
+        if column.key == "margin" then declared = column end
+    end
+    local need = view.nameNeed(provider)
+    if declared == nil or need == nil then return false end
+    local keys = {}
+    for _, column in ipairs(bare) do
+        if call(list, "ColumnShown", column.key) == true then keys[#keys + 1] = column.key end
+    end
+    local standing, tight = table.concat(keys, ","), call(list, "MoneyTight")
+    local words = view.wordsHeld(list, provider)
+    provider.marginWith = provider.marginWith or {}
+    local id = tostring(bare) .. "|" .. need
+    local set = provider.marginWith[id]
+    if set == nil then
+        set = { figureKeys = bare.figureKeys, fitKeys = bare.fitKeys }
+        local placed = false
+        for _, column in ipairs(bare) do
+            if column.key == "recipe" and need < view.columnFloor(column) then
+                -- The names keep their words: the column's floor comes down to the widest.
+                local floor = {}
+                for key, value in pairs(column) do floor[key] = value end
+                floor.min, floor.minWidth = need, need
+                column = floor
+            end
+            set[#set + 1] = column
+            if column.key == "cost" then
+                set[#set + 1] = declared
+                placed = true
+            end
+        end
+        if not placed then set[#set + 1] = declared end
+        provider.marginWith[id] = set
+    end
+    provider.columns = set
+    call(list, "SetProvider", provider)
+    local shown = call(list, "ColumnShown", "margin") == true
+    local hidden = not shown and callable(UI.ListColumnHidden)
+        and UI.ListColumnHidden(list, "margin") == true
+    keys = {}
+    for _, column in ipairs(set) do
+        if column.key ~= "margin" and call(list, "ColumnShown", column.key) == true then
+            keys[#keys + 1] = column.key
+        end
+    end
+    if (shown or hidden) and table.concat(keys, ",") == standing
+        and call(list, "MoneyTight") == tight and view.wordsKept(list, provider, words) then
+        rule.stands = shown
+        return shown
+    end
+    provider.columns = bare
+    call(list, "SetProvider", provider)
+    return false
+end
+
+--- The Sold per day column's place over the set without the Margin column, which is placed
+--- last (`view.bomPlace`). Answers whether the Sold per day column stands.
+function view.bomSlackFit(list, provider)
+    local bare = view.bomMarginless(provider, provider.columns)
+    if bare ~= provider.columns then
+        provider.columns = bare
+        call(list, "SetProvider", provider)
+    end
+    return view.bomSoldFit(list, provider)
+end
+
+--- The Sold per day column's place, the crosses' and then the Margin column's, which gives way
+--- before them all (`view.bomMarginFit`). Answers whether the Sold per day column stands.
 function view.bomPlace(list, provider, width)
+    local sold = view.bomCrossFit(list, provider, width)
+    view.bomMarginFit(list, provider)
+    return sold
+end
+
+--- THE COLUMN OF CROSSES' PLACE. The first to give way after the Margin column: the Known list
+--- takes its set with the crosses last, laid and with the Sold per day column placed as the set
+--- without them is, only where every column it shows without them still stands, in the same money
+--- form, and every recipe name and Status sentence keeps every word it shows without them
+--- (`view.wordsKept`). The detail's Hide does the same work wherever they do not. Answers whether
+--- the Sold per day column stands.
+function view.bomCrossFit(list, provider, width)
     local bare = provider.columns
-    local sold = view.bomSoldFit(list, provider)
+    local sold = view.bomSlackFit(list, provider)
     if not provider.hideOn or type(bare) ~= "table" then return sold end
     local crossed = view.bomFit(provider, width, true)
     if type(crossed) ~= "table" then return sold end
@@ -3682,18 +3823,18 @@ function view.bomPlace(list, provider, width)
     local words = view.wordsHeld(list, provider)
     provider.columns = crossed
     call(list, "SetProvider", provider)
-    local stood = view.bomSoldFit(list, provider)
+    local stood = view.bomSlackFit(list, provider)
     if call(list, "ColumnShown", "hide") == true and call(list, "MoneyTight") == tight
         and standing() == without and view.wordsKept(list, provider, words) then
         return stood
     end
     provider.columns = bare
     call(list, "SetProvider", provider)
-    return view.bomSoldFit(list, provider)
+    return view.bomSlackFit(list, provider)
 end
 
 --- Hand the Recipes list its set, then hold it to its order of giving way and give the Sold per
---- day column and the column of crosses their places.
+--- day column, the Margin column and the column of crosses their places.
 function view.bomHand(list, provider)
     call(list, "SetProvider", provider)
     view.bomHold(list, provider)
@@ -5246,7 +5387,7 @@ BBB.CRAFT_HIDDEN_MAX = 200
 view.HIDDEN_CEILING = 200
 -- The Known view's columns an order may be stored for.
 view.SORT_KEYS = { recipe = true, profession = true, short = true, age = true, profit = true,
-    cost = true, makes = true }
+    cost = true, makes = true, margin = true }
 view.emptyTitle.knownFiltered = function()
     return label("CRAFT_BOM_FILTERED_TITLE", "Nothing left to show")
 end
@@ -5668,6 +5809,9 @@ local function makeBomProvider()
             said = nil
         end
         if type(said) == "string" and said ~= "" then write:Text(UI.OpenOnCapital(said)) end
+        if callable(BBB.CraftOverviewHover) then
+            BBB:CraftOverviewHover(row, call(list, "ColumnShown", "margin") == true, write)
+        end
         view.soldHover(self, id, write)
         view.lockHover(BBB, row, write)
     end
@@ -5700,8 +5844,14 @@ local function makeBomProvider()
     local searchColumns = BBB.FIRST_OPEN == true and { "recipe", "profession", "find" }
         or { "recipe", "profession" }
 
+    -- A search the player changed repaints the section, so the overview band reads the rows
+    -- the list then shows (`view.bomShown`); a repaint's own re-issue of the same text does not.
     function provider:setFilter(text)
-        return self.cache:FilterIndex(self.index, #self.rows, searchColumns, text)
+        local done = self.cache:FilterIndex(self.index, #self.rows, searchColumns, text)
+        local typed = type(text) == "string" and text or ""
+        if done and self.searched ~= nil and self.searched ~= typed then scheduleRefresh() end
+        self.searched = typed
+        return done
     end
 
     function provider:Fill(rows, owner)
@@ -5715,6 +5865,7 @@ local function makeBomProvider()
         self.hideWhyKey, self.hideWhy = nil, nil
         if self.hideOn then self.hideWhyKey, self.hideWhy = view.hideRefusal(view.hiddenRead()) end
         local widest, paybackWidest = "", ""
+        view.marginSample = nil
         for i = 1, #self.rows do
             local row = self.rows[i]
             memoCell(cache, i, "recipe", view.safeName(owner:CraftBomRecipeName(row)))
@@ -5744,18 +5895,26 @@ local function makeBomProvider()
                     flags.sold = true
                     if #sold > #widest then widest = sold end
                 end
+                local margin = callable(owner.CraftOverviewMarginCell)
+                    and owner:CraftOverviewMarginCell(row) or nil
+                if margin ~= nil then
+                    memoCell(cache, i, "margin", margin)
+                    flags.margin = true
+                    if #margin > #(view.marginSample or "") then view.marginSample = margin end
+                end
                 figures = true
             end
             self.index[i] = i
         end
         for i = #self.rows + 1, #self.index do self.index[i] = nil end
         view.soldSample, view.paybackSample = widest, paybackWidest
-        self.soldSets = nil
+        self.soldSets, self.marginSets, self.marginWith = nil, nil, nil
         local several = #owner:CraftBomProfessions(self.rows) > 1
         self.several, self.flags = several, flags
-        self.declared = view.bomColumnsFor(several, false, flags.sold, flags.learn, flags.costed)
+        self.declared = view.bomColumnsFor(several, false, flags.sold, flags.learn, flags.costed, nil,
+            flags.margin)
         self.crossedSet = self.hideOn and view.bomColumnsFor(several, false, flags.sold, flags.learn,
-            flags.costed, true) or nil
+            flags.costed, true, flags.margin) or nil
         self.laid = view.listColumns(owner, self.declared, figures, cache, #self.rows)
         -- What `view.layRank` lays each narrower rank's set from, once it is asked.
         self.fill = { figures = figures, count = #self.rows }
@@ -10331,6 +10490,9 @@ function BBB:RefreshCraftingSection()
             view.bomHand(view.bomList, view.bomProvider)
             view.bomSort(self, view.bomList)
         end
+        if callable(self.CraftOverviewPaint) then
+            self:CraftOverviewPaint(not learning and pricesOpen and view.bomShown(bomRows) or nil)
+        end
         bomRow = paintBomDetail(self, bomRows)
         view.recipesHeld = nil
         if BBB.FIRST_OPEN == true and bomRow ~= nil and not bomRow.learnRow
@@ -10341,6 +10503,7 @@ function BBB:RefreshCraftingSection()
         mirrorSelection(view.bomList, view.bomProvider, bomSelection.key, "recipes")
     else
         clearBomDetail()
+        if callable(self.CraftOverviewPaint) then self:CraftOverviewPaint(nil) end
     end
     chooser.paint()
     view.paintLearnChips()
@@ -10912,6 +11075,10 @@ local function buildSection(self, container, win)
             view.buildLearnFilters(recipesHost, recipesPane, tabHeight)
         end
         view.buildFilterRow(recipesPane, recipesHost, tabHeight)
+        -- The overview band over the Known list (UI/CraftOverviewBand.lua), Retail and WoW Forever.
+        if callable(BBB.CraftOverviewBuild) then
+            BBB:CraftOverviewBuild(recipesPane, recipesHost, METRICS.LIST_MIN)
+        end
         recipesPane.list = UI.List(recipesHost,
             listOpts(onBomPick, quietEmptyState("recipes"), "recipes"))
         view.bomList = recipesPane.list

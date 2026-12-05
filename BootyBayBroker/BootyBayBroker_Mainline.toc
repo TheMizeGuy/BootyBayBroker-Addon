@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.83.5
+## Version: 0.84.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -125,6 +125,8 @@ UI\Surface.lua
 UI\Shopping.lua
 UI\ShoppingFrames.lua
 UI\Auctioning.lua
+# Retail and WoW Forever only: the price steps a bag row's post price is picked from (decision 110).
+UI\PostSteps.lua
 UI\CancelScan.lua
 UI\Market.lua
 UI\MarketCategories.lua
@@ -134,16 +136,26 @@ UI\MarketCategories_Mainline.lua [AllowLoadGameType standard]
 UI\MarketFilters.lua
 # Retail and WoW Forever only: no other manifest lists it.
 UI\PriceLine.lua
+# Retail and WoW Forever only: the Market's deal rule (decision 105).
+MarketDeals.lua
 UI\MarketFrames.lua
+# Retail and WoW Forever only: the Market's item page (decision 106).
+UI\MarketItem.lua
 # Retail and WoW Forever only: the item finder, Watch's and the Warehouse rule box's (decisions 21 and 51).
 UI\WatchFinder.lua
 UI\HostSkin.lua
+# Retail and WoW Forever only: the Ledger's Profit view, which UI\ViewLedger.lua shows.
+UI\ViewProfit.lua
 # Retail and WoW Forever only, after BagSpace.lua, whose seam it takes at load.
 UI\BagSpaceFrame.lua
 # Retail and WoW Forever only, after LootSession.lua, whose seam it takes at load.
 UI\LootSessionFrame.lua
+# Retail and WoW Forever only: the price alert toast, which PriceAlerts.lua binds at its load.
+UI\AlertToast.lua
 # Retail and WoW Forever only: no other manifest lists it.
 UI\DestroyLocalFrame.lua
+# Retail and WoW Forever only: the Recipes tab's overview band (CraftOverview.lua's model).
+UI\CraftOverviewBand.lua
 Locales\enUS.lua
 # Immediately after Locales\enUS.lua, which assigns unconditionally.
 Locales\deDE.lua
@@ -165,6 +177,8 @@ AHSearch.lua
 # Retail and WoW Forever: what the auction house showed the player this session, kept in
 # memory for the item tooltip.
 AHSeen.lua
+# Retail and WoW Forever: a search answer's price steps and the two picks over them (decision 110).
+PriceSteps.lua
 AHPost.lua
 AHCancel.lua
 AHBuy.lua
@@ -202,6 +216,9 @@ CraftQueue.lua
 CraftOverlay.lua
 CraftOverlayClassic.lua
 CraftOverlayModern.lua
+# Retail and WoW Forever only: the Recipes tab's overview band's model and its Margin column
+# (UI\CraftOverviewBand.lua draws the band).
+CraftOverview.lua
 # WoW Forever only: the profession leveling route (camelot alone loads these). The data,
 # then the reader over it, the arithmetic, what the game's own windows have shown, the
 # model that joins them, the Crafting tab that draws it and the step banner beside the game.
@@ -246,6 +263,10 @@ Warehouse.lua
 MailAdapter.lua
 VendorAdapter.lua
 VendorHistory.lua
+# Retail and WoW Forever only: a sale of the player's own auction said in one line, the gold on
+# its way to the mailbox, then the My auctions section that shows both away from the house.
+SaleNotices.lua
+MyAuctionsView.lua
 CraftAdapter.lua
 DestroyAdapter.lua
 # Retail and WoW Forever only: the Destroy page's own list and its press.
@@ -256,6 +277,9 @@ LedgerHoldings.lua
 ItemFlow.lua
 LiveSlots.lua
 PasteImport.lua
+# Retail and WoW Forever only: starred items and their price alerts, after the sources they
+# listen to (Bridge.lua, AHSeen.lua, ScanPrices.lua) and the toast they bind.
+PriceAlerts.lua
 # WoW Forever only: loot sightings, after the files it reads (Ledger.lua, Containers.lua, Bags.lua).
 Sightings.lua [AllowLoadGameType camelot]
 # WoW Forever only: where services stand and what vendors offer, after Ledger.lua (CharacterDb).

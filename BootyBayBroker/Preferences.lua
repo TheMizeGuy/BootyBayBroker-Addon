@@ -27,7 +27,9 @@
 -- the page draws this one on, after its words, where that line has room), `choices(self)`
 -- for a choice, `apply(self, value)` run after a write, `reset(self)` where putting the
 -- default back is not writing it, `atDefault(self)`, `command`, and the resolvers `label`,
--- `text`, `hint`.
+-- `text`, `hint`, `caption` (a switch's hover title where it is not its words) and `status`
+-- (a line the page draws under a switch while it answers one, and as its second answer the
+-- server instant it next reads differently, which the page reads it again at).
 -- `account = true` marks a cell kept for the whole account rather than the character:
 -- a page's Restore defaults leaves it as it is, so a reset on one character never turns
 -- a switch the player turned off back on for every other.
@@ -686,6 +688,11 @@ declare({
     hint = function()
         local hint = label("PREF_BAGS_HINT",
             "One line on the bag window: what the items in your bags would sell for.")
+        local okBank, bank = pcall(BBB.BankValueOffered, BBB)
+        if okBank and bank == true then
+            hint = hint .. " " .. label("PREF_BAGS_HINT_BANK",
+                "Another under the bank window: what the items in your bank would sell for.")
+        end
         local ok, notice = pcall(BBB.BagLineNoticeText, BBB)
         if ok and type(notice) == "string" then return hint .. " " .. notice end
         return hint
@@ -1062,8 +1069,20 @@ declare({
     read = function(self) return self:PeerLaneEnabled() end,
     write = function(self, on) return self:SetPeerLaneEnabled(on) == true end,
     label = function() return label("PREF_PEERS_LABEL", "Guild and group") end,
+    -- Named by the prices it brings, with whose scan is in use under it, on WoW Forever alone
+    -- (PeerPrices.lua PeerLoginOffered); elsewhere the row stands as it did.
     text = function()
+        if answers(BBB, "PeerLoginOffered") then
+            return label("PREF_PEERS_PRICES", "Prices from your guild's scans")
+        end
         return label("PREF_PEERS", "Share auction scans with your guild and group")
+    end,
+    caption = function()
+        return label("PREF_PEERS", "Share auction scans with your guild and group")
+    end,
+    status = function()
+        if not answers(BBB, "PeerLoginOffered") then return nil end
+        return BBB:PeerHoldingText()
     end,
     hint = function()
         return label("PREF_PEERS_HINT",

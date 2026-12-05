@@ -1079,3 +1079,34 @@ BBB._seams.ItemFlowProducers = function()
     return { hooks = hooks, started = frame ~= nil, listening = listening,
         registered = registered }
 end
+
+-- ── This session's loot, for the Ledger's profit ────────────────────────────
+--
+-- Where the item-flow record is not kept, the Ledger's profit (Ledger.lua `PF.inflows`) says
+-- which sold units were looted from what the loot session heard this session (LootSession.lua,
+-- Retail and WoW Forever's): held in memory alone, never saved, uploaded or drawn, and gone at
+-- a reload. Oldest first, bounded, the oldest leaving first.
+IF.SESSION_LOOT_MAX = 512
+IF.sessionLoot = {}
+
+function IF.onSessionCredit(kind, key, count)
+    if kind ~= "item" then return end
+    if type(key) == "string" then key = key:match("^(%d+)") end
+    local id, qty, now = IF.count(key, 2147483647), IF.count(count), IF.now()
+    if id == nil or qty == nil or now == nil then return end
+    local list = IF.sessionLoot
+    if #list >= IF.SESSION_LOOT_MAX then table.remove(list, 1) end
+    list[#list + 1] = { at = math.floor(now), itemId = id, qty = qty }
+end
+
+--- This session's loot as the loot session heard it: `{ at, itemId, qty }`, oldest first, as
+--- fresh tables. Empty on a client with no loot session.
+function BBB:ItemFlowSessionLoot()
+    local out = {}
+    for i, entry in ipairs(IF.sessionLoot) do
+        out[i] = { at = entry.at, itemId = entry.itemId, qty = entry.qty }
+    end
+    return out
+end
+
+if callable(BBB.LootSessionListen) then pcall(BBB.LootSessionListen, BBB, IF.onSessionCredit) end
