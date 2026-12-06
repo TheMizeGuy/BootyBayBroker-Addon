@@ -3,10 +3,10 @@
 -- the player's minimum profit as a flip (the market value after the house's cut, less the
 -- min buyout) or to a vendor (what a merchant pays, less the min buyout), and turns picked
 -- deals into Shopping lines. It reads no price of its own. Only the player's own half of a
--- quote is judged, never a guildmate's figure; a leading figure older than the freshness
--- floor is held back; a min buyout far under its own reading's level is marked and ranked
--- after every other row; an item whose versions differ is left out, since its held figure
--- is the cheapest of any version.
+-- quote is judged, never a guildmate's figure nor one BootyBayBroker Data carried; a
+-- leading figure older than the freshness floor is held back; a min buyout far under its
+-- own reading's level is marked and ranked after every other row; an item whose versions
+-- differ is left out, since its held figure is the cheapest of any version.
 local _, BBB = ...
 
 -- The oldest a deal's min buyout may be, in seconds (read through StoredBound).
@@ -76,8 +76,12 @@ end
 --- What one of `itemId` brings after a cut of `bps`, as the posting rule takes it.
 function R.afterCut(copper, bps)
     copper = positive(copper)
-    if copper == nil then return nil end
-    return copper - math.floor(copper * bps / 10000)
+    bps = whole(bps, 0, 9999)
+    if copper == nil or bps == nil then return nil end
+    -- Split by 10,000 so every intermediate product stays exact below 2^53.
+    local q = math.floor(copper / 10000)
+    local r = copper - q * 10000
+    return copper - (q * bps + math.floor(r * bps / 10000))
 end
 
 --- When the player's own min buyout in `q` was read: its own stamp, else a delivery's fetch
@@ -168,12 +172,16 @@ function R.judge(q, ctx, item)
     if not judged then return nil, "versions" end
     local buyout = positive(q.ownBuyout)
     if buyout == nil or q.ownBuyoutUnsupported == true then return nil, "own" end
+    -- BootyBayBroker Data's figures are shown as a delivery's, never judged as the player's.
+    local packaged = q.packaged == true
+    if packaged and q.ownFromScan ~= true then return nil, "own" end
     -- A delivered row nothing lists now holds no listing to buy.
     if q.notListed == true and q.ownFromScan ~= true then return nil, "own" end
     local least, cut = ctx.least, ctx.cut
     local flip, vendor
     local market = positive(q.market)
-    if market ~= nil and q.marketUnsupported ~= true and whole(q.marketAsOf or q.fetchedAt, 1, 2 ^ 53) then
+    if market ~= nil and not packaged and q.marketUnsupported ~= true
+        and whole(q.marketAsOf or q.fetchedAt, 1, 2 ^ 53) then
         local net = R.afterCut(market, cut)
         if net ~= nil and net - buyout >= least then
             flip = { profit = net - buyout, sells = net }
@@ -183,31 +191,38 @@ function R.judge(q, ctx, item)
     if unit ~= nil and unit - buyout >= least then
         vendor = { profit = unit - buyout, sells = unit, proven = item.proven == true }
     end
-    local pick
-    if flip and vendor then
-        pick = (vendor.proven and vendor.profit >= flip.profit) and "vendor" or "flip"
-    elseif flip then
-        pick = "flip"
-    elseif vendor then
-        pick = "vendor"
-    else
+    if not flip and not vendor then
         return nil, "short"
     end
+    local now = ctx.now
+    local fresh = ctx.fresh == nil and 3600 or ctx.fresh
+    local finiteClock = type(now) == "number" and now == now
+        and now ~= math.huge and now ~= -math.huge
+        and type(fresh) == "number" and fresh == fresh
+        and fresh ~= math.huge and fresh ~= -math.huge and fresh >= 0
     -- Only a deal is held to the floor, so "stale" counts deals a fresher reading may show.
-    -- A flip stands on two figures: it is as old as the older.
-    local stamp, now = R.ownStamp(q), ctx.now
-    local marketOlder = false
-    if stamp ~= nil and pick == "flip" then
-        local marketAt = R.marketStamp(q)
-        if marketAt == nil then
-            stamp = nil
-        elseif marketAt < stamp then
-            stamp, marketOlder = marketAt, true
-        end
-    end
-    if stamp == nil or type(now) ~= "number" or now - stamp > (ctx.fresh or 3600) then
+    -- Judge each candidate's own freshness before picking so a stale flip never hides a fresh
+    -- vendor deal.
+    local ownAt = R.ownStamp(q)
+    local marketAt = flip and R.marketStamp(q) or nil
+    local flipStamp = (ownAt ~= nil and marketAt ~= nil)
+        and (marketAt < ownAt and marketAt or ownAt) or nil
+    local flipFresh = flip ~= nil and finiteClock and flipStamp ~= nil
+        and (now - flipStamp) <= fresh
+    local vendorFresh = vendor ~= nil and finiteClock and ownAt ~= nil
+        and (now - ownAt) <= fresh
+    local pick
+    if flipFresh and vendorFresh then
+        pick = (vendor.proven and vendor.profit >= flip.profit) and "vendor" or "flip"
+    elseif flipFresh then
+        pick = "flip"
+    elseif vendorFresh then
+        pick = "vendor"
+    else
         return nil, "stale"
     end
+    local stamp = pick == "flip" and flipStamp or ownAt
+    local marketOlder = pick == "flip" and marketAt < ownAt
     local chosen = pick == "flip" and flip or vendor
     local row = {
         itemId = item.itemId, kind = pick, profit = chosen.profit, buyout = buyout,
@@ -241,7 +256,8 @@ end
 --- then the larger profit; then the item id. Never a guildmate's figure or a delivered sales
 --- cell: a row holds neither.
 function R.before(a, b, key, dir)
-    if a.unconfirmed ~= b.unconfirmed then return not a.unconfirmed end
+    local au, bu = a.unconfirmed == true, b.unconfirmed == true
+    if au ~= bu then return not au end
     local field = SORT_FIELDS[key] or "profit"
     local desc = dir ~= "asc"
     if key == nil then desc = true end
@@ -266,15 +282,18 @@ end
 function R.lines(rows, now, held)
     local out, left, unproven = {}, {}, held == true
     for _, row in ipairs(rows or {}) do
-        local take = true
-        if row.kind == "vendor" and not row.proven then
+        local cap = whole(row.maxPrice, 1, 2 ^ 53)
+        local take = cap ~= nil
+        if take and row.kind == "vendor" and not row.proven then
             if unproven then take = false else unproven = true end
         end
-        local cap = whole(row.maxPrice, 1, 2 ^ 53)
-        if cap == nil then take = false end
         if take then
             local setAt = row.kind == "flip" and whole(row.marketAsOf, 1, 2 ^ 53) or nil
-            if setAt ~= nil and type(now) == "number" and setAt > now then setAt = nil end
+            local finiteNow = type(now) == "number" and now == now
+                and now ~= math.huge and now ~= -math.huge
+            if setAt ~= nil and (not finiteNow or setAt > now) and now ~= nil then
+                setAt = nil
+            end
             out[#out + 1] = { itemId = row.itemId, qty = 1, capCopper = cap,
                 basis = row.kind == "flip" and "market" or "manual", capSetAt = setAt,
                 suffix = row.suffix }

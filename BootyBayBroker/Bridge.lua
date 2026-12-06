@@ -2,7 +2,9 @@
 -- the price arbitration. The WORKFLOW_PLAN family it receives is WorkflowPlan.lua's.
 -- In: the desktop writes AppData.lua (and its live-slot copies) as BBB:LoadData calls:
 -- APP_INFO (consent policy and generation, every sync) and one PRICES chunk per realm
--- (a Classic grant, a Retail TTL window, or WoW Forever's continuous delivery).
+-- (a Classic grant, a Retail TTL window, or WoW Forever's continuous delivery); and, on a
+-- WoW Forever install holding no fresh delivery for its market, BootyBayBroker Data's prices
+-- (HoldPriceSnapshot, inside the load packagedPrices asks for).
 -- Out: Scanner.lua's exports, and RecordRealm's realm registry (every market this
 -- account plays, priced or not: the desktop's planners filter rows themselves).
 -- Invariants: every price read goes through currentBucket, which re-checks the window
@@ -223,13 +225,14 @@ end
 -- constants, memory) through the error handler in force before loadstring returns nil,
 -- and a hover runs under the client's global one.
 -- A chunk's run as loadDataChunk answers it: the value, nil and how many values it returned,
--- or nil and the fault.
+-- or nil and the fault. `name` names the chunk in its errors.
 local function chunkAnswer(ok, ...)
     if ok then return (...), nil, select("#", ...) end
     return nil, (...)
 end
 
-local function loadDataChunk(chunk)
+local function loadDataChunk(chunk, name)
+    name = name or "BBB-AppData"
     local env = setmetatable({}, {})
     local compiled, fn, err
     if loadstring then                       -- Lua 5.1 / LuaJIT (the WoW client)
@@ -241,10 +244,10 @@ local function loadDataChunk(chunk)
         if type(chunk) == "string" and chunk:byte(1) == 27 then
             return nil, "this chunk is precompiled, not source"
         end
-        compiled, fn, err = pcall(loadstring, chunk, "BBB-AppData")
+        compiled, fn, err = pcall(loadstring, chunk, name)
         if compiled and fn then setfenv(fn, env) end
     else                                     -- Lua 5.2+
-        compiled, fn, err = pcall(load, chunk, "BBB-AppData", "t", env)
+        compiled, fn, err = pcall(load, chunk, name, "t", env)
     end
     if not compiled then return nil, fn or "chunk did not compile" end
     if not fn then return nil, err or "chunk did not compile" end
@@ -252,11 +255,10 @@ local function loadDataChunk(chunk)
     return value, fault, count
 end
 
--- Index one realm's decoded payload. Only ever reached for the CURRENT realm (see
--- resolvePending), which is why there is no key comparison left here: the caller
--- has already decided this bucket is the one that will be read. `text`: the payload is a
+-- One realm's decoded payload as a bucket. `resident`, the bucket it replaces, lends a
+-- continuous payload with no by-day or variants key its tables. `text`: the payload is a
 -- delivered line's text, not a table (a paste).
-local function applyPrices(key, payload, text)
+local function priceBucket(payload, resident, text)
     -- `or {}` substitutes for nil only: any other wrong type sails through it and
     -- dies at the first ipairs.
     local fields = type(payload.fields) == "table" and payload.fields or {}
@@ -279,8 +281,8 @@ local function applyPrices(key, payload, text)
     if payload.deliveryMode == "continuous" and payload.gameVersion == "forever" then
         if type(payload.marketByDay) == "table" then
             byDay, byDayEnd = payload.marketByDay, payload.marketByDayEnd
-        elseif payload.marketByDay == nil and priceIndex[key] then
-            byDay, byDayEnd = priceIndex[key].marketByDay, priceIndex[key].marketByDayEnd
+        elseif payload.marketByDay == nil and resident then
+            byDay, byDayEnd = resident.marketByDay, resident.marketByDayEnd
             carried = byDay ~= nil
         end
         if type(payload.variants) == "table" then
@@ -288,16 +290,15 @@ local function applyPrices(key, payload, text)
             if type(payload.variantsLastSeen) == "table" then
                 lastSeen, lastSeenMemo = payload.variantsLastSeen, {}
             end
-        elseif payload.variants == nil and priceIndex[key] then
+        elseif payload.variants == nil and resident then
             -- A payload with no variants key (the paste record carries none) keeps the
             -- realm's resident tables; each variant figure is dated by its own instant.
-            local resident = priceIndex[key]
             variants, variantMemo = resident.variants, resident.variantMemo
             lastSeen, lastSeenMemo = resident.variantsLastSeen, resident.lastSeenMemo
             carried = carried or variants ~= nil or lastSeen ~= nil
         end
     end
-    priceIndex[key] = {
+    return {
         downloadTime = payload.downloadTime,
         -- Every table here is one delivered line's own (live.resident holds a slot's line
         -- only over such a bucket): false for a paste, and wherever tables were carried over.
@@ -336,6 +337,13 @@ local function applyPrices(key, payload, text)
         fieldCol = fieldCol,
         rows = index,
     }
+end
+
+-- Index one realm's decoded payload. Only ever reached for the CURRENT realm (see
+-- resolvePending), which is why there is no key comparison left here: the caller
+-- has already decided this bucket is the one that will be read.
+local function applyPrices(key, payload, text)
+    priceIndex[key] = priceBucket(payload, priceIndex[key], text)
 end
 
 -- Decode and index the pending chunk for `key`, if any. Returns the bucket or nil.
@@ -1656,14 +1664,17 @@ function BBB:ScanCollectionAllowed(region)
 end
 
 -- Is this a WoW Forever install the desktop app has written whose market lane it WITHHOLDS,
--- the key omitted (signed out, no generation, a grant in flight, or an addon manager's
--- placeholder over the floor), on a market a consented install would upload? Its sweeps are
--- KEPT HERE: the local store alone, marked, never exported (ReplicateScan.lua's kept visit,
--- ScanStore.lua StoreExport). Every unknown answers false, a raise included: a payload
--- still queued, an unreadable store, policy or floor, a policy refused for any reason but
--- "unsequenced", a market key that is anything but absent. With no policy in force only the
--- packaged placeholder refused over a valid floor opens it, and only where the policy the
--- floor recorded left the market absent or granted.
+-- the key omitted (its token unavailable, no generation, a grant in flight, a lane never
+-- decided, a desktop app never signed in, or an addon manager's placeholder over the floor; an
+-- explicit sign-out writes false), on a market a consented install
+-- would upload? Its sweeps are KEPT HERE: the local store alone, marked, never exported
+-- (ReplicateScan.lua's kept visit, ScanStore.lua StoreExport). Every unknown answers false, a
+-- raise included: a payload still queued, an unreadable store, policy or floor, a policy
+-- refused for any reason but "unsequenced", a market key that is anything but absent. Where
+-- the policy in force writes no lane, an accepted sequenced one (no generation and no lane
+-- key: a desktop app that has granted and revoked nothing) opens it while nothing has been
+-- refused since; else only the packaged placeholder refused over a valid floor does, where the
+-- policy the floor recorded left the market absent or granted.
 local function sweepKeptHere(self, region)
     if self:GetGameVersion() ~= "forever" or self:IsScanUploadSupported(region) ~= true then
         return false
@@ -1677,8 +1688,13 @@ local function sweepKeptHere(self, region)
     if floor ~= nil and not validSafeInteger(floor) then return false end
     if appInfoRefusal ~= nil and appInfoRefusal ~= "unsequenced" then return false end
     if self:MarketCollectionConsented() then return false end
+    local p = policy(self)
     if not self:CollectionPolicyUnwritten() then
-        return policy(self).marketCollectionEnabled == nil
+        return p.marketCollectionEnabled == nil
+    end
+    if appInfoRefusal == nil and floor ~= nil and p ~= nil
+        and validSafeInteger(p.policySequence) then
+        return true
     end
     if floor == nil or appInfoRefusal ~= "unsequenced" or not unsequencedBare then
         return false
@@ -1855,10 +1871,11 @@ end
 -- first instant NOT open. The stamp is held strictly (validExpiry), the clock only to
 -- positivity. And a HORIZON (BBB.PriceWindowMaxSeconds, shared with the scan-fresh
 -- lane): a window further away than a conforming desktop could write is refused, not
--- clamped, so one hand edit cannot make an entitlement permanent.
-local function windowIsOpen(self, bucket)
+-- clamped, so one hand edit cannot make an entitlement permanent. `now`, where the
+-- caller has already read the clock (packagedPrices.open), is that reading.
+local function windowIsOpen(self, bucket, now)
     if type(bucket) ~= "table" then return false end
-    local now = self:ServerNow()
+    now = now or self:ServerNow()
     if type(now) ~= "number" or now ~= now or now <= 0 then return false end
     local continuous = false
     if bucket.deliveryMode == "continuous" and bucket.gameVersion == "forever"
@@ -2107,16 +2124,238 @@ local function arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt, peerB
     return peer, false, true, buyout, fromScan
 end
 
+-- ── BootyBayBroker Data (WoW Forever) ───────────────────────────────────────
+-- BootyBayBroker Data, an addon of its own, is one LoadOnDemand folder a region
+-- (BootyBayBrokerData_US, BootyBayBrokerData_EU) whose Prices.lua hands this file one
+-- continuous chunk per faction house and each world's two houses (HoldPriceSnapshot). An
+-- install holding no fresh delivery for the market asks for it, standalone or not
+-- (packagedPrices.unserved): once a session, a frame after a settle names a US or EU faction
+-- key on WoW Forever, out of combat, with the kill switch on. A delivery that stops being
+-- fresh mid-session loads nothing until the next settle (a /reload at the latest). A hand-in
+-- counts only while that load runs; the realm's own house is decoded through the delivery's
+-- sandbox and bucket builder, and every string is let go. The bucket is read through
+-- currentBucket alone, whole, only where no fresh delivery is open and only until
+-- PriceWindowMaxSeconds past the build, which lets it go. Nothing of it passes through
+-- LoadData, APP_INFO or the saved variables, and it is file-local for priceIndex's reason.
+-- `asked`: the session's one load ran; `due`: a frame holds it; `fight`: combat holds it;
+-- `listening`: the fight's end is heard; `receiving`: the region whose folder is loading now;
+-- `held`: that load's hand-in, false once a call of another shape spent it.
+local packagedPrices = { asked = false, due = false, fight = false, listening = false,
+    receiving = nil, held = nil, bucket = nil, key = nil, builtAt = nil, FAULT = {} }
+
+-- When a build at `builtAt` stops pricing, or nil where the horizon cannot be read.
+function packagedPrices.ceiling(builtAt)
+    local horizon = BBB.PriceWindowMaxSeconds and BBB.PriceWindowMaxSeconds()
+    if type(builtAt) ~= "number" or type(horizon) ~= "number" or horizon ~= horizon then
+        return nil
+    end
+    return builtAt + horizon
+end
+
+-- Whether a build at `builtAt` may price at `now`: before its ceiling, and no further ahead
+-- of the clock than a delivery may sit.
+function packagedPrices.dated(builtAt, now)
+    local ceiling = packagedPrices.ceiling(builtAt)
+    return type(now) == "number" and now == now and ceiling ~= nil and now < ceiling
+        and builtAt <= now + MAX_DELIVERY_LEAD_SECONDS
+end
+
+-- A normal-ruleset WoW Forever faction key as the file's world map spells it, "us/<world>"
+-- with the world folded to lowercase ASCII letters and digits, its faction and the folder
+-- of its region; nil for any other key (Hardcore's `HC-US`, KR, TW, the goblin house).
+function packagedPrices.world(key)
+    if type(key) ~= "string" then return nil end
+    local region, realm, faction = key:match("^(%u%u)/(.+)%-(%a+)$")
+    if (region ~= "US" and region ~= "EU") or (faction ~= "Alliance" and faction ~= "Horde") then
+        return nil
+    end
+    return region:lower() .. "/" .. (realm:lower():gsub("[^a-z0-9]", "")), faction,
+        "BootyBayBrokerData_" .. region
+end
+
+-- The slowest regular WoW Forever delivery comes every 8 hours, so one not refreshed for a day
+-- means the app is not delivering, and the data file, rebuilt daily, is then at least as new.
+packagedPrices.FRESH_SECONDS = 26 * 3600
+
+-- Whether a delivered `bucket` is fresh: open, and fetched (downloadTime) less than
+-- FRESH_SECONDS from the clock either way, since a WoW Forever delivery has no expiry to end
+-- it. `now`, where the caller has read the clock, is that reading.
+function packagedPrices.fresh(self, bucket, now)
+    if type(bucket) ~= "table" then return false end
+    now = now or self:ServerNow()
+    local fetched = bucket.downloadTime
+    return windowIsOpen(self, bucket, now) and validSafeInteger(fetched)
+        and math.abs(now - fetched) < packagedPrices.FRESH_SECONDS
+end
+
+-- The one rule BootyBayBroker Data prices by: no fresh delivery for `key` is held.
+function packagedPrices.unserved(self, key, now)
+    local delivered = priceIndex[key]
+    if pendingPrices[key] ~= nil then delivered = resolvePending(self, key) or priceIndex[key] end
+    return not packagedPrices.fresh(self, delivered, now)
+end
+
+-- The folder this install asks for to price `key`, or nil: the kill switch, another edition,
+-- a key no house answers, a fresh delivery for that market.
+function packagedPrices.wanted(self, key)
+    if not priceDeliveryEnabled(self) then return nil end
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if not okVersion or version ~= "forever" then return nil end
+    local _, _, folder = packagedPrices.world(key)
+    if folder == nil or not packagedPrices.unserved(self, key) then return nil end
+    return folder
+end
+
+-- A `C_AddOns` member, or the global of the same name an older client has, or nil.
+function packagedPrices.api(member)
+    local ns = rawget(_G, "C_AddOns")
+    if type(ns) == "table" then
+        local ok, fn = pcall(function() return ns[member] end)
+        if ok and type(fn) == "function" then return fn end
+    end
+    local legacy = rawget(_G, member)
+    if type(legacy) == "function" then return legacy end
+    return nil
+end
+
+-- Whether the client names `folder` among its add-ons: an answer that is not MISSING.
+function packagedPrices.present(folder)
+    local info = packagedPrices.api("GetAddOnInfo")
+    if info == nil then return false end
+    local ok, name, _, _, _, reason = pcall(info, folder)
+    if not ok then return false end
+    name, reason = BBB.PlainValue(name), BBB.PlainValue(reason)
+    return name ~= nil and reason ~= "MISSING"
+end
+
+-- From SettlePrices with the key known, and from a fight's end: the session's one load of a
+-- folder the client names, a frame on, so a settle inside a hover compiles nothing there.
+function packagedPrices.settle(self, key)
+    if packagedPrices.asked or packagedPrices.due or packagedPrices.fight then return end
+    local folder = packagedPrices.wanted(self, key)
+    if not folder or not packagedPrices.present(folder) then return end
+    packagedPrices.due = true
+    if not BBB.ClientAfter(0, function() pcall(packagedPrices.load, self) end) then
+        packagedPrices.due = false
+    end
+end
+
+-- A hand-in's house that cannot be read: one line a session, on the AppData faults' latch
+-- under a key no AppData.lua name can take, and outside its cap.
+function packagedPrices.fault(self, err)
+    if type(BBB.NoteFault) == "function" then
+        BBB.NoteFault("data", scrubFault(err), "BootyBayBroker Data")
+    end
+    local faults = self._loadDataFaults
+    if type(faults) ~= "table" then
+        faults = {}
+        self._loadDataFaults = faults
+    end
+    if not self.Print or faults[packagedPrices.FAULT] then return end
+    faults[packagedPrices.FAULT] = true
+    self:Print(BBB.FormatLabel("CMD_FAULT_PACKAGED",
+        "BootyBayBroker Data could not be read (reported once): %s", scrubFault(err))
+        .. BBB.LocaleLabel("CMD_FAULT_REPORT", " — please report it at bootybaybroker.com."))
+end
+
+-- Keep `key`'s house of a hand-in, decoded as a delivery is, with no by-day line and no
+-- variants; true where one was kept. A build the clock puts outside its window is not decoded.
+function packagedPrices.keep(self, key, held)
+    local now = self:ServerNow()
+    if not packagedPrices.dated(held.builtAt, now) then return false end
+    local world, faction = packagedPrices.world(key)
+    local pair = world and held.worlds[world]
+    local house = type(pair) == "table" and pair[faction == "Alliance" and 1 or 2] or nil
+    local chunk = type(house) == "number" and held.houses[house] or nil
+    if type(chunk) ~= "string" then return false end
+    local payload, fault = loadDataChunk(chunk, "BBB-PriceData")
+    if fault == nil and (type(payload) ~= "table" or payload.deliveryMode ~= "continuous"
+        or payload.gameVersion ~= "forever" or payload.expiresAt ~= nil) then
+        fault = "not a continuous WoW Forever chunk"
+    end
+    local bucket
+    if fault == nil then
+        local ok, built = pcall(priceBucket, payload, nil, false)
+        if ok then bucket = built else fault = built end
+    end
+    if fault ~= nil then
+        packagedPrices.fault(self, fault)
+        return false
+    end
+    if next(bucket.rows) == nil or not windowIsOpen(self, bucket, now) then return false end
+    bucket.packaged = true
+    bucket.marketByDay, bucket.marketByDayEnd = nil, nil
+    bucket.variants, bucket.variantMemo = nil, nil
+    bucket.variantsLastSeen, bucket.lastSeenMemo = nil, nil
+    packagedPrices.bucket, packagedPrices.key = bucket, key
+    packagedPrices.builtAt = held.builtAt
+    return true
+end
+
+-- The session's one load, where the install still asks for it; in combat it waits for the
+-- fight's end. A load the client refused or that raised keeps nothing it ran.
+function packagedPrices.load(self)
+    packagedPrices.due = false
+    if packagedPrices.asked then return end
+    local key = sessionDataKey or primeDataKey(self)
+    local folder = packagedPrices.wanted(self, key)
+    if not folder then return end
+    if BBB.ClientInCombat() then
+        if not packagedPrices.listening and type(self.AddEventListener) == "function" then
+            packagedPrices.listening = pcall(self.AddEventListener, self, "PLAYER_REGEN_ENABLED",
+                "OnPackagedPricesCombatEnded")
+        end
+        packagedPrices.fight = packagedPrices.listening
+        return
+    end
+    local load = packagedPrices.api("LoadAddOn")
+    if load == nil then return end
+    packagedPrices.asked = true
+    packagedPrices.receiving, packagedPrices.held = folder:sub(-2):lower(), nil
+    local ok, loaded = pcall(load, folder)
+    if ok then loaded = BBB.PlainValue(loaded) end
+    local held = packagedPrices.held
+    packagedPrices.receiving, packagedPrices.held = nil, nil
+    if not (ok and loaded) or type(held) ~= "table" then return end
+    local okKeep, kept = pcall(packagedPrices.keep, self, key, held)
+    if not okKeep then
+        packagedPrices.fault(self, kept)
+    elseif kept then
+        self:NotifyPriceSourcesChanged()
+    end
+end
+
+-- The bucket where it may price `key` now: kept for that key, no fresh delivery for it held,
+-- inside PriceWindowMaxSeconds of the build (a build further ahead of the clock than a
+-- delivery may sit dates nothing), and open as a continuous delivery is. A build past its
+-- ceiling lets the bucket go; a fresh delivery only stands in front of it.
+function packagedPrices.open(self, key)
+    local bucket = packagedPrices.bucket
+    if bucket == nil or key ~= packagedPrices.key then return nil end
+    local now, builtAt = self:ServerNow(), packagedPrices.builtAt
+    local ceiling = packagedPrices.ceiling(builtAt)
+    if type(now) == "number" and ceiling ~= nil and now >= ceiling then
+        packagedPrices.bucket, packagedPrices.key, packagedPrices.builtAt = nil, nil, nil
+        return nil
+    end
+    if not packagedPrices.dated(builtAt, now) or not windowIsOpen(self, bucket, now)
+        or not packagedPrices.unserved(self, key, now) then
+        return nil
+    end
+    return bucket
+end
+
 -- The price bucket for the current realm, or nil, decoding the pending chunk on first
 -- use if SettlePrices never ran. THE ONE READ-ELIGIBILITY AND EXPIRY CHOKE POINT:
 -- every delivered-price route reaches the index through here (HasPrices, GetPriceRow,
 -- GetField and the money accessors, PriceWindowExpiresAt/Text, PriceSurfaceExpiresAt,
 -- ItemPriceQuote and ItemUnitValue through GetPriceRow, PricedItemIds, PriceVariantIds,
--- PriceVariantLastSeen, PriceMarketByDay and PriceMarketByDayHeld; test_entitlement's
--- every_price_surface_inherits_the_one_expiry_check enumerates them, and
--- test_market_by_day holds the last two), so pool and window checks live here, never at a
+-- PriceVariantLastSeen, PriceMarketByDay, PriceMarketByDayHeld and PackagedPricesOpen;
+-- test_entitlement's every_price_surface_inherits_the_one_expiry_check enumerates them, and
+-- test_market_by_day holds the by-day two), so pool and window checks live here, never at a
 -- surface. Only the current realm's chunk is decoded. An expired bucket stays resident
--- but unreadable.
+-- but unreadable. Where no fresh delivered bucket is open, a held BootyBayBroker Data bucket
+-- answers, whole, behind the same kill switch and pool gate.
 local function currentBucket(self)
     -- The kill switch here at the choke, before the pool memo (which caches success); read
     -- in place, since every priced item of a paint passes here.
@@ -2132,8 +2371,9 @@ local function currentBucket(self)
     -- live receive after the settle): resolvePending keeps the resident over an older one.
     local bucket = priceIndex[key]
     if pendingPrices[key] ~= nil then bucket = resolvePending(self, key) or priceIndex[key] end
-    if not windowIsOpen(self, bucket) then return nil end
-    return bucket
+    if not windowIsOpen(self, bucket) then return packagedPrices.open(self, key) end
+    if packagedPrices.bucket == nil then return bucket end
+    return packagedPrices.open(self, key) or bucket
 end
 
 -- Can this realm's surfaces draw ANY figure now, from any source? An open scan window
@@ -2270,7 +2510,8 @@ end
 -- Decode the current realm's pending chunk and release every other one; from
 -- Core:OnEnable at PLAYER_LOGIN, the first point the key can match the desktop's. Not
 -- from RecordRealm, which returns early without market consent: delivery is a
--- separate axis.
+-- separate axis. Once the key is known it also asks for BootyBayBroker Data
+-- (packagedPrices.settle).
 function BBB:SettlePrices()
     local key = primeDataKey(self)
     resolvePending(self, key or dataKey(self))
@@ -2281,6 +2522,7 @@ function BBB:SettlePrices()
     local first = not pricesSettled
     pricesSettled = true
     if first then live.api.tell() end
+    pcall(packagedPrices.settle, self, key)
     -- On WoW Forever this realm's other-ruleset twin survives: a ruleset corrected after
     -- login re-settles under it (Core.lua ResetRulesetIdentity). At most one string.
     local twin, held
@@ -2300,12 +2542,19 @@ function BBB:PricesSettled()
     return pricesSettled and sessionDataKey ~= nil and pendingPrices[sessionDataKey] == nil
 end
 
--- When one of the player's own sources next stops answering by the clock (the delivered
--- window, the own scan's), or nil where neither is finite or this realm's prices are not
--- settled. Another player's shared scan is left out. Decodes nothing.
+-- When one of the sources the public price call answers from next stops answering by the
+-- clock (the delivered window, BootyBayBroker Data's ceiling, the own scan's), or nil where
+-- none is finite or this realm's prices are not settled. Another player's shared scan is
+-- left out. Decodes nothing.
 function live.api.endsAt(self)
     if not priceDeliveryEnabled(self) or not self:PricesSettled() then return nil end
     local earliest = self:PriceWindowExpiresAt()
+    local open = self:PackagedPricesOpen()
+    local horizon = BBB.PriceWindowMaxSeconds and BBB.PriceWindowMaxSeconds()
+    if open and type(horizon) == "number" and horizon == horizon then
+        local ceiling = packagedPrices.builtAt + horizon
+        if earliest == nil or ceiling < earliest then earliest = ceiling end
+    end
     local scanned = scanWindowEnd(self)
     if scanned and (earliest == nil or scanned < earliest) then earliest = scanned end
     return earliest
@@ -2572,7 +2821,9 @@ end
 --                                out, and whether it is the player's own sweep;
 --   variantExact                 the answer is the price variant `variant` names;
 --   scanLevel                    the sweep's own level for the item where it set its
---                                min buyout aside (ScanPriceFor), nil for a variant's row.
+--                                min buyout aside (ScanPriceFor), nil for a variant's row;
+--   packaged                     true where the delivered half is BootyBayBroker Data's,
+--                                else nil.
 -- The window returns come back even when this item has no row ("no window" differs
 -- from "not in the data"). A scan- or peer-only draw has no delivered half. An item no
 -- figure can describe (UNPRICEABLE_ITEM_IDS) answers like an unlisted one.
@@ -2605,7 +2856,7 @@ function BBB:GetPriceRow(itemId, variant)
             return exact, VARIANT_FIELDS, nil, bucket.downloadTime, bucket.observedAt,
                 exactBuyout, false, scanAt, scanEndsAt, true, scanOpen and true or false,
                 exactAt, true, scanContinuous and true or false, false, peerAt, peerEndsAt,
-                peerOpen, peerFrom, exactBuyout, false, true, nil
+                peerOpen, peerFrom, exactBuyout, false, true, nil, bucket.packaged == true or nil
         end
     end
     local buyout, fromScan, fromPeer, row = nil, false, false, nil
@@ -2624,7 +2875,7 @@ function BBB:GetPriceRow(itemId, variant)
         bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
-        ownBuyout, ownFromScan, false, scanLevel
+        ownBuyout, ownFromScan, false, scanLevel, bucket.packaged == true or nil
 end
 
 -- A continuous WoW Forever chunk may also carry `variantsLastSeen = { [itemId] =
@@ -2777,11 +3028,45 @@ function BBB:PriceMarketByDayHeld()
 end
 
 -- When the current realm's delivered prices were observed, or nil: the stamp a peer ask
--- names as "what I already hold" (PeerPrices.lua). A stamp, never a figure.
+-- names as "what I already hold" (PeerPrices.lua). A stamp, never a figure. Nil for
+-- BootyBayBroker Data's bucket, whose newest row would refuse every whole-house scan a peer
+-- holds.
 function BBB:DeliveredObservedAt()
     local bucket = currentBucket(self)
-    if not bucket then return nil end
+    if not bucket or bucket.packaged then return nil end
     return deliveredStamp(self, bucket)
+end
+
+--- Whether BootyBayBroker Data prices this realm now (currentBucket answers its bucket), and
+--- when its newest reading was observed, or nil. A stamp, never a figure, for the sentences
+--- that name the source as a whole.
+function BBB:PackagedPricesOpen()
+    local ok, bucket = pcall(currentBucket, self)
+    if not ok or type(bucket) ~= "table" or bucket.packaged ~= true then return false end
+    return true, deliveredStamp(self, bucket)
+end
+
+--- Hold BootyBayBroker Data's hand-in for the load this file asked for (packagedPrices):
+--- `{ v = 1, region = "<us|eu>", builtAt = <seconds>, worlds = { ["<region>/<folded world>"]
+--- = { <Alliance house>, <Horde house> } }, houses = { "<chunk>", ... } }`. Only while that
+--- load runs, and only its first call: one of another version, region or shape is held as
+--- nothing. Answers nothing.
+function BBB:HoldPriceSnapshot(snapshot)
+    local region = packagedPrices.receiving
+    if region == nil or packagedPrices.held ~= nil then return end
+    packagedPrices.held = false
+    if type(snapshot) == "table" and snapshot.v == 1 and snapshot.region == region
+        and validSafeInteger(snapshot.builtAt) and type(snapshot.worlds) == "table"
+        and type(snapshot.houses) == "table" then
+        packagedPrices.held = snapshot
+    end
+end
+
+-- A fight held the session's BootyBayBroker Data load: ask again, a frame on.
+function BBB:OnPackagedPricesCombatEnded()
+    if not packagedPrices.fight then return end
+    packagedPrices.fight = false
+    packagedPrices.settle(self, sessionDataKey or primeDataKey(self))
 end
 
 --- Whether the current realm's delivered prices carry the sold per day estimate at all: the
@@ -2884,9 +3169,18 @@ end
 -- source, the third whether any source is open at all. The bag line, the one persistent
 -- price surface, arms one callback for it that recomputes: waking early costs a
 -- recompute, waking late left a closed source's figure on screen for hours. Each half
--- resolves through its own choke.
+-- resolves through its own choke. BootyBayBroker Data's ceiling is a deadline, and beside
+-- it alone a fourth return, true: the data's ages keep counting before it.
 function BBB:PriceSurfaceExpiresAt()
     local delivered = self:PriceWindowExpiresAt()
+    local bucket, packaged
+    if delivered == nil then
+        bucket = currentBucket(self)
+        if type(bucket) == "table" and bucket.packaged == true then
+            delivered = packagedPrices.ceiling(packagedPrices.builtAt)
+            packaged = delivered ~= nil
+        end
+    end
     local scanOpen, scanned, scanContinuous = scanSourceState(self)
     -- The peer source's window is always finite (live lanes § 3), so it is a third
     -- candidate for the earliest deadline on every edition, Forever included.
@@ -2894,13 +3188,15 @@ function BBB:PriceSurfaceExpiresAt()
     local earliest = delivered
     if scanned and (earliest == nil or scanned < earliest) then earliest = scanned end
     if peerEnds and (earliest == nil or peerEnds < earliest) then earliest = peerEnds end
-    if earliest then return earliest, false, true end
+    if earliest then
+        if packaged then return earliest, false, true, true end
+        return earliest, false, true
+    end
 
     -- Why there is no deadline: nil can be a transiently unreadable finite source (the
     -- bag line keeps its fallback poll), true an open-ended source with nothing to poll.
     -- With no source open at all nothing is drawn, and a source opening is announced
     -- (NotifyPriceSourcesChanged, the scan snapshot's listeners).
-    local bucket = currentBucket(self)
     local openEnded = continuousDelivery(self, bucket) or (scanOpen and scanContinuous)
     return nil, openEnded and true or false, bucket ~= nil or scanOpen or peerOpen == true
 end
@@ -3146,7 +3442,12 @@ end
 ---   zero, no buyout leading, a market value, and the row's own stamp at or before now;
 --- * `variantExact` — the figures are the delivered row of the price variant `variant`
 ---   names (GetPriceRow's rule), dated by that row's own instant and judged by no row
----   verdict; false where the quote is the base item's.
+---   verdict; false where the quote is the base item's;
+--- * `packaged` — true where the delivered half is BootyBayBroker Data's, else absent:
+---   `market`, the row's cells, and `buyout` and `ownBuyout` wherever neither the player's
+---   sweep nor a peer's scan leads them. Shown and named as a delivery's, never the player's
+---   own where a rule says so (MarketDeals.lua, PriceAlerts.lua). A sweep of the player's
+---   newer than its row is judged by that row's confidence-0 bound alone.
 --- NIL EXACTLY WHEN NO SOURCE IS OPEN; an open source that prices neither figure
 --- answers a quote with both nil ("no price for this item" differs from "no prices
 --- here now").
@@ -3160,7 +3461,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
         fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan, variantExact,
-        scanLevel = self:GetPriceRow(itemId, variant)
+        scanLevel, packaged = self:GetPriceRow(itemId, variant)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     local quote = into
     if type(quote) == "table" then
@@ -3176,6 +3477,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.soldPerDayTier = nil
         quote.trend1d, quote.trend3d, quote.trend7d = nil, nil, nil
         quote.variantExact = variantExact == true
+        quote.packaged = packaged == true or nil
         quote.ownBuyout, quote.ownFromScan, quote.ownSource, quote.ownAsOf = nil, false, nil, nil
         quote.buyoutUnsupported, quote.ownBuyoutUnsupported = false, false
         quote.marketUnsupported = false
@@ -3190,6 +3492,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
             fromPeer = false,
             notListed = false,
             variantExact = variantExact == true,
+            packaged = packaged == true or nil,
             ownFromScan = false,
             buyoutUnsupported = false,
             ownBuyoutUnsupported = false,
@@ -3259,13 +3562,23 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     -- A row nothing lists now judged listings that are gone: a buyout beside it is a
     -- newer reading of the house, held to the bound alone.
     local disputed = disagrees and not quote.notListed
+    -- The player's own sweep newer than a BootyBayBroker Data row supersedes the listings that
+    -- row judged: only the item's confidence-0 bound holds it.
+    local scanFloor, scanDisputed = boundFloor, disputed
+    if packaged and (itemObservedAt == nil
+        or (quoteStamp(scanAt) ~= nil and scanAt > itemObservedAt)) then
+        scanFloor, scanDisputed = confidence == 0 and boundFloor or nil, false
+    end
     if boundFloor or disagrees then
         local market = quote.market
         quote.marketUnsupported = marketUnsupported(market, boundFloor, disagrees,
             quote.notListed)
-        quote.buyoutUnsupported = buyoutUnsupported(quote.buyout, market, boundFloor, disputed)
-        quote.ownBuyoutUnsupported = buyoutUnsupported(quote.ownBuyout, market, boundFloor,
-            disputed)
+        local floor, dispute = boundFloor, disputed
+        if quote.fromScan then floor, dispute = scanFloor, scanDisputed end
+        quote.buyoutUnsupported = buyoutUnsupported(quote.buyout, market, floor, dispute)
+        floor, dispute = boundFloor, disputed
+        if quote.ownFromScan then floor, dispute = scanFloor, scanDisputed end
+        quote.ownBuyoutUnsupported = buyoutUnsupported(quote.ownBuyout, market, floor, dispute)
     end
     -- Each reading's figure is judged against that reading's own level, never another's:
     -- the delivered row's against its market value, the sweep's against its own listings.
@@ -3273,7 +3586,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     if quote.fromPeer then
         if quote.ownFromScan then
             quote.ownBuyoutFarUnder, quote.ownBuyoutLevel = sweepFarUnder(self, itemId, quote,
-                quote.ownBuyout, scanLevel, boundFloor, disputed)
+                quote.ownBuyout, scanLevel, scanFloor, scanDisputed)
         elseif deliveredContinuous then
             quote.ownBuyoutFarUnder = farUnder(self, itemId, quote, quote.ownBuyout, confidence,
                 flags)
@@ -3286,7 +3599,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         end
     elseif quote.fromScan then
         quote.buyoutFarUnder, quote.buyoutLevel = sweepFarUnder(self, itemId, quote,
-            quote.buyout, scanLevel, boundFloor, disputed)
+            quote.buyout, scanLevel, scanFloor, scanDisputed)
         quote.ownBuyoutFarUnder, quote.ownBuyoutLevel = quote.buyoutFarUnder, quote.buyoutLevel
     elseif deliveredContinuous then
         quote.buyoutFarUnder = farUnder(self, itemId, quote, quote.buyout, confidence, flags)

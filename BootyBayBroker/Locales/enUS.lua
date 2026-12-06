@@ -910,6 +910,12 @@ L["CMD_STATUS_PRICES_SCAN_CONTINUOUS"] = "in-game prices: %s from your own scan"
 -- ("10 m ago", "just now"; UI_AGE_AGO's word order). Never a time left: these prices do
 -- not expire. The whole row stays within 150 characters with a display qualifier on it.
 L["CMD_STATUS_PRICES_CONTINUOUS_AGED"] = "in-game prices: %s, delivered, newest %s"
+-- The same two forms for BootyBayBroker Data's WoW Forever prices, where the desktop app
+-- holds no current prices for the realm: the addon's name is the source, and nothing here may
+-- say "delivered". The same substitutions in the same order (realm key, then the newest
+-- reading's age). The player's own scan keeps its own row under it.
+L["CMD_STATUS_PRICES_PACKAGED"] = "in-game prices: %s, from BootyBayBroker Data"
+L["CMD_STATUS_PRICES_PACKAGED_AGED"] = "in-game prices: %s, from BootyBayBroker Data, newest %s"
 -- The same report when nothing was delivered but the player's own auction-house sweep is
 -- still pricing this realm. The same two substitutions in the same order (realm key, time
 -- left). "from your own scan" is why this is its own key: the player needs to know the
@@ -1556,12 +1562,13 @@ L["CMD_NAMES_LOCALE_CAP"] = "Item names for %s are not recorded: %d languages is
 -- runs the MODERN auction house, where the panel stands down silently.
 L["CMD_AH_MODERN_CUE"] = ". See /bbb status."
 
--- ── The addon's four player-facing fault lines ──────────────────────────────
+-- ── The addon's five player-facing fault lines ──────────────────────────────
 --
 -- Each names a failure the player did not cause and cannot diagnose. CMD_FAULT_REPORT is
--- the next action, appended to all four (and to Core.lua's startup step and the
--- /bbb tasks ack failure). CMD_FAULT_APPDATA's second slot is a scrubbed Lua error:
--- Bridge.lua drops the parser's `near '<token>'` tail, since that token can be a price.
+-- the next action, appended to all five (and to Core.lua's startup step and the
+-- /bbb tasks ack failure). CMD_FAULT_APPDATA's second slot and CMD_FAULT_PACKAGED's one
+-- are a scrubbed Lua error: Bridge.lua drops the parser's `near '<token>'` tail, since
+-- that token can be a price.
 L["CMD_FAULT_REPORT"] = " — please report it at bootybaybroker.com."
 -- A startup step that raised, in chat: the first of a load, by its name, with the error
 -- itself left to /bbb status. %s is the step's name, which is not translated.
@@ -1569,6 +1576,8 @@ L["CMD_FAULT_STARTUP"] = "Startup step %s failed. See /bbb status."
 -- What /bbb's fault boundary names when the fault has no text of its own.
 L["CMD_FAULT_UNNAMED"] = "An unnamed fault"
 L["CMD_FAULT_APPDATA"] = "AppData %s could not be read (reported once): %s"
+-- BootyBayBroker Data's prices for this realm, which another addon of ours hands over.
+L["CMD_FAULT_PACKAGED"] = "BootyBayBroker Data could not be read (reported once): %s"
 L["CMD_FAULT_OWNER_READ"] = "Owner list read failed (reported once): %s"
 -- The two listener lines say what broke and where to report it. Collectors.lua prints
 -- each at most once per (event, method) key, but the line does not say so.
@@ -5794,13 +5803,15 @@ L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character's gold is add
 -- sweeps and its guild's (scans guildmates share in game) price it, Retail (its own
 -- scans price it and go to no one, the guild included, so "nothing is shared"), or no
 -- scan lane at all. "Uploaded" is what the desktop app does with scans; scans shared
--- with the guild travel in game and are not uploads.
+-- with the guild travel in game and are not uploads. STATUS_STANDALONE_PACKAGED is the
+-- first one where BootyBayBroker Data's WoW Forever prices also price the realm.
 -- CMD_CHAR_STANDALONE_GOLD and CMD_BMAH_STANDALONE replace the unwritten-settings wait on
 -- /bbb characters and /bbb bmah. The first scopes the /bbb characters list: gold for each
 -- character, and bags and auctions only while the app is in use (the Dashboard keeps
 -- them on this computer either way). Black Market data is RECORDED only when the app is
 -- in use, never "shared with" the app: a standalone install captures none of it.
 L["STATUS_STANDALONE"] = "Running without the desktop app: prices come from your scans and your guild's, and nothing is uploaded"
+L["STATUS_STANDALONE_PACKAGED"] = "Running without the desktop app: prices come from BootyBayBroker Data, your scans and your guild's, and nothing is uploaded"
 L["STATUS_STANDALONE_RETAIL"] = "Running without the desktop app: prices come from your own scans, and nothing is shared"
 L["STATUS_STANDALONE_NO_SCAN"] = "Running without the desktop app: nothing is shared"
 L["CMD_CHAR_STANDALONE_GOLD"] = "This list keeps each character's gold on this computer;"
@@ -5947,9 +5958,12 @@ L["MARKET_META_NAMES_ONE"] = "%s name loading"
 -- and its age, then the items no source can price.
 L["MARKET_STAMP_HEAD"] = "Where these prices come from"
 -- The hover's source names, each heading its own line with that source's count beside it
--- and its age under it: the prices the desktop app delivered, the player's own scan, and a
--- guildmate's scan (%s the guildmate's name). Labels, so each opens on a capital.
+-- and its age under it: the prices the desktop app delivered, BootyBayBroker Data's WoW
+-- Forever prices (where the desktop app holds no current prices for the realm; the addon's name,
+-- never translated), the player's own scan, and a guildmate's scan (%s the guildmate's
+-- name). Labels, so each opens on a capital.
 L["MARKET_SOURCE_DELIVERED"] = "Delivered"
+L["MARKET_SOURCE_PACKAGED"] = "BootyBayBroker Data"
 L["MARKET_SOURCE_SCAN"] = "Your scan"
 L["MARKET_SOURCE_PEER"] = "%s's scan"
 -- The age under a source whose items each carry their own (WoW Forever's): its newest and

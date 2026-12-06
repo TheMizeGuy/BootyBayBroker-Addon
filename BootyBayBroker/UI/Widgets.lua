@@ -10208,6 +10208,9 @@ end
 --     surface that re-arms in its repaint.
 --   * `ownAges` (true): the surface moves its own ages, so an open-ended source, which
 --     has nothing else to retract, arms nothing here.
+--   * A DEADLINE WHOSE SOURCE'S AGES STILL COUNT (the accessor's fourth return, true:
+--     BootyBayBroker Data's ceiling) keeps the coarse tick beside it, unless `ownAges`,
+--     and a hide owes the show a repaint as a tick does.
 --   * NO SOURCE OPEN AT ALL (the accessor's third return, false) arms no tick: there is
 --     no figure to retract, and the announcement of a source opening repaints the owner.
 -- Answers true when a repaint is scheduled (or already was).
@@ -10275,6 +10278,7 @@ end
 -- (whose deadline is unknown, or measured on every tick) and for an owner waiting on a
 -- source to open, whose show repaints as a tick would. nil when nothing was armed.
 local function owedAtHide(state)
+    if state.counting and state.ticking then return false end
     if state.pending and state.pending.live then return state.pending.deadline end
     if state.ticking then return state.ticking.deadline or false end
     if state.awaitingSource then return false end
@@ -10427,11 +10431,13 @@ function UI.ArmPriceRetraction(owner, repaint, ownAges)
     -- A fresh arm supersedes whatever an earlier hide left owed.
     state.owed = nil
     state.awaitingSource = nil
-    local deadline, openEnded, anyOpen
+    local deadline, openEnded, anyOpen, counting
     if type(BBB.PriceSurfaceExpiresAt) == "function" then
-        local ok, d, o, a = pcall(BBB.PriceSurfaceExpiresAt, BBB)
-        if ok then deadline, openEnded, anyOpen = d, o, a end
+        local ok, d, o, a, c = pcall(BBB.PriceSurfaceExpiresAt, BBB)
+        if ok then deadline, openEnded, anyOpen, counting = d, o, a, c end
     end
+    local ages = counting == true and ownAges ~= true
+    state.counting = ages or nil
     local now = retractionNow()
     if deadline == nil and not openEnded and anyOpen == false and wireSourceWake() then
         -- No source open, so no figure to retract and nothing to poll for: the source
@@ -10470,7 +10476,10 @@ function UI.ArmPriceRetraction(owner, repaint, ownAges)
         return fallbackTick(owner, state, deadline)
     end
     local pending = state.pending
-    if pending and pending.live and pending.deadline <= deadline then return true end
+    if pending and pending.live and pending.deadline <= deadline then
+        if ages then fallbackTick(owner, state, nil) end
+        return true
+    end
     local mine = { deadline = deadline, live = true }
     local after = BBB.ClientAfter
     if type(after) == "function" and after(delay, function()
@@ -10483,9 +10492,11 @@ function UI.ArmPriceRetraction(owner, repaint, ownAges)
     end) then
         standDownRetraction(state)
         state.pending = mine
+        if ages then fallbackTick(owner, state, nil) end
         return true
     end
     standDownRetraction(state)
+    if ages then return fallbackTick(owner, state, nil) end
     return fallbackTick(owner, state, deadline)
 end
 

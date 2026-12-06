@@ -1067,10 +1067,11 @@ end
 
 -- The green verdict of a standalone install, or nil elsewhere; /bbb status and the
 -- auction panel show it in place of "collection is on". One sentence per what the
--- client can do: its own scans and its guild's price it (and nothing is uploaded); a
--- Retail scan prices it and goes nowhere, the guild included (RetailOwnScanMarket), said
--- only where that scan can run (an auction house not known unscannable); anything else
--- claims nothing about prices. No sentence sends a player to the website.
+-- client can do: its own scans and its guild's price it (and nothing is uploaded), with
+-- BootyBayBroker Data where it prices it (Bridge.lua PackagedPricesOpen); a Retail scan
+-- prices it and goes nowhere, the guild included (RetailOwnScanMarket), said only where
+-- that scan can run (an auction house not known unscannable); anything else claims
+-- nothing about prices. No sentence sends a player to the website.
 function BBB:StandaloneStatusText()
     if not (self.IsStandalone and self:IsStandalone()) then return nil end
     if self.StartScan and type(self.RetailOwnScanMarket) == "function" then
@@ -1087,6 +1088,11 @@ function BBB:StandaloneStatusText()
         end
     end
     if self:IsScanUploadSupported() then
+        if loginNote.packagedOpen(self) then
+            return BBB.LocaleLabel("STATUS_STANDALONE_PACKAGED",
+                "Running without the desktop app: prices come from BootyBayBroker Data, your"
+                .. " scans and your guild's, and nothing is uploaded")
+        end
         return BBB.LocaleLabel("STATUS_STANDALONE",
             "Running without the desktop app: prices come from"
             .. " your scans and your guild's, and nothing is uploaded")
@@ -1130,7 +1136,7 @@ end
 -- How a scan of the player's own prices the tooltips here: "opens" where the house is
 -- swept when it opens, "press" where the sweep waits for Scan now (Retail by default), nil
 -- where no sweep can price a tooltip line (a realm with no market, prices switched off,
--- the line hidden).
+-- the line hidden) or where BootyBayBroker Data already prices them.
 local function loginNoteScan(self)
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or type(self.GetLastScanAt) ~= "function" then
         return nil
@@ -1140,6 +1146,7 @@ local function loginNoteScan(self)
         local ok, value = pcall(self[name], self)
         return ok and value or nil
     end
+    if answer("PackagedPricesOpen") == true then return nil end
     if answer("HasSweepLane") ~= true or answer("ScanSweepAllowed") ~= true
         or answer("IsAuctionHouseScannable") ~= true then
         return nil
@@ -2252,6 +2259,10 @@ function loginNote.observedAge(self)
         local ok, at = pcall(self.DeliveredObservedAt, self)
         if ok and type(at) == "number" then newest = at end
     end
+    if newest == nil then
+        local open, at = loginNote.packagedOpen(self)
+        if open then newest = at end
+    end
     if type(self.ScanPriceWindowText) == "function" and type(self.GetLastScanAt) == "function" then
         local okOpen, window, _, continuous = pcall(self.ScanPriceWindowText, self)
         if okOpen and (window ~= nil or continuous == true) then
@@ -2262,6 +2273,15 @@ function loginNote.observedAge(self)
     if newest == nil then return nil end
     local ok, age = pcall(self.AgeSinceText, self, newest)
     return ok and type(age) == "string" and age or nil
+end
+
+-- Whether BootyBayBroker Data prices this realm now, and when its newest reading was
+-- observed, or nil (Bridge.lua PackagedPricesOpen).
+function loginNote.packagedOpen(self)
+    if type(self.PackagedPricesOpen) ~= "function" then return false end
+    local ok, open, at = pcall(self.PackagedPricesOpen, self)
+    if not (ok and open == true) then return false end
+    return true, type(at) == "number" and at or nil
 end
 
 -- Whether any open source prices this realm now, under the kill switch and the realm's
@@ -2324,6 +2344,19 @@ local function continuousDeliveryText(self)
     end
     return BBB.FormatLabel("CMD_STATUS_PRICES_CONTINUOUS", "in-game prices: %s, delivered",
         displayRealmKey(self))
+end
+
+-- The same row for BootyBayBroker Data's prices, named as such and never as delivered,
+-- with how old their newest reading is (`at`) where that reads.
+local function packagedStatusText(self, at)
+    local okAge, age = false, nil
+    if type(at) == "number" then okAge, age = pcall(self.AgeSinceText, self, at) end
+    if okAge and type(age) == "string" then
+        return BBB.FormatLabel("CMD_STATUS_PRICES_PACKAGED_AGED",
+            "in-game prices: %s, from BootyBayBroker Data, newest %s", displayRealmKey(self), age)
+    end
+    return BBB.FormatLabel("CMD_STATUS_PRICES_PACKAGED",
+        "in-game prices: %s, from BootyBayBroker Data", displayRealmKey(self))
 end
 
 -- How long the desktop app keeps fetching a Retail realm after its registry row was last
@@ -3507,12 +3540,18 @@ function slash.statusReport(self)
             local okWindow, window, windowHasRows, continuousDelivery =
                 pcall(self.PriceWindowText, self)
             if not okWindow then window, windowHasRows, continuousDelivery = nil, nil, nil end
+            -- BootyBayBroker Data's prices answer as a continuous delivery does, and have
+            -- their own row; the player's own scan keeps its row beside it.
+            local packaged, packagedAt = false, nil
+            if continuousDelivery and windowHasRows then
+                packaged, packagedAt = loginNote.packagedOpen(self)
+            end
             -- The player's own scan-fresh source, asked only where the delivered
             -- window holds no rows: otherwise this would say "none right now" over
             -- tooltips drawn from the sweep just run. A delivered window with rows
             -- keeps its sentence (the arbitration is per item).
             local scanWindow, continuousScan
-            if not ((window or continuousDelivery) and windowHasRows) then
+            if packaged or not ((window or continuousDelivery) and windowHasRows) then
                 local okScan, text, _, continuous = pcall(self.ScanPriceWindowText, self)
                 if okScan then
                     scanWindow, continuousScan = text, continuous
@@ -3533,7 +3572,17 @@ function slash.statusReport(self)
             if not window and not continuousDelivery and not scanWindow and not continuousScan then
                 peerText = slash.peerPricesText(self)
             end
-            if continuousDelivery and windowHasRows then
+            if packaged then
+                prices[#prices + 1] = preferenceQualifier(packagedStatusText(self, packagedAt))
+                if continuousScan then
+                    prices[#prices + 1] = BBB.FormatLabel("CMD_STATUS_PRICES_SCAN_CONTINUOUS",
+                        "in-game prices: %s from your own scan", displayRealmKey(self))
+                elseif scanWindow then
+                    prices[#prices + 1] = BBB.FormatLabel("CMD_STATUS_PRICES_SCAN",
+                        "in-game prices: %s from your own scan for another %s",
+                        displayRealmKey(self), scanWindow)
+                end
+            elseif continuousDelivery and windowHasRows then
                 prices[#prices + 1] = preferenceQualifier(continuousDeliveryText(self))
             elseif continuousScan then
                 prices[#prices + 1] = preferenceQualifier(

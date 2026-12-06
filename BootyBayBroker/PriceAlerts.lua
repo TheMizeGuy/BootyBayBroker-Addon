@@ -2,8 +2,8 @@
 -- Mainline manifest alone lists this file). A star puts an item on this market's Starred
 -- list; a line under it or over it raises one toast (UI/AlertToast.lua) when a NEW figure of
 -- the player's own crosses it: a delivery landing (a live slot, a paste), the player's own
--- scan, or a listing the auction house showed (AHSeen.lua). A guildmate's figure never
--- fires one, nothing is judged on a timer, and a line fires once per crossing: the side it
+-- scan, or a listing the auction house showed (AHSeen.lua). A guildmate's figure and one
+-- BootyBayBroker Data carried never fire one, nothing is judged on a timer, and a line fires once per crossing: the side it
 -- last stood on is kept with it. Nothing here moves money, searches, prints or plays a sound.
 --
 --   BBB:AlertItemKey(itemId, variant) -> key       "<id>", or "<id>:<variant>" for a WoW
@@ -106,6 +106,9 @@ function A.parse(raw)
     if above ~= "" then
         entry.above = A.whole(above, 1, A.moneyMax())
         if entry.above == nil then return nil end
+    end
+    if entry.below ~= nil and entry.above ~= nil and entry.below >= entry.above then
+        return nil
     end
     if at ~= "" then
         entry.at = A.whole(at, 1, A.STAMP_MAX - 1)
@@ -238,7 +241,8 @@ end
 -- answers it: `copper, at, view, basis`, where `view` carries what PriceAgeText words its
 -- source and age by and `basis` is "buyout" or "market". Another player's scan is left
 -- out wherever it leads; a variant answers its own figure or nothing. Nil where nothing of
--- the player's own prices the item, or its figure cannot be dated.
+-- the player's own prices the item, where BootyBayBroker Data's figure would, or where its
+-- figure cannot be dated.
 function A.own(self, id, variant)
     local read = self.ItemUnitValue
     if not A.callable(read) then return nil end
@@ -268,6 +272,7 @@ function A.own(self, id, variant)
     end
     copper = A.whole(copper, 1, A.STAMP_MAX - 1)
     if copper == nil or source == nil or source == "peer" then return nil end
+    if quote.packaged == true and not fromScan then return nil end
     local at = A.stamp(asOf)
     local fetchedAt = A.stamp(quote.fetchedAt)
     if at == nil and source == "delivered" then at = fetchedAt end
@@ -538,7 +543,10 @@ function shared.ageText(crossing)
     if type(crossing) ~= "table" then return nil end
     if crossing.seen then
         local now = BBB:ServerNow()
-        if type(now) ~= "number" or now < crossing.at then return nil end
+        if type(now) ~= "number" or now ~= now or now == math.huge or now == -math.huge
+            or now < crossing.at then
+            return nil
+        end
         local age = BBB.AgeAgoText(now - crossing.at, { units = 1 })
         if type(age) ~= "string" then return nil end
         return BBB.FormatLabel("TOOLTIP_SEEN", "seen at the auction house · %s", age)

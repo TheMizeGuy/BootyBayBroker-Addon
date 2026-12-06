@@ -186,6 +186,9 @@ end
 
 -- The stamp hover's source words, each the label of its own line.
 TEXT.sourceDelivered = function() return label("MARKET_SOURCE_DELIVERED", "Delivered") end
+TEXT.sourcePackaged = function()
+    return label("MARKET_SOURCE_PACKAGED", "BootyBayBroker Data")
+end
 TEXT.sourceScan = function() return label("MARKET_SOURCE_SCAN", "Your scan") end
 
 function TEXT.sourcePeer(name)
@@ -4717,7 +4720,10 @@ function F.stampBody(view, tip)
             F.tipSource(tip, fetched and UI.OpenOnCapital(fetched) or TEXT.sourceDelivered(),
                 deliveredRows, nil)
         else
-            F.tipSource(tip, TEXT.sourceDelivered(), deliveredRows, F.sourceAge(entry))
+            -- BootyBayBroker Data's prices read as a continuous delivery: named here.
+            local name = F.answers("PackagedPricesOpen") and TEXT.sourcePackaged()
+                or TEXT.sourceDelivered()
+            F.tipSource(tip, name, deliveredRows, F.sourceAge(entry))
         end
     end
     local scan = perSource.scan
