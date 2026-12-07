@@ -73,8 +73,10 @@ local PICKUP_CALL = "PickupContainerItem"
 
 -- Both spellings of the confirmation, registered separately and pcall'd (`RegisterEvent`
 -- raises on an unpublished event): the capability matrix lists `MAIL_SUCCESS` for a take
--- and `MAIL_SEND_SUCCESS` for a send (listed first); on our own send either one
--- confirms. A guided hand-off settles only on `MAIL_SEND_SUCCESS` (`guidedAnswer`).
+-- and `MAIL_SEND_SUCCESS` for a send (listed first). Our own send confirms on
+-- `MAIL_SEND_SUCCESS`, and on `MAIL_SUCCESS` only where the client publishes no other
+-- and no take went out since the send. A guided hand-off settles only on
+-- `MAIL_SEND_SUCCESS` (`guidedAnswer`).
 local SEND_SUCCESS_EVENTS = { "MAIL_SEND_SUCCESS", "MAIL_SUCCESS" }
 local SEND_FAILED_EVENT = "MAIL_FAILED"
 
@@ -609,6 +611,14 @@ local function marketCount(store)
     return count
 end
 
+-- The kit's case fold (UI.FoldText), which also lowers the accented and Cyrillic
+-- capitals the client's lower() leaves as they are.
+local function foldCase(text)
+    local fold = type(BBB.UI) == "table" and BBB.UI.FoldText or nil
+    if callable(fold) then return fold(text) end
+    return text:lower()
+end
+
 -- The comparison form: the client is case-insensitive about a character name and
 -- the plan's own spelling is what the player reads, so the STORED key is folded and
 -- the rendered value is the name as typed.
@@ -616,7 +626,7 @@ local function foldName(name)
     if type(name) ~= "string" then return nil end
     name = name:match("^%s*(.-)%s*$")
     if name == "" or #name > MAX_RECIPIENT_BYTES then return nil end
-    return name:lower(), name
+    return foldCase(name), name
 end
 
 -- A realm's comparison form: case-folded, without the spaces and hyphens the
@@ -626,7 +636,7 @@ end
 -- differ by one alone.
 local function foldRealm(realm)
     if type(realm) ~= "string" then return nil end
-    local folded = realm:gsub("[%s%-']", ""):lower()
+    local folded = foldCase((realm:gsub("[%s%-']", "")))
     if folded == "" then return nil end
     return folded
 end
@@ -654,6 +664,28 @@ local function allowKeyOf(typed)
     return allowKey(name, realm), trimmed
 end
 
+-- One market's names, each key in the fold above: an earlier build lowered ASCII alone,
+-- so a key it kept with an accented or Cyrillic capital moves to its folded form, the
+-- name already there keeping its place. Nil where the store holds no such market.
+local function marketRows(store, scope)
+    local rows = scope and store and store[scope]
+    if type(rows) ~= "table" then return nil end
+    local moved = nil
+    for key in pairs(rows) do
+        if type(key) == "string" and foldCase(key) ~= key then
+            moved = moved or {}
+            moved[#moved + 1] = key
+        end
+    end
+    if moved == nil then return rows end
+    for _, key in ipairs(moved) do
+        local folded = foldCase(key)
+        if rows[folded] == nil then rows[folded] = rows[key] end
+        rows[key] = nil
+    end
+    return rows
+end
+
 -- A name came onto or off the list with no client event to say so: the Mail section's
 -- rows read it, so the refusal the player just answered goes at once.
 local function allowChanged(self)
@@ -666,7 +698,7 @@ end
 function allowHeld.add(self, scope, folded, typed)
     local store = allowStore(self)
     if not store then return false, "store_unreadable" end
-    local rows = store[scope]
+    local rows = marketRows(store, scope)
     if type(rows) ~= "table" then
         -- A market the store does not hold yet takes a market slot, and past the bound
         -- the write is refused: a list the player wrote is never emptied to make room.
@@ -709,7 +741,7 @@ function BBB:MailRecipientAllowlist()
     for _, folded in ipairs(allowHeld.order) do out[#out + 1] = allowHeld.names[folded] end
     local scope = allowScope(self)
     local store = allowStore(self)
-    local rows = scope and store and store[scope]
+    local rows = marketRows(store, scope)
     if type(rows) ~= "table" then
         table.sort(out)
         return out
@@ -753,7 +785,7 @@ function BBB:ForgetMailRecipient(name)
     end
     local scope = allowScope(self)
     local store = allowStore(self)
-    local rows = scope and store and store[scope]
+    local rows = marketRows(store, scope)
     if type(rows) ~= "table" then return held end
     -- A qualified entry recorded before the key split the realm off was stored
     -- under its whole folded spelling; it matched nothing then, and it is still
@@ -778,7 +810,7 @@ local function allowlisted(self, name, realm, sender, ownRealm)
     allowHeld.land(self)
     local scope = allowScope(self)
     local store = allowStore(self)
-    local rows = scope and store and store[scope]
+    local rows = marketRows(store, scope)
     if type(rows) ~= "table" then
         if next(allowHeld.names) == nil then return false end
         rows = {}
@@ -1585,6 +1617,22 @@ local function liveRow()
     return nil
 end
 
+-- How many take calls the client has made, as MailHistory.lua's take hooks count them
+-- (this file hooks no mail call), or nil where that count is not published.
+local function takesMade()
+    if not callable(BBB.MailTakesMade) then return nil end
+    local ok, count = pcall(BBB.MailTakesMade, BBB)
+    if not ok then return nil end
+    return tonumber(count)
+end
+
+-- Whether a take went out since `mark` (a `takesMade` reading): a take reports with
+-- MAIL_SUCCESS and MAIL_FAILED too, so after one those names are not the send's alone.
+local function takenSince(mark)
+    local now = takesMade()
+    return mark ~= nil and now ~= nil and now ~= mark
+end
+
 local receipt = ActionKit.receipt
 
 -- The ledger row for a confirmed send. A money fact that is both a receipt and
@@ -1703,16 +1751,26 @@ local function frameVerdict(row)
     return stagedVerdict(held, row.items)
 end
 
+-- The player's press of Blizzard's Send (`SendMailMailButton`, whose click runs
+-- MailFrame.lua's `SendMailFrame_SendMail`; the To: field resets only on
+-- MAIL_SEND_SUCCESS): a script post-hook on that click reads the recipient at the press
+-- and writes nothing, never a secure forward or a `hooksecurefunc` on a protected call.
+-- Installed once per button; a guided hand-off listens to the first press after it.
+local pressHookedOn = nil
+
 -- The hand-off's own reading of the frame on each MAIL_SEND_INFO_UPDATE until the press:
 -- whether the player changed what it verified. A frame emptying while a mail command is
--- with the server is the send taking it. Each reading keeps its frame clock beside the
--- last one from an earlier frame, since a reading in the press's own frame is the send's,
--- which `notePress` sets aside.
+-- with the server is the send taking it after a seen press, or where no press can be seen;
+-- before a press the hook would see, that command is a take and the player emptied it.
+-- Each reading keeps its frame clock beside the last one from an earlier frame, since a
+-- reading in the press's own frame is the send's, which `notePress` sets aside.
 local function noteFrameChange(row)
-    if row.mode ~= "guided_manual" or row.sendSeen then return end
+    if row.mode ~= "guided_manual" or (row.sendSeen and not row.pressStale) then return end
     local verdict = frameVerdict(row)
     if verdict == false then return end
-    if verdict == "empty" and commandPending() == true then return end
+    if verdict == "empty" and (row.sendSeen or pressHookedOn == nil) and commandPending() == true then
+        return
+    end
     local now = frameClock()
     if now == nil or row.frameReadAt ~= now then
         row.frameChangedBefore = row.frameChanged
@@ -1725,6 +1783,7 @@ end
 -- task's mail left the staged set where it was.
 local function awaitPress(row)
     row.sendSeen = false
+    row.pressStale = nil
     row.sendForeign = nil
     row.secureConfirm = false
     row.dialogGrace = nil
@@ -1755,13 +1814,6 @@ local function sendMoneyField(fn)
     return tonumber(value)
 end
 
--- The player's press of Blizzard's Send (`SendMailMailButton`, whose click runs
--- MailFrame.lua's `SendMailFrame_SendMail`; the To: field resets only on
--- MAIL_SEND_SUCCESS): a script post-hook on that click reads the recipient at the press
--- and writes nothing, never a secure forward or a `hooksecurefunc` on a protected call.
--- Installed once per button; a guided hand-off listens to the first press after it.
-local pressHookedOn = nil
-
 -- The To: field's text, or nil where this client does not show it to us.
 local function recipientField()
     local box = _G.SendMailNameEditBox
@@ -1773,12 +1825,21 @@ end
 
 local function notePress()
     local row = liveRow()
-    if not row or row.mode ~= "guided_manual" or row.sendSeen then return end
+    if not row or row.mode ~= "guided_manual" or (row.sendSeen and not row.pressStale) then
+        return
+    end
     local typed = recipientField()
     -- An empty To: field sends nothing — the client refuses it at the mailbox — so
     -- it is no send in flight, and the hand-off keeps waiting for the real press.
     if typed ~= nil and not typed:match("%S") then return end
+    -- A stale press's mail may still be what the mailbox answers next, so its reading
+    -- that the mail was not this task's holds over the press read afresh.
+    local carried = row.pressStale and row.sendForeign
     row.sendSeen = true
+    row.pressStale = nil
+    row.sendForeign = nil
+    row.dialogGrace = nil
+    row.takesAtPress = takesMade()
     -- Where the field is readable, another name in it is not this task's mail.
     if typed ~= nil then
         row.sendForeign = not sameRecipient(BBB, typed, row.recipient)
@@ -1806,6 +1867,7 @@ local function notePress()
         or (boxed ~= nil and boxed > 0) then
         row.sendForeign = true
     end
+    if carried then row.sendForeign = true end
     -- The press opens the ordinary window: the server answers a send in moments.
     if not row.watch then armDeadline(row, observeSeconds()) end
 end
@@ -1858,6 +1920,17 @@ local function guidedAnswer(row, event)
         -- secure-transfer dialog for a mail, can be declined.
         if event == SEND_FAILED_EVENT then
             if not row.sendSeen then return false end
+            -- The take's or the send's: the press still stands for a send in flight, but
+            -- the player's next press is read afresh, against the frame as it is now. One
+            -- failure answers one take, so the next with no take since is the send's.
+            if takenSince(row.takesAtPress) then
+                row.takesAtPress = row.takesAtPress + 1
+                row.pressStale = true
+                row.frameChanged = frameVerdict(row) ~= nil
+                row.frameChangedBefore = row.frameChanged
+                row.frameReadAt = nil
+                return false
+            end
         elseif not row.sendSeen and not row.secureConfirm then
             return false
         end
@@ -1934,12 +2007,22 @@ local function armObserver(self)
                 -- While Blizzard's secure dialog holds our mail, nothing is in
                 -- flight but the player's answer to it.
                 if row.secureConfirm then return end
+                -- One failure answers one take, so the next with no take since is the send's.
+                if takenSince(row.takesAtSend) then
+                    row.takesAtSend = row.takesAtSend + 1
+                    return
+                end
                 row.observed = "failed"
                 row.observedBy = event
             elseif event == SECURE_CANCEL_EVENT then
                 row.observed = "cancelled"
                 row.observedBy = event
             else
+                local sendNamed = type(listenerState) == "table"
+                    and listenerState.MAIL_SEND_SUCCESS == "armed"
+                if event ~= "MAIL_SEND_SUCCESS" and (sendNamed or takenSince(row.takesAtSend)) then
+                    return
+                end
                 row.observed = "confirmed"
                 row.observedBy = event
             end
@@ -2464,6 +2547,7 @@ local function commit(prepared)
 
     row.token = ActionKit.armCall(BBB, prepared.taskUid, SEND_CALL)
     sendCalls = sendCalls + 1
+    row.takesAtSend = takesMade()
     -- ONE CALL. Not a loop, not a retry, not a queue drain: whatever the client
     -- answers, this click is spent.
     local called, answered = pcall(send, fresh.recipient, fresh.subject, fresh.bodyText)
@@ -2621,7 +2705,12 @@ function BBB:MailSendGuidedArm(prepared, standing)
         prepared.handoff = held
     end
     local row = prepared.handoff
-    if watch ~= nil and watch ~= row and watch.sendSeen and not watch.done then return false end
+    -- A stale press gives way only once nothing of it can still be answered: no dialog
+    -- holding its mail and no mail command with the server.
+    if watch ~= nil and watch ~= row and watch.sendSeen and not watch.done
+        and (not watch.pressStale or watch.secureConfirm or commandPending() == true) then
+        return false
+    end
     if type(row) ~= "table" or row.settled then
         local qty, itemIds = 0, {}
         for _, item in ipairs(prepared.items) do

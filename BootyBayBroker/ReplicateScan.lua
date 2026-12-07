@@ -1188,6 +1188,13 @@ settle = function(stopReason, complete)
             seen = current.listingsSeen,
         },
     })
+    -- The store's own ruleset refusal is this visit's ending too, written before the
+    -- surfaces hear the ending; the store's report came before it, so this lane's own
+    -- visit is announced again below.
+    if refused == "ruleset" then
+        stopReason = "ruleset"
+        if record then record.stopReason = "ruleset" end
+    end
     -- Another addon's answer is kept on this computer alone: a reload owes it nowhere.
     if stored and record and type(record.key) == "string" and not current.foreign then
         unsavedKeys[record.key] = true
@@ -1195,17 +1202,13 @@ settle = function(stopReason, complete)
         notifyScanState()
     end
     settleRecord(current, stored)
+    if refused == "ruleset" and not current.foreign then notifyScanState() end
     local storedAt = storeStartedAt and profileNow()
     if storedAt and (stored or reported) then
         local spent = storedAt - storeStartedAt
         local turn = current.turnStartedAt and (storedAt - current.turnStartedAt) or 0
         records.noteTiming(math.max(current.worstTurnMs or 0, spent, turn),
             (current.packMs or 0) + spent)
-    end
-    -- The store's own ruleset refusal is this visit's ending too.
-    if refused == "ruleset" then
-        if record then record.stopReason = "ruleset" end
-        return "ruleset"
     end
     return stopReason
 end

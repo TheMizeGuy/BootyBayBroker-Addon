@@ -185,6 +185,28 @@ function W.each(figure, named)
     return unit .. " " .. each
 end
 
+-- The shorter words a material's source steps down to where its line cannot hold it whole: the
+-- unit price over its source with no "each" lead, then over the bare age the materials' Updated
+-- column says. Nil where the figure has no age.
+function W.eachForms(figure, named)
+    local age = safe(BBB:CraftFigureText(figure, true))
+    if age == nil then return nil end
+    local word = named and W.figureWord(figure.basis) or nil
+    local unit = inlineMoney(figure.copper)
+    local function led(words) return unit ~= nil and (unit .. " " .. words) or words end
+    local forms = { W.each(figure, named), led(word ~= nil and (word .. " · " .. age) or age) }
+    local bare = W.age(figure)
+    if bare ~= nil then forms[3] = led(bare) end
+    return forms
+end
+
+-- A one-off's "each" source over the money column's unit price, then its bare age alone.
+function W.eachTextForms(figure)
+    local full, bare = safe(V.kit.eachText(BBB, figure)), W.age(figure)
+    if full == nil or bare == nil then return nil end
+    return { full, bare }
+end
+
 -- What priced a figure, in the source words the tooltip uses.
 function W.figureWord(basis)
     if basis == "market" then return label("UI_SOURCE_MARKET", "market value") end
@@ -1723,6 +1745,16 @@ function V.buildMaterials(kit, pane, host)
     panel.title = UI.Label(head, { font = "head", color = "text.head",
         point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", head, "RIGHT", 0, 0 } } })
     panel.hover, panel.icon = V.headArt(kit, head, panel.title)
+    -- While no material is selected: the items the head counts that the route in view does not use.
+    panel.apart = UI.Frame(head, { height = M.HEAD,
+        point = { { "LEFT", head, "LEFT", 0, 0 }, { "RIGHT", panel.title, "RIGHT", 0, 0 } } })
+    if panel.apart ~= nil then
+        call(panel.apart, "EnableMouse", true)
+        hoverOn(panel.apart, function()
+            return label("CRAFT_LEVEL_BASIS_OFF_ROUTE", "Changed, not on this route")
+        end, function() return V.apartLines end)
+        setShown(panel.apart, false)
+    end
     panel.chips = callable(UI.ChipGroup) and UI.ChipGroup(head, {
         height = M.HEAD, selected = "market", point = { "RIGHT", head, "RIGHT", 0, 0 },
         chips = {
@@ -2347,7 +2379,7 @@ local function clearRow(row)
     if row.name then row.name:SetUntrusted(nil) end
     if row.value then row.value:SetUntrusted(nil) end
     if row.source then row.source:SetUntrusted(nil) end
-    row.shown, row.spans = false, nil
+    row.shown, row.spans, row.forms, row.formAt, row.markup = false, nil, nil, nil, nil
     setShown(row.line, false)
 end
 
@@ -3113,6 +3145,7 @@ local function detailLines(vm, step)
                 .. " price"))
         elseif figures and type(learn.figure) == "table" then
             add(text, learn.figure.copper, kit.eachText(BBB, learn.figure))
+            out[#out].forms = W.eachTextForms(learn.figure)
         else
             add(text, figures and false or nil,
                 figures and BBB.FormatLabel("CRAFT_FIGURE_COST_MISSING", "no price for %s", name) or nil)
@@ -3126,6 +3159,7 @@ local function detailLines(vm, step)
         local text = BBB.FormatLabel("CRAFT_LEVEL_PLACE_STATION", "Place %s", name)
         if figures and type(station.figure) == "table" then
             add(text, station.figure.copper, kit.eachText(BBB, station.figure))
+            out[#out].forms = W.eachTextForms(station.figure)
         else
             add(text, figures and false or nil,
                 figures and BBB.FormatLabel("CRAFT_FIGURE_COST_MISSING", "no price for %s", name) or nil)
@@ -3138,6 +3172,7 @@ local function detailLines(vm, step)
         local text = BBB.FormatLabel("CRAFT_LEVEL_NEEDS_TOOL", "Needs: %s", itemName(tool.item))
         if figures and type(tool.figure) == "table" then
             add(text, tool.figure.copper, kit.eachText(BBB, tool.figure))
+            out[#out].forms = W.eachTextForms(tool.figure)
         elseif figures and tool.unpriced then
             add(warnGlyph() .. " " .. text, false, tool.bop and label("CRAFT_LEVEL_BOUND_RECIPE",
                 "binds when picked up: no auction price") or label("TOOLTIP_VARIANT_UNPRICED", "no price"),
@@ -3202,6 +3237,7 @@ local function detailLines(vm, step)
             -- The line's total in the money column, as the lines above and below hold
             -- theirs; the unit price leads its source.
             add(text, entry.total, nil, tone, nil, W.each(entry.figure, W.otherFigure(vm, entry)))
+            out[#out].forms = W.eachForms(entry.figure, W.otherFigure(vm, entry))
         elseif figures and not short then
             add(text, false, label("CRAFT_LEVEL_HELD_UNPRICED", "no price · you hold enough"), tone)
         elseif figures then
@@ -3369,12 +3405,8 @@ local function paintDetail(vm, step)
             row.value:SetUntrusted(nil)
         end
         kit.PANE.tone(row.value, nil)
-        if entry.markup ~= nil then
-            local words = entry.markup
-            row.source:SetResolver(function() return words end)
-        else
-            row.source:SetUntrusted(entry.source)
-        end
+        row.markup, row.forms, row.formAt = entry.markup ~= nil, entry.forms, entry.forms and 1 or nil
+        V.setSource(row, entry.markup or entry.source)
         row.spans = entry.spans == true
         if row.hover ~= nil then row.hover:SetItem(entry.item) end
         row.shown = true
@@ -3400,6 +3432,13 @@ function V.layDetail()
         return
     end
     local name = math.max(V.cardName, V.detailNeed or 0)
+    -- Each source is measured whole first: a wider line takes back what a narrower one gave up.
+    for _, row in ipairs(laid) do
+        if row.forms ~= nil and row.formAt ~= 1 then
+            row.formAt = 1
+            V.setSource(row, row.forms[1])
+        end
+    end
     -- A source the shared edge would cut (a narrow pane, a longer language) takes the
     -- detail's own columns: its names, and its money column only as wide as the figures
     -- it holds, so the sources keep the rest.
@@ -3416,10 +3455,11 @@ function V.layDetail()
                 local cap = V.kit.PANE.NAME_MAX or name
                 local names, money = math.min(V.detailNeed or name, cap), math.ceil(figures)
                 layRows(laid, names, money)
-                -- Whether a source is cut even so: then the detail draws no line past its floor.
+                -- A source still cut steps down to its shorter words; one cut even so draws no line
+                -- past the detail's floor.
                 local left = width - names - 2 * M.NAME_GAP - money
                 for _, each in ipairs(laid) do
-                    if not each.spans and widthOf(each.source) > left - V.pressRoom(each) then
+                    if not each.spans and not V.fitSource(each, left - V.pressRoom(each)) then
                         V.detailCut = true
                     end
                 end
@@ -3428,6 +3468,31 @@ function V.layDetail()
         end
     end
     layRows(laid, name, V.cardMoney)
+end
+
+-- A detail line's source: words this file composed with a coin in them (`row.markup`) through
+-- the label's resolver, else plain.
+function V.setSource(row, words)
+    if row.markup then
+        row.source:SetResolver(function() return words end)
+    else
+        row.source:SetUntrusted(words)
+    end
+end
+
+-- A source its line cannot hold whole steps down its shorter words (`row.forms`, the whole
+-- first) to the first that fits in `room`; answers whether the one it stands at fits.
+function V.fitSource(row, room)
+    local forms = row.forms
+    if forms == nil then return widthOf(row.source) <= room end
+    for index = 1, #forms do
+        if row.formAt ~= index then
+            row.formAt = index
+            V.setSource(row, forms[index])
+        end
+        if widthOf(row.source) <= room then return true end
+    end
+    return false
 end
 
 -- Queue next step greys with the first reason that applies.
@@ -3839,8 +3904,24 @@ function V.paintMaterials(vm, wanted)
         end
     end
     panel.title:SetUntrusted(title)
+    V.apartLines = row == nil and V.offRouteLines(basis, provider) or nil
+    setShown(panel.apart, V.apartLines ~= nil)
     V.paintChips(panel, basis, row)
     V.layMatHead(panel, row and row.item or nil)
+end
+
+-- The items priced apart that no row of the route in view is, as hover lines; nil for none.
+function V.offRouteLines(basis, provider)
+    local lines = nil
+    for _, item in ipairs(basis ~= nil and type(basis.apart) == "table" and basis.apart or {}) do
+        if provider == nil or provider.byId[item] == nil then
+            lines = lines or {}
+            lines[#lines + 1] = "line"
+            lines[#lines + 1] = itemName(item)
+            lines[#lines + 1] = false
+        end
+    end
+    return lines
 end
 
 -- The switch for every material (its rule lit while no item differs, neither while some

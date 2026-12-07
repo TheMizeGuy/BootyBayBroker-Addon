@@ -2602,6 +2602,11 @@ function BBB:AHCancelIdentity(taskUid, index)
         if type(ownedSnapshot) ~= "table" or age == nil or age > ceiling then
             return false, { reason = "identity_unprovable" }
         end
+    elseif generationOf(self) == "modern" then
+        -- The queue follows the read this press just took: a listing it shows sold or gone
+        -- leaves now, and the press over it stops as gone below. A legacy row keeps its place
+        -- for the stop to name what moved.
+        pcall(reconcileQueue, self)
     end
     local built = resolvedRow(taskUid, at)
     if not built then return false, { reason = "listing_gone" } end

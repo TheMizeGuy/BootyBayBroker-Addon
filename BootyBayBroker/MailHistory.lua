@@ -442,6 +442,8 @@ end
 -- Whether a take call is hooked: then a letter that left with no take behind it was
 -- returned, deleted or expired.
 local hooked = {}
+-- Take calls made this session, whoever made them, as the hooks saw them.
+local takesMade = 0
 
 local function takesHooked()
     for _, name in ipairs(TAKE_CALLS) do
@@ -996,9 +998,18 @@ local function installHooks()
     local hook = rawget(_G, "hooksecurefunc")
     if not callable(hook) then return end
     local handlers = {
-        TakeInboxMoney = function(index) pcall(onTake, "TakeInboxMoney", index) end,
-        TakeInboxItem = function(index, slot) pcall(onTake, "TakeInboxItem", index, slot) end,
-        AutoLootMailItem = function(index) pcall(onTake, "AutoLootMailItem", index) end,
+        TakeInboxMoney = function(index)
+            takesMade = takesMade + 1
+            pcall(onTake, "TakeInboxMoney", index)
+        end,
+        TakeInboxItem = function(index, slot)
+            takesMade = takesMade + 1
+            pcall(onTake, "TakeInboxItem", index, slot)
+        end,
+        AutoLootMailItem = function(index)
+            takesMade = takesMade + 1
+            pcall(onTake, "AutoLootMailItem", index)
+        end,
         SendMail = function(recipient, subject) pcall(onSendMail, recipient, subject) end,
     }
     for _, name in ipairs({ "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem", "SendMail" }) do
@@ -1012,6 +1023,12 @@ local function installHooks()
             hooked.press = button
         end
     end
+end
+
+--- How many take calls the hooks above have seen this session, whoever made them: a mail
+--- result after one may be that take's, not a send's (MailAdapter.lua).
+function BBB:MailTakesMade()
+    return takesMade
 end
 
 -- ── What no ledger row kept: the mail history's account ─────────────────────

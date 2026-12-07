@@ -700,11 +700,15 @@ end
 -- Carry out a revocation's delete for the policy in force where no resettle may follow (a
 -- policy accepted outside a live receive, or in a receive refused after it). The login and
 -- LiveResettle carry out their own, for the policy a whole batch settled on, and tell the
--- price surfaces.
-local function carryOutPolicy(self)
+-- price surfaces; a refused receive whose policy moved tells them here (`tell`), since a
+-- revocation clears the exports and the local scan prices.
+local function carryOutPolicy(self, tell)
     if pendingAppInfo ~= nil or rawget(self, "db") == nil then return end
     local apply = self.ApplyCollectionPolicy
     if type(apply) == "function" then pcall(apply, self) end
+    if tell and type(self.NotifyPriceSourcesChanged) == "function" then
+        pcall(self.NotifyPriceSourcesChanged, self)
+    end
 end
 
 -- ── The release switch, held for the session ────────────────────────────────
@@ -1114,10 +1118,10 @@ function BBB:EndLiveReceive(discard)
         end
     end
     if refused then
-        -- A policy accepted before the refusal stays in force with no resettle to come.
-        if accepted then carryOutPolicy(self) end
         appInfoRefusal, unsequencedBare = held.priorRefusal, held.priorBare
         planBridge.restorePlanFault(held.priorPlanFault)
+        -- A policy accepted before the refusal stays in force with no resettle to come.
+        if accepted then carryOutPolicy(self, moved) end
         local shell = self.UI
         if familiesOff.added > held.priorFamiliesOff and type(shell) == "table"
             and type(shell.RepaintOpenSection) == "function" then
@@ -2804,6 +2808,21 @@ local function variantReading(self, bucket, itemId, variant)
     return row, buyout, observedStamp(self, row[VARIANT_STAMP_COL])
 end
 
+-- GetPriceRow's row and column names as a caller outside this file gets them.
+local OWN_READ = {}
+local handedRow, handedFields = {}, {}
+
+local function refilled(into, from)
+    for key in pairs(into) do into[key] = nil end
+    if type(from) ~= "table" then return from end
+    for key, value in pairs(from) do into[key] = value end
+    return into
+end
+
+local function handedOut(row, fields)
+    return refilled(handedRow, row), refilled(handedFields, fields)
+end
+
 -- The current realm's price read, in one resolution per draw. Returns, in order:
 --   row, fields                  the delivered row and fields map (nil when no bucket);
 --   expiresAt                    the finite window's close (nil for continuous);
@@ -2833,7 +2852,9 @@ end
 -- no sweep or peer figure, since both are keyed by the base item and describe any
 -- variant; a newer any-variant sweep of the player's never displaces it. Anywhere else
 -- the answer is exactly the base item's.
-function BBB:GetPriceRow(itemId, variant)
+-- `row` and `fields` are copies, refilled at the next call, so nothing holding the addon
+-- table writes into the index; this file's own readers pass OWN_READ and read it in place.
+function BBB:GetPriceRow(itemId, variant, own)
     local bucket = currentBucket(self)
     local scanBuyout, scanAt, scanEndsAt, scanOpen, scanContinuous, scanLevel =
         scanSource(self, itemId)
@@ -2853,7 +2874,9 @@ function BBB:GetPriceRow(itemId, variant)
     if not unpriceable and priceVariantId(variant) then
         local exact, exactBuyout, exactAt = variantReading(self, bucket, itemId, variant)
         if exact then
-            return exact, VARIANT_FIELDS, nil, bucket.downloadTime, bucket.observedAt,
+            local row, fields = exact, VARIANT_FIELDS
+            if own ~= OWN_READ then row, fields = handedOut(row, fields) end
+            return row, fields, nil, bucket.downloadTime, bucket.observedAt,
                 exactBuyout, false, scanAt, scanEndsAt, true, scanOpen and true or false,
                 exactAt, true, scanContinuous and true or false, false, peerAt, peerEndsAt,
                 peerOpen, peerFrom, exactBuyout, false, true, nil, bucket.packaged == true or nil
@@ -2871,7 +2894,9 @@ function BBB:GetPriceRow(itemId, variant)
         and deliveredItemStamp(self, bucket, itemId) or nil
     local expiresAt = nil
     if not deliveredContinuous then expiresAt = bucket.expiresAt end
-    return row, bucket.fields, expiresAt, bucket.downloadTime,
+    local fields = bucket.fields
+    if own ~= OWN_READ then row, fields = handedOut(row, fields) end
+    return row, fields, expiresAt, bucket.downloadTime,
         bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom,
@@ -3101,7 +3126,7 @@ end
 -- price API. The min buyout is GetPriceRow's arbitrated figure; market value stays the
 -- delivered column, because one sweep cannot produce an aggregate.
 function BBB:GetMinBuyout(itemId)
-    local _, _, _, _, _, buyout = self:GetPriceRow(itemId)
+    local _, _, _, _, _, buyout = self:GetPriceRow(itemId, nil, OWN_READ)
     return buyout
 end
 
@@ -3242,6 +3267,16 @@ local function marketCopper(cell)
     return nil
 end
 
+-- A delivered row's own min buyout above zero, read by its column's name (the last
+-- occurrence, as quoteColumns reads), or nil.
+local function rowMinBuyout(fields, row)
+    local column
+    for index, name in ipairs(fields) do
+        if name == "minBuyout" then column = index end
+    end
+    return column and marketCopper(row[column]) or nil
+end
+
 -- The least an item's vendor bound can be, in copper, in the delivery's two tiers: a
 -- figure at or under it is never the listing a row calls above its bound.
 local SOFT_BOUND_FLOOR, HARD_BOUND_FLOOR = 10000, 2000
@@ -3272,12 +3307,19 @@ local function rowVerdict(confidence, flags, auctions)
 end
 
 -- May `buyout` value the item under that verdict? Not where it may be the listing above
--- the bound; and not, under a listed row that disagrees, above the market value the row
--- publishes in the listings' place, or where it publishes none.
-local function buyoutUnsupported(buyout, market, boundFloor, disputed)
+-- the bound. Not, under a listed row that disagrees (`dispute` "listed"), above the market
+-- value the row publishes in the listings' place, or, where it publishes none, at or above
+-- `listing`, the row's own min buyout: a newer reading under it found another listing. And
+-- not, as a newer reading beside a disagreeing row nothing lists now ("gone"), at or above
+-- that row's market value, the figure in dispute, which is that listing again.
+local function buyoutUnsupported(buyout, market, boundFloor, dispute, listing)
     if not buyout then return false end
     if boundFloor and buyout > boundFloor then return true end
-    return disputed and (market == nil or buyout > market)
+    if dispute == "listed" then
+        if market then return buyout > market end
+        return not (listing and buyout < listing)
+    end
+    return dispute == "gone" and market ~= nil and buyout >= market
 end
 
 -- A delivered row's auction count: a whole number in [0, 2^31) (zero is a count), else nil.
@@ -3340,13 +3382,15 @@ end
 -- for the item (ScanPriceFor), by the same share: `farUnder, level`. The level comes back
 -- only where the delivered row's own verdict would not refuse it as a min buyout, so a
 -- figure the row's bound or dispute leaves unsupported never values the item.
-local function sweepFarUnder(self, itemId, quote, buyout, level, boundFloor, disputed)
+local function sweepFarUnder(self, itemId, quote, buyout, level, boundFloor, dispute, listing)
     if not buyout or type(level) ~= "number" or quote.variantExact then return false, nil end
     local percent = BBB.StoredBound(BBB.PRICE_LOW_OUTLIER_PERCENT, 20)
     if percent <= 0 or percent > 100 then return false, nil end
     local bound = math.floor(level * percent / 100)
     if bound <= 0 or buyout >= bound or not levelJudged(self, itemId) then return false, nil end
-    if buyoutUnsupported(level, quote.market, boundFloor, disputed) then return true, nil end
+    if buyoutUnsupported(level, quote.market, boundFloor, dispute, listing) then
+        return true, nil
+    end
     return true, level
 end
 
@@ -3415,8 +3459,10 @@ end
 ---   row's own verdict (rowVerdict) says nothing supports `buyout` (`ownBuyout`), or
 ---   `market`, as what the item is worth. A buyout: one that may be the listing above
 ---   the item's vendor bound, or, under a listed row that disagrees with the house's
----   level, one above the market value published in the listings' place (any, where
----   none is). A market value: one that may be that listing, or the last figure of a
+---   level, one above the market value published in the listings' place (where none is,
+---   any but a newer reading under the row's own min buyout, another listing), or a newer
+---   reading at or above the market value of a disagreeing row nothing lists now (that
+---   listing again). A market value: one that may be that listing, or the last figure of a
 ---   disagreeing row nothing lists now, which is the figure in dispute. Both figures
 ---   stay on the quote as what the house showed, which a tooltip draws and a post
 ---   undercuts; ItemUnitValue is what reads these, and a copy that leads with
@@ -3461,7 +3507,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
         fromPeer, peerAt, _, peerOpen, peerFrom, ownBuyout, ownFromScan, variantExact,
-        scanLevel, packaged = self:GetPriceRow(itemId, variant)
+        scanLevel, packaged = self:GetPriceRow(itemId, variant, OWN_READ)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     local quote = into
     if type(quote) == "table" then
@@ -3559,26 +3605,37 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         quote.ownBuyout, quote.ownFromScan = quote.buyout, quote.fromScan
         quote.ownSource, quote.ownAsOf = quote.source, quote.asOf
     end
-    -- A row nothing lists now judged listings that are gone: a buyout beside it is a
-    -- newer reading of the house, held to the bound alone.
-    local disputed = disagrees and not quote.notListed
+    -- How a disagreeing row holds a buyout beside it (buyoutUnsupported): its own listed
+    -- verdict, and for a newer reading (the player's sweep, a peer's) beside a row nothing
+    -- lists now, that row's last figure.
+    local rowDispute, newerDispute, listing = nil, nil, nil
+    if disagrees then
+        rowDispute = not quote.notListed and "listed" or nil
+        newerDispute = quote.notListed and "gone" or "listed"
+        listing = rowMinBuyout(fields, row)
+    end
     -- The player's own sweep newer than a BootyBayBroker Data row supersedes the listings that
     -- row judged: only the item's confidence-0 bound holds it.
-    local scanFloor, scanDisputed = boundFloor, disputed
+    local scanFloor, scanDispute = boundFloor, newerDispute
     if packaged and (itemObservedAt == nil
         or (quoteStamp(scanAt) ~= nil and scanAt > itemObservedAt)) then
-        scanFloor, scanDisputed = confidence == 0 and boundFloor or nil, false
+        scanFloor, scanDispute = confidence == 0 and boundFloor or nil, nil
     end
     if boundFloor or disagrees then
         local market = quote.market
         quote.marketUnsupported = marketUnsupported(market, boundFloor, disagrees,
             quote.notListed)
-        local floor, dispute = boundFloor, disputed
-        if quote.fromScan then floor, dispute = scanFloor, scanDisputed end
-        quote.buyoutUnsupported = buyoutUnsupported(quote.buyout, market, floor, dispute)
-        floor, dispute = boundFloor, disputed
-        if quote.ownFromScan then floor, dispute = scanFloor, scanDisputed end
-        quote.ownBuyoutUnsupported = buyoutUnsupported(quote.ownBuyout, market, floor, dispute)
+        local floor, dispute = boundFloor, rowDispute
+        if quote.fromScan then
+            floor, dispute = scanFloor, scanDispute
+        elseif quote.fromPeer then
+            dispute = newerDispute
+        end
+        quote.buyoutUnsupported = buyoutUnsupported(quote.buyout, market, floor, dispute, listing)
+        floor, dispute = boundFloor, rowDispute
+        if quote.ownFromScan then floor, dispute = scanFloor, scanDispute end
+        quote.ownBuyoutUnsupported = buyoutUnsupported(quote.ownBuyout, market, floor, dispute,
+            listing)
     end
     -- Each reading's figure is judged against that reading's own level, never another's:
     -- the delivered row's against its market value, the sweep's against its own listings.
@@ -3586,7 +3643,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
     if quote.fromPeer then
         if quote.ownFromScan then
             quote.ownBuyoutFarUnder, quote.ownBuyoutLevel = sweepFarUnder(self, itemId, quote,
-                quote.ownBuyout, scanLevel, scanFloor, scanDisputed)
+                quote.ownBuyout, scanLevel, scanFloor, scanDispute, listing)
         elseif deliveredContinuous then
             quote.ownBuyoutFarUnder = farUnder(self, itemId, quote, quote.ownBuyout, confidence,
                 flags)
@@ -3599,7 +3656,7 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         end
     elseif quote.fromScan then
         quote.buyoutFarUnder, quote.buyoutLevel = sweepFarUnder(self, itemId, quote,
-            quote.buyout, scanLevel, scanFloor, scanDisputed)
+            quote.buyout, scanLevel, scanFloor, scanDispute, listing)
         quote.ownBuyoutFarUnder, quote.ownBuyoutLevel = quote.buyoutFarUnder, quote.buyoutLevel
     elseif deliveredContinuous then
         quote.buyoutFarUnder = farUnder(self, itemId, quote, quote.buyout, confidence, flags)

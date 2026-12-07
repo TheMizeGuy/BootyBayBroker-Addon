@@ -30,8 +30,9 @@ BBB.OWNED_AUCTIONS_PENDING_SKIP_MAX = BBB.OWNED_AUCTIONS_PENDING_SKIP_MAX or 3
 -- QUERY_DEADLINE seconds is lost and re-sent at most RESEND_MAX times. SETTLE_SECONDS after
 -- the last change of a burst one more ask goes out; CONFIRM_MAX more follow while a read
 -- contradicts what the client's own events said, then one every TAIL_SECONDS, TAIL_MAX
--- times, while an auction the client announced as created is still missing. At most
--- WINDOW_CALLS asks per WINDOW seconds; an ask over it is deferred, never dropped.
+-- times, while an auction the client announced as created is still missing or a lost read
+-- is owed. At most WINDOW_CALLS asks per WINDOW seconds; an ask over it is deferred, never
+-- dropped.
 -- EXPECT_MAX bounds the auction ids remembered per visit.
 BBB.OWNED_AUCTIONS_GATE_RECHECK = BBB.OWNED_AUCTIONS_GATE_RECHECK or 1
 BBB.OWNED_AUCTIONS_GATE_RECHECK_MAX = BBB.OWNED_AUCTIONS_GATE_RECHECK_MAX or 30
@@ -363,6 +364,7 @@ local asker = {
     spend = {}, windowArmed = false, deferredReason = nil,
     created = {}, createdOrder = {}, cancelled = {}, cancelledOrder = {},
     confirms = 0, confirmArmed = false, tails = 0, tailArmed = false, lateArmed = false,
+    readOwed = false,
     lastStoredRows = 0, removalSeen = false, emptyHeld = false, emptyHeldSerial = 0,
     -- Created ids a close interrupted, with the frame clock of that close.
     carried = nil,
@@ -383,7 +385,7 @@ local function resetAsker(open)
     asker.created, asker.createdOrder = {}, {}
     asker.cancelled, asker.cancelledOrder = {}, {}
     asker.confirms, asker.confirmArmed, asker.tails = 0, false, 0
-    asker.tailArmed, asker.lateArmed = false, false
+    asker.tailArmed, asker.lateArmed, asker.readOwed = false, false, false
     asker.lastStoredRows, asker.removalSeen, asker.emptyHeld = 0, false, false
     asker.emptyHeldSerial = 0
     asker.lastReason, asker.heard = nil, false
@@ -435,7 +437,7 @@ local function windowWait(now)
     return math.max(0, kept[1] + span - now)
 end
 
-local ask
+local ask, armTail
 
 -- A re-send keeps its name through a park or a deferral, so it never earns another.
 local function heldReason(current, reason)
@@ -532,6 +534,10 @@ local function sendQuery(self, query, now, reason)
             ask(self, "resend", false)
         elseif not asker.heard then
             armLateAsk(self)
+        else
+            -- A visit that heard answers leaves the lost read to the slow tail.
+            asker.readOwed = true
+            armTail(self)
         end
     end)
     if not armed and serial == asker.sendSerial then asker.deadlineArmed = false end
@@ -694,13 +700,18 @@ local function armConfirm(self)
     asker.confirms = asker.confirms + 1
     local gen = asker.gen
     asker.confirmArmed = true
-    local function fire()
+    local function fire(due)
         if gen ~= asker.gen then return end
         asker.confirmArmed = false
+        -- Due on its timer, a later answer may have settled what this confirm was armed for.
+        if due and next(asker.created) == nil and next(asker.cancelled) == nil
+            and not asker.emptyHeld then
+            return
+        end
         if heldForRest(self) then return end
         ask(self, "confirm", false)
     end
-    if not BBB.ClientAfter(delay, fire) then fire() end
+    if not BBB.ClientAfter(delay, function() fire(true) end) then fire(false) end
     return true
 end
 
@@ -734,10 +745,11 @@ local function clearExpectations()
     asker.cancelled, asker.cancelledOrder = {}, {}
 end
 
--- The slow ask while a created id stays unmet after the confirms: one at a time, every
--- TAIL_SECONDS, at most TAIL_MAX per expectation, until the listing shows or the visit
--- ends. Never sent synchronously when no timer can be armed, or a drain would loop.
-local function armTail(self)
+-- The slow ask while a created id stays unmet after the confirms, or while a read and its
+-- re-send were both lost after the visit was answered: one at a time, every TAIL_SECONDS, at
+-- most TAIL_MAX per expectation, until the listing shows, an answer lands or the visit ends.
+-- Never sent synchronously when no timer can be armed, or a drain would loop.
+armTail = function(self)
     if asker.tailArmed or not asker.houseOpen then return end
     if asker.tails >= BBB.StoredBudget(BBB.OWNED_AUCTIONS_TAIL_MAX) then return end
     asker.tails = asker.tails + 1
@@ -746,7 +758,7 @@ local function armTail(self)
     local armed = BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_TAIL_SECONDS, 30), function()
         if gen ~= asker.gen then return end
         asker.tailArmed = false
-        if next(asker.created) == nil or heldForRest(self) then return end
+        if (next(asker.created) == nil and not asker.readOwed) or heldForRest(self) then return end
         ask(self, "tail", false)
     end)
     if not armed then asker.tailArmed = false end
@@ -862,6 +874,7 @@ local MULTISELL_EVENTS = {
 local function noteAnswered()
     asker.answered = true
     asker.resends = 0
+    asker.readOwed = false
     if asker.parked and asker.parkedReason == "resend" then
         asker.parked, asker.parkedReason = false, nil
     end

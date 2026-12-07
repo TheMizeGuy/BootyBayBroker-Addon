@@ -1725,15 +1725,32 @@ function BBB:OnProfessionsPanelEvent(event, ...)
     self:CaptureProfessions({ sawListUpdate = event == "TRADE_SKILL_LIST_UPDATE" })
 end
 
+-- A nudge that met a list still being rebuilt asks again this long after, at most this many
+-- times in a row: no event follows the rebuild on a window that fired none.
+local NUDGE_RETRY_SECONDS, NUDGE_RETRIES = 0.5, 20
+local nudgeArmed, nudgeRetries = false, 0
+
 --- The profession overlay's nudge (CraftOverlay.lua CraftKnownNudge) for a window that
 --- fires no event: a profession opened from WoW Forever's overview lists its recipes with
 --- no TRADE_SKILL_* event. A walk in flight on the open window is left to finish; one
---- whose window moved is closed first. Answers whether a capture started.
+--- whose window moved is closed first. A list still being rebuilt (a profession clicked in
+--- place names itself over the last one's recipes) is captured once it settles. Answers
+--- whether a capture started.
 function BBB:CaptureProfessionsNudged()
     if not self:ProfessionsSyncAllowed() then return false end
     if activeSweep and (foreignWindow(self) or not sweepOnPlannedWindows(activeSweep)) then
         closeSweep(activeSweep)
     end
     if activeSweep then return false end
+    if dataSourceChanging() then
+        if nudgeArmed or nudgeRetries >= NUDGE_RETRIES then return false end
+        nudgeRetries = nudgeRetries + 1
+        nudgeArmed = BBB.ClientAfter(NUDGE_RETRY_SECONDS, function()
+            nudgeArmed = false
+            if windowShowing(self) then self:CaptureProfessionsNudged() end
+        end) and true or false
+        return false
+    end
+    nudgeRetries = 0
     return self:CaptureProfessions() == true
 end

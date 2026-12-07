@@ -2195,6 +2195,9 @@ local listedTally = {}
 -- (BBB:AHPostQueue), worked out once for the read rather than once per row; false
 -- where there is none, nil outside a read.
 local termsKeyHeld = nil
+-- The unit prices this visit's owned read shows the player listing (steps.ownUnits), read
+-- once for one queue read: false until first asked inside the read, nil outside one.
+local ownUnitsHeld = nil
 
 -- ── The arming window, DERIVED ──────────────────────────────────────────────
 
@@ -2957,6 +2960,13 @@ function steps.quoted(self, row, estimate)
         return estimate
     end
     if not steps.QUOTE_BASES[estimate.basis] then return nil end
+    -- The delivered min buyout may be the player's own listing, which the live reading
+    -- leaves out.
+    local quote = estimate.quote
+    if estimate.basis == "buyout" and type(quote) == "table"
+        and steps.ownListedAt(self, row.itemId, quote.buyout) then
+        return nil
+    end
     return estimate
 end
 
@@ -3113,6 +3123,8 @@ local function rowModel(row)
             minCopper = row.skipFigures.minCopper, maxCopper = row.skipFigures.maxCopper,
             vendorCopper = row.skipFigures.vendorCopper,
             nextCopper = row.skipFigures.nextCopper, offerCopper = row.skipFigures.offerCopper }
+        -- How old the reading behind the lowest listing is, on Retail and WoW Forever.
+        if steps.retailOrForever(BBB) then model.skip.ageSeconds = ageOf(row.skipFigures.at) end
     end
     -- The held post is the in-flight action itself.
     model.pending = heldFigures(row)
@@ -3141,6 +3153,7 @@ function BBB:AHPostQueue()
     -- Nothing inside one read moves which market the rows' terms are kept under, so the
     -- read works it out once; the hold ends with the read, even one that raised.
     termsKeyHeld = self:AHPostTermsMarketKey() or false
+    ownUnitsHeld = false
     local ok, out = pcall(function()
         ensureSynced(self)
         local rows = {}
@@ -3152,7 +3165,7 @@ function BBB:AHPostQueue()
         end
         return rows
     end)
-    termsKeyHeld = nil
+    termsKeyHeld, ownUnitsHeld = nil, nil
     if not ok then error(out, 0) end
     return out
 end
@@ -3445,23 +3458,118 @@ function steps.ownedRead(self)
     return snapshot
 end
 
+-- What this visit's owned reads listed of each item: the last whole read's rows
+-- (noteWholeRead) and the auctions of the lane's own posts a slice since showed
+-- (steps.keepShown), `{ at, serial, items }`, each item `{ count, ids, unnamed }` (`ids`:
+-- auction id to its count; `count` and `unnamed`, where a row carried no id, the whole
+-- read's alone), or nil.
+local wholeListed = nil
+
+-- Whether a stored owned read was taken before this visit began.
+local function readBeforeVisit(snapshot)
+    return type(visitStartedAt) == "number" and type(snapshot.at) == "number"
+        and snapshot.at < visitStartedAt
+end
+
+-- Keep what a whole owned read of this visit lists of each item, for a slice stored after it.
+local function noteWholeRead(snapshot)
+    if type(snapshot) ~= "table" or snapshot.truncated or snapshot.incomplete
+        or readBeforeVisit(snapshot) then
+        return
+    end
+    if wholeListed ~= nil and snapshot.serial ~= nil and wholeListed.serial == snapshot.serial then
+        return
+    end
+    local items = {}
+    for _, row in ipairs(snapshot.rows or {}) do
+        if row.itemId ~= nil and row.saleStatus ~= 1 then
+            local item = items[row.itemId] or { count = 0, ids = {} }
+            items[row.itemId] = item
+            local count = tonumber(row.count) or 0
+            item.count = item.count + count
+            if row.auctionId ~= nil then item.ids[row.auctionId] = count else item.unnamed = true end
+        end
+    end
+    wholeListed = { at = snapshot.at, serial = snapshot.serial, items = items }
+end
+
+-- Keep the auctions of a post of the lane's own that a slice of this visit shows, where its cap
+-- hold or its place among the unshown posts ends on that slice: a later slice may leave them out.
+function steps.keepShown(post, snapshot)
+    local ids = post.auctionIds
+    if type(ids) ~= "table" or type(snapshot) ~= "table"
+        or not (snapshot.truncated or snapshot.incomplete) or readBeforeVisit(snapshot) then
+        return
+    end
+    local kept = wholeListed
+    if kept == nil or readBeforeVisit(kept) then kept = { at = snapshot.at, items = {} } end
+    for _, row in ipairs(snapshot.rows or {}) do
+        if row.itemId ~= nil and row.auctionId ~= nil and ids[row.auctionId]
+            and row.saleStatus ~= 1 then
+            local item = kept.items[row.itemId] or { count = 0, ids = {} }
+            kept.items[row.itemId] = item
+            item.ids[row.auctionId] = tonumber(row.count) or 0
+        end
+    end
+    wholeListed = kept
+end
+
 -- This character's own listed quantity of one item, from the cancel lane's shared owned
 -- read (§9.2 step 2). Nil where there is no read of this visit (none yet, or one stamped
 -- before the visit began), and nil is never zero: both callers wait for the read
--- (awaitOwnedRead).
+-- (awaitOwnedRead). A slice may leave the item's own rows out: it also counts the rows of
+-- the last whole read of this visit it does not show, by auction id, or no less than that
+-- read listed where its rows carried none, and the auctions of the lane's own posts a slice
+-- since showed (steps.keepShown) it does not show.
 local function listedQuantity(snapshot, itemId)
     if type(snapshot) ~= "table" then return nil end
-    if type(visitStartedAt) == "number" and type(snapshot.at) == "number"
-        and snapshot.at < visitStartedAt then
-        return nil
-    end
+    if readBeforeVisit(snapshot) then return nil end
     local total = 0
     for _, row in ipairs(snapshot.rows or {}) do
         if row.itemId == itemId and row.saleStatus ~= 1 then
             total = total + (tonumber(row.count) or 0)
         end
     end
+    if not (snapshot.truncated or snapshot.incomplete) then
+        noteWholeRead(snapshot)
+        return total
+    end
+    local whole = wholeListed ~= nil and not readBeforeVisit(wholeListed)
+        and wholeListed.items[itemId] or nil
+    if whole == nil then return total end
+    if whole.unnamed then return math.max(total, whole.count) end
+    local shown = steps.listedIds(snapshot)
+    for id, count in pairs(whole.ids) do
+        if not shown[id] then total = total + count end
+    end
     return total
+end
+
+-- The unit prices this visit's owned read shows the player listing, `itemId:unit` -> true.
+function steps.ownUnits(self)
+    local snapshot = steps.ownedRead(self)
+    local units = {}
+    if type(snapshot) ~= "table" or readBeforeVisit(snapshot) then return units end
+    for _, owned in ipairs(snapshot.rows or {}) do
+        local count = tonumber(owned.count) or 0
+        if owned.itemId ~= nil and owned.saleStatus ~= 1 and count > 0 then
+            units[owned.itemId .. ":" .. math.floor((tonumber(owned.buyoutCopper) or 0) / count)] = true
+        end
+    end
+    return units
+end
+
+-- Whether this visit's owned read shows a listing of the player's own of `itemId` at the
+-- unit price `unit`.
+function steps.ownListedAt(self, itemId, unit)
+    unit = positiveInt(unit)
+    if not unit or itemId == nil then return false end
+    local units = ownUnitsHeld
+    if not units then
+        units = steps.ownUnits(self)
+        if ownUnitsHeld == false then ownUnitsHeld = units end
+    end
+    return units[itemId .. ":" .. unit] == true
 end
 
 -- A capped task-list row with no owned read of this visit WAITS for one: deferred
@@ -3628,6 +3736,8 @@ local function heldByOwnPosts(row, snapshot)
         if held > 0 then
             kept[#kept + 1] = hold
             total = total + held
+        elseif hold.post ~= nil and not hold.released then
+            steps.keepShown(hold.post, snapshot)
         end
     end
     row.capHolds = (#kept > 0) and kept or nil
@@ -4146,7 +4256,9 @@ function steps.keepReading(self, row, state, lowest, scope, attested, ladder)
 end
 
 -- The lowest a kept reading judges by and what it passed: the first price past a bait
--- under the setting in force, as a post is priced (steps.passBait).
+-- under the setting in force, as a post is priced (steps.passBait). Third, true where that
+-- price stands on a tier whose owner went unread and no level at or over it was read: then
+-- no lowest is named.
 function steps.readingLowest(reading)
     if type(reading.ladder) ~= "table" then return reading.lowest, nil end
     local probe = { head = reading.lowest, ladder = reading.ladder }
@@ -4173,13 +4285,17 @@ function steps.readingLowest(reading)
     end
     if lowest ~= nil and probe.bait and (probe.bait.wallUnread or probe.bait.nextUnread) then
         -- That price stands on a tier whose owner went unread, which may be the
-        -- account's own: a listing is judged against the first level over it that was read.
+        -- account's own: a listing is judged against the first level over it that was read,
+        -- and against none where none was.
+        local read = nil
         for _, level in ipairs(reading.ladder) do
             if not level.unread and level.unit >= lowest then
-                lowest = level.unit
+                read = level.unit
                 break
             end
         end
+        if read == nil then return nil, note, true end
+        lowest = read
     end
     return lowest, note
 end
@@ -4216,7 +4332,9 @@ function BBB:AHPostLiveReading(itemId, suffix)
         end
     end
     if newest == nil then return nil end
-    local lowest, bait = steps.readingLowest(newest)
+    local lowest, bait, unread = steps.readingLowest(newest)
+    -- Nothing at or over that price was read: no listing is judged against this reading.
+    if unread then return nil end
     return { lowestCopper = lowest, at = newest.at, bait = bait }
 end
 
@@ -4900,7 +5018,8 @@ estimateFor = function(self, row, read)
     -- stands under by those rules is said, never applied: the rule's own min price
     -- (steps.ruleFloor) on the house's grain, which is what a skipped row names where no
     -- vendor's price sets its min price, and the vendor price where the rules keep a
-    -- post above it (`vendorMore` where only the house's cut puts it under).
+    -- post above it and it is not that same figure (`vendorMore` where only the house's
+    -- cut puts it under).
     if action.fixed then
         local defaults = self:AuctioningDefaults()
         local under = {}
@@ -4916,7 +5035,7 @@ estimateFor = function(self, row, read)
         local facts = defaults.vendorFloor and itemFacts(row.itemId) or nil
         local vendor = facts and positiveInt(facts.sellPrice) or nil
         if vendor ~= nil and unit < vendor then
-            under.vendorCopper = vendor
+            if vendor ~= under.minCopper then under.vendorCopper = vendor end
         elseif vendor ~= nil and unit < steps.vendorFloor(self, vendor) then
             under.vendorMore = vendor
         end
@@ -4946,19 +5065,23 @@ function steps.vendorOver(self, action, lowest)
     return vendor
 end
 
--- The reading's per-unit prices, cheapest first as its rows arrive ranked, up to the first
--- row whose owner is unread (it may be the player's own, as the head's is weighed): what a
--- row skipped under its min price is offered against (steps.skipOffer).
+-- The reading's per-unit prices, cheapest first as its rows arrive ranked, with `unread`
+-- naming the indexes of rows whose owner went unread (each may be the player's own, as the
+-- head's is weighed): what a row skipped under its min price is offered against
+-- (steps.skipOffer).
 function steps.unitsOf(result)
     local rows = type(result) == "table" and result.rows or nil
     if type(rows) ~= "table" then return nil end
-    local out = {}
+    local out = { unread = {} }
     for _, entry in ipairs(rows) do
-        if entry.hasAllInfo == false then break end
         local count, buyout = tonumber(entry.count) or 0, tonumber(entry.buyoutCopper) or 0
         if count > 0 and buyout > 0 then
             out[#out + 1] = math.floor(buyout / count)
+            if entry.hasAllInfo == false then out.unread[#out] = true end
             if #out >= 200 then break end
+        elseif entry.hasAllInfo == false then
+            -- Unread and unpriced: where it stands is unknown, so nothing past it is listed.
+            break
         end
     end
     return out
@@ -4969,8 +5092,9 @@ end
 -- is the cheapest listing at or over the min price less the undercut. Answers that listing
 -- and the price. Nil where that price would land at or under the min price (as the lowest
 -- listing's own does, so a row nothing was passed over for has none), where the max price
--- cuts it or asks, or where the reading is not the whole listing: the surface then offers
--- the min price. Retail and WoW Forever only.
+-- cuts it or asks, where a row whose owner went unread stands at or over the min price and
+-- at or under that listing (it may be the player's own), or where the reading is not the
+-- whole listing: the surface then offers the min price. Retail and WoW Forever only.
 function steps.skipOffer(self, action, snap)
     if not steps.retailOrForever(self) or type(snap) ~= "table" or snap.scope ~= "market"
         or type(snap.units) ~= "table" then
@@ -4979,8 +5103,13 @@ function steps.skipOffer(self, action, snap)
     local min = type(action) == "table" and positiveInt(action.minUnitCopper) or nil
     if not min then return nil end
     local grain = self:AHPostPriceGrain()
-    for _, unit in ipairs(snap.units) do
+    local units, unread = snap.units, snap.units.unread or {}
+    for index, unit in ipairs(units) do
         if unit >= min then
+            for at = index, #units do
+                if units[at] > unit then break end
+                if unread[at] then return nil end
+            end
             local plain = unit - (tonumber(action.undercutCopper) or 0)
             if grain > 1 then plain = math.floor(plain / grain) * grain end
             local price = self:AHPostPrice(action, { state = "answered", lowest = unit,
@@ -5943,7 +6072,8 @@ applySnapshot = function(self, row, snap, fromSearch)
                     -- The line names the lowest listing: with a bait passed, the bait's own.
                     local figures = { lowestCopper = positiveInt(snap.bait and snap.head or lowest),
                         minCopper = action.minUnitCopper, maxCopper = over and max or nil,
-                        vendorCopper = not over and steps.vendorOver(self, action, lowest) or nil }
+                        vendorCopper = not over and steps.vendorOver(self, action, lowest) or nil,
+                        at = snap.at }
                     if not over and figures.vendorCopper == nil then
                         figures.nextCopper, figures.offerCopper = steps.skipOffer(self, action, snap)
                     end
@@ -6479,10 +6609,19 @@ ensureSynced = function(self)
         local out, changed = {}, false
         for _, row in ipairs(plan) do
             out[#out + 1] = row
-            if keep[row.taskUid] ~= row then
+            local was = keep[row.taskUid]
+            if was ~= row then
                 changed = true
-                -- A row minted in its place gives back the stock the old one held.
-                if keep[row.taskUid] ~= nil then releaseRow(keep[row.taskUid]) end
+                -- A row minted in its place gives back the stock the old one held, and keeps
+                -- what it listed and the cap its posts hold, as a build's does.
+                if was ~= nil then
+                    releaseRow(was)
+                    if was.taskRevision == row.taskRevision
+                        and (tonumber(was.posted) or 0) > (tonumber(row.posted) or 0) then
+                        row.posted = was.posted
+                    end
+                    row.capHolds = was.capHolds
+                end
             end
             rowsByUid[row.taskUid] = row
             keep[row.taskUid] = nil
@@ -7034,6 +7173,8 @@ local function unshownOf(self, itemId, listingQty, listingCopper)
                 and post.listingCopper == listingCopper then
                 total = total + unshown
             end
+        else
+            steps.keepShown(post, snapshot)
         end
     end
     unshownPosts = kept
@@ -7074,6 +7215,27 @@ function steps.dropOtherIds(row, snapshot)
     row.createdEvents = math.max(0, (tonumber(row.createdEvents) or 0) - dropped)
     row.createdCount = math.max(row.createdEvents, tonumber(row.multisellCount) or 0)
     if row.createdCount < 1 then row.created = nil end
+end
+
+-- How many of a run's auctions the stored read shows: the ones its created events named, where
+-- they named any (another auction of the player's at the run's price is not the run's), else
+-- the read's count of its listing over the press's baseline. Nil where there is no read.
+function steps.tailSeen(self, row)
+    local ids = row.auctionIds
+    if type(ids) ~= "table" or ids.n < 1 then
+        local matches = matchingOwned(self, row)
+        if matches == nil then return nil end
+        return matches - (tonumber(row.ownedBefore) or 0)
+    end
+    local snapshot = steps.ownedRead(self)
+    if type(snapshot) ~= "table" then return nil end
+    local seen = 0
+    for _, owned in ipairs(snapshot.rows or {}) do
+        if owned.auctionId ~= nil and ids[owned.auctionId] and steps.sameListing(owned, row) then
+            seen = seen + 1
+        end
+    end
+    return seen
 end
 
 -- The most owned rows one created event walks. The owned list is the character's own
@@ -7672,14 +7834,21 @@ local function observeHandler(self, event, first, second)
     -- declined, a modern one the client holds): its Accept can confirm nothing (see
     -- `POST_WARNING` above), so it is taken down.
     -- Blizzard's own handler for this same event is what raises it and may run after
-    -- this one, so it is taken down again once the frame's handlers have all run.
+    -- this one, so it is taken down once the frame's handlers have all run, and only if no
+    -- other post call closed the window meanwhile: one raised inside another addon's post
+    -- call is that post's, and the hook hears that call only once it returns.
     -- Hiding a dialog that can confirm nothing moves nothing; it is not an action.
     if event == POST_WARNING and warningIsOurs() then
-        declinedWarningUntil = nil
-        hideWarningDialog()
+        local window = declinedWarningUntil
+        local function takeDown()
+            if declinedWarningUntil ~= window then return end
+            declinedWarningUntil = nil
+            hideWarningDialog()
+        end
         local timer = _G.C_Timer
-        if type(timer) == "table" and callable(timer.After) then
-            pcall(timer.After, 0, hideWarningDialog)
+        if not (type(timer) == "table" and callable(timer.After)
+            and pcall(timer.After, 0, takeDown)) then
+            takeDown()
         end
         return
     end
@@ -7838,6 +8007,7 @@ end
 --- (the cap holds measure against it on their own, heldByOwnPosts), then the rows that
 --- were waiting for it to measure their cap are gated again.
 function BBB:OnAHPostOwnedRefreshed()
+    noteWholeRead(steps.ownedRead(self))
     steps.readCreated(self)
     -- A post closed failed on the red error alone that this read shows was listed after
     -- all is the attempt again, reopened before the read is matched so the read counts
@@ -7853,9 +8023,8 @@ function BBB:OnAHPostOwnedRefreshed()
     -- A read showing every auction a multisell the window closed on set out to create is
     -- the end of it, as that read would have settled it inside the window.
     local tail = multisellTail
-    local matches = tail ~= nil and matchingOwned(self, tail) or nil
-    if matches ~= nil then
-        local seen = matches - (tonumber(tail.ownedBefore) or 0)
+    local seen = tail ~= nil and steps.tailSeen(self, tail) or nil
+    if seen ~= nil then
         tail.listedCount = math.max(tonumber(tail.listedCount) or 0, seen)
         if seen >= multisellTarget(tail) then endTail(self, "finished") end
     end
@@ -8455,7 +8624,10 @@ function steps.rememberPost(self, post)
     local before = held and held[key] or false
     local reading = market and steps.readings[market .. "|" .. key]
     -- Remembered as the post was priced: past a bait under the setting in force.
-    if reading then reading = { lowest = (steps.readingLowest(reading)), at = reading.at } end
+    if reading then
+        local lowest, _, unread = steps.readingLowest(reading)
+        reading = not unread and { lowest = lowest, at = reading.at } or nil
+    end
     local ok, written = rememberTerms(self, post.itemId, post.variant, terms.unit, terms.stack,
         terms.stacks, terms.duration, reading)
     if ok then

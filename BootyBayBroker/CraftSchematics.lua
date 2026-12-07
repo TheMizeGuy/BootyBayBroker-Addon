@@ -230,7 +230,7 @@ function BBB:CraftReadFamily(hint)
         detail.modernPresent = true
         local ids = modernIds(api)
         detail.enumerated = #ids
-        local ready = BBB.ClientCall(api.IsTradeSkillReady)
+        local ready = BBB.PlainValue(BBB.ClientCall(api.IsTradeSkillReady))
         local answered = ready ~= false
             or (hint and hint.sawListUpdate and true or false)
         detail.learnedReadable = learnedIsReadable(api, ids)

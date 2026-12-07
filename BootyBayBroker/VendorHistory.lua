@@ -693,6 +693,27 @@ local function warningName(warning)
         or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
 end
 
+-- The characters a player reads of a chat line, at most LINE_CHARS a line.
+local LINE_CHARS = 100
+local function chatChars(text)
+    local _, count = tostring(text):gsub("[^\128-\191]", "")
+    return count
+end
+
+-- `build(name)`'s chat line, `name` cut on a character's edge with an ellipsis for its end
+-- where the whole would run past LINE_CHARS: the name gives way first.
+local function namedLine(build, name)
+    local line = build(name)
+    local over = chatChars(line) - LINE_CHARS
+    if over <= 0 then return line end
+    local keep, out = chatChars(name) - over - 1, {}
+    for char in name:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        if #out >= keep then break end
+        out[#out + 1] = char
+    end
+    return build(table.concat(out) .. "…")
+end
+
 -- The stackKeys a sold-stack line has named this session: a second sale of one says no more.
 local soldSaid = {}
 
@@ -723,7 +744,8 @@ local function recordSale(self, sale)
         local made = { index = index, itemId = sale.itemId, variant = sale.variant or 0,
             version = version,
             qty = sale.qty, total = sale.total, bound = sale.bound, quality = sale.quality,
-            name = linkName(sale.link) or sale.name, entryName = sale.entryName }
+            name = linkName(sale.link) or sale.name, entryName = sale.entryName,
+            byItemValue = sale.byItemValue }
         visit.sales[#visit.sales + 1] = made
         visit.proceeds = visit.proceeds + sale.total
         if index == nil and why == "full" then visit.unrecorded = visit.unrecorded + 1 end
@@ -766,29 +788,56 @@ local function sayUnsaid(self)
     for i, warning in ipairs(unsaid) do
         if warning.held then
             table.remove(unsaid, i)
-            pcall(self.Print, self, itemLock.soldLine(warning))
+            pcall(self.Print, self, itemLock.soldLine(warning, true))
             return
         end
     end
     visit.unsaid = {}
-    local name = warningName(unsaid[1])
-    if #unsaid == 1 then
-        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_SOLD",
-            "Buy back %s: worth more at auction.", name))
-    else
-        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_SOLD_MANY",
-            "Buy back %s and %d more: worth more at auction.", name, #unsaid - 1))
-    end
+    local more = #unsaid - 1
+    pcall(self.Print, self, namedLine(function(name)
+        if more == 0 then
+            return BBB.FormatLabel("VENDOR_WARN_SOLD", "Buy back %s: worth more at auction.", name)
+        end
+        return BBB.FormatLabel("VENDOR_WARN_SOLD_MANY",
+            "Buy back %s and %d more: worth more at auction.", name, more)
+    end, warningName(unsaid[1])))
 end
 
--- Whether a buyback entry and a recorded sale are the same sale: quantity and price,
--- and the item by the client's own id where the entry carries one, by name otherwise;
--- `version`, the one the entry's link names, where both it and the sale name one.
-local function entryNamesSale(entry, sale, version)
-    if entry.qty ~= sale.qty or entry.price ~= sale.total then return false end
+-- Whether a buyback entry names a recorded sale's item: by the client's own id where the
+-- entry carries one, by name otherwise; `version`, the one the entry's link names, where
+-- both it and the sale name one.
+local function entryNamesItem(entry, sale, version)
     if (version or 0) ~= 0 and (sale.version or 0) ~= 0 and sale.version ~= version then return false end
     if entry.itemId ~= nil then return sale.itemId == entry.itemId end
     return entry.name ~= nil and (sale.name == entry.name or sale.entryName == entry.name)
+end
+
+-- Whether a buyback entry and a recorded sale are the same sale: quantity, price and item.
+local function entryNamesSale(entry, sale, version)
+    if entry.qty ~= sale.qty or entry.price ~= sale.total then return false end
+    return entryNamesItem(entry, sale, version)
+end
+
+-- Which stack of `sale` buyback `entry` is: its place among the stacks the sale's entries
+-- showed (`takeProved`), 0 for one among the units none has shown, nil for neither.
+local function stackOf(sale, entry)
+    local shown, at = 0, nil
+    for i, qty in ipairs(sale.stacks or {}) do
+        shown = shown + qty
+        if at == nil and qty == entry.qty then at = i end
+    end
+    if at ~= nil then return at end
+    return entry.qty <= sale.qty - shown and 0 or nil
+end
+
+-- Whether buyback `entry` is one stack of `sale`, which the money proved for several stacks
+-- at once (a full list showed none of their entries): fewer of its units at its price each,
+-- and a stack the sale can still hold.
+local function entryNamesPart(entry, sale, version)
+    if not sale.byItemValue or sale.boughtBack or entry.qty >= sale.qty then return false end
+    if entry.price * sale.qty ~= sale.total * entry.qty then return false end
+    if stackOf(sale, entry) == nil then return false end
+    return entryNamesItem(entry, sale, version)
 end
 
 -- Whether stored row `row` is the sale `entry` names, and not already bought back;
@@ -897,6 +946,29 @@ local function flagBoughtBack(store, index, made)
     return true
 end
 
+-- One stack of `sale`, a sale of visit `made` the money proved for several, bought back as
+-- `entry`: its units come off the sale, its stored row, its session record and its warning.
+local function takePart(store, made, sale, entry)
+    local at = stackOf(sale, entry)
+    if at ~= nil and at > 0 then table.remove(sale.stacks, at) end
+    sale.qty, sale.total = sale.qty - entry.qty, sale.total - entry.price
+    for _, warning in ipairs(made.warnings) do
+        if warning.sale == sale then
+            warning.qty = sale.qty
+            if warning.vendorTotal ~= nil then warning.vendorTotal = sale.total end
+        end
+    end
+    if sale.index == nil then return end
+    for _, held in ipairs(session) do
+        if held.index == sale.index then held.qty, held.total = sale.qty, sale.total end
+    end
+    local row = store ~= nil and unpackRow(store.rows[sale.index]) or nil
+    if row == nil then return end
+    row.qty, row.total = sale.qty, sale.total
+    store.rows[sale.index] = packRow(row)
+    listeners.generation = listeners.generation + 1
+end
+
 -- Mark the sale a buyback took back: the newest of this session's recorded sales the
 -- entry names, or — for a sale made before a /reload, which the client's list kept —
 -- the newest stored row it names. A sale this session made and never recorded is
@@ -909,11 +981,12 @@ local function markBoughtBack(self, entry)
     local id = entry.itemId or entry.linkId
     local named = id ~= nil and linkPriceVariant(self, id, entry.link) or nil
     if named ~= nil then keepBoughtBack(id .. ":" .. named) end
+    -- A store whose rows cannot be read flags no row; the visits' own sales are still read.
     local store = historyStore(false)
-    if store == nil then return false end
     for i = #session, 1, -1 do
         local sale = session[i]
-        if entryNamesSale(entry, sale, named) and flagBoughtBack(store, sale.index, sale.visit) then
+        if store ~= nil and entryNamesSale(entry, sale, named)
+            and flagBoughtBack(store, sale.index, sale.visit) then
             table.remove(session, i)
             if sale.visit ~= visit then
                 bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
@@ -952,8 +1025,27 @@ local function markBoughtBack(self, entry)
             end
         end
     end
+    -- One stack of a sale the money proved for several at once comes off that sale; an
+    -- earlier visit booked the whole, so the purchase is booked back.
+    local visits = { visit }
+    for v = #pastVisits, 1, -1 do visits[#visits + 1] = pastVisits[v] end
+    for _, made in ipairs(visits) do
+        for i = #made.sales, 1, -1 do
+            local sale = made.sales[i]
+            if entryNamesPart(entry, sale, named) then
+                takePart(store, made, sale, entry)
+                if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
+                keepBoughtBack(sale.itemId .. ":" .. sale.version)
+                if made ~= visit then
+                    bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
+                        entry.qty, entry.price)
+                end
+                return true
+            end
+        end
+    end
     if takeFrom(inherited, entry) then
-        local index = newestRowFor(store, entry, nil, named)
+        local index = store ~= nil and newestRowFor(store, entry, nil, named) or nil
         if index ~= nil then return flagBoughtBack(store, index) end
         -- A sale from before the /reload that the history could not keep: nothing to flag, and
         -- still the player's to keep at this visit.
@@ -1053,13 +1145,18 @@ function itemLock.inBuyback(sale)
     return false
 end
 
--- A locked stack's sale as one line: buy it back while the list holds it.
-function itemLock.soldLine(warning)
-    if itemLock.inBuyback(warning.sale) then
-        return BBB.FormatLabel("ITEM_LOCK_SOLD_BUYBACK", "Buy back %s: it was locked.",
-            warningName(warning))
+-- A locked stack's sale as one line: buy it back while the list holds it. `chat`: fitted to
+-- a chat line.
+function itemLock.soldLine(warning, chat)
+    local back = itemLock.inBuyback(warning.sale)
+    local function build(name)
+        if back then
+            return BBB.FormatLabel("ITEM_LOCK_SOLD_BUYBACK", "Buy back %s: it was locked.", name)
+        end
+        return BBB.FormatLabel("ITEM_LOCK_SOLD", "Sold %s: it was locked.", name)
     end
-    return BBB.FormatLabel("ITEM_LOCK_SOLD", "Sold %s: it was locked.", warningName(warning))
+    if chat then return namedLine(build, warningName(warning)) end
+    return build(warningName(warning))
 end
 
 --- The stored rows whose sale is still in the merchant's buyback list, as a set of
@@ -1100,6 +1197,28 @@ local function leftLink(key)
     return type(link) == "string" and link or nil
 end
 
+-- Whether bound units of `prev` left the bags by `now`, wherever a stack moved: a sale is
+-- bound by the stacks that left, not by every stack of its key, which on WoW Forever every
+-- version of an item shares.
+local function boundStackLeft(prev, now)
+    local units = 0
+    for _, record in ipairs(prev.slots) do
+        if record.bound then units = units + record.count end
+    end
+    for _, record in ipairs(now and now.slots or {}) do
+        if record.bound then units = units - record.count end
+    end
+    return units > 0
+end
+
+-- Whether the units pending for `key` left as a bound stack; `held`'s own flag where no drop
+-- of the key was read.
+local function saleBound(key, held)
+    local bound = visit.leftBound[key]
+    if bound == nil then return held ~= nil and held.bound or false end
+    return bound
+end
+
 -- The bag key a buyback entry names: by the client's own id where it gave one, and
 -- by name otherwise, preferring a key whose stack is known to have left.
 local function keyForEntry(entry)
@@ -1128,6 +1247,18 @@ local function takeProved(entry)
         if named and qty >= entry.qty
             and (sellValue(held.id) or 0) * entry.qty == entry.price then
             visit.proved[key] = qty > entry.qty and qty - entry.qty or nil
+            -- The entry is a stack of the oldest sale the money proved with room for it.
+            for _, sale in ipairs(visit.sales) do
+                local shown = 0
+                for _, units in ipairs(sale.stacks or {}) do shown = shown + units end
+                if sale.byItemValue and sale.itemId == held.id
+                    and (sale.variant or 0) == (held.variant or 0)
+                    and shown + entry.qty <= sale.qty then
+                    sale.stacks = sale.stacks or {}
+                    sale.stacks[#sale.stacks + 1] = entry.qty
+                    break
+                end
+            end
             return true
         end
     end
@@ -1158,7 +1289,7 @@ local function takeEntry(self, entry)
     recordSale(self, {
         key = key, itemId = id, variant = held and held.variant or 0, qty = entry.qty,
         total = entry.price, quality = held and held.quality or nil,
-        bound = held and held.bound or false, name = (held and held.name) or entry.name,
+        bound = saleBound(key, held), name = (held and held.name) or entry.name,
         entryName = entry.name,
         link = entry.link or (not entry.plain and leftLink(key)) or nil,
     })
@@ -1197,7 +1328,7 @@ local function reconcile(self, final)
                 local held = visit.seen[key]
                 local unit = sellValue(held.id)
                 recordSale(self, { key = key, itemId = held.id, variant = held.variant, qty = qty,
-                    total = unit * qty, quality = held.quality, bound = held.bound,
+                    total = unit * qty, quality = held.quality, bound = saleBound(key, held),
                     name = held.name, byItemValue = true, link = leftLink(key) })
                 visit.recorded = visit.recorded + unit * qty
                 if listed then visit.proved[key] = (visit.proved[key] or 0) + qty end
@@ -1251,6 +1382,8 @@ local function settle(self, final, bagsMoved)
                     link = nil
                 end
                 visit.left[key] = link or false
+                visit.leftBound[key] = boundStackLeft(prev, now)
+                    or ((visit.pending[key] or 0) > 0 and visit.leftBound[key] == true)
                 visit.pending[key] = (visit.pending[key] or 0) + drop - take
             end
         end
@@ -1309,7 +1442,11 @@ local function settle(self, final, bagsMoved)
     announce()
 end
 
+local closeVisit
+
 local function openVisit(self)
+    -- A merchant opened with no close heard since ends the visit still open, booking it.
+    if visit ~= nil and visit.open then closeVisit(self) end
     -- Only a visit that closed has booked its sales, and only a booked sale may be credited.
     if visit ~= nil and not visit.open and #visit.sales > 0 then
         pastVisits[#pastVisits + 1] = visit
@@ -1330,7 +1467,7 @@ local function openVisit(self)
         open = true, serial = visitsOpened, openedAt = serverNow(self),
         merchant = merchantText(), openMoney = money(), bags = bags, seen = seen, byName = byName,
         buyback = readBuyback(), pending = {}, expected = {}, proved = {}, candidates = {},
-        left = {},
+        left = {}, leftBound = {},
         sales = {}, warnings = {}, unsaid = unsaid, proceeds = 0, recorded = 0, buybackCost = 0,
         boughtBack = 0, unconfirmed = 0, unrecorded = 0, backKeys = {},
         locks = itemLock.carried(), heldLeft = {},
@@ -1368,7 +1505,7 @@ local function bookVisit(self)
     end
 end
 
-local function closeVisit(self)
+function closeVisit(self)
     if visit == nil or not visit.open then return end
     settle(self, true)
     visit.open = false
@@ -1402,14 +1539,14 @@ local function tellInChat(self, list)
     end
     if #fresh == 0 then return end
     for _, warning in ipairs(fresh) do toldInChat[chatKey(warning)] = true end
-    local name = warningName(fresh[1])
-    if #fresh == 1 then
-        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_CHAT_ONE",
-            "%s is worth more at auction.", name))
-    else
-        pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_CHAT_MANY",
-            "%s and %d more are worth more at auction.", name, #fresh - 1))
-    end
+    local more = #fresh - 1
+    pcall(self.Print, self, namedLine(function(name)
+        if more == 0 then
+            return BBB.FormatLabel("VENDOR_WARN_CHAT_ONE", "%s is worth more at auction.", name)
+        end
+        return BBB.FormatLabel("VENDOR_WARN_CHAT_MANY", "%s and %d more are worth more at auction.",
+            name, more)
+    end, warningName(fresh[1])))
 end
 
 -- The stacks still untold, said in chat where the dock that was to show them is not on
@@ -5774,7 +5911,14 @@ local function buildDock(owner, container)
                             "%s ×%d: last-seen min buyout %s, %s", name, warning.qty, figure, ago)
                     end, worth)
                 elseif worth ~= nil and warning.seenUnit == nil then
+                    -- A WoW Forever version judged by its item's figure: it is any variant's.
+                    local anyVariant = warning.variant ~= nil and type(warning.quote) == "table"
+                        and warning.quote.variantExact ~= true
                     lines[#lines + 1] = sell.offered() and sell.figureParts(function(figure)
+                            if anyVariant then
+                                return BBB.FormatLabel("VENDOR_WARN_WORTH_AUCTION_ANY_VARIANT",
+                                    "%s ×%d: %s at auction, any variant", name, warning.qty, figure)
+                            end
                             return BBB.FormatLabel("VENDOR_WARN_WORTH_AUCTION",
                                 "%s ×%d is worth %s at auction", name, warning.qty, figure)
                         end, worth)

@@ -2823,7 +2823,7 @@ function BBB:LedgerSummary(filter)
             if row.purchase > 0 or (row.kind == RC.KIND and row.buyer) then
                 out.classes.purchases = true
             end
-            if row.fee > 0 then out.classes.fees = true end
+            if row.fee > 0 or row.returned > 0 then out.classes.fees = true end
             if row.mailed > 0 then out.classes.mailed = true end
             if (kind == nil or row.kind == kind)
                 and (character == nil or row.character == character)

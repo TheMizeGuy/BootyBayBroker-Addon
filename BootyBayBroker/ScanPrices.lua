@@ -185,18 +185,19 @@ end
 
 -- ── Snapshot listeners: the lanes that act when the scan-fresh snapshot moves ──
 --
--- Lanes that need the envelope (the peer share) get (key, envelope)
--- on install and (nil) on withdrawal, each pcall'd, after Bags.lua's OnScanSnapshotChanged;
--- then the open section repaints, as Bridge.lua's NotifyPriceSourcesChanged does.
+-- Each gets the snapshot's market key on install and (nil) on withdrawal, pcall'd, after
+-- Bags.lua's OnScanSnapshotChanged; then the open section repaints, as Bridge.lua's
+-- NotifyPriceSourcesChanged does. Never the envelope: it is the stored export, and the
+-- registry is on the addon table, which any addon holds.
 local snapshotListeners = {}
 function BBB:RegisterScanSnapshotListener(fn)
     if type(fn) ~= "function" then return false end
     snapshotListeners[#snapshotListeners + 1] = fn
     return true
 end
-local function notifyScanSnapshotChanged(key, envelope)
+local function notifyScanSnapshotChanged(key)
     if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
-    for i = 1, #snapshotListeners do pcall(snapshotListeners[i], key, envelope) end
+    for i = 1, #snapshotListeners do pcall(snapshotListeners[i], key) end
     local shell = BBB.UI
     if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
         pcall(shell.RepaintOpenSection)
@@ -252,7 +253,7 @@ local function adoptScanPrices(holder, stored, writtenKey, writtenEnvelope)
     end
     installScanPrices(holder and holder.priceMap, key, envelope, holder and holder.owned)
     if key ~= scanKeyMemo then heldKey.built = key end
-    notifyScanSnapshotChanged(scanPriceMap and key or nil, scanPriceMap and envelope or nil)
+    notifyScanSnapshotChanged(scanPriceMap and key or nil)
 end
 
 -- Set when the login rebuild refused because identity had not resolved yet, and
@@ -401,8 +402,7 @@ local function openScanPrices()
                 heldKey.telling = true
                 local armed = BBB.ClientAfter(0, function()
                     heldKey.telling = false
-                    notifyScanSnapshotChanged(scanPriceMap and scanPriceKey or nil,
-                        scanPriceMap and scanPriceEnvelope or nil)
+                    notifyScanSnapshotChanged(scanPriceMap and scanPriceKey or nil)
                 end)
                 if not armed then heldKey.telling = false end
             end
@@ -487,6 +487,11 @@ function BBB:ScanSnapshotForPeers(stampOnly)
     if region and type(BBB.SweepKeptHere) == "function" and BBB:SweepKeptHere(region) then
         return nil, nil, key, nil
     end
+    -- A refused policy keeps the kept prices for this install alone, a standalone one too:
+    -- what the payload said cannot be known.
+    if type(BBB.AppInfoRefusal) == "function" and BBB:AppInfoRefusal() ~= nil then
+        return nil, nil, key, nil
+    end
     local prices, at = openScanPrices()
     if not prices or not key or key ~= scanPriceKey or type(scanPriceEnvelope) ~= "table" then
         return nil, nil, key, nil
@@ -543,8 +548,7 @@ function BBB:ScanStoreRepairRealmKey(ctx)
         local before = scanPriceEnvelope
         rebuildScanPrices(true)
         if scanPriceEnvelope ~= nil or before ~= nil then
-            notifyScanSnapshotChanged(scanPriceMap and scanPriceKey or nil,
-                scanPriceMap and scanPriceEnvelope or nil)
+            notifyScanSnapshotChanged(scanPriceMap and scanPriceKey or nil)
         end
     end
     return count
@@ -567,7 +571,7 @@ function shared.adoptScanLevels(key, envelope)
         return
     end
     scanLevelMap = levelsOf(envelope, scanPriceMap)
-    if scanLevelMap then notifyScanSnapshotChanged(key, envelope) end
+    if scanLevelMap then notifyScanSnapshotChanged(key) end
 end
 
 -- The login rebuild InitScanner runs: the key memo is valid for one enable, so it is

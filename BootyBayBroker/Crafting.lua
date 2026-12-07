@@ -4563,15 +4563,47 @@ local function bomBlockQty(block, wanted, into)
     return any
 end
 
+--- What the client counts of `itemId` under GetItemCount's include flags, or nil where it
+--- gives no count (no call, a raise, a secret).
+function view.clientItemCount(itemId, ...)
+    local ns = rawget(_G, "C_Item")
+    local read = type(ns) == "table" and ns.GetItemCount or nil
+    if not callable(read) then read = rawget(_G, "GetItemCount") end
+    if not callable(read) then return nil end
+    local ok, n = pcall(read, itemId, ...)
+    n = ok and tonumber(BBB.PlainValue(n)) or nil
+    if n == nil or n ~= n then return nil end
+    return n
+end
+
+--- This character's own bank and reagent bank, or with `account` the Warband bank, as the
+--- client counts them wherever the player stands: its bank-inclusive count less the bags'.
+--- nil where the client gives no count.
+function view.clientBankCount(itemId, account)
+    local bags = view.clientItemCount(itemId)
+    if bags == nil then return nil end
+    local with
+    if account then
+        with = view.clientItemCount(itemId, false, false, false, true)
+    else
+        with = view.clientItemCount(itemId, true, false, true)
+    end
+    if with == nil then return nil end
+    return with > bags and with - bags or 0
+end
+
 --- Where else on this account each wanted material is, as `{[itemId] = rows}`: one walk
 --- of the location store for the whole pane. `uncapped` keeps every holding (the
---- Materials tab sums them). Read from Locations.lua's record, so a client or account
---- with no characters lane answers empty, which is not a claim the player owns none.
+--- Materials tab sums them). Read from Locations.lua's record, which only the characters
+--- lane writes; where it holds no reading of this character's bank or of the Warband bank,
+--- the client's own count of it stands in, so a standalone install fetches what it banked.
 local function bomPositions(self, wanted, uncapped)
     local found = {}
-    if not callable(self.GlobalTable) then return found end
-    local ok, stored = pcall(self.GlobalTable, self, "locations")
-    if not ok or type(stored) ~= "table" then return found end
+    local stored = nil
+    if callable(self.GlobalTable) then
+        local ok, read = pcall(self.GlobalTable, self, "locations")
+        if ok and type(read) == "table" then stored = read end
+    end
 
     local own = nil
     if callable(self.GetCharacterKey) then
@@ -4617,7 +4649,8 @@ local function bomPositions(self, wanted, uncapped)
     -- an older reading may count stock since withdrawn into the bags, and summing readings
     -- of one bank would invent stock. A newer block that did not observe replaces nothing.
     local shared = {}
-    for key, record in pairs(stored) do
+    local ownBankRead, warbandRead = false, false
+    for key, record in pairs(stored or {}) do
         if type(record) == "table" and type(record.blocks) == "table" then
             local identity = type(record.identity) == "table" and record.identity or {}
             local holder = professionName(identity.name)
@@ -4627,6 +4660,7 @@ local function bomPositions(self, wanted, uncapped)
                 local where = type(block) == "table" and block.loc or nil
                 if LOCATIONS.SHARED[where] then
                     if LOCATIONS.OBSERVING[block.cov] then
+                        if where == "warband_bank" then warbandRead = true end
                         local scope = where .. "/" .. tostring(block.scope or "")
                         local at = tonumber(block.at) or tonumber(record.at) or 0
                         local newest = shared[scope]
@@ -4641,6 +4675,10 @@ local function bomPositions(self, wanted, uncapped)
                     end
                 elseif (mine and LOCATIONS.WITHDRAW[where])
                     or (reachable and LOCATIONS.RETRIEVE[where]) then
+                    if mine and (where == "bank" or where == "reagent_bank")
+                        and LOCATIONS.OBSERVING[block.cov] then
+                        ownBankRead = true
+                    end
                     local seen = {}
                     bomBlockQty(block, wanted, seen)
                     for itemId, qty in pairs(seen) do
@@ -4663,6 +4701,17 @@ local function bomPositions(self, wanted, uncapped)
             if qty > 0 then
                 add(itemId, { kind = "withdraw", location = reading.where, qty = qty })
             end
+        end
+    end
+    for itemId in pairs(type(wanted) == "table" and wanted or {}) do
+        local id = tonumber(itemId)
+        local bank = id and not ownBankRead and view.clientBankCount(id) or nil
+        if bank ~= nil and bank > 0 then
+            add(id, { kind = "withdraw", location = "bank", qty = bank })
+        end
+        local warband = id and not warbandRead and view.clientBankCount(id, true) or nil
+        if warband ~= nil and warband > 0 then
+            add(id, { kind = "withdraw", location = "warband_bank", qty = warband })
         end
     end
 
@@ -8007,12 +8056,23 @@ end
 -- tier To buy priced, as it stands. `ask` is what `BBB:CraftNeedsRows` counted the rows from.
 -- The second answer is that count made again with the makers' crafts, where a made line was short.
 function view.needsShopLines(self, rows, ask)
-    local lines, pending = {}, {}
+    local lines, pending, byId = {}, {}, {}
+    -- One entry per made item: two lines one maker makes are run in the crafts their units take
+    -- together, never a craft each.
+    local function owe(id, figure, units)
+        local entry = byId[id]
+        if entry == nil then
+            entry = { id = id, figure = figure, units = 0 }
+            byId[id] = entry
+            pending[#pending + 1] = entry
+        end
+        entry.units = entry.units + units
+    end
     for _, row in ipairs(type(rows) == "table" and rows or {}) do
         local short, figure = tonumber(row.short) or 0, row.figure
         if short > 0 and type(figure) == "table" and figure.basis == "made"
             and type(figure.recipe) == "table" then
-            pending[#pending + 1] = { id = row.pricedId or row.itemId, figure = figure, units = short }
+            owe(row.pricedId or row.itemId, figure, short)
         elseif short > 0 then
             lines[#lines + 1] = { itemId = row.pricedId or row.itemId, short = short }
         end
@@ -8053,15 +8113,27 @@ function view.needsShopLines(self, rows, ask)
         local stored = callable(self.CraftStoredCounts) and self:CraftStoredCounts(wanted) or {}
         local ok, counted = pcall(self.CraftNeeds, self, { rows = inputs, carried = ask.carried,
             stored = stored, memo = ask.memo, made = made, priced = ask.priced })
-        if not ok or type(counted) ~= "table" then return lines, nil end
-        needs, pending = counted, {}
+        if not ok or type(counted) ~= "table" then
+            -- A count that cannot be made again buys each made line as itself rather than not
+            -- at all; past the first round, the last count stands.
+            if needs ~= nil then break end
+            for _, entry in ipairs(pending) do
+                lines[#lines + 1] = { itemId = entry.id, short = entry.units }
+            end
+            return lines, nil
+        end
+        needs, pending, byId = counted, {}, {}
+        local shorts = {}
         for _, line in ipairs(needs.lines or {}) do
             local id = line.pricedId or line.itemId
             local inner = deeper[id]
             if inner ~= nil and (tonumber(line.short) or 0) > 0 then
-                pending[#pending + 1] = { id = id, figure = inner.figure,
-                    units = math.min(line.short, inner.units) }
+                shorts[id] = (shorts[id] or 0) + line.short
+                if byId[id] == nil then owe(id, inner.figure, 0) end
             end
+        end
+        for _, entry in ipairs(pending) do
+            entry.units = math.min(shorts[entry.id], deeper[entry.id].units)
         end
     end
     lines = {}
@@ -8261,8 +8333,8 @@ local function paintNeedsDetail(self, rows)
     if #lines == 0 then
         -- The places CraftBomPrerequisites counts: this character's banks and mail,
         -- the account's shared banks, and the other characters. Recorded only under the
-        -- characters lane, so without it the empty answer claims nothing; an unreadable
-        -- lane is read as closed.
+        -- characters lane, so without it the empty answer claims nothing past the banks the
+        -- client counts itself; an unreadable lane is read as closed.
         local okLane, lane = false, nil
         if callable(self.CharacterCollectionAllowed) then
             okLane, lane = pcall(self.CharacterCollectionAllowed, self)
@@ -8270,6 +8342,9 @@ local function paintNeedsDetail(self, rows)
         if okLane and lane == true then
             lines[1] = label("CRAFT_NEEDS_HELD_NOWHERE",
                 "None in your banks, your mail or on your other characters.")
+        elseif view.clientBankCount(row.itemId) ~= nil then
+            lines[1] = label("CRAFT_NEEDS_BANK_ONLY",
+                "None in your banks. This list does not count your mail or other characters.")
         else
             lines[1] = label("CRAFT_NEEDS_NOT_COUNTED",
                 "This list does not count your banks, mail or other characters.")
@@ -11443,10 +11518,21 @@ end
 function view.badgeReading(self)
     local rows = self:CraftQueueRows()
     local state, detail, total = self:CraftQueueState(rows)
+    local all, own = self:CraftQueueViewRows(nil, nil, rows or {})
+    -- Another player's book over the player's own rows: the banner's count, every row it holds
+    -- (`CraftQueueBannerText`).
+    if (tonumber(own) or 0) > 0 and openProfession() ~= nil and familyEnabled(self) then
+        local held = 0
+        for index = 1, #all do
+            if all[index].why == "foreign_book" then held = held + 1 end
+        end
+        if held > 0 then
+            return "warn", held, self:CraftStateText("blocked", held, #all, "foreign_book")
+        end
+    end
     if state == "blocked" then
         return "warn", detail, self:CraftStateText(state, detail, total)
     end
-    local all = self:CraftQueueViewRows(nil, nil, rows or {})
     local ready = view.shareMaterials(self, all)
     if ready > 0 then
         return "ok", ready, self:CraftFooterText(view.queuedCrafts(all), ready)

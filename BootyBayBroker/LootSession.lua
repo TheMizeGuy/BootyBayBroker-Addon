@@ -475,7 +475,8 @@ end
 function L.openWindow(now)
     local w = { kind = "window", open = true, slots = {}, before = {}, explainedAt = {},
         links = {}, credited = {}, coin = false, coinCap = 0, coinUnread = false,
-        coinCredited = 0, coinCleared = 0, coinRises = 0, absorb = false, deadline = math.huge }
+        coinCredited = 0, coinCleared = 0, coinRises = 0, lines = {}, owed = 0, held = {},
+        absorb = false, deadline = math.huge }
     if L.salvageAt ~= nil and now - L.salvageAt <= L.SALVAGE_SECONDS then w.absorb = true end
     w.fishing = L.plain(L.first(rawget(_G, "IsFishingLoot"))) == true
     L.window = w
@@ -528,8 +529,9 @@ function L.capOf(w)
     return cap
 end
 
--- LOOT_READY and LOOT_OPENED: every slot not yet captured, the bags read for each new
--- key, after the settle has credited what earlier entries are owed.
+-- LOOT_READY and LOOT_OPENED: every slot not yet captured, and an item the client could
+-- not name at the first event asked again, the bags read for each new key, after the
+-- settle has credited what earlier entries are owed.
 function L.onLoot(ready)
     local n = L.lootCount()
     local now = L.now()
@@ -538,9 +540,10 @@ function L.onLoot(ready)
         L.closeWindow()
         w = nil
     end
-    local fresh, countable = {}, false
+    local fresh, countable, late = {}, false, {}
     for slot = 1, n do
-        if w == nil or w.slots[slot] == nil then
+        local held = w and w.slots[slot]
+        if held == nil then
             local kind = L.slotType(slot)
             if kind == L.SLOT_ITEM then
                 local read = L.readItem(slot)
@@ -550,9 +553,13 @@ function L.onLoot(ready)
                 fresh[#fresh + 1] = { slot = slot, kind = kind }
                 countable = true
             end
+        elseif held.kind == L.SLOT_ITEM and held.key == nil and not held.cleared
+            and L.slotType(slot) == L.SLOT_ITEM then
+            local read = L.readItem(slot)
+            if read ~= nil then late[#late + 1] = { held = held, read = read } end
         end
     end
-    if #fresh == 0 or (w == nil and not countable) then return end
+    if (#fresh == 0 and #late == 0) or (w == nil and not countable) then return end
     if w == nil then
         L.settle()
         w = L.openWindow(now)
@@ -573,6 +580,13 @@ function L.onLoot(ready)
             end
         end
         w.slots[entry.slot] = held
+    end
+    for _, entry in ipairs(late) do
+        entry.held.key, entry.held.qty = entry.read.key, entry.read.qty
+        if w.before[entry.read.key] == nil and not newKeys[entry.read.key] then
+            newKeys[entry.read.key] = true
+            w.links[entry.read.key] = entry.read.link
+        end
     end
     if w.fishing then w.absorb = false end
     if next(newKeys) ~= nil then
@@ -729,6 +743,7 @@ function L.onMoney()
     if L.coinBlocked(now) then return end
     local w = L.coinWindowAt(now)
     if w ~= nil then
+        w.held, w.lines = L.recent(w.held, now), L.recent(w.lines, now)
         local credit = math.min(rise, w.coinCap - w.coinCredited)
         -- Coin the client will not state: each cleared coin slot vouches for the one rise
         -- after it.
@@ -741,7 +756,13 @@ function L.onMoney()
         end
         if credit > 0 then
             w.coinCredited = w.coinCredited + credit
+            if #w.lines > 0 then table.remove(w.lines, 1) else w.owed = w.owed + 1 end
             L.addCoin(credit)
+        elseif #w.lines > 0 then
+            table.remove(w.lines, 1)
+            L.pairShare(w, rise)
+        elseif #w.held < L.MAX_HELD then
+            w.held[#w.held + 1] = { at = now, copper = rise }
         end
         return
     end
@@ -755,11 +776,36 @@ function L.onMoney()
     if #L.held < L.MAX_HELD then L.held[#L.held + 1] = { at = now, copper = rise } end
 end
 
--- CHAT_MSG_MONEY: none of its arguments is read. It vouches for one rise beside it: the
--- one held, or, beside two or more it cannot tell apart, none of them.
+-- A rise a coin window could not take, counted as a group's share: a loot-money line beside
+-- the window has no rise of its own. In a window whose coin the client will not state it
+-- also spends a cleared slot's voucher, so the slot vouches for no later rise.
+function L.pairShare(w, rise)
+    if w.coinUnread then w.coinRises = w.coinRises + 1 end
+    L.addCoin(rise)
+end
+
+-- CHAT_MSG_MONEY: none of its arguments is read. Inside a coin window it first answers a
+-- rise the window took before its line came. Otherwise it vouches for one rise beside it:
+-- the one held, or, beside two or more it cannot tell apart, none of them.
 function L.onMoneyLine()
     local now = L.now()
-    if L.coinBlocked(now) or L.coinWindowAt(now) ~= nil then return end
+    if L.coinBlocked(now) then return end
+    local w = L.coinWindowAt(now)
+    if w ~= nil then
+        w.held, w.lines = L.recent(w.held, now), L.recent(w.lines, now)
+        if w.owed > 0 then
+            w.owed = w.owed - 1
+        elseif #w.held == 1 then
+            L.pairShare(w, table.remove(w.held, 1).copper)
+        elseif #w.held > 1 then
+            -- One of them was loot: an unread slot's voucher is spent with it.
+            if w.coinUnread then w.coinRises = w.coinRises + 1 end
+            w.held = {}
+        elseif #w.lines < L.MAX_HELD then
+            w.lines[#w.lines + 1] = { at = now }
+        end
+        return
+    end
     L.held = L.recent(L.held, now)
     if #L.held == 1 then
         L.addCoin(table.remove(L.held, 1).copper)

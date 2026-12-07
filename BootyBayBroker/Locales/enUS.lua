@@ -261,12 +261,9 @@ L["BAG_HIGHLIGHT_PROFILE_NUMBERED"] = "Profile %d"
 L["BAG_HIGHLIGHT_RULE"] = "Marks items that would sell at auction for at least %s in total, and for at least %s more than a vendor pays, after the auction house's cut."
 -- The hover of the tickbox beside the bag value: a title saying what ticking it does,
 -- then the rule above, then "Profile" as the label of a row whose value is the name of
--- the profile in force, then where the rule is changed. "Settings" and "Auction house" are
--- the addon window's own section and tab: spell them as UI_NAV_SETTINGS and
--- UI_SETTINGS_TAB_AUCTION do, and keep "/bbb" as typed.
+-- the profile in force.
 L["BAG_HIGHLIGHT_TICK_TITLE"] = "Highlight items worth auctioning"
 L["BAG_HIGHLIGHT_TICK_PROFILE"] = "Profile"
-L["BAG_HIGHLIGHT_TICK_WHERE"] = "Change the rule or pick another profile in the /bbb window: Settings, Auction house."
 -- What a change to the profiles could not do, drawn under the control that asked. %d is
 -- how many profiles may be kept.
 L["BAG_HIGHLIGHT_UNREADABLE"] = "Your bag settings could not be read. Nothing was changed. Type /reload, then try again."
@@ -8262,6 +8259,20 @@ L["MARKET_SHOP_GONE"] = "No longer a deal."
 -- The price alert toast (UI/AlertToast.lua) after its press, where a list already held the
 -- item: %s is that list's name. Nothing was written to it.
 L["ALERT_TOAST_ALREADY_ON"] = "Already on %s"
+-- The merchant dock's callout over a sold WoW Forever version judged by its item's figure
+-- (VendorHistory.lua): %s the piece, %d its count, %s that figure, which is any variant's.
+L["VENDOR_WARN_WORTH_AUCTION_ANY_VARIANT"] = "%s ×%d: %s at auction, any variant"
+-- /bbb status where a desktop app never signed in wrote its policy (a sequence, no generation
+-- and no lane key): the wait is the player's sign-in, not a sync. No trailing period, like
+-- STATUS_POLICY_UNWRITTEN beside which it stands.
+L["STATUS_POLICY_NOT_SIGNED_IN"] = "The desktop app has not been signed in yet; sign in to it, then /reload"
+-- The Leveling page's materials head, its hover while no material is selected: the title over
+-- the names of the items the player priced apart that the route in view does not use.
+L["CRAFT_LEVEL_BASIS_OFF_ROUTE"] = "Changed, not on this route"
+-- The Materials tab's detail where character sync is off or no desktop app is in use: the game
+-- itself counts this character's banks, so the line says they hold none and names the places
+-- this list still does not count.
+L["CRAFT_NEEDS_BANK_ONLY"] = "None in your banks. This list does not count your mail or other characters."
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────
 --

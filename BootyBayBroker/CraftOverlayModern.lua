@@ -210,6 +210,7 @@ end
 -- over it.
 
 local ROW = { INSET = 4, GAP = 8, LOCK_GAP = 2, LABEL_LEFT = 21 }
+local CELL_OPTS = { height = 14 }
 
 -- Row frames that were ever given a cell, so a category or divider row taken from
 -- the same pool is cleared and never handed one.
@@ -218,7 +219,7 @@ local celled = setmetatable({}, { __mode = "k" })
 local function rowCell(frame, create)
     if not create and not celled[frame] then return nil end
     if not callable(BBB.CraftOverlayRowCell) then return nil end
-    local ok, cell = pcall(BBB.CraftOverlayRowCell, BBB, frame, { height = 14 })
+    local ok, cell = pcall(BBB.CraftOverlayRowCell, BBB, frame, CELL_OPTS)
     if not ok or type(cell) ~= "table" then return nil end
     celled[frame] = true
     return cell
@@ -346,6 +347,22 @@ local function newPaint()
     return nil
 end
 
+-- A search or a long scroll hands many rows over in one frame: they share that frame's paint,
+-- and a pass over the whole list starts afresh.
+local rowPaint = { at = nil, paint = nil }
+
+local function framePaint()
+    local fn = rawget(_G, "GetTime")
+    local ok, at = false, nil
+    if callable(fn) then ok, at = pcall(fn) end
+    at = ok and tonumber(BBB.PlainValue(at)) or nil
+    if at == nil or at ~= at then return newPaint() end
+    if rowPaint.at ~= at or rowPaint.paint == nil then
+        rowPaint.at, rowPaint.paint = at, newPaint()
+    end
+    return rowPaint.paint
+end
+
 -- Every row on screen, in one paint, and the list's keeper armed on an addon frame
 -- under the list. The cells carry no age, so the list asks for the retraction only,
 -- never the 1 s tick (the detail block, which names ages, keeps that).
@@ -355,6 +372,7 @@ local function paintList(box)
         return
     end
     local paint = newPaint()
+    rowPaint.paint = nil
     if paint == nil then return end
     local entries = {}
     call(box, "ForEachFrame", function(frame, elementData)
@@ -395,10 +413,16 @@ end
 -- A row handed a (possibly different) element: its own figure at once, so a
 -- recycled row never shows the last recipe's, then one pass over the whole list for
 -- the figures to stand together and the keeper to be armed.
+local oneRow = {}
+
 local function onRowInitialized(box, frame, elementData)
     if type(frame) ~= "table" then return end
-    local paint = HOST.drawable() and newPaint() or nil
-    if paint then drawRows(paint, { rowEntry(frame, elementData) }) end
+    local paint = HOST.drawable() and framePaint() or nil
+    if paint then
+        oneRow[1] = rowEntry(frame, elementData)
+        drawRows(paint, oneRow)
+        oneRow[1] = nil
+    end
     schedulePass(box)
 end
 

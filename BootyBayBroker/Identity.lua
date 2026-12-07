@@ -88,11 +88,12 @@ end
 
 -- The id this session read, held for the region it was read in while the client hides
 -- the GUID again (one Lua session is one character); a GUID that reads always replaces it,
--- and the switch forgets it. Answers the id and whether it is that held one.
+-- and the switch forgets it on WoW Forever, whose rows it silences. Answers the id and
+-- whether it is that held one.
 local heard = {}
 
 function read.liveId(live, guid)
-    if live.rowsOff then
+    if live.rowsOff and live.version == "forever" then
         heard.id, heard.region = nil, nil
         return nil
     end
@@ -805,7 +806,8 @@ function hold.read(self, into)
     into.carried = clientCall(self.HelperRealmRowsSource, self) or false
     into.n = BBB.PlainValue(clientCall(_G.GetNormalizedRealmName))
     into.d = BBB.PlainValue(clientCall(_G.GetRealmName))
-    local guid = not into.rowsOff and BBB.PlainValue(clientCall(_G.UnitGUID, "player")) or nil
+    local silenced = into.rowsOff and into.version == "forever"
+    local guid = not silenced and BBB.PlainValue(clientCall(_G.UnitGUID, "player")) or nil
     into.guid = type(guid) == "string" and guid or nil
     local file = record.file()
     into.file = file or false

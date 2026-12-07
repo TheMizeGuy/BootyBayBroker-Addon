@@ -541,7 +541,7 @@ local function share(stock, id, total)
 end
 
 local function moveKey(ruleId, itemKey, from, to)
-    return ("W:%d:%s:%s:%s"):format(ruleId, itemKey, from, to)
+    return ("W:%.0f:%s:%s:%s"):format(ruleId, itemKey, from, to)
 end
 
 -- The routes a rule wants right now: { key, itemKey, qty, from, to, largest }.

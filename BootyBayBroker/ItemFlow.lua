@@ -235,21 +235,27 @@ function IF.recentCast(now)
     return cast
 end
 
+-- The item id the client names for an item GUID, or nil.
+function IF.guidItemId(guid)
+    local ns = rawget(_G, "C_Item")
+    if type(ns) ~= "table" or not callable(ns.GetItemIDByGUID) then return nil end
+    return IF.count(IF.plain(IF.first(ns.GetItemIDByGUID, guid)), 2147483647)
+end
+
 -- The source of an item-GUID loot window: a salvage's yield when a salvage cast is in
 -- flight or just finished and its own yield window has not closed (the id is the item that
 -- went in), otherwise an opened container (the id is the container's, where the client
--- names it).
+-- names it). The input leaves the bags only as its yield window closes, so the window's own
+-- GUID names it first, and the cast waits on the bags until then.
 function IF.itemSource(guid, now)
     local cast = IF.recentCast(now)
     if cast and cast.reason and not cast.yielded then
         IF.salvageInput(cast)
+        if cast.inputId == nil then cast.inputId = IF.guidItemId(guid) end
+        if not cast.inputBooked then cast.awaitingInput = true end
         return { kind = "salvage", id = cast.inputId, cast = cast }
     end
-    local id = nil
-    local ns = rawget(_G, "C_Item")
-    if type(ns) == "table" and callable(ns.GetItemIDByGUID) then
-        id = IF.count(IF.first(ns.GetItemIDByGUID, guid), 2147483647)
-    end
+    local id = IF.guidItemId(guid)
     if (cast == nil or cast.yielded) and id ~= nil then IF.opened = { id = id, at = now } end
     return { kind = "item", id = id }
 end
@@ -318,8 +324,9 @@ function IF.bookSlot(slot, qty, basis)
     if #groups == 1 or split then
         for _, group in ipairs(groups) do
             local share = split and group.qty or qty
-            IF.record("loot_observed", { basis = basis, itemId = slot.id, qty = share,
-                source = { kind = group.kind, id = group.id, name = group.name } })
+            local row = { basis = basis, itemId = slot.id, qty = share,
+                source = { kind = group.kind, id = group.id, name = group.name } }
+            if group.cast then IF.salvageRow(group.cast, row) else IF.record("loot_observed", row) end
         end
         return
     end
@@ -397,8 +404,8 @@ function IF.onLootLine(text)
     local cast = IF.recentCast(now)
     if cast and cast.reason and not cast.yielded then
         IF.salvageInput(cast)
-        IF.record("loot_observed", { basis = "client_event", itemId = id, qty = qty,
-            source = { kind = "salvage", id = cast.inputId } })
+        IF.salvageRow(cast, { basis = "client_event", itemId = id, qty = qty,
+            source = { kind = "salvage" } })
     end
 end
 
@@ -432,13 +439,25 @@ end
 -- ── Casts: salvage inputs ───────────────────────────────────────────────────
 
 -- A player cast: a salvage spell takes a before-reading of the bags. The cast's target is
--- never read.
-function IF.onCastSent(unit, _, _, spellId)
+-- never read. A salvage whose window closed with its input still carried stays pending on
+-- the new cast until the next bag update: a press can go out before that update.
+function IF.onCastSent(unit, _, castGUID, spellId)
     if unit ~= "player" then return end
     local now = IF.now()
     spellId = tonumber(IF.plain(spellId))
     local reason = spellId and IF.SALVAGE_SPELLS[spellId] or nil
-    IF.cast = { at = now, spellId = spellId, reason = reason }
+    local last = IF.cast
+    local pending = last and last.prior
+    if last and last.reason and last.yielded and last.awaitingInput then
+        IF.salvageInput(last)
+        if not last.inputBooked then
+            IF.releaseHeld(pending)
+            pending, last.prior = last, nil
+        end
+    end
+    if pending ~= last then IF.releaseHeld(last) end
+    IF.cast = { at = now, spellId = spellId, reason = reason, guid = IF.plain(castGUID),
+        prior = pending }
     if reason then IF.cast.before = IF.carriedAll() end
 end
 
@@ -448,8 +467,21 @@ function IF.onCastSucceeded(unit, _, spellId)
     spellId = tonumber(IF.plain(spellId))
     if cast == nil or cast.spellId ~= spellId then return end
     cast.at = IF.now() or cast.at
+    cast.succeeded = true
     -- The input is the one id the cast's own snapshot lost at the next bag update.
     cast.awaitingInput = cast.reason ~= nil
+end
+
+-- A cast the client stopped before it landed (interrupted, refused) arms nothing: a window
+-- or a bag change after it is not its. Only its own GUID ends it; a refused second press
+-- names another.
+function IF.onCastStopped(unit, castGUID)
+    if unit ~= "player" then return end
+    local cast = IF.cast
+    castGUID = IF.plain(castGUID)
+    if cast == nil or cast.succeeded or cast.guid == nil or cast.guid ~= castGUID then return end
+    IF.releaseHeld(cast)
+    IF.cast = cast.prior
 end
 
 -- Every carried id and count, for a salvage cast's before-reading.
@@ -483,7 +515,7 @@ function IF.salvageInput(cast)
         local drop = before - (after[id] or 0)
         if drop > 0 then
             cast.inputBooked = true
-            cast.inputId = id
+            cast.inputId, cast.inputQty = id, drop
             IF.record("item_removed_observed", { basis = "bag_diff", itemId = id, qty = drop,
                 reason = cast.reason })
             return
@@ -491,11 +523,50 @@ function IF.salvageInput(cast)
     end
 end
 
+-- A salvage's yield row, booked with the input's id; while the bags may still name that
+-- input, held on the cast and booked once they do.
+function IF.salvageRow(cast, row)
+    if cast.inputId == nil and cast.awaitingInput then
+        cast.held = cast.held or {}
+        cast.held[#cast.held + 1] = row
+        return
+    end
+    row.source.id = cast.inputId
+    IF.record("loot_observed", row)
+end
+
+-- The rows a cast held, booked with whatever input it resolved.
+function IF.releaseHeld(cast)
+    local held = cast and cast.held
+    if held == nil then return end
+    cast.held = nil
+    for _, row in ipairs(held) do
+        row.source.id = cast.inputId
+        IF.record("loot_observed", row)
+    end
+end
+
+-- The input leaves the bags only once its yield window closed, so the bags are not read
+-- for it while that window is open.
 function IF.settleSalvage()
     local cast = IF.cast
-    if cast == nil or not cast.awaitingInput then return end
+    if cast == nil then return end
+    local prior = cast.prior
+    if prior ~= nil then
+        cast.prior = nil
+        prior.awaitingInput = false
+        IF.salvageInput(prior)
+        IF.releaseHeld(prior)
+        -- That input was still carried when this cast read the bags.
+        if prior.inputBooked and cast.before ~= nil then
+            cast.before[prior.inputId] = (cast.before[prior.inputId] or 0) - prior.inputQty
+        end
+    end
+    if not cast.awaitingInput then return end
+    if IF.loot ~= nil and IF.loot.salvage == cast then return end
     cast.awaitingInput = false
     IF.salvageInput(cast)
+    IF.releaseHeld(cast)
 end
 
 -- An opened container's own stack, gone from the bags once its window closed and settled.
@@ -994,6 +1065,9 @@ IF.HANDLERS = {
     PLAYER_ENTERING_WORLD = function() IF.deleting = nil end,
     UNIT_SPELLCAST_SENT = function(...) IF.onCastSent(...) end,
     UNIT_SPELLCAST_SUCCEEDED = function(...) IF.onCastSucceeded(...) end,
+    UNIT_SPELLCAST_INTERRUPTED = function(unit, castGUID) IF.onCastStopped(unit, castGUID) end,
+    UNIT_SPELLCAST_FAILED = function(unit, castGUID) IF.onCastStopped(unit, castGUID) end,
+    UNIT_SPELLCAST_FAILED_QUIET = function(unit, castGUID) IF.onCastStopped(unit, castGUID) end,
 }
 
 -- A container about to be opened from the bags: the newest item-GUID loot window with no
@@ -1019,8 +1093,7 @@ function IF.dispatch(_, event, ...)
 end
 
 function IF.register(event)
-    if (event == "UNIT_SPELLCAST_SENT" or event == "UNIT_SPELLCAST_SUCCEEDED")
-        and callable(frame.RegisterUnitEvent) then
+    if event:find("^UNIT_SPELLCAST_") and callable(frame.RegisterUnitEvent) then
         pcall(frame.RegisterUnitEvent, frame, event, "player")
     else
         pcall(frame.RegisterEvent, frame, event)

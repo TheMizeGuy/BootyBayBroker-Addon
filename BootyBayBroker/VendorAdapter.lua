@@ -762,6 +762,34 @@ local function creditOf(self, serial)
     return through
 end
 
+-- The sales a row credited, per item key, while the buyback list can still hold them: `{
+-- serial, at, qty }`, the visit, the sale's place in its list and the units credited. A
+-- credited sale bought back since is owed: the next sales of its item make it up before any
+-- counts toward a task.
+local credited = {}
+
+-- The units of `itemKey` credited and bought back since: what the next sales make up.
+local function owedOf(self, itemKey)
+    local owed = 0
+    for _, entry in ipairs(credited[itemKey] or {}) do
+        -- A visit the history no longer holds can no longer be bought back from.
+        local visit = visitOf(self, entry.serial)
+        local sale = visit and visit.sales[entry.at] or nil
+        if type(sale) == "table" then
+            local standing = not sale.boughtBack and positive(sale.qty) or 0
+            if standing < entry.qty then owed = owed + entry.qty - standing end
+        end
+    end
+    return owed
+end
+
+-- `qty` and `proceeds` less `owed` of their units, at their own price.
+local function lessOwed(qty, proceeds, owed)
+    if owed <= 0 or qty <= 0 then return qty, proceeds end
+    local kept = math.max(0, qty - owed)
+    return kept, math.floor(proceeds * kept / qty)
+end
+
 -- The proven sales of `itemKey` in `visit`'s list from position `from` through `through`,
 -- bought-back ones aside: their count and what the vendor paid.
 local function visitSales(visit, itemKey, from, through)
@@ -831,13 +859,16 @@ local function priorSales(self, itemKey, since)
         visit = since ~= nil and before ~= nil and before >= since
             and visitOf(self, before) or nil
     end
+    -- What credited sales bought back since owe comes off first.
+    prior.qty, prior.proceeds = lessOwed(prior.qty, prior.proceeds, owedOf(self, itemKey))
     return prior
 end
 
 -- The prior sales a held sell reading counted, read again now: a sale the player has since
 -- bought back, or another row has credited, is no longer one to credit, and a visit the
--- history no longer holds proves none. Never more than the reading counted. Answers
--- `{ qty, proceeds }` or nil.
+-- history no longer holds proves none. What credited sales bought back owe (`owedOf`) comes
+-- off them first. Never more than the reading counted. Answers `{ qty, proceeds, owed }`,
+-- `owed` what they leave owed for the sales after the reading, or nil.
 local function heldPrior(self, prepared)
     local prior = prepared.prior
     if type(prior) ~= "table" or type(prior.ranges) ~= "table" then return nil end
@@ -851,9 +882,11 @@ local function heldPrior(self, prepared)
             qty, proceeds = qty + sold, proceeds + paid
         end
     end
-    if qty <= 0 then return nil end
-    local credit = math.min(qty, prior.qty)
-    return { qty = credit, proceeds = math.floor(proceeds * credit / qty) }
+    local owed = owedOf(self, prepared.itemKey)
+    local kept, paid = lessOwed(qty, proceeds, owed)
+    local credit = math.min(kept, positive(prior.qty) or 0)
+    return { qty = credit, proceeds = credit > 0 and math.floor(paid * credit / kept) or 0,
+        owed = math.max(0, owed - qty) }
 end
 
 -- Whether a reading's sale is the history's to prove and book: the history is on, and a
@@ -865,8 +898,30 @@ end
 
 -- Every sale of the row's item its reading counted is accounted for once a row recorded
 -- one: the reading's visit through its end (a reading no visit covers accounts for the
--- open visit's), and the prior sales of each earlier visit it read.
+-- open visit's), and the prior sales of each earlier visit it read. What was owed is made up
+-- by them, and each is kept as credited (`credited`).
 local function creditSales(self, prepared)
+    local key = prepared.itemKey
+    local list = {}
+    for _, entry in ipairs(credited[key] or {}) do
+        local held = visitOf(self, entry.serial)
+        local sale = held and held.sales[entry.at] or nil
+        local standing = type(sale) == "table" and not sale.boughtBack and positive(sale.qty) or 0
+        if standing > 0 then
+            entry.qty = math.min(entry.qty, standing)
+            list[#list + 1] = entry
+        end
+    end
+    local function credit(held, through)
+        local marks = creditOf(self, held.serial)
+        for at = (marks[key] or 0) + 1, math.min(through, #held.sales) do
+            local sale = held.sales[at]
+            if type(sale) == "table" and not sale.boughtBack and saleKey(sale) == key then
+                list[#list + 1] = { serial = held.serial, at = at, qty = positive(sale.qty) or 0 }
+            end
+        end
+        if (marks[key] or 0) < through then marks[key] = through end
+    end
     local visit
     if visitProves(prepared) then
         visit = visitOf(self, prepared.visit.serial)
@@ -874,18 +929,18 @@ local function creditSales(self, prepared)
         visit = currentVisit(self)
         if visit ~= nil and visit.open ~= true then visit = nil end
     end
-    if visit ~= nil then creditOf(self, visit.serial)[prepared.itemKey] = #visit.sales end
+    if visit ~= nil then credit(visit, #visit.sales) end
     local prior = prepared.prior
-    if type(prior) ~= "table" or type(prior.ranges) ~= "table" then return end
-    for _, range in ipairs(prior.ranges) do
-        local earlier = visitOf(self, range.visit)
-        if earlier ~= nil then
-            local through = creditOf(self, earlier.serial)
-            if (through[prepared.itemKey] or 0) < range.through then
-                through[prepared.itemKey] = range.through
-            end
+    if type(prior) == "table" and type(prior.ranges) == "table" then
+        for _, range in ipairs(prior.ranges) do
+            local earlier = visitOf(self, range.visit)
+            if earlier ~= nil then credit(earlier, range.through) end
         end
     end
+    -- A sale older than the buyback list's twelve entries can no longer be bought back.
+    local cap = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_BUYBACK_WINDOW, 12)))
+    while #list > cap do table.remove(list, 1) end
+    credited[key] = list
 end
 
 -- What the reading's visit proved sold of the row's item: its sales after the reading that
@@ -897,7 +952,9 @@ local function visitProof(self, prepared)
     local from = math.max(positive(prepared.visit.through) or 0,
         creditOf(self, visit.serial)[prepared.itemKey] or 0)
     local qty, proceeds = visitSales(visit, prepared.itemKey, from + 1, #visit.sales)
+    -- What is owed beyond what the sales before the reading make up now comes off these.
     local prior = heldPrior(self, prepared)
+    qty, proceeds = lessOwed(qty, proceeds, prior and prior.owed or owedOf(self, prepared.itemKey))
     if prior ~= nil then qty, proceeds = qty + prior.qty, proceeds + prior.proceeds end
     return { qty = qty, proceeds = proceeds }
 end
@@ -1016,10 +1073,11 @@ local function sellResolve(self, uid)
         liveUnitCopper = live,
         -- The earlier sales this row may credit: their count, capped at what the task
         -- still wants, what the vendor paid for that many, and where they stand in each
-        -- visit's list.
-        prior = fromPrior > 0 and {
+        -- visit's list: kept at none where they only make up what is owed (`owedOf`), so
+        -- the press marks them credited all the same.
+        prior = prior ~= nil and #prior.ranges > 0 and {
             qty = fromPrior,
-            proceeds = math.floor(prior.proceeds * fromPrior / prior.qty),
+            proceeds = fromPrior > 0 and math.floor(prior.proceeds * fromPrior / prior.qty) or 0,
             ranges = prior.ranges,
         } or nil,
         -- The visit open at this reading and how far its list ran: the sales after that
@@ -1174,7 +1232,7 @@ function BBB:VendorSellObserve(prepared)
     -- The visit's sales from before this row's reading, which the history proved and
     -- priced, stand beside the bag diff (`sellResolve`'s prior), as the visit reads now.
     local prior = heldPrior(self, prepared)
-    if prior ~= nil then
+    if prior ~= nil and prior.qty > 0 then
         local bagged = sold > 0 and sold or 0
         local detail = { sold = bagged + prior.qty }
         if bagged == 0 then

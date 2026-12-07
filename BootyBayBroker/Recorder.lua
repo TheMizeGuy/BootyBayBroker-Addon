@@ -345,23 +345,42 @@ for _, name in ipairs(MAIL_EVENTS) do
     WATCHED_EVENTS[#WATCHED_EVENTS + 1] = name
 end
 
--- WoW Forever only: the loot window and the casts the loot sightings capture reads
--- (Sightings.lua), watched beside the list above. A LOOT_READY or LOOT_OPENED takes a row
--- of its own whose `args` carries, after the event's payload, a reading of every slot
--- made inside the event: `s<slot>:<type>/<link read: L or ->/<pairs>/<first source's GUID
--- type>:<its quantity>`. The GUID itself is never kept.
+-- Retail and WoW Forever: the loot window, every other event the loot session hears and the
+-- casts the loot sightings capture reads (Sightings.lua), watched beside the list above. A
+-- LOOT_READY or LOOT_OPENED takes a row of its own whose `args` carries, after the event's
+-- payload (and at LOOT_READY `inst:<in an instance>/<its kind> grp:<members>/<loot
+-- method>`), a reading of every slot made inside the event: `s<slot>:<type>/<link read: L
+-- or ->/<pairs>/<first source's GUID type>:<its quantity>/<count>/<locked>/<quest>`, then
+-- `/<item id>.<bonus count>.<first bonus>` for a link read. Each event in OWN takes a row
+-- of its own too, in the order it came. The GUID, a link, a chat line and a name are never
+-- kept: a link only as its item's id and version, a line or a name only as whether it
+-- reads plain. The loot session's own credits (BBB:LootSessionListen) take rows called
+-- `LS`.
 local Loot = {
-    EVENTS = { "LOOT_READY", "LOOT_OPENED", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_LOOT" },
+    EVENTS = { "LOOT_READY", "LOOT_OPENED", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_LOOT",
+        "LOOT_SLOT_CLEARED", "LOOT_SLOT_CHANGED", "LOOT_CLOSED", "START_LOOT_ROLL",
+        "CANCEL_LOOT_ROLL", "LOOT_ROLLS_COMPLETE", "LOOT_ITEM_ROLL_WON", "CHAT_MSG_MONEY",
+        "CHAT_MSG_LOOT", "BAG_UPDATE", "ENCOUNTER_LOOT_RECEIVED", "SHOW_LOOT_TOAST" },
     READS = { LOOT_READY = true, LOOT_OPENED = true },
+    OWN = { LOOT_READY = true, LOOT_OPENED = true, LOOT_SLOT_CLEARED = true,
+        LOOT_SLOT_CHANGED = true, LOOT_CLOSED = true, START_LOOT_ROLL = true,
+        CANCEL_LOOT_ROLL = true, LOOT_ROLLS_COMPLETE = true, LOOT_ITEM_ROLL_WON = true,
+        CHAT_MSG_MONEY = true, CHAT_MSG_LOOT = true, BAG_UPDATE = true, PLAYER_MONEY = true,
+        ENCOUNTER_LOOT_RECEIVED = true, SHOW_LOOT_TOAST = true },
     MAX_SLOTS = 64,
+    -- An item link's fields: the id, the bonus count, the first bonus.
+    ITEM_FIELD = 1, BONUS_COUNT_FIELD = 13, FIRST_BONUS_FIELD = 14,
+    -- The call a credit's row names; no event stamps it.
+    CREDIT = "LS",
     armed = false,
+    listening = false,
 }
 
-function Loot.onForever()
+function Loot.onLootClient()
     local version = BBB.GetGameVersion
     if type(version) ~= "function" then return false end
     local ok, answer = pcall(version, BBB)
-    return ok and answer == "forever"
+    return ok and (answer == "retail" or answer == "forever")
 end
 
 -- A getter's returns, packed with their count `n`, or nil where it is absent or raised.
@@ -376,6 +395,50 @@ function Loot.call(name, ...)
     local f = globalValue(name)
     if type(f) ~= "function" then return nil end
     return Loot.pack(pcall(f, ...))
+end
+
+-- A getter's first answer as a token: `raised` where it is absent or raised.
+function Loot.first(results)
+    if results == nil then return READ_RAISED end
+    return token(results[1])
+end
+
+-- A yes or no the client answered, as 1 or 0.
+function Loot.flag(value)
+    if isSecret(value) then return SECRET_TOKEN end
+    if value == true then return "1" end
+    if value == false then return "0" end
+    return token(value)
+end
+
+-- A chat line's text or its sender, as whether it reads plain; never the words.
+function Loot.said(value)
+    if isSecret(value) then return SECRET_TOKEN end
+    if type(value) == "string" then return "plain" end
+    return token(value)
+end
+
+-- An item link as `<item id>.<bonus count>.<first bonus>`, never the link: `0` for a field
+-- the link leaves empty, `?` for one that is not a whole number, `other` for a link that
+-- names no item.
+function Loot.itemOf(link)
+    if isSecret(link) then return SECRET_TOKEN end
+    if type(link) ~= "string" then return token(link) end
+    local payload = link:match("item:([^|%[%]]*)")
+    if payload == nil then return "other" end
+    local fields = {}
+    for field in (payload .. ":"):gmatch("([^:]*):") do
+        fields[#fields + 1] = field
+        if #fields >= Loot.FIRST_BONUS_FIELD then break end
+    end
+    local function part(index)
+        local field = fields[index]
+        if field == nil or field == "" then return "0" end
+        if not field:match("^%-?%d+$") or #field > 10 then return "?" end
+        return field
+    end
+    return part(Loot.ITEM_FIELD) .. "." .. part(Loot.BONUS_COUNT_FIELD) .. "."
+        .. part(Loot.FIRST_BONUS_FIELD)
 end
 
 function Loot.slot(slot)
@@ -398,8 +461,15 @@ function Loot.slot(slot)
         end
         if pairCount > 0 then first = first .. ":" .. token(sources[2]) end
     end
-    return ("s%d:%s/%s/%d/%s"):format(slot, kind and token(kind[1]) or READ_RAISED, read,
-        pairCount, first)
+    local info = Loot.call("GetLootSlotInfo", slot)
+    local marks = READ_RAISED
+    if info ~= nil then
+        marks = token(info[3]) .. "/" .. Loot.flag(info[6]) .. "/" .. Loot.flag(info[7])
+    end
+    local cell = ("s%d:%s/%s/%d/%s/%s"):format(slot, kind and token(kind[1]) or READ_RAISED, read,
+        pairCount, first, marks)
+    if read == "L" then cell = cell .. "/" .. Loot.itemOf(link) end
+    return cell
 end
 
 -- Every slot of the open loot window, as the client answers inside the event.
@@ -413,31 +483,117 @@ function Loot.reading()
     return table.concat(cells, " ")
 end
 
+-- Whether the player is in an instance and of what kind, and the group's size and loot
+-- method, as LOOT_READY finds them.
+function Loot.place()
+    local inside = Loot.call("IsInInstance")
+    local where = READ_RAISED
+    if inside ~= nil then where = token(inside[1]) .. "/" .. token(inside[2]) end
+    local method = nil
+    local modern = memberFunction(globalValue("C_PartyInfo"), "GetLootMethod")
+    if modern then method = Loot.pack(pcall(modern)) end
+    if method == nil or method[1] == nil then method = Loot.call("GetLootMethod") or method end
+    return "inst:" .. where .. " grp:" .. Loot.first(Loot.call("GetNumGroupMembers")) .. "/"
+        .. (method and token(method[1]) or token(nil))
+end
+
+-- A roll's item and count as the client answers them for its id.
+function Loot.roll(rollID)
+    if isSecret(rollID) then return SECRET_TOKEN end
+    local link = Loot.call("GetLootRollItemLink", rollID)
+    local info = Loot.call("GetLootRollItemInfo", rollID)
+    return Loot.itemOf(link and link[1]) .. "/" .. (info and token(info[3]) or READ_RAISED)
+end
+
+-- What an event's row keeps of its payload where it is not every argument as it came.
+Loot.ARGS = {
+    LOOT_READY = function(...)
+        return joinArgs(select("#", ...), ...) .. " " .. Loot.place()
+    end,
+    START_LOOT_ROLL = function(...)
+        return joinArgs(select("#", ...), ...) .. " roll:" .. Loot.roll((...))
+    end,
+    LOOT_ITEM_ROLL_WON = function(link, ...)
+        local rest = joinArgs(select("#", ...), ...)
+        if rest == "" then return "won:" .. Loot.itemOf(link) end
+        return "won:" .. Loot.itemOf(link) .. " " .. rest
+    end,
+    CHAT_MSG_MONEY = function(text, sender)
+        return "text:" .. Loot.said(text) .. " who:" .. Loot.said(sender)
+    end,
+    CHAT_MSG_LOOT = function(text, sender)
+        return "text:" .. Loot.said(text) .. " who:" .. Loot.said(sender)
+    end,
+    PLAYER_MONEY = function()
+        return "purse:" .. Loot.first(Loot.call("GetMoney"))
+    end,
+    ENCOUNTER_LOOT_RECEIVED = function(encounterID, itemID, link, quantity, player)
+        return joinArgs(2, encounterID, itemID) .. " item:" .. Loot.itemOf(link) .. " qty:"
+            .. token(quantity) .. " who:" .. Loot.said(player)
+    end,
+    SHOW_LOOT_TOAST = function(kind, link, quantity, _, _, personal, method)
+        return token(kind) .. " item:" .. Loot.itemOf(link) .. " qty:" .. token(quantity)
+            .. " personal:" .. Loot.flag(personal) .. " method:" .. token(method)
+    end,
+}
+
+-- One loot session credit (`fn(kind, ...)` of BBB:LootSessionListen) on a row of its own.
+function Loot.onCredit(kind, ...)
+    if not recording then return end
+    local count = select("#", ...)
+    local parts = { token(kind) }
+    for i = 1, math.min(count, MAX_ARGS_RENDERED) do parts[#parts + 1] = token((select(i, ...))) end
+    appendRow({
+        t = elapsed(),
+        call = Loot.CREDIT,
+        arity = count + 1,
+        args = safe(table.concat(parts, " "), MAX_ARGS_BYTES),
+        ret = safe(RET_UNOBSERVED, MAX_RET_BYTES),
+    })
+end
+
+-- The listener is held for the session: it cannot be taken back, so it checks the flag.
+function Loot.listen(self)
+    if Loot.listening or type(self.LootSessionListen) ~= "function" then return end
+    local ok, held = pcall(self.LootSessionListen, self, Loot.onCredit)
+    Loot.listening = ok and held == true
+end
+
 --- One observed event. It stamps the newest row if that row has no event yet (the
---- first event after a call explains it); otherwise it takes its own row. A mail
---- event's stamp is `evmail`, so the row's own `mail` reading survives beside it.
+--- first event after a call explains it) and is not a loot session credit; otherwise it
+--- takes its own row. A mail event's stamp is `evmail`, so the row's own `mail`
+--- reading survives beside it.
 local function recordEvent(event, ...)
     if not recording then return end
     local now = elapsed()
     local mailEvent = isMailEvent[event] == true
-    local lootEvent = Loot.armed and Loot.READS[event] == true
+    local lootEvent = Loot.armed and Loot.OWN[event] == true
     local newest = rows[#rows]
-    if not lootEvent and type(newest) == "table" and (newest.ev == nil or newest.ev == "") then
+    if not lootEvent and type(newest) == "table" and newest.call ~= Loot.CREDIT
+        and (newest.ev == nil or newest.ev == "") then
         newest.ev = safe(token(event) .. "+" .. tenths(now - (newest.t or now)),
             MAX_EVENT_BYTES)
         if mailEvent then newest.evmail = mailReading(1) end
         return
     end
     local arity = select("#", ...)
+    local args
+    local shape = lootEvent and Loot.ARGS[event] or nil
+    if shape then
+        local ok, text = pcall(shape, ...)
+        args = safe(ok and type(text) == "string" and text or READ_RAISED, MAX_ARGS_BYTES)
+    else
+        args = joinArgs(arity, ...)
+    end
     local row = {
         t = now,
         call = safe(token(event), MAX_CALL_BYTES),
         arity = arity,
-        args = joinArgs(arity, ...),
+        args = args,
         ret = safe(RET_UNOBSERVED, MAX_RET_BYTES),
     }
     if mailEvent then row.mail = mailReading(1) end
-    if lootEvent then
+    if lootEvent and Loot.READS[event] then
         local ok, reading = pcall(Loot.reading)
         row.args = safe(row.args .. " " .. (ok and reading or ("loot:" .. READ_RAISED)),
             MAX_ARGS_BYTES)
@@ -471,7 +627,7 @@ local function armEvents()
     for _, name in ipairs(WATCHED_EVENTS) do
         pcall(frame.RegisterEvent, frame, name)
     end
-    if Loot.onForever() then
+    if Loot.onLootClient() then
         for _, name in ipairs(Loot.EVENTS) do
             if name == "UNIT_SPELLCAST_SUCCEEDED" and type(frame.RegisterUnitEvent) == "function" then
                 pcall(frame.RegisterUnitEvent, frame, name, "player")
@@ -834,6 +990,7 @@ local function startRecording(self)
         pcall(self.ArmProtectionListener, self)
     end
     armEvents()
+    Loot.listen(self)
 
     self:Print(BBB.LocaleLabel("RECORD_ON",
         "Recording this client's calls. Perform the step, then /bbb record dump."))

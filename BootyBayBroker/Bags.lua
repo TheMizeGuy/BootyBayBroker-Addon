@@ -165,6 +165,11 @@ local function isConjured(itemId, bag, slot)
     return answer == true
 end
 
+-- Whether the client answered `value` as a secret: a nil is no answer, not a secret.
+local function secretAnswer(value)
+    return value ~= nil and BBB.PlainValue(value) == nil
+end
+
 -- Is this stack positively never listable? `memo` holds the item-level answer (bind type,
 -- then the conjured line) for the walk in progress.
 local function neverListable(isBound, itemId, memo, bag, slot)
@@ -479,15 +484,16 @@ local function carriedValue(addon)
     local tally = newTally(type(addon.BagHighlightVerdict) == "function")
     walkMetUnread = false
     for _, bag in ipairs(bagsToScan()) do
-        local slots = tonumber(numSlots(bag)) or 0
+        local slots = tonumber(BBB.PlainValue(numSlots(bag))) or 0
         if slots ~= slots or slots < 0 then slots = 0 end
         if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
         for slot = 1, math.floor(slots) do
             local rawId, rawCount, isBound, noValue, link = slotItem(bag, slot)
-            -- A slot whose id or count the client answers as a secret adds to no figure.
+            -- A slot whose id, count, bind flag or no-vendor flag the client answers as a
+            -- secret adds to no figure.
             local itemId = tonumber(BBB.PlainValue(rawId))
             local stack = itemId and stackOf(BBB.PlainValue(rawCount))
-            if itemId and stack then
+            if itemId and stack and not secretAnswer(isBound) and not secretAnswer(noValue) then
                 if not tallyRow(addon, tally, itemId, stack, isBound, bag, slot, noValue,
                     type(link) == "string" and link or nil) then
                     return nil
@@ -834,8 +840,7 @@ function foot.fillParts(owner)
     foot.tipOwner = owner
 end
 
--- The tickbox's hover: what it does, the rule in force, its profile, and where the
--- rule is changed.
+-- The tickbox's hover: what it does, the rule in force and its profile.
 function foot.fillRule(owner)
     local tip = foot.openTip(owner)
     if not tip then return end
@@ -849,8 +854,6 @@ function foot.fillRule(owner)
         foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_PROFILE", "Profile"),
             profile.name)
     end
-    foot.tipLine(tip, "note", BBB.LocaleLabel("BAG_HIGHLIGHT_TICK_WHERE",
-        "Change the rule or pick another profile in the /bbb window: Settings, Auction house."))
     pcall(tip.Show, tip)
     foot.tipOwner = owner
 end
@@ -1072,11 +1075,6 @@ local FALLBACK_TEXT_HEIGHT = 12
 -- published as BackpackTokenFrame on both families). Only bottom-edge anchors move.
 local BOTTOM_EDGE = { BOTTOM = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
 local MAX_POINTS = 8
-
--- Whether the client answered `value` as a secret: a nil is no answer, not a secret.
-local function secretAnswer(value)
-    return value ~= nil and BBB.PlainValue(value) == nil
-end
 
 -- One measurement, or nil for anything not a usable size (missing method, raise, NaN,
 -- infinity, non-positive, a secret).

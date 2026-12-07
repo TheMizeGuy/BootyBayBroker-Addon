@@ -1747,6 +1747,12 @@ local function unparkCrawlAfterDownload(outcome)
     return true
 end
 
+--- The scan-fresh snapshot rebuilt from the stores on disk, at a login where no sweep may run
+--- and InitScanner is not wired (Core.lua WireVersionGatedCollectors).
+function BBB:RebuildScanSnapshotFromDisk()
+    shared.rebuildScanPricesAtEnable()
+end
+
 function BBB:InitScanner()
     -- The replicate lane is wired first: on its clients it is the only lane, and a raise
     -- below (RegisterEvent raises on an unknown event) must not cost it. Same gate and

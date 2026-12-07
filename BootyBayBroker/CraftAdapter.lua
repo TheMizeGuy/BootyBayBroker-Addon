@@ -976,15 +976,16 @@ local receipt = ActionKit.receipt
 -- A refusal receipt for a task, from whatever the caller happens to be holding. The
 -- plan half is re-read where a caller has only a uid — a refusal that carried no
 -- sequence would be a row the wire refuses, and losing the diagnosis is exactly what
--- "fail visibly" forbids.
+-- "fail visibly" forbids. Only an active plan takes one, as ActionKit.blockedReceipt
+-- has it for every other family; the prepared record's stamps still name its plan.
 local function blockedReceipt(self, prepared, reason)
     if type(prepared) ~= "table" or type(prepared.taskUid) ~= "string" then
         return false
     end
+    if planState(self) == nil then return false end
     local sequence, deviceRef = prepared.planSequence, prepared.deviceRef
     local revision = prepared.taskRevision
     if sequence == nil then
-        if planState(self) == nil then return false end
         local stamps = self:WorkflowReceiptStamps()
         if stamps == nil then return false end
         sequence, deviceRef = stamps.planSequence, stamps.deviceRef

@@ -159,7 +159,7 @@ end
 -- ── Words ───────────────────────────────────────────────────────────────────
 
 local COIN = "|TInterface\\MoneyFrame\\UI-%sIcon:0:0:2:0|t"
-local MAX_COPPER = 2 ^ 52
+local MAX_COPPER = 10 ^ 12
 
 -- One amount as its largest denomination, cut toward zero, for a row cell with room for a
 -- figure and not a sentence: 12g 54s 35c is "12g", 99s 60c is "99s", so the row reads as the
@@ -920,11 +920,18 @@ function BBB:CraftOverlayRowEnter(frame)
     held.said = true
     local okOwned, owned = call(tip, "IsOwned", frame)
     if not (okOwned and BBB.PlainValue(owned) == true) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
-    -- The item tooltip's own register: the branded label in the game's gold, the figure
-    -- in its hue, the source and age in the source line's ink.
+    -- The item tooltip's own register: the branded label in the game's gold, with the
+    -- figure's word as the block's headline names it (a cost names itself), the figure in
+    -- its hue, the source and age in the source line's ink.
+    local heading = label("CRAFT_OVERLAY_TITLE", "BootyBayBroker")
+    local word = (model.tone == "profit" and label("CRAFT_FIGURE_PROFIT", "Profit"))
+        or (model.tone == "loss" and label("CRAFT_FIGURE_LOSS", "Loss")) or nil
+    if word ~= nil then
+        heading = heading .. (callable(BBB.JoinSeparator) and BBB.JoinSeparator() or " · ") .. word
+    end
     local rr, rg, rb = toneRGB(model.tone)
     local sr, sg, sb = toneRGB("source")
-    call(tip, "AddDoubleLine", label("CRAFT_OVERLAY_TITLE", "BootyBayBroker"), model.text,
+    call(tip, "AddDoubleLine", heading, model.text,
         TONES.brand[1], TONES.brand[2], TONES.brand[3], rr, rg, rb)
     call(tip, "AddLine", model.source, sr, sg, sb, true)
     call(tip, "Show")

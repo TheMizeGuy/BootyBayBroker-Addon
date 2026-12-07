@@ -40,6 +40,11 @@ local S = {
     -- A gathering family's cast is stored beside every window this close after it.
     FAMILY_SPELL_SECONDS = 10,
     MEMORY_GENERATION = 1024,
+    -- Build 1.60.1.71037 hands every spawn of one creature or node the same GUID, so a
+    -- remembered window is that source's only this long after it opened and this close to
+    -- where it opened: two windows of one corpse or node both open within its reach.
+    REPEAT_SECONDS = 120,
+    REPEAT_YARDS = 15,
     MAX_SPELL_MEMO = 256,
     -- The readers' bounds: ids, the build, the packed version and an entry's count are
     -- held to them here, so nothing is written that another side refuses whole.
@@ -864,21 +869,41 @@ function S.settleSlot(w, rec, acc, memo)
 end
 
 -- The repeat memory: per source GUID and method, whether its last window closed with
--- something left. Two generations, so a full one never forgets everything at once.
+-- something left, and when and where that window opened. Two generations, so a full one
+-- never forgets everything at once.
 function S.recall(key)
     local held = S.memNow[key]
     if held == nil then held = S.memPrev[key] end
     return held
 end
 
-function S.remember(key, leftover)
+function S.remember(key, leftover, w)
     if S.memNow[key] == nil then
         if S.memCount >= S.MEMORY_GENERATION then
             S.memPrev, S.memNow, S.memCount = S.memNow, {}, 0
         end
         S.memCount = S.memCount + 1
     end
-    S.memNow[key] = leftover
+    S.memNow[key] = { left = leftover, at = w.at, place = w.place }
+end
+
+-- Whether window `w` can show the remembered window's source again. An item source is its
+-- own stack; any other is another spawn past REPEAT_SECONDS, in another instance or past
+-- REPEAT_YARDS. A reading either window lacks tells nothing.
+function S.sameSpawn(held, w, kind)
+    if kind == "item" then return true end
+    if not held.left and type(held.at) == "number" and type(w.at) == "number"
+        and w.at - held.at > S.REPEAT_SECONDS then
+        return false
+    end
+    local a, b = held.place, w.place
+    if type(a) ~= "table" or type(b) ~= "table" then return true end
+    if a.instanceId ~= nil and b.instanceId ~= nil and a.instanceId ~= b.instanceId then
+        return false
+    end
+    if a.posY == nil or b.posY == nil then return true end
+    local dy, dx = a.posY - b.posY, a.posX - b.posX
+    return dy * dy + dx * dx <= S.REPEAT_YARDS * S.REPEAT_YARDS
 end
 
 function S.details(w, source, a)
@@ -900,9 +925,9 @@ function S.details(w, source, a)
         if w.group then d.groupSize, d.lootMethod = w.group.size, w.group.method end
     end
     local key = source.guid and (source.guid .. "#" .. S.METHOD[method]) or nil
-    if key then
-        local left = S.recall(key)
-        if left == true then d.remainder = true elseif left == false then d.again = true end
+    local held = key and S.recall(key)
+    if held and S.sameSpawn(held, w, source.kind) then
+        if held.left then d.remainder = true else d.again = true end
     end
     return d, key
 end
@@ -930,7 +955,7 @@ function S.finalise(w)
         local details, key = S.details(w, source, a)
         local ok, stored = pcall(BBB.RecordSighting, BBB, details)
         if ok and stored == true then S.recorded = S.recorded + 1 end
-        if key then S.remember(key, a.leftover == true) end
+        if key then S.remember(key, a.leftover == true, w) end
     end
     S.finalising = nil
 end

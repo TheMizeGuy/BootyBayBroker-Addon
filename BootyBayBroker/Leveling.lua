@@ -322,7 +322,7 @@ function M.pricingOf(memo, line)
         for _, id in ipairs(ids) do sum = (sum * 31 + id) % 2147483647 end
         mark = mark .. ":" .. #ids .. ":" .. tostring(sum)
     end
-    return { all = all, changed = #ids, except = except, mark = mark }
+    return { all = all, changed = #ids, except = except, mark = mark, ids = ids }
 end
 
 -- What using one held unit gives up: the larger of what a vendor pays and what it would
@@ -896,7 +896,7 @@ local function learnState(ctx, r)
         local figure = quote(scroll.item, ctx.memo)
         -- Held or not, a fresh solve reads the item's price alone: buying it is a bag change.
         learn.sig = "scroll:" .. tostring(ctx.priced and figure and figure.copper or "-")
-        if carriedOf(ctx.carried, scroll.item) > 0 then
+        if haveOf(scroll.item, ctx.carried) > 0 then
             learn.held = true
             return "scroll_held", from, 0, learn
         end
@@ -953,8 +953,8 @@ local function recipeState(ctx, r)
     return learnState(ctx, r)
 end
 
--- A camp station: free when its item is in the bags, else that item's figure; nil when
--- the book names no item or nothing prices it.
+-- A camp station: free when its item is held where the craft press counts it, else that item's
+-- figure; nil when the book names no item or nothing prices it.
 local function stationOf(ctx, key)
     local cached = ctx.stations[key]
     if cached ~= nil then return cached or nil end
@@ -964,7 +964,7 @@ local function stationOf(ctx, key)
     if item ~= nil then
         local figure = quote(item, ctx.memo)
         local sig = tostring(ctx.priced and figure and figure.copper or "-")
-        if carriedOf(ctx.carried, item) > 0 then
+        if haveOf(item, ctx.carried) > 0 then
             st = { item = item, held = true, fee = 0, sig = sig }
         elseif not ctx.priced then
             st = { item = item, fee = 0, sig = sig }
@@ -2041,7 +2041,7 @@ local function baseModel(ctx, state)
         line = ctx.lineId, name = ctx.lineName, skill = ctx.skill, maxRank = ctx.maxRank,
         cap = ctx.line.cap, target = ctx.target, targetDefault = ctx.targetDefault,
         state = state, figures = false, tally = tallyOf(ctx.lineId), queued = 0,
-        basis = { all = ctx.pricing.all, changed = ctx.pricing.changed },
+        basis = { all = ctx.pricing.all, changed = ctx.pricing.changed, apart = ctx.pricing.ids },
         options = M.optionsModel(ctx),
     }
 end
@@ -3103,11 +3103,21 @@ local function offerOf(ctx, heldWalk, freshWalk)
     return { saving = saving, quicker = quicker }
 end
 
+-- Whether a recipe of the instance makes `item`.
+local function madeOnRoute(inst, item)
+    for _, rec in ipairs(inst.recipes or {}) do
+        local out = rec.output
+        if out ~= nil and (out.item or out[1]) == item then return true end
+    end
+    return false
+end
+
 -- Whether held stock may run out part of the time: a run that needs more than is held buys
 -- the rest, so the cost bends where the stock ends, which only the simulated spread sees.
 -- Stock that covers nine runs in ten, or that every run outlasts, bends nothing worth a
 -- full walk: the expected counts' figures stand there.
-local function stockBinds(walked, items)
+local function stockBinds(walked, inst)
+    local items = inst.items or {}
     for item, st in pairs(walked.items or {}) do
         if (tonumber(st.fromStock) or 0) > EPS then
             local it = items[item]
@@ -3118,8 +3128,8 @@ local function stockBinds(walked, items)
             local sd = sqrt(tonumber(st.boughtVar) or 0)
             if have < need + Z90 * sd and have > need - 2 * sd then return true end
             -- The units kept for purchases stand in for no making: where the free ones alone may run
-            -- out there, the stock binds whatever is kept.
-            if free > 0 and kept > 0 then
+            -- out where a recipe of the route would make the item, the stock binds whatever is kept.
+            if free > 0 and kept > 0 and madeOnRoute(inst, item) then
                 local freeNeed = st.fromStock - (tonumber(st.fromKept) or 0)
                 if free < freeNeed + Z90 * sd and free > freeNeed - 2 * sd then return true end
             end
@@ -3133,7 +3143,7 @@ end
 -- too dear for any paint). A fresh solve's own full walk (`walked`, `own`) stands for it
 -- where held stock may run out, since its spread is the one `shownTotals` would wait for.
 local function paintWalk(lib, instance, spans, walked, own)
-    if walked ~= nil and (not own or stockBinds(walked, instance.items or {})) then return walked end
+    if walked ~= nil and (not own or stockBinds(walked, instance)) then return walked end
     local quick = lib.evaluate(instance, spans, true)
     if type(quick) == "table" then return quick end
     return walked
@@ -3144,9 +3154,9 @@ end
 -- the shortfall are the full walk's: the spread held for this key; until its walk ends, the
 -- last spread's distance from its own net carried onto this net (a nine-in-ten figure it did
 -- not have stays absent); with none in hand, the quick walk's. Elsewhere the quick walk's.
-local function shownTotals(c, eval, key, items)
+local function shownTotals(c, eval, key, inst)
     local t = eval.totals
-    if not stockBinds(eval, items) then return t, false end
+    if not stockBinds(eval, inst) then return t, false end
     local out, spread = {}, c.spread
     for k, v in pairs(t) do out[k] = v end
     local same = spread ~= nil and spread.key == key
@@ -3157,6 +3167,13 @@ local function shownTotals(c, eval, key, items)
         out.shortfall = spread.shortfall
     end
     return out, not same
+end
+
+-- The key a spread stands under: the split's, which carries what the mail brings, where the bags
+-- split (`inst` is not the paint's `instance`), else the walk key.
+function M.spreadKey(c, inst, instance, walkKey)
+    if inst ~= instance and c.splitKey ~= nil then return c.splitKey end
+    return walkKey
 end
 
 -- A finished fresh solve met at this paint, with the walk of the route held for this same
@@ -3250,7 +3267,7 @@ local function solveOrReprice(ctx, c, lib)
     if c.quiet then
         if shown == nil then return nil end
         c.walkKey = keyOf(held)
-        return eval, (shownTotals(c, shown, c.walkKey, inst.items)), shown
+        return eval, (shownTotals(c, shown, M.spreadKey(c, inst, instance, c.walkKey), inst)), shown
     end
     local metNow, own = false, false
     if c.fresh ~= nil and c.freshSig == sig and (c.freshNew or not followed) then
@@ -3306,10 +3323,11 @@ local function solveOrReprice(ctx, c, lib)
         local t = c.fresh.totals
         c.spread = { key = c.walkKey, net = t.net, mean = t.mean, p90 = t.p90, shortfall = t.shortfall }
     end
-    local totals, owed = shownTotals(c, shown, c.walkKey, inst.items)
+    local spreadKey = M.spreadKey(c, inst, instance, c.walkKey)
+    local totals, owed = shownTotals(c, shown, spreadKey, inst)
     -- The solve goes first: a walk for this route waits for what it answers.
     if not solving and owed then
-        ensureWalk(lib, ctx, c.walkKey, trimmed(held, ctx.skill, ctx.target), inst)
+        ensureWalk(lib, ctx, spreadKey, trimmed(held, ctx.skill, ctx.target), inst)
     elseif not solving then
         dropJob(ctx.lineId)
     end
@@ -3444,7 +3462,8 @@ function M.movedOf(c, ctx, vm, eval)
     if vm.state ~= "route" or not vm.figures or type(now) ~= "number" or c.walkKey == nil then
         return nil
     end
-    local _, owed = shownTotals(c, eval, c.walkKey, (c.shownInstance or ctx.instance).items)
+    local inst = c.shownInstance or ctx.instance
+    local _, owed = shownTotals(c, eval, M.spreadKey(c, inst, ctx.instance, c.walkKey), inst)
     if owed then return nil end
     local known = 0
     for _ in pairs(ctx.known or {}) do known = known + 1 end
@@ -4160,7 +4179,7 @@ function M.bookEntry(ctx, r)
     if learn == nil and state ~= "known" and scroll ~= nil then
         learn = { kind = "scroll", item = scroll.item, bop = scroll.bop == true,
             rep = scroll.rep == true, level = scroll.level,
-            held = carriedOf(ctx.carried, scroll.item) > 0 or nil }
+            held = haveOf(scroll.item, ctx.carried) > 0 or nil }
     end
     return { spell = r.spell, recipe = r, state = state, from = from, learn = learn }
 end
@@ -4374,7 +4393,7 @@ function M.overviewPrice(prof, line, memo, carried, lib, key, shape, target)
         eval, inst = M.wholeOf(ctx, c, lib, held, walkKey), ctx.instance
         if eval == nil then return out end
     end
-    local totals = shownTotals(c, eval, walkKey, inst.items)
+    local totals = shownTotals(c, eval, M.spreadKey(c, inst, ctx.instance, walkKey), inst)
     -- As the page counts it: no tool an earlier step makes, and each rank's seen fee once.
     local made = M.madeFees(ctx, spans, eval)
     if made.total > 0 then totals = M.lessFees(totals, made.total) end
@@ -5745,7 +5764,7 @@ function M.bannerStored(lineId, line, lineName, skill, maxRank, target, spans)
                 if scroll ~= nil then
                     carried = carried or ask(BBB.CraftCarried, BBB) or { byId = {} }
                     step.learn = { kind = "scroll", item = scroll.item,
-                        held = carriedOf(carried, scroll.item) > 0 }
+                        held = haveOf(scroll.item, carried) > 0 }
                 else
                     step.learn = { kind = "trainer" }
                 end

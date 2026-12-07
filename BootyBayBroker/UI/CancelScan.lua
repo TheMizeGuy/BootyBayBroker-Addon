@@ -636,13 +636,28 @@ function BBB:CancelScanTasks()
     return out
 end
 
+-- Whether the plan's choke refuses `uid` at THIS house for being a neutral one: every
+-- auction task names a faction market (`neutral_house`). Asked only where the house reads
+-- neutral.
+local function neutralRefused(uid)
+    if type(uid) ~= "string" or uid == BBB.AH_CANCEL_LOCAL_UID then return false end
+    if ask("IsNeutralAuctionHouse") ~= true then return false end
+    local choke = BBB.WorkflowActionTask
+    if type(choke) ~= "function" then return false end
+    local ok, block, _, _, cause = pcall(choke, BBB, uid)
+    return ok and block == nil and cause == "neutral_house"
+end
+
 -- The task a scan press starts: the first task in scope, else the lane's own over the
--- player's own listings. One task at a time by construction — the wire bounds a plan at
--- four cancel-scan tasks and a sweep holds the one query slot.
+-- player's own listings, which passes no scope gate (WorkflowPlan.lua `LocalActionTask`)
+-- and so also stands in where a neutral house refuses the first. One task at a time by
+-- construction — the wire bounds a plan at four cancel-scan tasks and a sweep holds the
+-- one query slot.
 local function startTaskUid()
+    local own = type(BBB.AH_CANCEL_LOCAL_UID) == "string" and BBB.AH_CANCEL_LOCAL_UID or nil
     local first = BBB:CancelScanTasks()[1]
-    if first then return first.taskUid end
-    return type(BBB.AH_CANCEL_LOCAL_UID) == "string" and BBB.AH_CANCEL_LOCAL_UID or nil
+    if first and not (own ~= nil and neutralRefused(first.taskUid)) then return first.taskUid end
+    return own
 end
 
 -- The task the surface works: the last sweep's own, whose rows the queue holds, else the
@@ -1834,20 +1849,12 @@ end
 local REFUSAL_RESOLVERS = { "AHCancelRefusalText", "AHReadyText", "ActionReasonText",
     "ActionArmRefusalText" }
 
--- Would the scan press be refused at THIS house? At a neutral house the plan's choke
--- refuses every auction task (`neutral_house`), while the lane's own task over the
--- player's listings passes no scope gate (WorkflowPlan.lua `LocalActionTask`) and runs
--- there. So the choke is asked about the task the press would start, and only at a house
--- that reads neutral.
+-- Would the scan press be refused at THIS house? Only where the task it would start is a
+-- plan task the neutral house refuses: the press starts the lane's own task there wherever
+-- that task exists (startTaskUid).
 local function refusedAtThisHouse(lane)
     if lane.running == true then return false end
-    if ask("IsNeutralAuctionHouse") ~= true then return false end
-    local uid = startTaskUid()
-    if type(uid) ~= "string" or uid == BBB.AH_CANCEL_LOCAL_UID then return false end
-    local choke = BBB.WorkflowActionTask
-    if type(choke) ~= "function" then return false end
-    local ok, block, _, _, cause = pcall(choke, BBB, uid)
-    return ok and block == nil and cause == "neutral_house"
+    return neutralRefused(startTaskUid())
 end
 
 local function startRefusalText()

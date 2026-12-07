@@ -381,6 +381,10 @@ function BBB:WireVersionGatedCollectors()
         -- install, a market only the own sweep prices, Retail); it answers no on a
         -- client whose build is unread, which the identity edge wires later.
         wireOnce(self, "scanner", "scanner", self.InitScanner)
+    elseif self:AppInfoRefusal() ~= nil then
+        -- A policy refused over a floor stops the sweep, not the prices this install
+        -- already kept on disk.
+        wireOnce(self, "scan prices", "kept scan prices", self.RebuildScanSnapshotFromDisk)
     end
 end
 
@@ -988,6 +992,22 @@ local function emptyDeliveryText(self)
     return BBB.LocaleLabel("CMD_STATUS_PRICES_EMPTY", " — nothing yet; /reload when it lands")
 end
 
+-- The wait an unwritten policy names. A desktop app never signed in writes a sequenced
+-- policy with no generation and no lane key: its wait is the player's sign-in, not a sync
+-- an addon manager's copy of AppData.lua held back.
+local function policyUnwrittenText(self)
+    local p = self.appInfo
+    local sequence = type(p) == "table" and p.policySequence or nil
+    if type(sequence) == "number" and sequence >= 1 and sequence < 2 ^ 53
+        and sequence == math.floor(sequence) then
+        return BBB.LocaleLabel("STATUS_POLICY_NOT_SIGNED_IN",
+            "The desktop app has not been signed in yet; sign in to it, then /reload")
+    end
+    return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
+        "The desktop app has not written its settings to this install yet (an addon manager"
+        .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
+end
+
 -- The one closed collection axis worth naming, or nil when nothing blocks collection;
 -- shared by /bbb status and AuctionTab.lua. The rungs are alternatives, in order. The
 -- printed data key keeps GetRegionKey's display fallback while every lane keys off the
@@ -1022,12 +1042,7 @@ function BBB:CollectionStatusText()
         -- nil here, and callers render StandaloneStatusText. An AppData.lua carrying no
         -- policy at all (an addon manager's clean copy) means a wait, not "sign in".
         if self:IsStandalone() then return nil end
-        if self:CollectionPolicyUnwritten() then
-            return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                "The desktop app has not written its settings to this install yet (an addon manager"
-                .. " may have replaced AppData.lua); /reload after the desktop app's next sync"),
-                "policy_unwritten"
-        end
+        if self:CollectionPolicyUnwritten() then return policyUnwrittenText(self), "policy_unwritten" end
         -- One sentence for all three axes. The market lane has no switch, and is closed
         -- both while the app is signed out and while it holds its one-time Continue /
         -- Sign out screen, so the instruction is the one true of both.
@@ -1320,11 +1335,7 @@ function BBB:ScanStatusText()
     if not self:MarketCollectionConsented() and not self:IsStandalone() then
         -- An addon manager's placeholder AppData.lua leaves sharing ON in the app, so
         -- "turn it on" would be false advice; name the wait for the helper's repair.
-        if self:CollectionPolicyUnwritten() then
-            return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                "The desktop app has not written its settings to this install yet (an addon manager"
-                .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
-        end
+        if self:CollectionPolicyUnwritten() then return policyUnwrittenText(self) end
         return BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
             "Auction scans are not collected; open the BootyBayBroker"
             .. " desktop app and follow its prompts, then /reload")
@@ -3150,12 +3161,12 @@ end
 
 -- A name the player typed, restored to the shape the client shows (the handler
 -- lowercases input). Presentation only: AllowMailRecipient folds the stored key. Each
--- hyphen- or space-separated segment is capitalised (`Name-Realm`, a Forever first and
--- last name).
+-- hyphen- or space-separated segment is capitalised past any leading punctuation
+-- (`Name-Realm`, a Forever first and last name, `Aggra (Português)`).
 function slash.displayName(name)
     if type(name) ~= "string" then return nil end
     return (name:gsub("[^%-%s]+", function(part)
-        return part:sub(1, 1):upper() .. part:sub(2)
+        return (part:gsub("^(%p*)(.)", function(lead, first) return lead .. first:upper() end))
     end))
 end
 
@@ -5465,12 +5476,15 @@ function slash.perfDrawRegion()
 end
 
 -- What `slash.PERF_DRAWS` figures drawn through `method` grow the Lua heap by, in KB. The
--- figures differ draw to draw, so no draw is the latched repeat of the one before.
-function slash.perfDrawKB(region, method)
-    local draw = region[method]
+-- figures differ draw to draw, so no draw is the latched repeat of the one before, and
+-- reading to reading (`reading`), so no composed string is one a reading before left
+-- behind.
+function slash.perfDrawKB(region, method, reading)
+    local draw, n = region[method], slash.PERF_DRAWS
+    local base = n * (tonumber(reading) or 0)
     draw(region, 1)
     local before = collectgarbage("count")
-    for i = 1, slash.PERF_DRAWS do draw(region, (i * 2654435761) % 1e10) end
+    for i = 1, n do draw(region, ((base + i) * 2654435761) % 1e10) end
     return math.max(0, collectgarbage("count") - before)
 end
 
@@ -5498,9 +5512,10 @@ function slash.perfMarket()
     end
     local region = slash.perfDrawRegion()
     if region == nil then return nil end
+    slash.perfReadings = (slash.perfReadings or 0) + 1
     local held = pcall(collectgarbage, "stop")
-    local okBound, bound = pcall(slash.perfDrawKB, region, "BindCopper")
-    local okText, text = pcall(slash.perfDrawKB, region, "SetCopper")
+    local okBound, bound = pcall(slash.perfDrawKB, region, "BindCopper", slash.perfReadings)
+    local okText, text = pcall(slash.perfDrawKB, region, "SetCopper", slash.perfReadings)
     if held then pcall(collectgarbage, "restart") end
     if not (okBound and okText) then return nil end
     local orDash, figure = slash.perfOr, slash.perfFigure

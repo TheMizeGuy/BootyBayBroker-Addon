@@ -233,9 +233,9 @@ end
 -- failed probe does not become hundreds of rows. Opt-in: a caller naming a `family` asserts
 -- the fact is about the family; a per-task refusal names none. The mark key is
 -- unambiguous (family `^[%w_]+$`, a closed reason, the ref last) and the sequence renders
--- through `%d`, never tostring's `%.14g`.
+-- through `%.0f`, never tostring's `%.14g` or `%d`, which wraps past 2^31.
 local function blockMarkKey(sequence, deviceRef, family, reason)
-    return family .. ":" .. (reason or "-") .. ":" .. ("%d"):format(sequence)
+    return family .. ":" .. (reason or "-") .. ":" .. ("%.0f"):format(sequence)
         .. ":" .. deviceRef
 end
 
@@ -825,8 +825,8 @@ function BBB:CaptureWorkflowPlanReceipts()
         and type(state.lastRejectedDeviceRef) == "string" then
         -- The mark key is the receipt identity: reason, sequence and ref (a renewal
         -- restarts sequences at 1). Unambiguous with the ref last; the sequence renders
-        -- through %d, never tostring.
-        local key = reason .. ":" .. ("%d"):format(faultSeq)
+        -- through %.0f, never tostring.
+        local key = reason .. ":" .. ("%.0f"):format(faultSeq)
             .. ":" .. state.lastRejectedDeviceRef
         local held = peekStore(self)
         -- Scoped to the offending sequence (see markFault).
@@ -926,7 +926,8 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
     -- The acknowledge attempt IS a read of the plan state.
     self:CaptureWorkflowPlanReceipts()
     local index = tonumber(indexArg)
-    if not index or index < 1 or index ~= math.floor(index) then
+    -- A number past 32 bits is none the list holds, nor one the client's %d can say.
+    if not index or index < 1 or index ~= math.floor(index) or index >= 2 ^ 31 then
         self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_USAGE",
             "Acknowledge which task? Type /bbb tasks ack"
             .. " <number>. The numbers are on /bbb tasks."))

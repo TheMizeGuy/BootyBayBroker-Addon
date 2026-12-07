@@ -1572,7 +1572,8 @@ end
 -- What the route prices its items by: market value for every item unless the player chose
 -- min buyout, and each item's own word where the player chose one. An item whose word is
 -- the one every item takes is priced as the rest, and keeps its word for when that one
--- changes. The default stores nothing; never evicted, and an item past the cap is refused.
+-- changes. The default stores nothing; at the cap a word equal to the rule gives way, and an
+-- item past the cap is otherwise refused.
 
 local BASIS_WORDS = { market = true, buyout = true }
 
@@ -1645,7 +1646,8 @@ end
 
 --- Price one item by `basis`; the word every item takes drops the item's own. Answers
 --- true, false for an item or a word it cannot store, or `nil, "cap", sentence` for a new
---- item past LEVELING_BASIS_MAX_ITEMS, writing nothing.
+--- item past LEVELING_BASIS_MAX_ITEMS where every stored word differs from the rule, writing
+--- nothing.
 function BBB:LevelingSetItemBasis(itemId, basis)
     local id = whole(tonumber(itemId), 1, ITEM_MAX)
     if id == nil or type(basis) ~= "string" or not BASIS_WORDS[basis] then return false end
@@ -1660,10 +1662,17 @@ function BBB:LevelingSetItemBasis(itemId, basis)
         return true
     end
     if items[id] == basis then return true end
+    -- At the cap, a word equal to the rule (the lowest item's) prices nothing and gives way.
+    local idle = nil
     if items[id] == nil then
         local count = 0
-        for _ in pairs(items) do count = count + 1 end
-        if count >= LEVELING_BASIS_MAX_ITEMS then
+        for key, word in pairs(items) do
+            count = count + 1
+            if word == all and (idle == nil or key < idle) then idle = key end
+        end
+        if count < LEVELING_BASIS_MAX_ITEMS then
+            idle = nil
+        elseif idle == nil then
             return nil, "cap", BBB.FormatLabel("CRAFT_LEVEL_BASIS_CAP",
                 "At most %d items can differ from the rest.", LEVELING_BASIS_MAX_ITEMS)
         end
@@ -1673,6 +1682,7 @@ function BBB:LevelingSetItemBasis(itemId, basis)
     local value = store.basis or {}
     store.basis = value
     value.items = value.items or {}
+    if idle ~= nil then value.items[idle] = nil end
     value.items[id] = basis
     return true
 end

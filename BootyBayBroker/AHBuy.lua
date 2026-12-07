@@ -1003,14 +1003,16 @@ function BBB:AHBuyRefusalText(reason, detail)
         -- check 3b's assigned name, or the name in check 3's `<REGION>:<Name>-<Realm>-
         -- <Faction>` key (a character name carries no hyphen). A key no name can be
         -- taken from, or the player's own name (read unanswered when the check ran),
-        -- names nobody.
+        -- names nobody; so does any name while the player's own does not read.
         -- Plan text off disk, so its `|` escapes are stripped before it renders.
         if type(detail) == "table" and detail.field == "character"
             and type(detail.was) == "string" and detail.was ~= "" then
             local raw = detail.was:match("^%a+:([^%-]+)%-")
             if raw == nil and not detail.was:find("^%a+:") then raw = detail.was end
             local okName, player = guarded(self.GetPlayerName, self)
-            if raw ~= nil and okName and raw == player then raw = nil end
+            if raw ~= nil and (not okName or type(player) ~= "string" or raw == player) then
+                raw = nil
+            end
             local name = raw and BBB.SafeEcho(raw, UNCONFIRMED_ELSEWHERE_NAME_MAX) or ""
             if name ~= "" then
                 return BBB.FormatLabel("AH_BUY_NOT_AVAILABLE_CHARACTER_NAMED",
@@ -3523,7 +3525,7 @@ local function unprovenFill(self, standing, proven)
     local quote = standing and standing.quote
     if not quote then return nil end
     local estimate = tonumber(standing.estimateCopper)
-    if estimate ~= nil and quote.totalCopper < estimate and updatedClient(self) then
+    if estimate ~= nil and quote.totalCopper < estimate then
         local held = recheckFor(standing)
         if held == nil or held.state ~= "answered" then
             return { field = "quoteTotal", was = estimate, now = quote.totalCopper },
