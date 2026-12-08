@@ -167,6 +167,42 @@ local TEXT = {
         return BBB.FormatLabel("UI_DASH_GOLD_PAST_HORIZON",
             "The chart leaves out balances older than %d days.", days)
     end,
+    -- The item value chart's words (Retail and WoW Forever): what a point is, the carry
+    -- rule, an empty chart, its rules and hover, and why no history is kept.
+    valuePricedThen = function()
+        return label("UI_DASH_VALUE_PRICED_THEN",
+            "Each point is what the items were worth at that time's prices.")
+    end,
+    valueCarried = function()
+        return label("UI_DASH_VALUE_CARRY",
+            "A character counts at its last recorded item value until it is played again.")
+    end,
+    valueNoHistory = function()
+        return label("UI_DASH_VALUE_NO_HISTORY",
+            "No item value recorded yet: it is kept hour by hour from now on.")
+    end,
+    valueJoins = function(name, more)
+        if more > 0 then
+            return BBB.FormatLabel("UI_DASH_VALUE_JOINS_MANY", "Items added for %s and %d more",
+                name, more)
+        end
+        return BBB.FormatLabel("UI_DASH_VALUE_JOINS_ONE", "%s's items added", name)
+    end,
+    valueRules = function()
+        return label("UI_DASH_VALUE_RULES",
+            "A vertical line marks where a character's items are first counted.")
+    end,
+    valueNoBank = function() return label("UI_DASH_VALUE_NO_BANK", "Bank not read yet") end,
+    valueNoMail = function() return label("UI_DASH_VALUE_NO_MAIL", "Mailbox not fully read") end,
+    valueSomeUnpriced = function()
+        return label("UI_DASH_VALUE_SOME_UNPRICED", "Some items have no price")
+    end,
+    valueRepriced = function() return label("UI_DASH_VALUE_REPRICED", "New prices arrived") end,
+    valueNotKept = function()
+        return label("UI_DASH_VALUE_NOT_KEPT",
+            "Prices from BootyBayBroker Data are not saved, so no item value is kept while they"
+            .. " price your items.")
+    end,
     flowTitle = function() return label("UI_DASH_FLOW_TITLE", "Sales and purchases") end,
     sold = function() return label("UI_DASH_SOLD", "Sales") end,
     spent = function() return label("UI_DASH_SPENT", "Purchases") end,
@@ -1007,7 +1043,7 @@ function tips.aged(name, at)
     end
     local ok, age = pcall(BBB.AgeSinceText, BBB, stamp)
     if not ok or type(age) ~= "string" or age == "" then return name end
-    return name .. " · " .. age
+    return name .. BBB.JoinSeparator() .. age
 end
 
 -- ── The header ──────────────────────────────────────────────────────────────
@@ -1030,7 +1066,7 @@ end
 
 local function listedName(c, oneRealm)
     local name = tostring(c.name or c.key)
-    if c.realm and not oneRealm then name = name .. " · " .. tostring(c.realm) end
+    if c.realm and not oneRealm then name = name .. BBB.JoinSeparator() .. tostring(c.realm) end
     return name
 end
 
@@ -1316,12 +1352,37 @@ function chart.clause(names, words)
     return words(first, #names - 1)
 end
 
-function chart.eventText(event)
+-- `value`: the item value chart's words, where a character's items join and none leaves.
+function chart.eventText(event, value)
     if type(event) ~= "table" then return nil end
-    local joins = chart.clause(event.joins, TEXT.goldJoins)
-    local leaves = chart.clause(event.leaves, TEXT.goldLeaves)
-    if joins and leaves then return joins .. " · " .. leaves end
+    local joins = chart.clause(event.joins, value and TEXT.valueJoins or TEXT.goldJoins)
+    local leaves = not value and chart.clause(event.leaves, TEXT.goldLeaves) or nil
+    if joins and leaves then return joins .. BBB.JoinSeparator() .. leaves end
     return joins or leaves
+end
+
+-- An item value cell's flag word (GoldSeries.lua VALUE_FLAG_*) as the hover's clauses.
+function chart.flagText(flag)
+    flag = tonumber(flag) or 0
+    local out = {}
+    for _, pair in ipairs({ { BBB.VALUE_FLAG_REPRICED, TEXT.valueRepriced },
+        { BBB.VALUE_FLAG_NO_BANK, TEXT.valueNoBank }, { BBB.VALUE_FLAG_NO_MAIL, TEXT.valueNoMail },
+        { BBB.VALUE_FLAG_UNPRICED, TEXT.valueSomeUnpriced } }) do
+        local mask = tonumber(pair[1])
+        if mask and mask > 0 and math.floor(flag / mask) % 2 == 1 then out[#out + 1] = pair[2]() end
+    end
+    if #out == 0 then return nil end
+    return table.concat(out, BBB.JoinSeparator())
+end
+
+-- The theme's small control height, which the chart's choice stands at in its title's line.
+function chart.controlHeight()
+    local t = UI.Theme
+    if type(t) == "table" and type(t.control) == "function" then
+        local ok, h = pcall(t.control, "sm")
+        if ok and type(h) == "number" and h > 0 then return h end
+    end
+    return 20
 end
 
 -- Whether bucket `b` is a roster change with a balance to read: a leave where nobody is
@@ -1462,6 +1523,15 @@ end
 local function buildGoldCard(surface)
     local card = newCard(surface, TEXT.goldCard)
     if card == nil then return nil end
+    -- On Retail and WoW Forever the title is the chart's choice: the gold or the item value.
+    if BBB.FIRST_OPEN == true and type(UI.ChipGroup) == "function" then
+        card.chart = UI.ChipGroup(card, {
+            chips = { { id = "gold", text = TEXT.goldCard }, { id = "value", text = TEXT.kpiValue } },
+            selected = view.chartId, height = chart.controlHeight(),
+            onSelect = function(id) BBB:SetDashboardChart(id) end,
+        })
+        if card.chart ~= nil then show(card.title, false) end
+    end
     card.readout = newLabel(card, "small", "text.mid", "RIGHT")
     -- The chart stands in a well: its scale marks, its plot and its time labels.
     local body = chart.well(card)
@@ -1514,8 +1584,9 @@ local function buildGoldCard(surface)
     end
     card.empty = newLabel(card, "body", "text.low", "LEFT", { wrap = true, maxLines = 2 })
     -- The carry sentence folds to three lines in German at the largest text in the
-    -- narrowest window; the card grows by what it draws, up to this cap.
-    card.noteLines = 4
+    -- narrowest window, the item value's notes to five; the card grows by what it draws,
+    -- up to this cap.
+    card.noteLines = 5
     card.note = newLabel(card, "small", "text.low", "LEFT", { wrap = true, maxLines = card.noteLines })
     card.hover = UI.Frame(card, {})
     if card.hover ~= nil then
@@ -2153,8 +2224,34 @@ local function valueReason(items)
     return TEXT.valueEmpty
 end
 
--- A KPI tile's sub line, as CLAUSES: joined " · " where the line holds them all, and
--- one clause a line where it does not (fitSub, once the tile has its width). Joined
+-- Under the item value chart: what a point is, the carry rule where a character is carried
+-- on a page of several, what a rule down it marks, and that the data file's prices keep none.
+function chart.valueNote(model, block, series, n)
+    local lines = { TEXT.valuePricedThen() }
+    local carried = type(series.carried) == "table" and next(series.carried) ~= nil
+    if model.scope == "all" and (tonumber(block.characters) or 0) > 1 and carried then
+        lines[1] = lines[1] .. " " .. TEXT.valueCarried()
+    end
+    if chart.ruled(series, n) then lines[#lines + 1] = TEXT.valueRules() end
+    if block.dataPriced then lines[#lines + 1] = TEXT.valueNotKept() end
+    return table.concat(lines, "\n")
+end
+
+-- Why the item value chart draws nothing: the tile's own reason while it draws no figure,
+-- else that the data file's prices keep none, else nothing for a history that has not moved
+-- (as the gold card), else that no history is recorded yet.
+function chart.valueEmpty(model, block)
+    if block.state ~= "ok" then
+        local items = type(model.items) == "table" and model.items or { state = block.state }
+        return valueReason(items)()
+    end
+    if block.dataPriced then return TEXT.valueNotKept() end
+    if block.unmoved == true then return nil end
+    return TEXT.valueNoHistory()
+end
+
+-- A KPI tile's sub line, as CLAUSES: joined (BBB.JoinSeparator) where the line holds them
+-- all, and one clause a line where it does not (fitSub, once the tile has its width). Joined
 -- into one wrapping label, the client broke wherever the width ran out: "3 d" on one
 -- line and "0 h ago" on the next, "mail" alone under the rest of its clause.
 local subline = {}
@@ -2168,7 +2265,7 @@ function subline.set(tile, clauses, halves)
     if tile.clauses == nil then
         setText(tile.sub, nil)
     else
-        setValue(tile.sub, table.concat(tile.clauses, " · "))
+        setValue(tile.sub, table.concat(tile.clauses, BBB.JoinSeparator()))
     end
 end
 
@@ -2205,7 +2302,7 @@ end
 function subline.fit(tile, width)
     local clauses = tile and tile.clauses
     if clauses == nil then return end
-    local joined = table.concat(clauses, " · ")
+    local joined = table.concat(clauses, BBB.JoinSeparator())
     setValue(tile.sub, joined)
     -- Read at four times the room, as a single line, then given the room back.
     local need = textWidth(tile.sub, 4 * width)
@@ -2371,7 +2468,10 @@ local function paintGold(model)
     local plot = card.plot
     local record = view.plots.gold
     record.redraws = record.redraws + 1
-    local gold = type(model.gold) == "table" and model.gold or {}
+    -- The item value where the player chose it and the model holds its block.
+    local valued = view.chartId == "value" and type(model.value) == "table"
+    view.goldShows = valued and "value" or "gold"
+    local gold = valued and model.value or (type(model.gold) == "table" and model.gold or {})
     local series = gold.series
     local values = type(series) == "table" and series.values or {}
     local gap = BBB.GOLD_SERIES_GAP or -1
@@ -2421,6 +2521,7 @@ local function paintGold(model)
     if drawable and chart.ruled(series, n) then
         note = note and (note .. "\n" .. TEXT.goldRules()) or TEXT.goldRules()
     end
+    if valued then note = drawable and chart.valueNote(model, gold, series, n) or nil end
     setValue(card.note, note)
     show(card.note, note ~= nil)
     show(plot, drawable)
@@ -2429,7 +2530,9 @@ local function paintGold(model)
         blank()
         record.deferred = false
         -- Empty because every balance is past the horizon, not for want of history.
-        if low == nil and days ~= nil and dropped > 0 then
+        if valued then
+            setValue(card.empty, chart.valueEmpty(model, gold))
+        elseif low == nil and days ~= nil and dropped > 0 then
             setValue(card.empty, TEXT.goldPastHorizon(days))
         else
             setText(card.empty, nil)
@@ -2967,7 +3070,7 @@ local function paintAuctions(model)
         local age = ageText(a.at)
         local foot = age and readText(age) or nil
         if a.partial then
-            foot = (foot and (foot .. " · ") or "") .. TEXT.auctionsPartial()
+            foot = (foot and (foot .. BBB.JoinSeparator()) or "") .. TEXT.auctionsPartial()
         end
         setValue(card.foot, foot)
     else
@@ -3623,6 +3726,10 @@ layoutGold = function(card, width)
     if card.plot then place(card.plot, card, plotLeft, plotTop, plotW, GOLD_PLOT_H + spare) end
     place(card.readout, card, width - PAD - 320, PAD + 2, 320)
     place(card.note, card, PAD, GOLD_H + spare, width - 2 * PAD)
+    if card.chart ~= nil then
+        place(card.chart, card, PAD, PAD + math.floor((TITLE_H - chart.controlHeight()) / 2),
+            card.chart:Width())
+    end
     return height
 end
 
@@ -4618,7 +4725,8 @@ end
 function chart.placeEvent(card, text)
     if text ~= nil then
         local width = card._pw or 0
-        local left = PAD + math.ceil(textWidth(card.title)) + 12
+        local head = card.chart ~= nil and card.chart:Width() or math.ceil(textWidth(card.title))
+        local left = PAD + head + 12
         local right = width - PAD - math.ceil(textWidth(card.readout)) - 12
         if right - left >= 40 then
             setValue(card.event, text)
@@ -4649,7 +4757,14 @@ local function hoverGold(index)
         show(plot.cursor, false)
         return
     end
-    local event = chart.eventText(type(series.events) == "table" and series.events[bucket] or nil)
+    -- The item value chart's hover names, where no character joins there, what its cell's
+    -- flag word says (a bank not read yet, new prices).
+    local valued = view.goldShows == "value"
+    local event = chart.eventText(type(series.events) == "table" and series.events[bucket] or nil,
+        valued)
+    if event == nil and valued and type(series.flags) == "table" then
+        event = chart.flagText(series.flags[bucket])
+    end
     view.hover = { chart = "gold", index = index, bucket = bucket, copper = value, event = event }
     place(plot.cursor, plot, math.floor((bucket - 0.5) * colW), 0, nil, plot._ph or GOLD_PLOT_H)
     show(plot.cursor, true)
@@ -4781,7 +4896,7 @@ local function goldTooltip(tip)
                 -- keeps it in a column of its own, so the row says how much.
                 local mail = tonumber(c.mail) or 0
                 local mailText = mail > 0 and plainMoney(mail) or nil
-                if mailText then name = name .. " · " .. mailShareText(mailText) end
+                if mailText then name = name .. BBB.JoinSeparator() .. mailShareText(mailText) end
                 tips.row(tip, name, moneyString(c.gold + mail, size))
             end
         end
@@ -4859,7 +4974,7 @@ charTooltip = function(tip, index)
     if type(name) ~= "string" then return false end
     if c.realm then
         local realm = BBB.SafeEcho(tostring(c.realm), 64)
-        if type(realm) == "string" then name = name .. " · " .. realm end
+        if type(realm) == "string" then name = name .. BBB.JoinSeparator() .. realm end
     end
     tips.head(tip, name)
     local size = numberSize("small")
@@ -4942,6 +5057,8 @@ local function buildSection(container, win)
     local stored = type(BBB.DashboardStoredView) == "function" and BBB:DashboardStoredView() or {}
     view.range = RANGE_BY_ID[stored.range or ""] and stored.range or "7d"
     view.scope = type(stored.scope) == "string" and stored.scope or "all"
+    view.chartId = stored.chart == "value" and "value" or "gold"
+    view.goldShows = nil
     if not widgetsReady() then return true end
 
     -- The shell owns `container`; this section owns the scroll frame inside it, so a
@@ -5112,6 +5229,9 @@ local function paintAll(model)
     if lay.goldMoved() then paintGold(model) end
 end
 
+-- The model's item value by hour and day, read only while the chart shows it.
+lay.VALUE_MODEL = { value = true }
+
 -- Whether no price window the page can draw is open that can close: only open-ended
 -- sources (WoW Forever's continuous delivery and scan) are left.
 function lay.openEndedOnly()
@@ -5184,7 +5304,8 @@ end
 function BBB:RefreshDashboardView()
     if view.container == nil then return false end
     if type(self.DashboardModel) ~= "function" then return false end
-    local ok, model = pcall(self.DashboardModel, self, view.range, view.scope)
+    local ok, model = pcall(self.DashboardModel, self, view.range, view.scope,
+        view.chartId == "value" and lay.VALUE_MODEL or nil)
     if not ok or type(model) ~= "table" then
         view.mark = nil
         return false
@@ -5552,6 +5673,20 @@ function BBB:SetDashboardRange(id)
     return true
 end
 
+--- The player pressed Gold or Item value above the chart (Retail and WoW Forever). Stored
+--- as their choice, and the page repaints.
+function BBB:SetDashboardChart(id)
+    if BBB.FIRST_OPEN ~= true or (id ~= "gold" and id ~= "value") then return false end
+    if view.chartId == id then return false end
+    lay.closePicker()
+    view.chartId = id
+    local group = view.gold and view.gold.chart
+    if group ~= nil and group:Selected() ~= id then group:Select(id, true) end
+    if type(self.StoreDashboardView) == "function" then self:StoreDashboardView("chart", id) end
+    if view.container ~= nil then self:RefreshDashboardView() end
+    return true
+end
+
 --- The player picked a scope: "all" or one character.
 function BBB:SetDashboardScope(key)
     if type(key) ~= "string" or key == "" then return false end
@@ -5784,6 +5919,8 @@ BBB._seams.DashboardViewState = function()
     local content = view.content
     return {
         range = view.range, scope = view.scope, paints = view.paints or 0,
+        -- What the chart plots: the player's choice, and what the last paint drew.
+        chart = view.chartId, chartShown = view.goldShows,
         -- The retraction tick's repaints of the age words alone (lay.retract).
         agePaints = view.agePaints or 0,
         -- The showings that drew the model on screen again rather than reading the

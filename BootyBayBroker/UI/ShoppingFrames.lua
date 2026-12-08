@@ -700,6 +700,7 @@ function own.paintCapSource(editRow, task)
     end
     local age = task.capSetAt and ask("ScanAgeText", task.capSetAt) or nil
     local basis = task.capBasis
+    if basis == "market" and task.origin == "deals" then basis = "deal" end
     setResolver(source, function() return TEXT.localCapSource(basis, age) end)
 end
 
@@ -2033,15 +2034,20 @@ local function buildView(container, host, kind)
     root._shopView = view
     call(root, "SetScript", "OnSizeChanged", onRootSize)
     -- The names' width is measured again each time the view comes into sight: on Retail and
-    -- WoW Forever as it does, not at whatever paint comes next.
+    -- WoW Forever as it does, not at whatever paint comes next. Shown again inside the visit it
+    -- was shown in, the separate window keeps what its header gave way (own.resetRooms).
     call(root, "HookScript", "OnShow", function()
         view._namesWidth = nil
         if type(view.runStrip) == "table" then view.runStrip._paceRoom = nil end
-        own.resetRooms(view)
+        local visit = own.visitNow()
+        own.resetRooms(view, view._shownIn == visit)
+        view._shownIn = visit
         if view.built and own.updatedClient() and viewIsVisible(view) then
             pcall(layoutView, view)
         end
     end)
+    -- A root built on screen hears no OnShow for that first showing.
+    view._shownIn = own.visitNow()
     call(root, "SetPoint", "TOPLEFT", container, "TOPLEFT", 0, 0)
     call(root, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
 
@@ -2668,8 +2674,11 @@ function own.layoutHeader(view, width, squeeze, toggle, fresh)
     -- header. A pane short enough to give up the list's row (rung 3) stands New list beside
     -- the picker again, and so do the Classic manifests, whose picker cuts its name as before.
     local newWidth = shownFlag(header.newList) and (frameWidth(header.newList, 90) + gap) or 0
+    -- Once under the picker, New list stays there for the visit, so a list measured wider on a
+    -- later showing moves no row under the header.
     local newDown = squeeze < 3 and newWidth > 0 and own.updatedClient()
-        and own.pickerNeed(view) > width - newWidth
+        and (view._newDownIn == own.visitNow() or own.pickerNeed(view) > width - newWidth)
+    if newDown then view._newDownIn = own.visitNow() end
     pin(header.picker, "TOPLEFT", header, "TOPLEFT", 0, 0)
     if newDown then
         call(header.picker, "SetWidth", width)
@@ -4169,9 +4178,10 @@ function own.roomLevel(view)
     return view._roomLevel or 0
 end
 
-function own.resetRooms(view)
+-- `kept`: the separate window's plan (what its header gave way) stands, the visit's own.
+function own.resetRooms(view, kept)
     view._roomLevel, view._roomsHeld, view._sublineHeld = nil, nil, nil
-    view._compactPlan, view._rowsAsked, view._roomsGiven = nil, nil, nil
+    if not kept then view._compactPlan, view._rowsAsked, view._roomsGiven = nil, nil, nil end
     if type(view.detail) == "table" then view.detail._quoteGiven = nil end
 end
 
@@ -5692,7 +5702,8 @@ function own.paintWatchStrip(view)
             press:SetKey("SHOP_WATCH_START", "Start watching")
         end
     end
-    own.watchReason(press, not watching and own.watchStartRefusal() or nil)
+    own.watchReason(press, not watching and (own.watchDraftHold() or own.watchStartRefusal())
+        or nil)
     setShown(strip, watch ~= nil)
     clearLabel(strip.pace)
     call(strip.pace, "Hide")

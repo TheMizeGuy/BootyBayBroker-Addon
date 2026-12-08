@@ -324,16 +324,22 @@ local function rebuildScanPrices(armRetry)
     installScanPrices(pricesOf(envelope), key, envelope)
 end
 
--- Whether no delivered window exists to agree with: a standalone install, or a market
--- only the player's own sweep prices. Read on every call, never memoized, like the choke's
+-- Whether no delivered window exists to agree with: a standalone install, a market only
+-- the player's own sweep prices, or a Retail market the desktop app holds no fresh delivery
+-- for (Bridge.lua FreshDeliveryHeld). Read on every call, never memoized, like the choke's
 -- other per-read terms; the market is the open snapshot's own key, which the choke has
--- just matched to this client, so no identity is re-derived per read.
+-- just matched to this client.
 local function noDeliveredWindow()
     local okAlone, alone = pcall(BBB.IsStandalone, BBB)
     if okAlone and alone == true then return true end
-    local okLocal, sweepsLocally = pcall(BBB.LocalSweepOnlyMarket, BBB,
-        scanPriceKey:match("^(.-)/"))
-    return okLocal and sweepsLocally == true
+    local region = scanPriceKey:match("^(.-)/")
+    local okLocal, sweepsLocally = pcall(BBB.LocalSweepOnlyMarket, BBB, region)
+    if okLocal and sweepsLocally == true then return true end
+    local okRetail, retail = pcall(BBB.RetailOwnScanMarket, BBB, region)
+    if not (okRetail and retail == true) then return false end
+    -- A hold that cannot be read is no lapse.
+    local okHeld, held = pcall(BBB.FreshDeliveryHeld, BBB)
+    return okHeld and held == false
 end
 
 -- The window rules over `envelope`'s own stamp: the stamp, the instant the source stops
@@ -475,17 +481,19 @@ end
 -- and game version, or the key alone with none open. Another addon's answer (an envelope
 -- with an `origin`) is never this client's to hand on: while it is the open snapshot, the
 -- upload export of the player's own last sweep is offered in its place, under the same
--- window rules. `stampOnly` skips the copy. An install whose market lane is withheld
--- (Bridge.lua SweepKeptHere) offers nothing at all, its older export included.
+-- window rules. `stampOnly` skips the copy. An install the desktop app writes offers nothing
+-- at all, its older export and its stamp included, unless its market lane is granted
+-- (MarketCollectionConsented); a standalone install offers its own reading.
 function BBB:ScanSnapshotForPeers(stampOnly)
     local key = scanExportKey()
     -- Only the upload realm's key is ever offered: a scan key it is not never leaves here.
     if key ~= scanKeyMemo then return nil, nil, nil, nil end
-    -- Asked by the snapshot's own market, so a moment the live region is unread hands
-    -- nothing out.
-    local region = type(key) == "string" and key:match("^(.-)/") or nil
-    if region and type(BBB.SweepKeptHere) == "function" and BBB:SweepKeptHere(region) then
-        return nil, nil, key, nil
+    -- An install the desktop app writes shares only under market consent; a raise of
+    -- either predicate shares nothing.
+    local okAlone, alone = pcall(BBB.IsStandalone, BBB)
+    if not (okAlone and alone == true) then
+        local okGranted, granted = pcall(BBB.MarketCollectionConsented, BBB)
+        if not (okGranted and granted == true) then return nil, nil, key, nil end
     end
     -- A refused policy keeps the kept prices for this install alone, a standalone one too:
     -- what the payload said cannot be known.

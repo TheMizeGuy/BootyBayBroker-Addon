@@ -397,7 +397,8 @@ local STATES = {
     -- The game refused the family's call here (a latch this session, or the guided
     -- fallback a refusal persisted): the player makes it in the game's own window.
     handOnly = {
-        tone = "info", word = TEXT.wordByHand, group = "handOnly", barKind = "pending",
+        tone = "info", word = TEXT.wordByHand, mark = "byHand", group = "handOnly",
+        barKind = "pending",
         because = function(row)
             local said = nil
             local fn = BBB.ActionReasonText
@@ -1419,7 +1420,7 @@ end
 local OVERVIEW = {
     { id = "ready", status = "ready" },
     { id = "blocked", status = "blocked" },
-    { id = "handOnly", tone = "info", word = TEXT.wordByHand },
+    { id = "handOnly", tone = "info", word = TEXT.wordByHand, mark = "byHand" },
     { id = "waiting", status = "waiting" },
     { id = "toRead", tone = "info", word = TEXT.wordToRead, mark = "toRead" },
     { id = "queued", status = "queued" },
@@ -1812,7 +1813,7 @@ end
 local function hiddenText(state)
     local lines = ask("WorkflowUndisplayableText", state)
     if type(lines) ~= "table" or #lines == 0 then return nil end
-    return table.concat(lines, " · ")
+    return table.concat(lines, BBB.JoinSeparator())
 end
 
 local function paintBanner(hidden)

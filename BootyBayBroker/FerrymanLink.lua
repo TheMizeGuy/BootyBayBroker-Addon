@@ -365,7 +365,8 @@ function BBB:PlaceWhereText(place, form)
     end
     local yards = yardsOf(place.yards)
     if yards ~= nil and form <= (name ~= nil and 2 or 1) then
-        text = text .. " · " .. BBB.FormatLabel("TRAVEL_YARDS", "%s yd", grouped(math.floor(yards + 0.5)))
+        text = text .. BBB.JoinSeparator() .. BBB.FormatLabel("TRAVEL_YARDS", "%s yd",
+            grouped(math.floor(yards + 0.5)))
     end
     -- Whether a trainer seen to teach it stands there, or only the profession's nearest one.
     if place.teaches == true then

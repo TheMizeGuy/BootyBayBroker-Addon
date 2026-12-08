@@ -5240,10 +5240,28 @@ end
 -- The bounded walk, run once per vouched inbox update.
 local function sweepInvoices(self)
     local rows = pendingRowsIfAny(self)
-    -- THE ARM. No outstanding attempt, no inbox read — the purpose limitation
-    -- section 9.5a states, and the reason an ordinary mailbox visit costs a player
-    -- who never uses guided buying exactly nothing.
+    -- THE ARM. No outstanding attempt this mailbox can confirm, no inbox read — the
+    -- purpose limitation section 9.5a states, and the reason an ordinary mailbox visit
+    -- costs a player who never uses guided buying, or an alt of one who does, exactly
+    -- nothing. Only an attempt inside the match window (`livePending`, which drops the
+    -- rest) made on this character at this market can be confirmed here: any other's
+    -- invoice is read in another mailbox (`invoiceGap`).
     if type(rows) ~= "table" or #rows == 0 then return end
+    local okNow, now = guarded(self.ServerNow, self)
+    now = (okNow and type(now) == "number" and now > 0) and math.floor(now) or nil
+    if type(livePending(self, now)) ~= "table" then return end
+    local key, unnamed = stand.key(self)
+    local realmKey = unnamed and stand.anywhere or key
+    local who = BBB:GetPlayerName()
+    who = type(who) == "string" and who or nil
+    local owed = false
+    for _, held in ipairs(rows) do
+        if type(held) == "table" and pendingIsHere(held, realmKey, who) then
+            owed = true
+            break
+        end
+    end
+    if not owed then return end
 
     local ok, rawNum = BBB.ClientCallAll(_G.GetInboxNumItems)
     if not ok then return end

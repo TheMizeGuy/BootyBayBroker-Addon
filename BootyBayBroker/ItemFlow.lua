@@ -243,20 +243,22 @@ function IF.guidItemId(guid)
 end
 
 -- The source of an item-GUID loot window: a salvage's yield when a salvage cast is in
--- flight or just finished and its own yield window has not closed (the id is the item that
--- went in), otherwise an opened container (the id is the container's, where the client
--- names it). The input leaves the bags only as its yield window closes, so the window's own
--- GUID names it first, and the cast waits on the bags until then.
+-- flight or just finished and has yielded neither in its own window nor as a bare loot line
+-- (the id is the item that went in), otherwise an opened container (the id is the
+-- container's, where the client names it). The input leaves the bags only as its yield
+-- window closes, so the window's own GUID names it first, and the cast waits on the bags
+-- until then.
 function IF.itemSource(guid, now)
     local cast = IF.recentCast(now)
-    if cast and cast.reason and not cast.yielded then
+    local closed = cast and (cast.yielded or cast.lineYield)
+    if cast and cast.reason and not closed then
         IF.salvageInput(cast)
         if cast.inputId == nil then cast.inputId = IF.guidItemId(guid) end
         if not cast.inputBooked then cast.awaitingInput = true end
         return { kind = "salvage", id = cast.inputId, cast = cast }
     end
     local id = IF.guidItemId(guid)
-    if (cast == nil or cast.yielded) and id ~= nil then IF.opened = { id = id, at = now } end
+    if (cast == nil or closed) and id ~= nil then IF.opened = { id = id, at = now } end
     return { kind = "item", id = id }
 end
 
@@ -403,6 +405,9 @@ function IF.onLootLine(text)
     end
     local cast = IF.recentCast(now)
     if cast and cast.reason and not cast.yielded then
+        -- A yield with no window, which only a landed cast gives: a window opened after it
+        -- is not the salvage's.
+        if IF.loot == nil and cast.succeeded then cast.lineYield = true end
         IF.salvageInput(cast)
         IF.salvageRow(cast, { basis = "client_event", itemId = id, qty = qty,
             source = { kind = "salvage" } })
@@ -448,7 +453,7 @@ function IF.onCastSent(unit, _, castGUID, spellId)
     local reason = spellId and IF.SALVAGE_SPELLS[spellId] or nil
     local last = IF.cast
     local pending = last and last.prior
-    if last and last.reason and last.yielded and last.awaitingInput then
+    if last and last.reason and (last.yielded or last.lineYield) and last.awaitingInput then
         IF.salvageInput(last)
         if not last.inputBooked then
             IF.releaseHeld(pending)

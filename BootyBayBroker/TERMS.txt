@@ -1,7 +1,7 @@
 BootyBayBroker addon for World of Warcraft: terms of use
 ========================================================
 
-Copyright (c) 2026 mize (TheMizeGuy). All Rights Reserved.
+Copyright (c) 2026 Meipath LLC. All Rights Reserved.
 
 This addon is free. It is licensed to you, not sold, under the BootyBayBroker
 Terms of Service at https://bootybaybroker.com/terms and the Privacy Policy at

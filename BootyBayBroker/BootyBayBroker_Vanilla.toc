@@ -1,8 +1,8 @@
 ## Interface: 11509
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: on Classic Era, Hardcore and Season of Discovery realms, scan the auction house for item prices in your tooltips; shopping lists, posting, mail, a ledger and more on every realm. Type /bbb.
-## Author: mize
-## Version: 0.86.0
+## Author: Meipath LLC
+## Version: 0.88.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen

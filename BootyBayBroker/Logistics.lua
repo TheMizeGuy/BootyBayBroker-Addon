@@ -446,7 +446,8 @@ end
 --- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed word
 --- (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`, `markets_full`),
 --- the shape `BBB:AllowMailRecipient` answers in. A full store refuses; nothing is dropped.
---- On a client that knows no realm yet the press holds for the session (`ignoredHeld`).
+--- On a client that knows no realm yet the press holds for the session (`ignoredHeld`)
+--- and a skip answers true and `session`.
 function BBB:SetLogisticsIgnored(itemKey, on)
     local key = ignoredKey(itemKey)
     if key == nil then return false, "invalid_key" end
@@ -455,6 +456,7 @@ function BBB:SetLogisticsIgnored(itemKey, on)
         if not ignoredHeld.on(self) then return false, "no_scope" end
         if not on and not ignoredHeld.keys[key] then return false, "not_ignored" end
         ignoredHeld.put(key, on)
+        if on then return true, "session" end
         return true
     end
     ignoredHeld.land(self)
@@ -5617,13 +5619,18 @@ end
 -- A purchase the game never answered (`S.watchLate`), read again: the lot that has since
 -- arrived is credited by the adapter, the press's unknown latch is lifted by that same
 -- reading, and a finished task moves the list on. Wherever the section is: it closes a
--- call this addon made from the player's own press.
+-- call this addon made from the player's own press. A lot credited short of its size is
+-- read again on the next reading, which credits the rest of it as it lands.
 function S.lookLate(self, view)
     local late = view.late
     if late == nil then return false end
     local outcome = ask(self, "VendorBuyLateSettle", late.prepared)
     if outcome == "unknown" then return false end
-    view.late = nil
+    local prepared = late.prepared
+    if outcome ~= "confirmed" or type(prepared) ~= "table"
+        or (tonumber(prepared.lateBought) or 0) >= (tonumber(prepared.buyQty) or 0) then
+        view.late = nil
+    end
     if outcome ~= "confirmed" then return false end
     if type(UI.ClearUnknownLatch) == "function" then pcall(UI.ClearUnknownLatch, late.taskUid) end
     -- Only the lot that finishes the task says Done; part of one says what is left. Said on
@@ -6026,9 +6033,16 @@ local function buildSection(self, sectionId, container, win)
                     -- A press past the list's bound is refused, and the player is told
                     -- so in the chat window, where the list itself reads out (`/bbb
                     -- logistics ignored`): the row stays unskipped, which alone would
-                    -- look like a press that did nothing.
+                    -- look like a press that did nothing. A skip held for the session
+                    -- alone is gone at logout, and says so.
                     local ok, why = self:SetLogisticsIgnored(item, true)
-                    local sentence = (not ok) and self:LogisticsIgnoredRefusalText(why) or nil
+                    local sentence
+                    if not ok then
+                        sentence = self:LogisticsIgnoredRefusalText(why)
+                    elseif why == "session" then
+                        sentence = label("LOGISTICS_SKIP_SESSION",
+                            "Skipped for this session; it is saved once this realm can be read.")
+                    end
                     if sentence ~= nil then ask(self, "Print", sentence) end
                     if ok then dropReview() end
                 end

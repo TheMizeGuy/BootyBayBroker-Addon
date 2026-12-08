@@ -882,6 +882,13 @@ local function finish(self, search, ok, result, reason)
     end
 end
 
+-- Whether the surface a search was asked from says it is out of sight now (`request.inSight`).
+local function outOfSight(search)
+    if search.inSight == nil then return false end
+    local ok, shown = pcall(search.inSight)
+    return ok and shown == false
+end
+
 -- ── Result assembly, shared by both lanes ───────────────────────────────────
 
 -- Did the sort take? Checked over every priced row read, in order, its unit price never
@@ -1268,6 +1275,9 @@ local function issueLegacyPage(self, search)
             search.retried = true
             pcall(timer.After, retryAfter, function()
                 if search.done then return end
+                if outOfSight(search) then
+                    return finish(self, search, false, nil, "surface_hidden")
+                end
                 issueLegacyPage(self, search)
             end)
             return true
@@ -1935,8 +1945,13 @@ issueModernSearch = function(self, search)
             local timer = _G.C_Timer
             if type(timer) == "table" and callable(timer.After) then
                 search.retried = true
+                -- Sent only with its surface in sight; one out of sight ends preempted, for the
+                -- surface to read again on its return.
                 pcall(timer.After, retryAfter, function()
                     if search.done then return end
+                    if outOfSight(search) then
+                        return finish(self, search, false, nil, "surface_hidden")
+                    end
                     issueModernSearch(self, search)
                 end)
                 return true
@@ -2242,6 +2257,8 @@ newSearch = function(self, request, generation)
         -- A search the house never answered is sent once more (resendOnce), modern only.
         resendOnce = request.resendOnce == true and not request.watch or nil,
         resendWanted = callable(request.resendWanted) and request.resendWanted or nil,
+        -- Whether the asking surface is in sight, read before the window's one retry is sent.
+        inSight = callable(request.inSight) and request.inSight or nil,
         generation = generation,
         page = tonumber(request.page) or 0,
         rows = {},

@@ -206,8 +206,13 @@ local function freshState(owner)
 end
 state = freshState(nil)
 
+-- A state no character owned yet is this character's own visit, named late: it is kept.
 local function claimStateFor(key)
     if not key or key == state.owner then return end
+    if state.owner == nil then
+        state.owner = key
+        return
+    end
     state = freshState(key)
 end
 
@@ -1200,11 +1205,11 @@ local function throttledCapture(self, triggers)
     for _, name in ipairs(triggers) do state.deferred[name] = true end
     if state.rescanArmed then return end
     state.rescanArmed = true
-    -- The owner the trailing read was armed for: a stale timer must not read the next
-    -- character's bags.
-    local owner = state.owner
+    -- The state the trailing read was armed on: claimStateFor replaces it for the next
+    -- character, whose bags a stale timer must not read, and keeps it for one named late.
+    local armedState = state
     local armed = BBB.ClientAfter(throttle, function()
-        if state.owner ~= owner or not state.rescanArmed then return end
+        if state ~= armedState or not state.rescanArmed then return end
         runDeferred(self)
     end)
     -- No timer to serve the deferral: read now rather than never.
@@ -1228,15 +1233,18 @@ end
 -- consent grant, since a revocation arrives as AppData.lua policy and re-registers
 -- nothing.
 
-function BBB:OnLocationsEnteringWorld()
+function BBB:OnLocationsEnteringWorld(event)
     local region = grant(self)
     if not region then return end
     claimStateFor(self:GetCharacterKey(region))
     -- Neither frame survives a zone change or login; dropping the belief retires no
-    -- READING (the sweep carries the bank group's forward, carriedWhileShut).
-    state.bankOpen = false
-    state.mailOpen = false
-    state.inboxVouched = false
+    -- READING (the sweep carries the bank group's forward, carriedWhileShut). The realm
+    -- edge's replay (Core.lua) is no world entry and leaves both.
+    if event ~= "BBB_REALM_SETTLED" then
+        state.bankOpen = false
+        state.mailOpen = false
+        state.inboxVouched = false
+    end
     capture(self, "all")
 end
 

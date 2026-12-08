@@ -34,9 +34,10 @@
 --   7. a STANDALONE install's sweep summaries (`global.localScanPrices`), oldest first,
 --      same rule, last because nothing of them was ever uploaded.
 -- Then it STOPS. Characters, locations, the Black Market, workflow receipts, the post
--- lane's bookkeeping (`global.ahActions`), the realm registry, the verify and record
--- tables, profiles, every consented upload table and everything the PLAYER wrote are
--- never dropped. A file still past the line is recorded as a BREACH and said at the
+-- lane's bookkeeping (`global.ahActions`), the replaced settings file's said mark
+-- (`global.appDataReplacedSaid`), the realm registry, the verify and record tables,
+-- profiles, every consented upload table and everything the PLAYER wrote are never
+-- dropped. A file still past the line is recorded as a BREACH and said at the
 -- next login. The per-character file (its ledger, its loot sightings, its vendor and mail
 -- histories, billed at their caps in support/savedvars_budget.lua) is its own chunk: the
 -- net never walks it, and `SavedVarsCharacterReading` counts it for the status line.
@@ -618,7 +619,8 @@ end
 
 -- Under a closed market lane, a dropped export's market and size are market residue
 -- (ApplyCollectionPolicy clears the exports for the same reason): the record keeps its
--- reading and the drop's KIND only.
+-- reading and the drop's KIND only. A dropped summary of the player's own scan is not: a
+-- revocation keeps that store.
 local function scrubMarketResidue(self)
     if type(self.appInfo) ~= "table" or self.appInfo.marketCollectionEnabled ~= false then
         return
@@ -628,7 +630,7 @@ local function scrubMarketResidue(self)
     local evicted = type(record) == "table" and record.evicted or nil
     if type(evicted) ~= "table" then return end
     for _, entry in ipairs(evicted) do
-        if type(entry) == "table" and entry.kind == "export" then
+        if type(entry) == "table" and entry.kind == "export" and entry.shape ~= "summary" then
             entry.key, entry.rows, entry.scannedAt = nil, nil, nil
         end
     end

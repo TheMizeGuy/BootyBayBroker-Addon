@@ -39,6 +39,8 @@ local MAX_COUNT = 2147483647
 local MAX_SLOTS = 16
 -- Takes one mailbox visit remembers until a walk or a settle answers them.
 local MAX_STAGES = 64
+-- How long after the close a take still waiting is answered by the purse.
+local LATE_SECONDS = 5
 -- How long the Send press's reading of the frame stands in for the send's own.
 local PRESS_SECONDS = 5
 local SEP = "\30"
@@ -302,9 +304,14 @@ end
 -- `stages` keeps only the newest MAX_STAGES, fewer than one full inbox's Open All makes.
 -- `total` is the character's mail count at the last walk, and `owed` how many letters
 -- that count says left the character that no walk has seen leave the list (below zero
--- while the walks are ahead of the count).
+-- while the walks are ahead of the count). `purse` is the last purse read, `rises`
+-- the newest rises of it this visit (`gold`, `at`), `gained` the sum of every rise,
+-- `claimed` per amount the answered takes' gold, `claimedGold` their sum, and `lateUntil`
+-- the end of the closed visit's wait.
+-- `results` counts the mail results (MAIL_SUCCESS, MAIL_FAILED) the visit has heard.
 local function freshVisit()
-    return { snapshot = nil, stages = {}, total = nil, owed = 0 }
+    return { snapshot = nil, stages = {}, total = nil, owed = 0, purse = nil, rises = {},
+        gained = 0, claimed = {}, claimedGold = 0, lateUntil = nil, results = 0 }
 end
 
 local visit = freshVisit()
@@ -486,6 +493,13 @@ end
 -- observer's reading of one take replaces the first's. Answers whether the letter is on
 -- the list.
 local function confirm(self, stage, content, held)
+    if not stage.confirmed then
+        local gold = content.money - content.cod
+        if gold > 0 then
+            visit.claimed[gold] = (visit.claimed[gold] or 0) + 1
+            visit.claimedGold = visit.claimedGold + gold
+        end
+    end
     stage.confirmed = true
     local state = stage.state or held
     if state == nil then
@@ -537,6 +551,18 @@ local function readHeader(index)
         cod = cod, count = count, returned = returned, canReply = canReply, isGM = isGM })
 end
 
+-- The client's mail counts at a take, listed and held: they move once a take is answered.
+-- Nil where either is unreadable.
+local function inboxCounts()
+    local fn = rawget(_G, "GetInboxNumItems")
+    if not callable(fn) then return nil end
+    local ok, listed, held = pcall(fn)
+    if not ok then return nil end
+    listed, held = BBB.PlainValue(listed), BBB.PlainValue(held)
+    if listed == nil or held == nil then return nil end
+    return tostring(listed) .. "/" .. tostring(held)
+end
+
 local function onTake(call, index, slot)
     index = whole(index, 1, 1000)
     if index == nil then return end
@@ -580,6 +606,7 @@ local function onTake(call, index, slot)
     local stage = newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
     stage.after = identityOf(left)
     stage.empties = left.money == 0 and left.cod == 0 and left.count == 0
+    stage.index, stage.results, stage.counts = index, visit.results, inboxCounts()
 end
 
 -- A walk's reading of a changed letter covers every take on it since the last walk:
@@ -599,6 +626,23 @@ local function coverFollowing(stage, upTo)
         if following == nil then return end
         following.confirmed, following.walkSeen, following.state = true, true, stage.state
         at = following.after
+    end
+end
+
+-- Takes of one letter's gold made before any of them was answered (a second click on the
+-- gold; no mail result came and the client's counts held between them): the walk that saw
+-- that gold leave answers them all, and they add nothing of their own, since a letter's gold
+-- leaves once; the server refused the rest.
+local function coverRepeats(stage)
+    if stage.index == nil then return end
+    for _, other in ipairs(visit.stages) do
+        if other ~= stage and other.after ~= nil and not other.confirmed and not other.walkSeen
+            and other.identity == stage.identity and other.index == stage.index
+            and other.results == stage.results and other.counts == stage.counts
+            and other.content.money == stage.content.money
+            and other.content.count == 0 and next(other.content.items or {}) == nil then
+            other.confirmed, other.walkSeen, other.state = true, true, stage.state
+        end
     end
 end
 
@@ -765,6 +809,7 @@ function BBB:MailHistoryObserveInbox(letters, total)
                     confirm(self, stage, content, p.state)
                     p.state = p.state or stage.state
                     coverFollowing(stage, c and c.identity or nil)
+                    if content.money > 0 then coverRepeats(stage) end
                 end
             end
             if c ~= nil then
@@ -789,6 +834,83 @@ local function settle(self, stage)
     local recorded = confirm(self, stage, stage.content, letter and letter.state or nil)
     if letter ~= nil then letter.state = letter.state or stage.state end
     return recorded
+end
+
+-- ── A take answered once the walks stopped ──────────────────────────────────
+--
+-- A take still waiting when the mailbox closes gets no walk: the inbox stops answering.
+-- Its gold's own witness is the purse. Until LATE_SECONDS after the close, a waiting take
+-- is answered by a rise of exactly its gold that no answered take accounts for, oldest take
+-- first, and never past the gold the purse gained this visit; one the server refused waits
+-- for good. Each is a row of its own: the run takes identical letters where the last one
+-- stood, which the last walk's reading of that index cannot tell apart. Mail.lua takes that
+-- gold out of the mailbox reading it last stored.
+
+local function purseNow()
+    local fn = rawget(_G, "GetMoney")
+    if not callable(fn) then return nil end
+    local ok, value = pcall(fn)
+    if not ok then return nil end
+    return whole(BBB.PlainValue(value), 0, MAX_COPPER - 1)
+end
+
+local function noteRise()
+    local now = purseNow()
+    if now == nil then return end
+    local was = visit.purse
+    visit.purse = now
+    if was == nil or now <= was then return end
+    local rises = visit.rises
+    rises[#rises + 1] = { gold = now - was, at = frameNow() }
+    visit.gained = visit.gained + (now - was)
+    -- The oldest rise of an amount is the one its oldest claim took.
+    while #rises > MAX_STAGES * 2 do
+        local gone = table.remove(rises, 1).gold
+        local claimed = visit.claimed[gone]
+        if claimed then visit.claimed[gone] = claimed > 1 and claimed - 1 or nil end
+    end
+end
+
+-- The rise no answered take accounts for that `gold` can be, the oldest of its amount.
+local function unclaimedRise(gold)
+    local skip = visit.claimed[gold] or 0
+    for _, rise in ipairs(visit.rises) do
+        if rise.gold == gold then
+            if skip == 0 then return rise end
+            skip = skip - 1
+        end
+    end
+    return nil
+end
+
+local function settleLate(self)
+    local lateUntil = visit.lateUntil
+    local now = frameNow()
+    if lateUntil == nil or now == nil or now > lateUntil then return end
+    for _, stage in ipairs(visit.stages) do
+        local gold = stage.content.money - stage.content.cod
+        if stage.after ~= nil and not stage.confirmed and not stage.walkSeen and gold > 0
+            and visit.claimedGold + gold <= visit.gained then
+            local rise = unclaimedRise(gold)
+            if rise ~= nil then
+                confirm(self, stage, stage.content, nil)
+                coverRepeats(stage)
+                if callable(self.MailGoldLeft) then
+                    pcall(self.MailGoldLeft, self, gold, rise.at, stage.letter ~= nil)
+                end
+            end
+        end
+    end
+end
+
+--- Mail.lua's close of the mailbox, after its last walk: from now until LATE_SECONDS on, a
+--- take still waiting is answered by the purse.
+function BBB:MailHistoryClosed()
+    local now = frameNow()
+    if visit.purse == nil or now == nil then return end
+    noteRise()
+    visit.lateUntil = visit.lateUntil or now + LATE_SECONDS
+    settleLate(self)
 end
 
 --- Record an opened letter a caller reports (`sender`, `subject`, `moneyCopper`,
@@ -1388,6 +1510,17 @@ local HANDLERS = {
     MAIL_SHOW = function()
         resetVisit()
         installHooks()
+        visit.purse = purseNow()
+    end,
+    PLAYER_MONEY = function()
+        if visit.purse == nil then return end
+        local now = frameNow()
+        if visit.lateUntil ~= nil and (now == nil or now > visit.lateUntil) then
+            visit.purse = nil
+            return
+        end
+        noteRise()
+        settleLate(BBB)
     end,
     PLAYER_ENTERING_WORLD = function()
         resetVisit()
@@ -1395,7 +1528,11 @@ local HANDLERS = {
         R.atLogin()
     end,
     MAIL_SEND_SUCCESS = function() onSendSuccess(BBB) end,
-    MAIL_FAILED = onMailFailed,
+    MAIL_SUCCESS = function() visit.results = visit.results + 1 end,
+    MAIL_FAILED = function(itemID)
+        visit.results = visit.results + 1
+        onMailFailed(itemID)
+    end,
     SECURE_TRANSFER_CANCEL = dropUnsent,
 }
 
@@ -1411,7 +1548,7 @@ do
                 if handler then pcall(handler, ...) end
             end)
             for _, event in ipairs({ "MAIL_SHOW", "PLAYER_ENTERING_WORLD", "MAIL_SEND_SUCCESS",
-                "MAIL_FAILED", "SECURE_TRANSFER_CANCEL" }) do
+                "MAIL_FAILED", "SECURE_TRANSFER_CANCEL", "PLAYER_MONEY", "MAIL_SUCCESS" }) do
                 pcall(frame.RegisterEvent, frame, event)
             end
         end

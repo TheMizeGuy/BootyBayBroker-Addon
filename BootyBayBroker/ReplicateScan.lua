@@ -260,16 +260,17 @@ local function marketRevoked()
     return ok and off == true
 end
 
--- Whether the lane still admits what `current` reads: never under a revocation, and an
--- export visit only under market consent. Asked when the answer arrives, at every policy
--- change while it is read (BBB:ReplicateLaneMoved) and at the write; a visit that once
--- fails is spoiled and writes neither store.
+-- Whether the lane still admits what `current` reads: never across a revocation that landed
+-- after the visit began (one in force since it began shaped it for this computer, whose store
+-- a revocation keeps), and an export visit only under market consent. Asked when the answer
+-- arrives, at every policy change while it is read (BBB:ReplicateLaneMoved) and at the write;
+-- a visit that once fails is spoiled and writes neither store.
 local function laneHolds(current)
     if current.spoiled then return false end
     -- A visit the ruleset reset re-keyed away (ResetReplicateVisitRegion) ends on settle's
     -- own "ruleset" path.
     if current.region == nil then return true end
-    local holds = not marketRevoked()
+    local holds = not marketRevoked() or current.underRevocation == true
     if holds and current.dest == "export" then
         holds = answersTrue("ScanCollectionAllowed", current.region)
     end
@@ -810,8 +811,11 @@ end
 if type(BBB._seams) == "table" then
     BBB._seams.ReplicateRowBounds = function()
         local rowCap = maxRows()
-        return { rowCap = rowCap, holdCap = holdCapFor(rowCap, records.sweepIsFeed()),
-            tailRows = math.floor(rowCap / 4), unboundedReadRows = UNBOUNDED_READ_ROWS_MAX }
+        local feed = records.sweepIsFeed()
+        return { rowCap = rowCap, holdCap = holdCapFor(rowCap, feed),
+            tailRows = math.floor(rowCap / 4), unboundedReadRows = UNBOUNDED_READ_ROWS_MAX,
+            -- A feed-edition visit that writes no export holds this many rows (beginVisit).
+            keptHereRows = feed and holdCapFor(rowCap, true) or nil }
     end
 end
 
@@ -828,7 +832,9 @@ end
 -- from the whole market.
 local function keepWholeItems(current)
     local partial = current.partialItems
-    local vouched = not (current.readCursor and current.readCursor <= current.readLast)
+    -- A raise leaves the cursor past the listing it raised on, the last one included.
+    local vouched = not current.readRaised
+        and not (current.readCursor and current.readCursor <= current.readLast)
     for i = 1, #current.refusedItems do partial[current.refusedItems[i]] = true end
     for i = 1, #current.pending do
         local entry = current.pending[i]
@@ -867,26 +873,42 @@ local function keepWholeItems(current)
     return kept ~= held, vouched
 end
 
--- The visit's price map as the store may publish it. A listing never read could be any
--- item's cheapest, so the visible ones are no item's minimum: an item with a listing
--- still queued or refused prices nothing, and a queued listing with no item id, like an
--- unread tail, withholds every price. An item cut by the hold had every listing read
--- (bankRow notes the price first) and keeps its price.
+-- The visit's price map as the store may publish it, whether it is whole (every listing
+-- read, none unnamed, the read never raised), and how many items it withholds. A listing
+-- never read could be any item's cheapest, so a read that stopped short, or a queued
+-- listing with no item id, withholds every price. Otherwise an item with a listing still
+-- queued or refused prices nothing, under the cap or past it, and every other item keeps
+-- its price: bankRow notes it before the cap, so an item cut by the hold had every
+-- listing read.
 local function publishablePrices(current)
-    if current.tailUnread then return {} end
-    local map = current.priceMap
-    for i = 1, #current.refusedItems do map[current.refusedItems[i]] = nil end
+    if current.tailUnread or current.readRaised
+        or (current.readCursor or 0) <= (current.readLast or -1)
+    then
+        return {}, false, 0
+    end
+    local map, gone, withheld = current.priceMap, {}, 0
+    local function drop(itemID)
+        map[itemID] = nil
+        if not gone[itemID] then
+            gone[itemID] = true
+            withheld = withheld + 1
+        end
+    end
+    for i = 1, #current.refusedItems do drop(current.refusedItems[i]) end
     for i = 1, #current.pending do
         local entry = current.pending[i]
         if not entry.done then
             if entry.itemID then
-                map[entry.itemID] = nil
+                drop(entry.itemID)
             elseif entry.unnamed then
-                return {}
+                return {}, false, 0
+            else
+                -- An id no item carries undercuts none, and is still a listing left unread.
+                withheld = withheld + 1
             end
         end
     end
-    return map
+    return map, true, withheld
 end
 
 -- End the visit. `complete` says the lane holds the whole advertised market; `stopReason`
@@ -1063,11 +1085,25 @@ settle = function(stopReason, complete)
     local chosen, vouched = current.choice[1], current.choice[2]
     local rows = current.rows
     local record = current.record
+    -- What the visit read, and what of it may be priced: the facts every surface words
+    -- the ending from (the record's listingsRead, priced, withheldItems, sharedRows).
+    local prices, whole, withheld = publishablePrices(current)
+    local listingsRead = current.readCursor or 0
+    local writesLocal = current.foreign or current.dest == "kept" or current.dest == "local"
+    -- A whole read no item of which fits one upload still prices: its prices are kept on
+    -- this computer, and the export on disk stands. A goblin house's sweep prices no surface
+    -- of this client, so it has nothing to keep.
+    local pricesOnly = not writesLocal and current.house == nil and #rows == 0 and whole
+        and next(prices) ~= nil
+    if pricesOnly then writesLocal = true end
     if record then
         record.listingsSeen = current.listingsSeen
+        record.listingsRead = current.read and listingsRead or nil
         record.rowsBanked = #rows
         record.unresolved = current.unresolved
         record.stopReason = stopReason
+        -- Written before any surface hears of the ending.
+        if current.closeRead and current.tailUnread then record.cutByClose = true end
         -- Which items, beside how many rows, written only where rows are missing.
         if (current.unresolved or 0) > 0 then
             record.unresolvedItemIds = unresolvedItemIds(current)
@@ -1098,7 +1134,10 @@ settle = function(stopReason, complete)
         settleRecord(current, false)
         return "ruleset"
     end
-    if #rows == 0 then
+    -- A write to this computer's store keeps a whole read's prices even where no row fits.
+    if #rows == 0 and not (writesLocal and whole and next(prices) ~= nil) then
+        -- A read that stopped short of its last listing priced nothing.
+        if record and current.read and not whole then record.priced = "none" end
         -- Rows were held but no item could be kept whole: the verdict counts what was read,
         -- and a player who asked hears why nothing was saved.
         if chosen and current.manual then
@@ -1111,7 +1150,7 @@ settle = function(stopReason, complete)
         end
         if reported then
             records.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
-                current.listingsSeen)
+                listingsRead)
         end
         settleRecord(current, false)
         return stopReason
@@ -1122,7 +1161,7 @@ settle = function(stopReason, complete)
         if record then record.stopReason = "no-consent" end
         -- What was read is counted, so the verdict says "read, not stored".
         if reported then
-            records.settleEmpty(current.manual, "no-consent", current.listingsSeen)
+            records.settleEmpty(current.manual, "no-consent", listingsRead)
         end
         sayNotSaved(current)
         settleRecord(current, false)
@@ -1130,12 +1169,12 @@ settle = function(stopReason, complete)
     end
     -- Only prices no unread listing could undercut; an empty summary reads as "priced
     -- nothing", which another addon's answer never puts over the reading it would replace.
-    local prices = publishablePrices(current)
+    if record and not whole then record.priced = "none" end
     if current.foreign and next(prices) == nil then
         if current.manual then
             BBB:Print(BBB.LocaleLabel("SCANMSG_NO_WHOLE_ITEM",
                 "No item was read in full; your last saved scan is kept."))
-            records.settleEmpty(true, "no-whole-item", current.listingsSeen)
+            records.settleEmpty(true, "no-whole-item", listingsRead)
         end
         settleRecord(current, false)
         return stopReason
@@ -1151,13 +1190,13 @@ settle = function(stopReason, complete)
         if current.foreign then kind = current.askedKind end
         if kind ~= "faction" and answersTrue("FactionHouseReadProven") then
             if record then record.stopReason = "unidentified-answer" end
-            if reported then records.settleEmpty(current.manual, nil, current.listingsSeen) end
+            if reported then records.settleEmpty(current.manual, nil, listingsRead) end
             settleRecord(current, false)
             return "unidentified-answer"
         end
     end
     local storeStartedAt = profileNow()
-    local stored, refused = records.store(rows, {
+    local stored, refused, sharedRows = records.store(rows, {
         region = region,
         -- The visit's own tag, never re-read here: the house may have closed long since.
         house = current.house,
@@ -1167,12 +1206,17 @@ settle = function(stopReason, complete)
         startedAt = current.startedAt,
         manual = current.manual,
         priceMap = prices,
-        localOnly = current.foreign or current.dest == "kept" or current.dest == "local",
+        localOnly = writesLocal,
         origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         -- The rows already packed, as they banked or in the turns above, so the store
         -- packs nothing again.
-        packer = current.packer,
+        packer = not pricesOnly and current.packer or nil,
         uniqueCount = current.uniqueCount,
+        -- A visit that keeps its rows here counts every listing it priced.
+        rowCount = ((current.keptHere or pricesOnly) and whole) and listingsRead or nil,
+        read = listingsRead,
+        priced = whole and "whole" or "none",
+        withheld = whole and withheld or nil,
         stats = {
             complete = complete and true or false,
             -- Whole items chosen from every listing are a walk of the listing for the
@@ -1195,10 +1239,15 @@ settle = function(stopReason, complete)
         stopReason = "ruleset"
         if record then record.stopReason = "ruleset" end
     end
+    if record and stored and whole then
+        record.priced, record.withheldItems = "whole", withheld
+        record.sharedRows = pricesOnly and 0 or sharedRows
+    end
     -- Another addon's answer is kept on this computer alone: a reload owes it nowhere.
-    if stored and record and type(record.key) == "string" and not current.foreign then
-        unsavedKeys[record.key] = true
-        -- Surfaces repainted on the store's own report, before the key was noted.
+    if stored and record and not current.foreign then
+        if type(record.key) == "string" then unsavedKeys[record.key] = true end
+        -- Surfaces repainted on the store's own report, before the visit's facts and its
+        -- key were noted.
         notifyScanState()
     end
     settleRecord(current, stored)
@@ -1220,10 +1269,8 @@ local function settleRead()
     -- A re-entrant settle may have nil'd the visit; "no visit" is not a whole market.
     if not visit then return end
     if visit.truncated then
-        -- A capped visit prices the whole market or nothing: a row past the cap still
-        -- unresolved may be an item's cheapest, so publishing the rest would overstate it.
-        -- The export is stored all the same (on WoW Forever, keepWholeItems chooses it).
-        if visit.tailPendingCount > 0 then visit.tailUnread = true end
+        -- A row past the cap still unresolved costs its own item (publishablePrices), as
+        -- one under it does; on WoW Forever keepWholeItems chooses the export.
         settle("replicate-row-cap", false)
         return
     end
@@ -1801,7 +1848,6 @@ local function armResolveTick(forGeneration)
     if armed then return true end
     -- The client would not take the timer: settle on what is banked rather than wait for
     -- an event that may never come.
-    if visit.tailPendingCount > 0 then visit.tailUnread = true end
     settle("replicate-unresolved", false)
     return false
 end
@@ -1819,11 +1865,10 @@ finishOrWait = function(final)
     end
     if final or visit.idlePasses >= RESOLVE_IDLE_PASSES or resolveDeadlineReached() then
         -- The bound is spent: record the rows never resolved. A row past the cap the
-        -- client never answered withholds the visit's prices (settleRead), and on WoW
-        -- Forever its item (keepWholeItems), but is not a row the file lost, so only rows
-        -- under the cap are reported.
+        -- client never answered withholds its item's price and, on WoW Forever, its item
+        -- (keepWholeItems), but is not a row the file lost, so only rows under the cap are
+        -- reported.
         local tail = visit.tailPendingCount
-        if tail > 0 then visit.tailUnread = true end
         if outstanding - tail == 0 then
             visit.unresolved = 0
             settleRead()
@@ -1861,6 +1906,13 @@ local function readRows()
     local tailAllowance = math.floor(visit.rowCap / 4)
     local tailRead = 0
     local processed = 0
+    -- More listings unread than one unbounded frame takes: where an incomplete export is
+    -- whole items the visit could keep nothing of that frame, so it reads none of them.
+    if unbounded and visit.wholeItems
+        and visit.readLast - visit.readCursor + 1 > UNBOUNDED_READ_ROWS_MAX then
+        visit.tailUnread = true
+        return true
+    end
     -- Replicate indexes are zero-based; `readLast` is count - 1.
     while visit.readCursor <= visit.readLast do
         -- Past the cap the visit is truncated; the read goes on for prices (a slice's
@@ -1930,7 +1982,13 @@ local function settleRaisedRead(forGeneration)
         return
     end
     visit.unresolved = math.max(0, (tonumber(visit.listingsSeen) or 0) - #visit.rows)
-    if visit.tailPendingCount > 0 then visit.tailUnread = true end
+    -- A raise inside the settle: its export was chosen, and its pack begun, for a read that
+    -- had not raised.
+    if visit.choice then
+        visit.choice, visit.settleOwed, visit.packer, visit.packLater = nil, nil, nil, nil
+    end
+    -- What it read before the raise is no proof of any item's cheapest.
+    visit.readRaised = true
     settle("replicate-unresolved", false)
 end
 
@@ -2031,7 +2089,11 @@ end
 local function completeReadNow(packLater)
     if not visit or not visit.read or visit.readFinished or visit.priceOnly then return end
     visit.readUnbounded = true
-    if packLater and visit.packer then visit.packLater = true end
+    if packLater then
+        -- The close's own read: listings it leaves unread are the close's doing (settle).
+        visit.closeRead = true
+        if visit.packer then visit.packLater = true end
+    end
     readTurn(visit.generation)
 end
 
@@ -2554,11 +2616,8 @@ beginVisit = function(manual, foreign)
                     "Auction scan sharing is not available for this game version or region")
                     .. ".")
             elseif BBB:CollectionPolicyUnwritten() then
-                -- No policy in AppData.lua: the app's sync is still to land.
-                BBB:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                    "The desktop app has not written its settings to this install yet (an addon manager"
-                    .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
-                    .. ".")
+                -- No policy in AppData.lua: the app's sync is still to land, or its sign-in.
+                BBB:Print(BBB:PolicyUnwrittenText() .. ".")
             elseif answersTrue("RetailOwnScanMarket", region) then
                 -- A Retail scan is collected by no one, so its shut lane is not worded
                 -- as a collection.
@@ -2624,6 +2683,11 @@ beginVisit = function(manual, foreign)
     -- (keepWholeItems); elsewhere it is a quarantined observation that keeps the prefix
     -- and still earns the delivery window.
     local wholeItems = records.sweepIsFeed()
+    -- A feed-edition visit that writes no export (another addon's answer, or rows kept on
+    -- this computer) keeps every row a capped visit holds, for its level pass: the cap
+    -- bounds only what an upload carries.
+    local keptHere = wholeItems and (foreign or dest == "kept" or dest == "local") or nil
+    if keptHere then rowCap = holdCapFor(rowCap, true) end
     -- A Retail market's visit keeps prices alone (the price-only read).
     local priceOnly = answersTrue("RetailOwnScanMarket", region)
     -- Each listing's variant, read where the sweep is the feed (WoW Forever), is uploaded
@@ -2653,14 +2717,17 @@ beginVisit = function(manual, foreign)
         -- is this visit's only at the house its request went to.
         houseKind = houseKind(),
         manual = manual and true or false,
+        -- Begun under a revocation: the lane it was shaped for keeps its rows here.
+        underRevocation = marketRevoked() or nil,
         startedAt = BBB:ServerNow(),
         requested = false,
         waitingForThrottle = false,
         read = false,
         rowCap = rowCap,
         wholeItems = wholeItems,
+        keptHere = keptHere,
         -- How many rows a truncated visit holds for the whole-item choice (bankRow).
-        holdCap = holdCapFor(rowCap, wholeItems),
+        holdCap = keptHere and rowCap or holdCapFor(rowCap, wholeItems),
         -- Raised by either cap site, read by settleRead and settle.
         truncated = false,
         -- Raised by readRows when an unbounded read left the tail unread: prices are a slice.
@@ -2681,7 +2748,8 @@ beginVisit = function(manual, foreign)
         -- The seam's packer when the helper reads the packed export, else nil; constant
         -- within a session. A price-only visit packs no row, nor one the local store
         -- takes alone.
-        packer = not priceOnly and not foreign and dest ~= "kept" and records.newPacker() or nil,
+        packer = not priceOnly and not foreign and dest ~= "kept" and not keptHere
+            and records.newPacker() or nil,
         variants = variants,
         variantRows = 0,
         variantGaps = 0,
@@ -3057,13 +3125,16 @@ end
 -- as it now stands (laneHolds), so every row it writes was read under that lane.
 function BBB:ReplicateLaneMoved()
     if not visit then return end
-    -- A revocation is a delete order: it ends any visit at once, read or not yet answered.
+    -- A revocation that lands on a visit ends it at once, read or not yet answered; one in
+    -- force since the visit began is the lane it was shaped for.
     if marketRevoked() then
+        if visit.underRevocation then return end
         visit.spoiled, visit.revoked = true, true
         settle("no-consent", false)
-    elseif visit.read and not laneHolds(visit) then
-        settle("no-consent", false)
+        return
     end
+    visit.underRevocation = nil
+    if visit.read and not laneHolds(visit) then settle("no-consent", false) end
 end
 
 -- Whether this client's scan lane is this one, for Scanner.lua's routing.
@@ -3118,6 +3189,17 @@ end
 -- The visit in flight as a copy of its scalars, or nil.
 function BBB:ReplicateScanState()
     if not visit then return nil end
+    local keepOpen = nil
+    if visit.read and not visit.readFinished then
+        local remaining = (tonumber(visit.listingsSeen) or 0) - (visit.readCursor or 0)
+        if visit.priceOnly then
+            keepOpen = remaining > 0
+        else
+            local cap = visit.rowCap
+            keepOpen = remaining > math.min(UNBOUNDED_READ_ROWS_MAX,
+                math.max(0, cap - #visit.rows) + floor(cap / 4))
+        end
+    end
     return {
         region = visit.region,
         manual = visit.manual,
@@ -3129,6 +3211,11 @@ function BBB:ReplicateScanState()
         foreign = visit.foreign and true or false,
         -- A price-only visit holds no row: the listings read so far.
         rows = visit.priceOnly and (visit.readCursor or 0) or #visit.rows,
+        -- Listings read so far, past the rows held too.
+        listingsRead = visit.readCursor or 0,
+        -- Whether a close now would leave listings unread: more remain than the close's own
+        -- read takes (readRows' unbounded bounds); a price-only read ends at any close.
+        keepOpen = keepOpen,
         pending = visit.pendingCount,
         passes = visit.passes,
         listingsSeen = visit.listingsSeen,
@@ -3164,6 +3251,15 @@ function BBB:ReplicateLastVisit()
         ahClosedAt = record.ahClosedAt,
         key = record.key,
         listingsSeen = record.listingsSeen,
+        -- What the visit read and priced (settle): "whole" where the store took a read of
+        -- every listing, "none" where a read that stopped short priced nothing; the items
+        -- withheld from a whole read; and the rows its export carries.
+        listingsRead = record.listingsRead,
+        priced = record.priced,
+        -- The close's own read left listings unread (completeReadNow, settle).
+        cutByClose = record.cutByClose,
+        withheldItems = record.withheldItems,
+        sharedRows = record.sharedRows,
         rowsBanked = record.rowsBanked,
         unresolved = record.unresolved,
         unresolvedItemIds = copyIds(record.unresolvedItemIds),

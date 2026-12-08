@@ -186,7 +186,7 @@ function F.stepWords(route, step)
             "Nothing to craft from %d", math.floor(tonumber(step.from) or 0))
         return title, W.span(step.from, step.to)
     end
-    return W.recipe(step), W.span(step.from, step.to) .. " · " .. W.aboutCrafts(W.crafts(step))
+    return W.recipe(step), W.span(step.from, step.to) .. BBB.JoinSeparator() .. W.aboutCrafts(W.crafts(step))
 end
 
 -- At most one clause the page has for the step: the Status word it owes before its craft, else

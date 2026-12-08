@@ -73,9 +73,14 @@ end
 
 local state = freshState(nil)
 
--- Discard RAM state captured under another character; the stored snapshot re-seeds it.
+-- Discard RAM state captured under another character; the stored snapshot re-seeds it. A
+-- state no character owned yet is this character's own visit, named late: it is kept.
 local function claimStateFor(key)
     if not key or key == state.owner then return end
+    if state.owner == nil then
+        state.owner = key
+        return
+    end
     state = freshState(key)
 end
 
@@ -188,14 +193,15 @@ local function rescanBankThrottled(self)
     end
     if state.bankRescanArmed then return end
     state.bankRescanArmed = true
-    -- claimStateFor replaces `state`, so the callback checks the owner it was armed for.
-    local owner = state.owner
+    -- claimStateFor replaces `state` for another character and keeps it for one named
+    -- late, so the callback checks the table it was armed on.
+    local armedState = state
     -- Unlike the capture debounce, the arm is NOT cleared when the timer does not take:
     -- it means "a sweep is owed", and OnBankClosed's flush, the one read that cannot be
     -- retried, depends on it. The leading edge reads the clock, not the arm.
     BBB.ClientAfter(throttle, function()
         -- Not ours any more, or already answered by a sweep that installed a cache.
-        if state.owner ~= owner or not state.bankRescanArmed then return end
+        if state ~= armedState or not state.bankRescanArmed then return end
         if not state.bankOpen then
             state.bankRescanArmed = false
             return
@@ -317,9 +323,10 @@ function BBB:FlushInventoryOnLogout()
     if state.pending then self:CaptureInventory() end
 end
 
-function BBB:OnInventoryEnteringWorld()
+function BBB:OnInventoryEnteringWorld(event)
     claimStateFor(self:GetCharacterKey())
-    state.bankOpen = false
+    -- The realm edge's replay (Core.lua) is no world entry: an open bank stays open.
+    if event ~= "BBB_REALM_SETTLED" then state.bankOpen = false end
     -- Arm the session's first capture: a session that loots nothing fires no bag event,
     -- and the logout flush needs `pending`.
     self:ScheduleInventoryCapture()

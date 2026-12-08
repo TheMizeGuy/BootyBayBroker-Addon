@@ -277,6 +277,78 @@ function PANE.field(object, name)
     return value
 end
 
+-- WHERE THE PLAYER DROPPED EACH DOCK, kept across sessions in the saved window state's
+-- `dockPlaces`: one place a dock, the chrome's top-left as an offset from the host's
+-- top-right, with the name of the host it was dropped beside, which is the only host it is
+-- read beside. Only the hosts `HOSTS` answers are kept, so the field stays this size.
+PANE.PLACE_HOSTS = {
+    auction = { AuctionHouseFrame = true, AuctionFrame = true },
+    merchant = { MerchantFrame = true },
+    bank = { BankFrame = true, AccountBankPanel = true },
+}
+
+function PANE.placeHost(dock, host)
+    local names = type(dock) == "table" and PANE.PLACE_HOSTS[dock.id] or nil
+    local name = names ~= nil and PANE.read(host, "GetName") or nil
+    if type(name) ~= "string" or not names[name] then return nil end
+    return name
+end
+
+-- An offset on whole units inside the window's own bound (UI/Window.lua's clampOffset).
+function PANE.offset(value)
+    local limit = tonumber(UI.WINDOW_MAX_OFFSET) or 4096
+    return math.max(-limit, math.min(limit, math.floor(value + 0.5)))
+end
+
+-- Every kept place a reader takes whole, by dock id, and whether `id` holds a cell there at
+-- all (a garbled one included). Read as stored, whichever build wrote the table.
+function PANE.storedPlaces(id)
+    local out, held = {}, false
+    if type(BBB.ProfileTable) ~= "function" then return out, held end
+    local ok, section = pcall(BBB.ProfileTable, BBB, "ui")
+    local raw = ok and type(section) == "table" and section.dockPlaces or nil
+    if type(raw) ~= "table" then return out, held end
+    for dockId, names in pairs(PANE.PLACE_HOSTS) do
+        local cell = raw[dockId]
+        if cell ~= nil and dockId == id then held = true end
+        if type(cell) == "table" and names[cell.host] then
+            local x, y = BBB.StoredBound(cell.x, nil), BBB.StoredBound(cell.y, nil)
+            if x ~= nil and y ~= nil then
+                out[dockId] = { host = cell.host, x = PANE.offset(x), y = PANE.offset(y) }
+            end
+        end
+    end
+    return out, held
+end
+
+-- The kept place for this dock beside `host`, or nil; none while the table is a newer
+-- build's, which the shell reads at its shipped values.
+function PANE.place(dock, host)
+    local name = PANE.placeHost(dock, host)
+    local state = windowState()
+    if name == nil or state == nil or state.future then return nil end
+    local place = PANE.storedPlaces(dock.id)[dock.id]
+    if place == nil or place.host ~= name then return nil end
+    return place
+end
+
+-- Keep a drop for the next session: the player's own drag is the only writer.
+function PANE.keepPlace(dock, host, moved)
+    local name = PANE.placeHost(dock, host)
+    if name == nil or type(UI.SaveWindowState) ~= "function" then return false end
+    local places = PANE.storedPlaces(dock.id)
+    places[dock.id] = { host = name, x = PANE.offset(moved.x), y = PANE.offset(moved.y) }
+    return (pcall(UI.SaveWindowState, { dockPlaces = places }, true))
+end
+
+-- Let go of this dock's kept place; nothing is written where none is stored.
+function PANE.forgetPlace(dock)
+    local places, held = PANE.storedPlaces(dock.id)
+    if not held or type(UI.SaveWindowState) ~= "function" then return false end
+    places[dock.id] = nil
+    return (pcall(UI.SaveWindowState, { dockPlaces = places }, true))
+end
+
 -- Whether a host stands on the player's screen (BBB.OnScreen); a client that answers no
 -- shown reading keeps its dock.
 function PANE.onScreen(host) return BBB.OnScreen(host, true) end
@@ -529,6 +601,11 @@ local SCAN_TEXT = {
     end,
     -- The shut lane's two sentences a Reload fixes, by `scanLaneShut`'s rung.
     setup = function()
+        -- A desktop app never signed in waits on its sign-in, not on a sync.
+        if ask("AppNotSignedIn") == true then
+            local text = ask("PolicyUnwrittenText")
+            if type(text) == "string" then return text .. "." end
+        end
         return label("UI_DOCK_SCAN_POLICY_UNWRITTEN",
             "The desktop app has not set up this install yet. Open it, let it sync, then"
                 .. " press Reload.")
@@ -543,6 +620,8 @@ local SCAN_TEXT = {
     kept = function()
         if ask("SweepKeptHere") ~= true then return nil end
         if ask("CollectionPolicyUnwritten") == true then
+            local text = ask("PolicyUnwrittenText")
+            if type(text) == "string" then return text .. "." end
             return label("STATUS_POLICY_UNWRITTEN",
                 "The desktop app has not written its settings to this install yet (an addon manager"
                 .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
@@ -572,6 +651,9 @@ local SCAN_PAIR = {
 local SCAN_STATE = {
     ready = function() return label("UI_DOCK_SCAN_STATE_READY", "Ready to scan") end,
     running = function() return label("UI_DOCK_SCAN_STATE_RUNNING", "Scanning") end,
+    walking = function()
+        return label("UI_DOCK_SCAN_STATE_WALKING", "Reading page by page")
+    end,
     waiting = function() return label("UI_DOCK_SCAN_STATE_WAITING", "Waiting to scan") end,
     done = function() return label("UI_DOCK_SCAN_DONE", "Scan complete") end,
     partial = function()
@@ -611,6 +693,14 @@ local function scanLaneShut()
         -- The dock's own words, which name the Reload press beside them; /bbb status
         -- keeps the chat sentences with their file name and slash command.
         if ask("CollectionPolicyUnwritten") == true then
+            if ask("AppNotSignedIn") == true then
+                -- The chat sentence carries no full stop; the reason closes it, as the phase does.
+                return "STATUS_POLICY_NOT_SIGNED_IN", function()
+                    return label("STATUS_POLICY_NOT_SIGNED_IN",
+                        "The desktop app has not been signed in yet; sign in to it, then /reload")
+                        .. "."
+                end, "setup"
+            end
             return "UI_DOCK_SCAN_POLICY_UNWRITTEN",
                 "The desktop app has not set up this install yet. Open it, let it sync, then"
                     .. " press Reload.",
@@ -820,6 +910,20 @@ local function scanPricedText()
     return priced
 end
 
+-- Under "Scan complete": what the tooltips and the bag line read now, where the store took
+-- the sweep (naming only the lines switched on; a sweep the store refused, a larger recent
+-- one kept, leaves them on the older one and the title stands alone), and whose request it
+-- was where another addon asked.
+function SCAN_TEXT.done(last)
+    local priced = scanPricedText()
+    if last.origin == "foreign" then
+        local foreign = label("UI_DOCK_SCAN_FOREIGN",
+            "Read from another addon's whole-market scan.")
+        priced = priced and (priced .. " " .. foreign) or foreign
+    end
+    return priced
+end
+
 -- The state line: the lane's own sentence for what this house is doing (or last did),
 -- the glyph's tone, and the title (nil sentence where the title says it all or another
 -- row carries it). A LADDER of resolver calls, never a table of pairs, which
@@ -841,15 +945,23 @@ local function scanVerdict()
             -- The TOTAL carries the noun, through the shared phrase, so "10,185
             -- listings" is grouped and pluralised here exactly as it is in chat.
             local total = BBB.ListingPhrase and BBB:ListingPhrase(live.listingsSeen)
-            -- A Retail read is kept only whole, and a close can take its list away.
-            if total and ask("RetailOwnScanMarket", live.region) == true then
+            -- The listings read and answered, past the rows a visit holds too: one still
+            -- waiting on its item's data counts once the retry banks it. Grouped as the
+            -- total is.
+            local answered = live.listingsRead
+                and math.max(0, live.listingsRead - (tonumber(live.pending) or 0)) or live.rows
+            local read = BBB.GroupDigits(("%.0f"):format(tonumber(answered) or 0))
+            -- A Retail read is kept only whole, and a close can take its list away; on WoW
+            -- Forever a close now would leave listings unread (the lane's keepOpen).
+            if total and (live.keepOpen == true
+                or ask("RetailOwnScanMarket", live.region) == true) then
                 return BBB.FormatLabel("UI_DOCK_SCAN_READING_KEEP_OPEN", "Read %s of %s. Keep"
                     .. " the auction house open until the scan finishes.",
-                    tostring(live.rows), total), "info", SCAN_STATE.running
+                    read, total), "info", SCAN_STATE.running
             end
             if total then
                 return BBB.FormatLabel("UI_DOCK_SCAN_READING", "Read %s of %s.",
-                    tostring(live.rows), total), "info", SCAN_STATE.running
+                    read, total), "info", SCAN_STATE.running
             end
             return label("UI_DOCK_SCAN_ASKED", "Waiting for the auction house to answer."),
                 "info", SCAN_STATE.running
@@ -875,13 +987,13 @@ local function scanVerdict()
         local hold = walk.phase == "held" and walk.hold or nil
         if hold == "watch" then
             return label("UI_DOCK_SCAN_WALK_HELD_WATCH", "Paused while Watch searches."),
-                "info", SCAN_STATE.running
+                "info", SCAN_STATE.walking
         elseif hold ~= nil and hold ~= "gate" and hold ~= "pace" and hold ~= "hidden" then
             return label("UI_DOCK_SCAN_WALK_HELD", "Paused while the auction house is busy."),
-                "info", SCAN_STATE.running
+                "info", SCAN_STATE.walking
         end
         return BBB.FormatLabel("UI_DOCK_SCAN_WALK_READING", "Read %s page by page.",
-            SCAN_TEXT.items(walk.keys)), "info", SCAN_STATE.running
+            SCAN_TEXT.items(walk.keys)), "info", SCAN_STATE.walking
     end
     -- AHEAD OF THE LAST VERDICT: that verdict belongs to another house the player
     -- visited, and the question at a neutral auctioneer is why nothing runs HERE.
@@ -892,9 +1004,10 @@ local function scanVerdict()
             SCAN_STATE.unavailable
     end
     local last = ask("ReplicateLastVisit")
-    -- How this visit's walk ended here: read to the end, stopped with what it read kept,
-    -- or stopped with nothing kept (BrowseWalk.lua's `kept`); unless a whole-market scan
-    -- began here after it ended, whose verdict is the newer.
+    -- How this visit's walk ended here: read to the end, handed back to the whole-market
+    -- scan by the allowance refilling (BrowseWalk.lua's "free"), stopped with what it read
+    -- kept, or stopped with nothing kept (its `kept`); unless a whole-market scan began here
+    -- after it ended, whose verdict is the newer.
     local walked = ask("BrowseWalkLastVerdict")
     local superseded = type(walked) == "table" and recordIsThisHouses(last)
         and (tonumber(last.visitStartedAt) or 0) >= (tonumber(walked.at) or math.huge)
@@ -903,6 +1016,10 @@ local function scanVerdict()
         if walked.complete == true then
             return BBB.FormatLabel("UI_DOCK_SCAN_WALK_DONE", "%s, shown on your tooltips.",
                 SCAN_TEXT.items(walked.keys)), "ok", SCAN_STATE.walked
+        elseif walked.kept == true and walked.reason == "free" then
+            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_HANDED_BACK",
+                "%s, shown on your tooltips. Scan now reads the whole market again.",
+                SCAN_TEXT.items(walked.keys)), "info", SCAN_STATE.walked
         elseif walked.kept == true then
             return BBB.FormatLabel("UI_DOCK_SCAN_WALK_STOPPED",
                 "Stopped after %s; your tooltips show what it read.",
@@ -912,19 +1029,49 @@ local function scanVerdict()
             "warn", SCAN_STATE.stopped
     end
     local reason = verdictIsThisVisits(last) and last.stopReason or nil
-    if reason == "replicate-complete" then
-        -- The saved line under the title carries the count. Where the store took the
-        -- sweep, it is what the tooltips and the bag line read now, and the line says
-        -- so (naming only the lines switched on); a sweep the store refused (a larger
-        -- recent one kept) leaves them on the older one, and the title stands alone.
-        -- Another addon's request read here says whose it was, once, after that.
-        local priced = scanPricedText()
-        if last.origin == "foreign" then
-            local foreign = label("UI_DOCK_SCAN_FOREIGN",
-                "Read from another addon's whole-market scan.")
-            priced = priced and (priced .. " " .. foreign) or foreign
+    -- What the visit read and priced comes before why it stopped: a house larger than one
+    -- upload is still read, and priced, whole.
+    local priced = reason ~= nil and last.priced or nil
+    if priced == "whole" then
+        local withheld = last.withheldItems == nil and 0 or tonumber(last.withheldItems)
+        if not withheld or withheld ~= withheld or withheld < 0 or withheld == math.huge then
+            -- A count that cannot be read vouches for no item.
+            return label("UI_DOCK_SCAN_PARTIAL", "The game could not read some listings."),
+                "warn", SCAN_STATE.partial
         end
-        return priced, "ok", SCAN_STATE.done
+        if withheld > 0 then
+            return BBB.FormatLabel("UI_DOCK_SCAN_ITEMS_UNREAD", "This scan priced everything"
+                .. " except %s the game did not load.", SCAN_TEXT.items(withheld)),
+                "warn", SCAN_STATE.partial
+        end
+        local said = SCAN_TEXT.done(last)
+        -- An upload that carries fewer listings than were read says how many it carries.
+        local shared, read = tonumber(last.sharedRows), tonumber(last.listingsRead)
+        local total = read and BBB.ListingPhrase and BBB:ListingPhrase(read)
+        if shared and total and shared >= 0 and shared < read then
+            local part = BBB.FormatLabel("UI_DOCK_SCAN_SHARED_PART", "The desktop app shares"
+                .. " %s of these %s: one upload holds no more.",
+                BBB.GroupDigits(("%.0f"):format(shared)), total)
+            said = said and (said .. " " .. part) or part
+        end
+        return said, "ok", SCAN_STATE.done
+    elseif priced == "none" then
+        -- A read that stopped short priced nothing; the prices before it stand. Only a
+        -- read the close cut names the close: one that raised, or a timer the client
+        -- refused, stopped with the house open, whenever it closed after.
+        local read, seen = tonumber(last.listingsRead), tonumber(last.listingsSeen)
+        local total = seen and BBB.ListingPhrase and BBB:ListingPhrase(seen)
+        if read and total and read < seen and last.cutByClose == true then
+            return BBB.FormatLabel("UI_DOCK_SCAN_CUT_SHORT", "The auction house closed after %s"
+                .. " of %s were read, so this scan priced nothing. Keep it open until the scan"
+                .. " finishes.", BBB.GroupDigits(("%.0f"):format(read)), total),
+                "warn", SCAN_STATE.stopped
+        end
+        return label("UI_DOCK_SCAN_NOTHING_PRICED", "The scan could not read every listing,"
+            .. " so nothing was priced."), "warn", SCAN_STATE.stopped
+    end
+    if reason == "replicate-complete" then
+        return SCAN_TEXT.done(last), "ok", SCAN_STATE.done
     elseif reason == "replicate-empty" then
         -- The house answered with no listings: nothing was read, so never "complete".
         -- The allowance is spent all the same, which the countdown under it says.
@@ -973,13 +1120,15 @@ local function scanVerdict()
         return label("SCANMSG_SCAN_FAILED", "Scan failed, so nothing was saved."),
             "warn", SCAN_STATE.stopped
     elseif reason == "replicate-row-cap" then
-        -- A different partial: the client answered every listing and the addon's own
-        -- export ceiling refused the rest (40,000 rows off Forever; on it 200,000, or the
-        -- desktop app's larger figure, BBB:ScanRowCap). Said plainly under the
-        -- "incomplete" title, never read as a whole scan.
-        return label("UI_DOCK_SCAN_CAPPED",
-            "Stopped at this addon's listing limit. The auction house holds more than"
-            .. " one scan can save."), "warn", SCAN_STATE.partial
+        -- A house larger than one upload whose read the store did not take: no item fitted
+        -- the upload whole (chat says the same), or the store's own refusal, which its
+        -- chat sentence named.
+        if (tonumber(last.rowsBanked) or 0) == 0 then
+            return label("SCANMSG_NO_WHOLE_ITEM",
+                "No item was read in full; your last saved scan is kept."), "warn",
+                SCAN_STATE.partial
+        end
+        return nil, "warn", SCAN_STATE.partial
     end
     -- Nothing to report and nothing to press: inside the allowance window the lane
     -- will not ask, so the prompt to press would contradict the greyed button. The
@@ -1010,7 +1159,9 @@ end
 -- second answer, true, is this house's scan RECORD, which the reward line also reads.
 local function scanLastText()
     local at = ask("GetLastScanAt")
-    local rows = ask("GetLastScanRows")
+    -- The listings that scan read, which its rows may fall short of (GetLastScanListings).
+    local rows = ask("GetLastScanListings")
+    if rows == nil then rows = ask("GetLastScanRows") end
     if at == nil or rows == nil then return nil end
     local age = ask("ScanAgeText", at)
     local phrase = BBB.ListingPhrase and BBB:ListingPhrase(rows)
@@ -1479,7 +1630,9 @@ local function paintScan(view)
     if view.bar ~= nil then
         local seen = live and liveState.read and tonumber(liveState.listingsSeen) or nil
         if seen ~= nil and seen > 0 then
-            pcall(view.bar.SetProgress, view.bar, tonumber(liveState.rows) or 0, seen)
+            local answered = liveState.listingsRead
+                and math.max(0, liveState.listingsRead - (tonumber(liveState.pending) or 0))
+            pcall(view.bar.SetProgress, view.bar, answered or tonumber(liveState.rows) or 0, seen)
             call(view.bar, "Show")
         else
             call(view.bar, "Hide")
@@ -2822,8 +2975,8 @@ local function ensurePanel(dock)
     -- THE PLAYER CAN MOVE IT: at a narrow UI no rung fits beside the house and the dock
     -- overlaps its right column. A drag on the dock's ground moves it (moving a frame is
     -- not protected), and the drop is kept as an offset from the host's top-right corner,
-    -- with that host, for the session, in memory only, so a refit or the next auctioneer
-    -- honours it.
+    -- so a refit or the next auctioneer honours it, and in the saved window state with that
+    -- host's name, so the next session does (`PANE.keepPlace`).
     if call(panel, "SetMovable", true) and type(panel.RegisterForDrag) == "function" then
         -- Called with its one argument and no trailing nils: the client rejects a nil
         -- mouse button, which `call`'s fixed arity would hand it.
@@ -2845,6 +2998,7 @@ local function ensurePanel(dock)
             if beside and type(right) == "number" and type(top) == "number"
                 and type(left) == "number" and type(panelTop) == "number" then
                 dock.moved = { x = left - right, y = panelTop - top }
+                PANE.keepPlace(dock, dock.host, dock.moved)
             end
             pcall(dock.Refit, dock)
         end)
@@ -3261,10 +3415,11 @@ local function anchorCompanion(dock, host)
             height = available
         end
     end
-    -- WHERE THE PLAYER PUT IT, ahead of the ladder: a dock dragged this session keeps
-    -- its offset from the host's corner (see `ensurePanel`), and the client's own clamp
-    -- keeps it on screen. With nothing stored the ladder runs as it always has.
-    local moved = dock.moved
+    -- WHERE THE PLAYER PUT IT, ahead of the ladder: a dock dragged this session, else one
+    -- with a place kept beside this host (`PANE.place`), keeps its offset from the host's
+    -- corner (see `ensurePanel`), and the client's own clamp keeps it on screen. With
+    -- nothing stored the ladder runs as it always has.
+    local moved = dock.moved or dock.place
     if moved ~= nil and hostEdges(host) ~= nil then
         local _, right, _, top = hostEdges(host)
         width, height = gridSize(frame, width), gridSize(frame, height)
@@ -4069,6 +4224,7 @@ local function mount(dock, host)
         paintPanelTitle(dock)
         -- SIZED LAST: `selectTab` builds the surface's container, and until it runs every
         -- section answers its floor rather than its measured content.
+        dock.place = PANE.place(dock, host)
         anchorCompanion(dock, host)
         deferFirstRefit(dock)
         -- The player's own last answer about THIS dock, and the reason the stored
@@ -4180,6 +4336,16 @@ function Dock:Refit()
     -- The suite may skin the house a frame after the show this dock mounted on.
     skinDock(self, self.host)
     return anchorCompanion(self, self.host) ~= nil
+end
+
+-- Let go of the dropped place, this session's and the kept one, and stand on the ladder
+-- again (UI.ResetDockPosition, the Settings press): whether there was one to let go.
+function Dock:ResetPosition()
+    local changed = self.moved ~= nil or self.place ~= nil
+    self.moved, self.place = nil, nil
+    if PANE.forgetPlace(self) then changed = true end
+    pcall(self.Refit, self)
+    return changed
 end
 function Dock:Height() return self.height end
 function Dock:Width() return self.width end
@@ -4595,7 +4761,7 @@ function UI.AHDock()
         sections = ahSections(),
         sectionsAt = ahSections,
         statusTab = true,
-        -- The one host a skinning suite is known to flatten beside us (`skinDock`).
+        -- A skinning suite flattens this host beside us (`skinDock`).
         hostSkin = true,
     })
 end
@@ -4615,6 +4781,7 @@ function UI.MerchantDock()
         ownSurfaces = true,
         privateEvents = true,
         edge = true,
+        hostSkin = true,
     })
 end
 
@@ -4629,6 +4796,7 @@ function UI.BankDock()
         sections = { "warehouse" },
         ownSurfaces = true,
         privateEvents = true,
+        hostSkin = true,
     })
 end
 

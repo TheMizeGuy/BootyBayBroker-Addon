@@ -326,6 +326,10 @@ local function readableNumber(value)
     return n
 end
 
+-- The longest a global cooldown runs. No recipe's cooldown is that short, so a read no longer
+-- is the global cooldown on a client that does not flag it, never a recipe's.
+local GLOBAL_COOLDOWN_SECONDS = 1.5
+
 -- Seconds a spell cooldown has left, `startTime + duration - GetTime()`. An inactive
 -- cooldown, or only the global cooldown, is no recipe cooldown.
 local function spellRemaining(startTime, duration, isActive, isOnGCD)
@@ -398,7 +402,8 @@ local function recordCooldown(line, now, recipeID, index)
     local spellID = positiveInteger(recipeID)
     if not spellID then return false end
     local seconds = cooldownSeconds(recipeID, index)
-    if seconds == nil or seconds ~= seconds or seconds <= 0 or seconds == math.huge then
+    if seconds == nil or seconds ~= seconds or seconds <= GLOBAL_COOLDOWN_SECONDS
+        or seconds == math.huge then
         return false
     end
     line.cooldowns = line.cooldowns or {}
@@ -1684,6 +1689,71 @@ local function relistLater(self, delay, sawListUpdate)
     return relistArmed
 end
 
+-- ── The player's own casts ──────────────────────────────────────────────────
+-- A cooldown recipe that raises no rank fires a list update the wait holds, and a window shut
+-- inside the wait is never walked again: a cast is read for its recipe's cooldown as it is
+-- cast, on each stored line holding the recipe and in the crafting menu's own reads. The
+-- private frame hears the player alone, from a profession event until a cast finds no window.
+local castFrame, castArmed = nil, false
+
+local function noteCastCooldown(self, spellId)
+    if foreignWindow(self) or not self:ProfessionsSyncAllowed() then return end
+    local store = peekStore(self)
+    if not store or not captureConfirmed(self, self:GetUploadRegionKey()) then return end
+    local answered, now = pcall(self.ServerNow, self)
+    if not answered or type(now) ~= "number" or now <= 0 then return end
+    local key = ",s:" .. tostring(spellId) .. ","
+    for _, line in ipairs(store.lines) do
+        if type(line) == "table" and type(line.recipes) == "string"
+            and ("," .. line.recipes .. ","):find(key, 1, true)
+            and recordCooldown(line, now, spellId, nil) then
+            line.truncated, store.truncated = true, true
+        end
+    end
+end
+
+local function onCast(frame, event, unit, _, spellId)
+    if event ~= "UNIT_SPELLCAST_SUCCEEDED" or BBB.PlainValue(unit) ~= "player" then return end
+    if not windowShowing(BBB) then
+        if callable(frame.UnregisterEvent) then pcall(frame.UnregisterEvent, frame, event) end
+        castArmed = false
+        return
+    end
+    local id = positiveInteger(BBB.PlainValue(spellId))
+    if not id or foreignWindow(BBB) then return end
+    local function note()
+        if callable(BBB.CraftRecipeCooldown) then pcall(BBB.CraftRecipeCooldown, BBB, id) end
+        pcall(noteCastCooldown, BBB, id)
+    end
+    note()
+    -- A client that starts the cooldown only after this event answers it a moment later.
+    local read, left = pcall(BBB.ProfessionCooldownSeconds, BBB, id)
+    if not (read and type(left) == "number" and left > GLOBAL_COOLDOWN_SECONDS) then
+        BBB.ClientAfter(1, note)
+    end
+end
+
+-- Where something reads a cast: the crafting menu (Retail and WoW Forever) or this lane.
+local function armCastWatch(self)
+    if castArmed or (BBB.FIRST_OPEN ~= true and not self:ProfessionsSyncAllowed()) then return end
+    if castFrame == nil then
+        local create = rawget(_G, "CreateFrame")
+        if not callable(create) then return end
+        local made, frame = pcall(create, "Frame")
+        if not made or type(frame) ~= "table" or not callable(frame.SetScript) then return end
+        frame:SetScript("OnEvent", onCast)
+        castFrame = frame
+    end
+    local registered = false
+    if callable(castFrame.RegisterUnitEvent) then
+        registered = pcall(castFrame.RegisterUnitEvent, castFrame, "UNIT_SPELLCAST_SUCCEEDED",
+            "player")
+    elseif callable(castFrame.RegisterEvent) then
+        registered = pcall(castFrame.RegisterEvent, castFrame, "UNIT_SPELLCAST_SUCCEEDED")
+    end
+    castArmed = registered == true
+end
+
 --- A profession window said something: the crafting menu's index first, then this lane's
 --- consented capture. A closed window ends the walk with what it has; a window showing
 --- another line ends it and observes the new one; a list that moved or a learn restarts
@@ -1695,6 +1765,7 @@ function BBB:OnProfessionsPanelEvent(event, ...)
     if type(self.CraftKnownCapture) == "function" then
         pcall(self.CraftKnownCapture, self, event, ...)
     end
+    if event ~= "TRADE_SKILL_CLOSE" and event ~= "CRAFT_CLOSE" then armCastWatch(self) end
     if not self:ProfessionsSyncAllowed() then return end
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
         learntSinceUpdate = false
@@ -1737,6 +1808,7 @@ local nudgeArmed, nudgeRetries = false, 0
 --- place names itself over the last one's recipes) is captured once it settles. Answers
 --- whether a capture started.
 function BBB:CaptureProfessionsNudged()
+    armCastWatch(self)
     if not self:ProfessionsSyncAllowed() then return false end
     if activeSweep and (foreignWindow(self) or not sweepOnPlannedWindows(activeSweep)) then
         closeSweep(activeSweep)

@@ -2847,29 +2847,16 @@ end
 
 -- One item's price quote as this lane reads it (`variant`: ItemPriceQuote's), contained:
 -- nil for no open source, and nil on a raise. Another player's scan prices what the
--- player reads and never a post, so where a peer figure leads the quote this answers a
--- copy whose min buyout, source and age are the ones the delivery and the player's own
--- sweep give without it. A figure the delivered row's own verdict leaves unsupported is
--- left out of the copy, as BBB:ItemUnitValue leaves it out of a value.
--- The copy's far-under verdict and level are the player's own reading's.
+-- player reads and never a post, so the quote is the one with it left out
+-- (BBB:OwnItemPriceQuote). A figure the delivered row's own verdict leaves unsupported is
+-- left out of a copy, as BBB:ItemUnitValue leaves it out of a value.
 function steps.quoteFor(self, itemId, variant)
-    if not callable(self.ItemPriceQuote) then return nil end
-    local ok, quote = pcall(self.ItemPriceQuote, self, itemId, nil, variant)
+    if not callable(self.OwnItemPriceQuote) then return nil end
+    local ok, quote = pcall(self.OwnItemPriceQuote, self, itemId, variant)
     if not ok or type(quote) ~= "table" then return nil end
-    if not (quote.fromPeer or quote.buyoutUnsupported or quote.marketUnsupported) then
-        return quote
-    end
+    if not (quote.buyoutUnsupported or quote.marketUnsupported) then return quote end
     local own = {}
     for key, value in pairs(quote) do own[key] = value end
-    if quote.fromPeer then
-        own.buyout = positiveInt(quote.ownBuyout)
-        own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
-        own.source, own.asOf = quote.ownSource, quote.ownAsOf
-        own.fromPeer, own.peerFrom = false, nil
-        own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
-        own.buyoutFarUnder = quote.ownBuyoutFarUnder == true
-        own.buyoutLevel = quote.ownBuyoutLevel
-    end
     if own.marketUnsupported then
         own.market, own.marketSource, own.marketAsOf = nil, nil, nil
     end
@@ -3059,9 +3046,17 @@ local function rowModel(row)
         -- How old the reading behind the live figure is, in whole seconds: the age a
         -- figure names beside its source ("lowest listing · 4 s ago").
         live.ageSeconds = ageOf(live.lowestAt)
-        -- A bag row held to its max price: what that max price was measured off.
+        -- A bag row held to its max price: what that max price was measured off, or that
+        -- the vendor floor raised it, so the figure is the vendor's price (steps.vendorHeld).
+        -- One held up to a min price the vendor's price set: that the figure is that price.
         if live.basis == "ceiling" and isLocalUid(row.taskUid) then
-            live.maxFrom = steps.referenceOf(BBB, row)
+            if steps.vendorRaised(row.action) then
+                live.vendorHeld = steps.vendorHeld(BBB)
+            else
+                live.maxFrom = steps.referenceOf(BBB, row)
+            end
+        elseif live.basis == "floor" and isLocalUid(row.taskUid) then
+            live.vendorHeld = steps.vendorSetMin(BBB, row.action)
         end
         model.live = live
         -- A task list's price under what this client holds for the item, in the stop's own
@@ -3092,6 +3087,7 @@ local function rowModel(row)
                 ageSeconds = ageOf(row.suggest.at),
                 bait = row.suggest.bait,
                 undercutCopper = row.suggest.undercutCopper,
+                own = row.suggest.own,
             }
         else
             -- A last-seen offer is a delivered figure: read again at each model, behind the
@@ -3112,6 +3108,7 @@ local function rowModel(row)
             maxCopper = row.overMax.maxCopper,
             ageSeconds = ageOf(row.overMax.at),
             bait = row.overMax.bait,
+            own = row.overMax.own,
             maxFrom = steps.referenceOf(BBB, row),
         }
     end
@@ -3122,6 +3119,7 @@ local function rowModel(row)
         model.skip = { lowestCopper = row.skipFigures.lowestCopper,
             minCopper = row.skipFigures.minCopper, maxCopper = row.skipFigures.maxCopper,
             vendorCopper = row.skipFigures.vendorCopper,
+            vendorSilver = row.skipFigures.vendorSilver,
             nextCopper = row.skipFigures.nextCopper, offerCopper = row.skipFigures.offerCopper }
         -- How old the reading behind the lowest listing is, on Retail and WoW Forever.
         if steps.retailOrForever(BBB) then model.skip.ageSeconds = ageOf(row.skipFigures.at) end
@@ -4086,8 +4084,8 @@ function BBB:AHPostRememberedTerms(itemId, variant)
     return parseTerms(terms[identityKey(itemId, variant)])
 end
 
--- This character's market's packed terms by identity, or nil.
-function steps.marketTerms(self)
+-- This character's market's entry in the store, or nil.
+function steps.marketEntry(self)
     local market
     if termsKeyHeld ~= nil then
         market = termsKeyHeld or nil
@@ -4097,7 +4095,13 @@ function steps.marketTerms(self)
     if not market then return nil end
     local store = termsStore(self)
     local entry = store and store[market] or nil
-    local terms = type(entry) == "table" and entry.terms or nil
+    return type(entry) == "table" and entry or nil
+end
+
+-- This character's market's packed terms by identity, or nil.
+function steps.marketTerms(self)
+    local entry = steps.marketEntry(self)
+    local terms = entry and entry.terms or nil
     if type(terms) ~= "table" then return nil end
     return terms
 end
@@ -4156,6 +4160,22 @@ local function oldestKey(map, stampOf, spare)
     return worstKey
 end
 
+-- Hold the store to BBB.AUCTIONING_TERMS_MAX_MARKETS markets, the one written longest ago
+-- going first and never `market`.
+local function trimMarkets(store, market)
+    local markets = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_MARKETS) or 10))
+    local held = 0
+    for _ in pairs(store) do held = held + 1 end
+    while held > markets do
+        local key = oldestKey(store, function(value)
+            return type(value) == "table" and value.at or 0
+        end, market)
+        if key == nil then break end
+        store[key] = nil
+        held = held - 1
+    end
+end
+
 -- Remember what one post was made at, and the whole reading of the house it was priced
 -- over where the lane kept one (`reading`, steps.keepReading's entry). Answers whether it
 -- was written.
@@ -4200,18 +4220,61 @@ local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, 
         entry.terms[key] = nil
         count = count - 1
     end
-    local markets = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_MARKETS) or 10))
-    local held = 0
-    for _ in pairs(store) do held = held + 1 end
-    while held > markets do
-        local key = oldestKey(store, function(value)
-            return type(value) == "table" and value.at or 0
-        end, market)
-        if key == nil then break end
-        store[key] = nil
-        held = held - 1
-    end
+    trimMarkets(store, market)
     return true, text
+end
+
+--- Note that a cancel of this character's took a listing of `itemId` down on this market,
+--- now: a price read before it may still count that listing. `suffix` is the listing's house
+--- suffix, nil where it named none (then it stands for every version). Answers whether it
+--- was written.
+function BBB:AHPostNoteCancelled(itemId, suffix)
+    if not positiveInt(itemId) or not callable(self.GlobalTable) then return false end
+    local market, now = self:AHPostTermsMarketKey(), termsNow(self)
+    if not market or not now then return false end
+    local ok, store = pcall(self.GlobalTable, self, "auctioningTerms")
+    if not ok or type(store) ~= "table" then return false end
+    local entry = store[market]
+    if type(entry) ~= "table" or type(entry.terms) ~= "table" then
+        entry = { terms = {} }
+        store[market] = entry
+    end
+    if type(entry.cancels) ~= "table" then entry.cancels = {} end
+    local version = tonumber(suffix)
+    entry.cancels[tostring(itemId) .. ":" .. (version and ("%.0f"):format(version) or "*")] = now
+    entry.at = now
+    local perMarket = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_PER_MARKET) or 300))
+    local count = 0
+    for _ in pairs(entry.cancels) do count = count + 1 end
+    while count > perMarket do
+        local key = oldestKey(entry.cancels, function(at) return tonumber(at) or 0 end)
+        if key == nil then break end
+        entry.cancels[key] = nil
+        count = count - 1
+    end
+    trimMarkets(store, market)
+    return true
+end
+
+--- When a cancel of this character's last took a listing of `itemId` down on this market,
+--- in ServerNow's seconds, or nil. `suffix` is AHPostLastPostedAt's.
+function BBB:AHPostLastCancelledAt(itemId, suffix)
+    if not positiveInt(itemId) then return nil end
+    local entry = steps.marketEntry(self)
+    local cancels = entry and entry.cancels or nil
+    if type(cancels) ~= "table" then return nil end
+    local prefix, newest = tostring(itemId) .. ":", nil
+    local want = suffix ~= nil and ("%.0f"):format(tonumber(suffix) or -1) or nil
+    for key, at in pairs(cancels) do
+        if type(key) == "string" and key:sub(1, #prefix) == prefix and type(at) == "number" then
+            local version = key:sub(#prefix + 1)
+            if (want == nil or version == "*" or version == want)
+                and (newest == nil or at > newest) then
+                newest = at
+            end
+        end
+    end
+    return newest
 end
 
 -- ── This session's whole readings of the house ──────────────────────────────
@@ -4516,9 +4579,10 @@ end
 -- action block, its total (planTotal), and a preview away from the house (the
 -- block is withheld until it opens), its task's quantity under the item it names; each
 -- less what its task has already listed at this revision (`posted`, or a preview's
--- `listedPrior`). nil for a row that holds nothing — a task the choke refused will not
--- post here.
+-- `listedPrior`). nil for a row that holds nothing — a task the choke refused, or one the
+-- search refused as ambiguous, will not post here.
 local function planWant(row)
+    if row.state == "blocked" and row.searchReason == "item_key_ambiguous" then return nil end
     local key, want
     if row.action and row.itemId then
         key = identityKey(row.itemId, row.variant)
@@ -4785,7 +4849,7 @@ local function suggestionFor(self, row, snap)
     if unit < grain then unit = grain end
     if unit > moneyCeiling() then return nil end
     return { unitCopper = unit, lowestCopper = lowest, at = snap.at,
-        bait = steps.baitNote(snap), undercutCopper = undercut }
+        bait = steps.baitNote(snap), undercutCopper = undercut, own = snap.own }
 end
 
 -- The price offered to a version nothing prices where no listing gave one: the min buyout
@@ -4830,7 +4894,7 @@ local function localBlock(self, row, quote)
         end
         return { copper = copper, source = index[name] }
     end
-    local basis, vendorMin
+    local basis, vendorMin, ruleMax
     local minLeaf, maxLeaf, normalLeaf, undercut
     local fixed = positiveInt(terms.unitCopper)
     if fixed and grain > 1 then fixed = math.floor(fixed / grain) * grain end
@@ -4862,6 +4926,8 @@ local function localBlock(self, row, quote)
             end
         end
         if minimum < 1 then minimum = 1 end
+        -- The rules' own max price, before the vendor floor raises it (localAction).
+        ruleMax = maximum
         if maximum < minimum then maximum = minimum end
         -- On a house that posts whole silver the floor is the first postable figure at
         -- or over it, so the skip, "Use min price" and the post all name one price. The
@@ -4899,14 +4965,14 @@ local function localBlock(self, row, quote)
         undercutCopper = leaf(undercut, "yourRules", now),
         srcs = legend,
     }
-    return block, basis, vendorMin
+    return block, basis, vendorMin, ruleMax
 end
 
 -- The row's operation, NORMALIZED (money as numbers) the way a plan row's is, with
 -- the basis beside it and the wire block it came from. Nil and the word where nothing
 -- prices the row.
 local function localAction(self, row, quote)
-    local block, basis, vendorMin = localBlock(self, row, quote)
+    local block, basis, vendorMin, ruleMax = localBlock(self, row, quote)
     if not block then return nil, basis end
     local action = normalizeAction(block)
     if not action then return nil, "validation_failed" end
@@ -4915,6 +4981,9 @@ local function localAction(self, row, quote)
     action.basis = basis
     -- What the vendor pays, where that and no figure of the player's is the min price.
     action.vendorMinCopper = vendorMin
+    -- The posting rules' own max price, the one the row's words name as the player's: under
+    -- `maxUnitCopper` where the vendor floor raised that (steps.vendorRaised).
+    action.ruleMaxCopper = ruleMax
     -- A max price measured off one listing (a sweep's or a delivery's min buyout) or off
     -- the last post never cuts a live price short: the row asks (AHPostUnitPrice). Nor
     -- does a version's market value, which is one snapshot's few listings of it.
@@ -5008,6 +5077,11 @@ estimateFor = function(self, row, read)
     if basis == "buyout" or basis == "market" or basis == "ceiling" or basis == "floor" then
         out.quote = quote
     end
+    if basis == "ceiling" and steps.vendorRaised(action) then
+        out.vendorHeld = steps.vendorHeld(self)
+    elseif basis == "floor" and isLocalUid(row.taskUid) then
+        out.vendorHeld = steps.vendorSetMin(self, action)
+    end
     -- What was taken off the min buyout, so the line never calls a match an undercut.
     if basis == "buyout" then out.undercutCopper = taken end
     if basis == "last" then
@@ -5063,6 +5137,45 @@ function steps.vendorOver(self, action, lowest)
     local lifted = (grain > 1) and (math.ceil(vendor / grain) * grain) or vendor
     if lifted * (10000 - steps.cutBps(self)) > vendor * 10000 then return nil end
     return vendor
+end
+
+-- Whether the row's min price is the vendor's price the house's whole silver lifted to a
+-- post that earns more than the vendor pays after the cut, where steps.vendorOver answered
+-- nil for a row under it: its words name that figure as the vendor's price in whole silver,
+-- never as a min price the player set. Retail and WoW Forever only.
+function steps.vendorSilver(self, action)
+    if not steps.modernRules(self) or self:AHPostPriceGrain() <= 1 then return nil end
+    return type(action) == "table" and positiveInt(action.vendorMinCopper) ~= nil or nil
+end
+
+-- Whether the vendor floor raised the row's max price over the posting rules' own
+-- (localBlock): a figure that max price holds is the vendor's (steps.vendorHeld), and the
+-- max price the row's words name is the rules' own.
+function steps.vendorRaised(action)
+    return type(action) == "table" and positiveInt(action.vendorMinCopper) ~= nil
+        and type(action.ruleMaxCopper) == "number" and type(action.maxUnitCopper) == "number"
+        and action.maxUnitCopper > action.ruleMaxCopper
+end
+
+-- What a figure the vendor floor holds is, for its words: `cut` on Retail and WoW Forever,
+-- the least price that brings the vendor's after the house's cut (steps.vendorFloor), and
+-- `price` elsewhere, the vendor's price itself.
+function steps.vendorHeld(self)
+    return steps.modernRules(self) and "cut" or "price"
+end
+
+-- What a figure held up to a min price the vendor's price set is, for its words (localBlock
+-- records `vendorMinCopper` only where the vendor floor, and no figure of the player's, is
+-- the min price): `cut` where the house takes copper, the least price that brings the
+-- vendor's after the house's cut, and `silver` where it posts whole silver, that price
+-- lifted to a whole silver. Nil elsewhere, and on the Classic clients, whose rows keep the
+-- min price's own words.
+function steps.vendorSetMin(self, action)
+    if not steps.modernRules(self) or type(action) ~= "table"
+        or positiveInt(action.vendorMinCopper) == nil then
+        return nil
+    end
+    return self:AHPostPriceGrain() > 1 and "silver" or "cut"
 end
 
 -- The reading's per-unit prices, cheapest first as its rows arrive ranked, with `unread`
@@ -5122,11 +5235,11 @@ function steps.skipOffer(self, action, snap)
 end
 
 -- A bag row waiting for its search whose quoted min buyout, undercut, would price under
--- its min price: `{ lowestCopper, minCopper, vendorCopper, quote }` (`vendorCopper` as
--- steps.vendorOver answers it), for display only, and only while that figure is within
--- HELD_VERDICT_MAX_AGE_SECONDS. Never where this visit's owned read is missing or shows
--- the item listed: the delivered min buyout may be the player's own listing, which the
--- live reading leaves out.
+-- its min price: `{ lowestCopper, minCopper, vendorCopper, vendorSilver, quote }` (the
+-- vendor's two as steps.vendorOver and steps.vendorSilver answer them), for display only,
+-- and only while that figure is within HELD_VERDICT_MAX_AGE_SECONDS. Never where this
+-- visit's owned read is missing or shows the item listed: the delivered min buyout may be
+-- the player's own listing, which the live reading leaves out.
 function steps.heldUnderMin(self, row)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or not isLocalUid(row.taskUid) or not steps.retailOrForever(self)
@@ -5152,8 +5265,9 @@ function steps.heldUnderMin(self, row)
     if why ~= BBB.AH_SKIP_REASON_BELOW_MIN then return nil end
     local listed = listedQuantity(steps.ownedRead(self), row.itemId)
     if listed == nil or listed > 0 then return nil end
-    return { lowestCopper = lowest, minCopper = action.minUnitCopper,
-        vendorCopper = steps.vendorOver(self, action, lowest), quote = quote }
+    local vendor = steps.vendorOver(self, action, lowest)
+    return { lowestCopper = lowest, minCopper = action.minUnitCopper, vendorCopper = vendor,
+        vendorSilver = vendor == nil and steps.vendorSilver(self, action) or nil, quote = quote }
 end
 
 -- ── The commodity verdict, per item, for the visit ─────────────────────────
@@ -5881,6 +5995,8 @@ local function priceRow(self, row, ok, result, reason)
         if type(said) == "string" then row.sentence = said end
         -- The search's own word, for a surface that words the way past it for posting.
         row.searchReason = type(reason) == "string" and reason or nil
+        -- Such a task holds none of the bags' units now (planWant): the bags' rows follow.
+        if row.searchReason == "item_key_ambiguous" then syncDirty = true end
         return
     end
 
@@ -6051,7 +6167,9 @@ applySnapshot = function(self, row, snap, fromSearch)
             -- what the player takes or types.
             setState(self, row, "deferred", "needs_price")
             row.overMax = { lowestCopper = positiveInt(lowest), at = snap.at,
-                maxCopper = positiveInt(row.action.maxUnitCopper), bait = steps.baitNote(snap) }
+                maxCopper = positiveInt(row.action.ruleMaxCopper)
+                    or positiveInt(row.action.maxUnitCopper), bait = steps.baitNote(snap),
+                own = snap.own }
             row.suggest = suggestionFor(self, row, snap)
             return
         end
@@ -6062,7 +6180,8 @@ applySnapshot = function(self, row, snap, fromSearch)
             -- can say so, and that a typed price (which no rule moves) posts it. The
             -- row itself still shows the estimate it would post at by the sources. A
             -- floor the house's grain put over the max price keeps the max price too,
-            -- with a listing or without one.
+            -- with a listing or without one, and names the rules' own max price; a min price
+            -- the vendor's price set is named as that.
             local action = row.action
             if isLocalUid(row.taskUid) and type(action) == "table"
                 and positiveInt(action.minUnitCopper) then
@@ -6071,9 +6190,13 @@ applySnapshot = function(self, row, snap, fromSearch)
                 if positiveInt(lowest) or over then
                     -- The line names the lowest listing: with a bait passed, the bait's own.
                     local figures = { lowestCopper = positiveInt(snap.bait and snap.head or lowest),
-                        minCopper = action.minUnitCopper, maxCopper = over and max or nil,
+                        minCopper = action.minUnitCopper,
+                        maxCopper = over and (positiveInt(action.ruleMaxCopper) or max) or nil,
                         vendorCopper = not over and steps.vendorOver(self, action, lowest) or nil,
                         at = snap.at }
+                    if figures.vendorCopper == nil then
+                        figures.vendorSilver = steps.vendorSilver(self, action)
+                    end
                     if not over and figures.vendorCopper == nil then
                         figures.nextCopper, figures.offerCopper = steps.skipOffer(self, action, snap)
                     end

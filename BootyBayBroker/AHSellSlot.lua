@@ -342,17 +342,8 @@ end
 -- within HELD_VERDICT_MAX_AGE_SECONDS. Answers `copper, quote` with the quote led by it.
 local function heldFigure(version)
     if goblinHouse() then return nil end
-    local quote = ask("ItemPriceQuote", version.itemId, nil, version.variant)
+    local quote = ask("OwnItemPriceQuote", version.itemId, version.variant)
     if type(quote) ~= "table" or quote.variantExact ~= true then return nil end
-    if quote.fromPeer then
-        local own = {}
-        for key, value in pairs(quote) do own[key] = value end
-        own.buyout, own.fromScan = quote.ownBuyout, quote.ownFromScan == true
-        own.source, own.asOf = quote.ownSource, quote.ownAsOf
-        own.fromPeer, own.peerFrom = false, nil
-        own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
-        quote = own
-    end
     local figure = copper(quote.buyout)
     if not figure or quote.buyoutUnsupported then return nil end
     local at, now = ask("QuoteFigureStamp", quote), ask("ServerNow")

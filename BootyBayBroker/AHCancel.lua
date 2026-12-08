@@ -1393,6 +1393,7 @@ end
 -- before it returned and the next step is the caller's to take.
 local function sweepStep(self, chained)
     if not scan or not scan.running then return false end
+    local run = scan
     -- An item this visit already read, recently enough, is resolved from that reading
     -- with no search (a second listing of the item, or a Rescan between cancels). A run of
     -- such listings is resolved in one pass and the queue built once after it.
@@ -1420,12 +1421,19 @@ local function sweepStep(self, chained)
         settleBatch(self, work ~= nil)
     end
     if work == nil then
-        -- Swept through. The cursor records the ceiling so a later visit knows the
-        -- worklist is finished rather than restarting at its head.
+        -- Swept through. The cursor records the ceiling, and the next visit starts a new
+        -- pass at the head (startScan).
         pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, #scan.work + 1)
         return stopScan(self, "complete")
     end
-    if scan.searched >= scan.ceiling then
+    -- A listing the search refuses by its identity (a version it cannot tell apart) sends
+    -- nothing, so it spends none of the run's searches: that refusal decides it (onDone).
+    local identityOk, addressable = guarded(self.AHSearchIdentityRefusal, self, {
+        itemId = work.row.itemId, suffixId = work.suffixId,
+        houseSuffix = work.houseSuffix, houseKey = work.houseKey,
+    })
+    local billed = not identityOk or addressable ~= false
+    if billed and scan.searched >= scan.ceiling then
         return stopScan(self, "budget_spent", "throttled")
     end
     -- The shared rule, consulted before EVERY targeted search rather than once per
@@ -1449,12 +1457,14 @@ local function sweepStep(self, chained)
         pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, scan.index)
         return true, chained
     end
-    scan.searched = scan.searched + 1
-    -- When this search went out, and which one it is, so the section can tell a
-    -- search the game is holding from the sweep at work (BBB.AH_CANCEL_SEARCH_STALL).
-    scan.searchAt = frameClock()
-    lane.searches = (lane.searches or 0) + 1
-    scan.searchSerial = lane.searches
+    if billed then
+        scan.searched = scan.searched + 1
+        -- When this search went out, and which one it is, so the section can tell a
+        -- search the game is holding from the sweep at work (BBB.AH_CANCEL_SEARCH_STALL).
+        scan.searchAt = frameClock()
+        lane.searches = (lane.searches or 0) + 1
+        scan.searchSerial = lane.searches
+    end
     -- ONE RESOLUTION PER ITEM, and the flag is what enforces it. `BBB:AHSearch`
     -- calls `onDone` SYNCHRONOUSLY on a refusal and then also answers false, so the
     -- refusal path would otherwise be taken twice — once inside the callback, once
@@ -1481,8 +1491,10 @@ local function sweepStep(self, chained)
         onDone = function(ok, result, reason)
             if handled then return end
             handled = true
-            if not scan or not scan.running then return end
-            scan.searchAt = nil
+            -- The answer is the asking run's alone: once that run is stopped or replaced (a
+            -- Rescan while this search was out), it touches no run.
+            if scan ~= run or not run.running then return end
+            run.searchAt = nil
             -- A search that lost its slot (a purchase, a post, the player's own focus)
             -- read nothing, so its listing is neither checked nor "could not be
             -- checked": the sweep YIELDS, with the item unresolved and the cursor on
@@ -1551,7 +1563,8 @@ local function sweepStep(self, chained)
     if answered then return true, true end
     if not started and not handled then
         handled = true
-        scan.searchAt = nil
+        if scan ~= run or not run.running then return false end
+        run.searchAt = nil
         resolveItem(self, work, nil, nil, true)
         scan.index = scan.index + 1
         pcall(self.AdvanceWorkflowScanCursor, self, scan.taskUid, scan.index)
@@ -1700,12 +1713,12 @@ startScan = function(self, taskUid, chained)
     -- past the budget are unreachable forever. A press after a sweep of this visit is
     -- the player's Rescan and starts at the top: the cursor counts positions in a
     -- worklist each read rebuilds, so a listing posted since puts it inside the list.
-    local start = 1
-    if lane.swept[taskUid] == nil then
-        local cursorOk, cursor = guarded(self.WorkflowScanCursor, self, taskUid)
-        start = (cursorOk and countOf(cursor)) or 1
-        if start < 1 or start > #work then start = 1 end
-    end
+    -- A cursor past the end (a worklist swept through, or shorter now) starts a new pass at
+    -- the head, and the cursor comes back down with it, on a Rescan too.
+    local cursorOk, cursor = guarded(self.WorkflowScanCursor, self, taskUid)
+    local start = (cursorOk and countOf(cursor)) or 1
+    local restart = start > #work
+    if start < 1 or start > #work or lane.swept[taskUid] ~= nil then start = 1 end
 
     -- The shared search rule refuses a press only where the sweep's first step needs a
     -- search: an item this visit already read is resolved from that reading, so a
@@ -1725,6 +1738,7 @@ startScan = function(self, taskUid, chained)
     end
 
     lane.swept[taskUid] = true
+    if restart then pcall(self.AdvanceWorkflowScanCursor, self, taskUid, 1, true) end
     scan = {
         taskUid = taskUid,
         -- The visit the sweep read the market on: its verdicts are about that visit's
@@ -3456,6 +3470,10 @@ settleAttempt = function(self)
         -- Counted for the section's head on the observation too, so "3 cancelled"
         -- never counts a press the game did not act on.
         lane.cancelled = lane.cancelled + 1
+        -- A delivered price read before this may still count the listing just taken down.
+        if callable(self.AHPostNoteCancelled) then
+            pcall(self.AHPostNoteCancelled, self, row.itemId, row.variant)
+        end
     end
 
     -- Numbered, so two cancels that ended alike — two of a bulk poster's identical

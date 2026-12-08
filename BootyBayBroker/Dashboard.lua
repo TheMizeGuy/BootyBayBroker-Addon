@@ -2,7 +2,8 @@
 -- `/bbb dashboard` chat read-out render, so they never disagree. Gold and profit across
 -- the account (never summed across economies: game version plus region token), the worth
 -- of items held in bags, bank, own listings and mail (each character priced only at its
--- own house), and what waits in each section. Local only; nothing crosses the wire.
+-- own house) and, on Retail and WoW Forever, its record by hour and day, and what waits in
+-- each section. Local only; nothing crosses the wire.
 -- It owns two re-creatable caches in `db.global.dashboard` (`rollup` and `items`, one
 -- packed string per character, so the account file pays one constant each): other
 -- characters' gold and ledger live in per-character files WoW loads for them alone.
@@ -241,6 +242,8 @@ end
 
 local RANGE_IDS = { ["1d"] = true, ["3d"] = true, ["7d"] = true, ["30d"] = true }
 local DEFAULT_RANGE = "7d"
+-- What the chart plots: the gold, or the item value (Retail and WoW Forever).
+local CHART_IDS = { gold = true, value = true }
 -- The two windows the graph offered before the ranges, as a stored choice may still
 -- name them, and the range each now opens on.
 local RETIRED_SCALE_RANGE = { hour = "1d", day = "30d" }
@@ -252,11 +255,11 @@ local function profileSection()
     return nil
 end
 
---- The stored range and scope, READ ONLY: an open never writes. A retired scale
---- choice maps to its range; anything unreadable is the week, across the account.
+--- The stored range, scope and chart, READ ONLY: an open never writes. A retired scale
+--- choice maps to its range; anything unreadable is the week of gold, across the account.
 function BBB:DashboardStoredView()
     local section = profileSection()
-    local range, scope = DEFAULT_RANGE, "all"
+    local range, scope, chart = DEFAULT_RANGE, "all", "gold"
     if section ~= nil then
         if type(section.range) == "string" and RANGE_IDS[section.range] then
             range = section.range
@@ -266,11 +269,12 @@ function BBB:DashboardStoredView()
         if type(section.scope) == "string" and section.scope ~= "" then
             scope = section.scope
         end
+        if type(section.chart) == "string" and CHART_IDS[section.chart] then chart = section.chart end
     end
-    return { range = range, scope = scope }
+    return { range = range, scope = scope, chart = chart }
 end
 
---- A PLAYER choice of range or scope, which is the one thing that creates the
+--- A PLAYER choice of range, scope or chart, which is the one thing that creates the
 --- section: the rule `db.profile.ui` follows, so an open never rewrites a stored
 --- choice. The retired scale key goes with the first range choice.
 function BBB:StoreDashboardView(field, value)
@@ -278,6 +282,8 @@ function BBB:StoreDashboardView(field, value)
         if type(value) ~= "string" or not RANGE_IDS[value] then return false end
     elseif field == "scope" then
         if type(value) ~= "string" or value == "" or #value > 160 then return false end
+    elseif field == "chart" then
+        if type(value) ~= "string" or not CHART_IDS[value] then return false end
     else
         return false
     end
@@ -525,23 +531,29 @@ end
 
 local function readMailbox()
     local ok, num, total = BBB.ClientCallAll(_G.GetInboxNumItems)
-    num = ok and tonumber(num) or nil
+    num = ok and tonumber(BBB.PlainValue(num)) or nil
     if num == nil or num ~= num or num < 0 then return nil end
     num = math.floor(num)
-    local truncated = (tonumber(total) or num) > num or num > MAX_MAILS
+    -- A total handed back as a secret is no total, as Mail.lua's sweep reads it.
+    local truncated = (tonumber(BBB.PlainValue(total)) or num) > num or num > MAX_MAILS
     num = math.min(num, MAX_MAILS)
     local slots = tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or MAX_ATTACHMENT_SLOTS
     if slots ~= slots or slots < 1 then slots = MAX_ATTACHMENT_SLOTS end
     slots = math.min(math.floor(slots), MAX_ATTACHMENT_SLOTS)
     local byId, rows, money = {}, {}, 0
     for i = 1, num do
-        local fine, _, _, _, _, rawMoney, cod, _, itemCount =
+        local fine, _, _, sender, subject, rawMoney, cod, daysLeft, itemCount =
             BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
         if not fine then
             truncated = true
         elseif (tonumber(cod) or 0) <= 0 then
             money = money + (copperOf(rawMoney) or 0)
-            local want = tonumber(itemCount) or slots
+            -- A header that answered with no count is a mail with nothing attached, as
+            -- Mail.lua's observeAttachments reads it: no slot is probed.
+            local spoke = sender ~= nil or subject ~= nil or rawMoney ~= nil or cod ~= nil
+                or daysLeft ~= nil
+            local want = tonumber(BBB.PlainValue(itemCount))
+            if want == nil then want = (itemCount == nil and spoke) and 0 or slots end
             local seen = 0
             for slot = 1, slots do
                 if seen >= want then break end
@@ -707,8 +719,13 @@ end
 -- The generation the view reads to know the items moved since it last drew.
 local itemsGeneration = 0
 
+-- The item value sampler's state: a sample armed by an item reading that moved, and prices
+-- that moved since the last one (its arm and its sample are set with the events below).
+local valueWatch = { armed = false, items = false, repriced = false }
+
 local function notifyItems()
     itemsGeneration = itemsGeneration + 1
+    if valueWatch.arm ~= nil then valueWatch.arm() end
     if type(BBB.NotifyDashboardItems) == "function" then
         pcall(BBB.NotifyDashboardItems, BBB)
     end
@@ -809,6 +826,21 @@ local function ownSeries(key, scale)
     return cells, alone
 end
 
+-- This character's item value series on one scale, as absolute index -> value.
+local function ownValueCells(key, scale)
+    local series = answer("ItemValueSeries", key, scale)
+    if type(series) ~= "table" or type(series.values) ~= "table" then return {} end
+    local first = tonumber(series.firstBucket)
+    if first == nil then return {} end
+    local gap = gapValue()
+    local cells = {}
+    for i = 1, #series.values do
+        local v = tonumber(series.values[i])
+        if v ~= nil and v ~= gap and v >= 0 then cells[first + i - 1] = v end
+    end
+    return cells
+end
+
 -- The mailbox gold this character is known to hold: this file's own reading, else
 -- the consented roster's, whichever is newer; nil where neither exists. The second
 -- answer says the reading does not cover the whole mailbox.
@@ -859,7 +891,8 @@ local function packCells(cells, first, last)
             out[#out + 1] = (c.g and enc(c.g) or "") .. ","
                 .. ((c.s or 0) ~= 0 and enc(c.s) or "") .. ","
                 .. ((c.b or 0) ~= 0 and enc(c.b) or "") .. ","
-                .. ((c.f or 0) ~= 0 and enc(c.f) or "") .. (c.m and ",1" or "")
+                .. ((c.f or 0) ~= 0 and enc(c.f) or "") .. (c.v ~= nil
+                    and ("," .. (c.m and "1" or "") .. "," .. enc(c.v)) or (c.m and ",1" or ""))
         end
     end
     return table.concat(out, ";")
@@ -887,10 +920,11 @@ local function textField(value)
 end
 
 -- One roll-up as its packed string: `r.hours` / `r.days` map a bucket index to
--- `{ g, s, b, f, m }` (close gold, sold, bought, fees, and `m` where that gold is the
--- purse alone) ending at `r.lastHour` / `r.lastDay`; `r.alone` says the same of
--- `r.gold`, and its presence that every cell's `m` was stated; `r.rows` are ledger rows
--- newest first. The closing `v` says the balance is a vouched read (`teardownZero`).
+-- `{ g, s, b, f, m, v }` (close gold, sold, bought, fees, `m` where that gold is the
+-- purse alone, and the closing item value, a sixth field a 0.85 reader skips) ending at
+-- `r.lastHour` / `r.lastDay`; `r.alone` says the same of `r.gold`, and its presence
+-- that every cell's `m` was stated; `r.rows` are ledger rows newest first. The closing
+-- `v` says the balance is a vouched read (`teardownZero`).
 -- nil when the buckets alone overfill the cap.
 local function packRollupFields(r)
     local fields = {
@@ -960,6 +994,11 @@ local function packRollup(key, now, teardown)
             c.g, c.m = value, dayAlone[index] or nil
         end
     end
+    for _, scale in ipairs({ { "hour", hours, hourFirst, hourLast }, { "day", days, dayFirst, dayLast } }) do
+        for index, value in pairs(ownValueCells(key, scale[1])) do
+            if index >= scale[3] and index <= scale[4] then cellAt(scale[2], index).v = value end
+        end
+    end
     local mail = countedMail(key)
     local gold, goldAt = liveGold(teardown)
     goldAt = goldAt or now
@@ -1026,7 +1065,7 @@ local function parseCells(text, last)
         if cell ~= ",,," then
             local f = split(cell, ",")
             local c = { g = copperOf(dec(f[1])), s = dec(f[2]) or 0, b = dec(f[3]) or 0,
-                f = dec(f[4]) or 0, m = f[5] == "1" or nil }
+                f = dec(f[4]) or 0, m = f[5] == "1" or nil, v = copperOf(dec(f[6])) }
             out[first + i - 1] = c
         end
     end
@@ -1390,6 +1429,7 @@ end
 -- where either side is a day (the 30-day range, a day cell standing before a range of
 -- hours), else in seconds from the bucket's start, the website's measure.
 local function pastHorizon(mark, index, range, days)
+    if days == nil then return false end
     if range.scale == "day" then return index - markDay(mark) > days end
     if mark.day ~= nil then return localDay(index * HOUR) - mark.day > days end
     return index * HOUR - mark.at > days * DAY
@@ -1398,9 +1438,10 @@ end
 -- One character's readings across the range: `lane[i]` its balance in bucket i, carried
 -- forward from the newest reading before the window (nil before its first); `observed[i]`
 -- where bucket i holds a reading of its own; `marks[i]` when the newest reading at or
--- before bucket i was filed; `alone[i]` whether that reading is the purse alone.
-local function readingLane(c, range)
-    local cells, cellsAlone = characterCells(c, range.scale)
+-- before bucket i was filed; `alone[i]` whether that reading is the purse alone. `cellsOf`
+-- reads the cells (characterCells, or the item value's).
+local function readingLane(c, range, cellsOf)
+    local cells, cellsAlone = cellsOf(c, range.scale)
     local seed, seedIndex, seedMark, seedAlone = nil, nil, nil, nil
     for index, value in pairs(cells) do
         if index < range.first and (seedIndex == nil or index > seedIndex) then
@@ -1411,7 +1452,7 @@ local function readingLane(c, range)
         seedMark, seedAlone = cellMark(range.scale, seedIndex), cellsAlone and cellsAlone[seedIndex]
     end
     if seed == nil and range.scale == "hour" then
-        local days, daysAlone = characterCells(c, "day")
+        local days, daysAlone = cellsOf(c, "day")
         local firstDay = localDay(range.first * HOUR)
         for index, value in pairs(days) do
             if index < firstDay and (seedIndex == nil or index > seedIndex) then
@@ -1502,9 +1543,13 @@ end
 -- past it ("dropped"), and not at all before its first reading ("unobserved"). A bucket
 -- no character counts in is a gap, never a zero; with no reading, no chart. The headline
 -- is every character's newest balance whatever its age, as the site's purses are.
-local function goldBlock(range, chars)
+-- `source` (the item value's) names other cells, each character's figure now and its carry
+-- days (nil: no horizon); nil folds the gold.
+local function goldBlock(range, chars, source)
     local gap = gapValue()
     local days = BBB.GOLD_CARRY_DAYS
+    local cellsOf, figureOf = characterCells, characterGold
+    if source ~= nil then cellsOf, figureOf, days = source.cells, source.figure, source.days end
     local n = range.buckets
     local values, carried = {}, {}
     local counts = { contributing = {}, carried = {}, dropped = {}, unobserved = {} }
@@ -1516,8 +1561,8 @@ local function goldBlock(range, chars)
     local lanes = {}
     local now, mailNow, nowAt, historyFrom = 0, 0, nil, nil
     for _, c in ipairs(chars) do
-        local gold, mail, at, balanceAlone = characterGold(c)
-        local lane, observed, marks, alone = readingLane(c, range)
+        local gold, mail, at, balanceAlone = figureOf(c)
+        local lane, observed, marks, alone = readingLane(c, range, cellsOf)
         local first = nil
         for i = 1, n do
             if lane[i] ~= nil then
@@ -1785,7 +1830,7 @@ local function ledgerBlock(range, chars)
     local refused, nearFull = 0, nil
     if mine == nil and mineRecorded then
         local state = answer("LedgerState")
-        if type(state) == "table" and state.standalone == true then
+        if type(state) == "table" and state.localOnly == true then
             local count = tonumber(state.localRefused)
             if count ~= nil and count == count and count > 0 and count < 2 ^ 53 then
                 refused = math.floor(count)
@@ -2356,6 +2401,156 @@ local function itemsBlock(chars)
     return block
 end
 
+-- ── The item value by hour and day (Retail and WoW Forever) ─────────────────
+
+-- One character's recorded item values on one scale, as absolute index -> value: the
+-- character playing's own series, an alt's roll-up cells. No basis, so never bridged.
+local function valueCells(c, scale)
+    if c.current then return ownValueCells(c.key, scale), nil end
+    local out = {}
+    local parsed = c.rollup
+    if parsed ~= nil then
+        for index, cell in pairs(scale == "hour" and parsed.hours or parsed.days) do
+            if cell.v ~= nil then out[index] = cell.v end
+        end
+    end
+    return out, nil
+end
+
+-- The flag word behind each bucket of the range: its newest own reading's at or before it,
+-- as the lane carries that reading's value; the last bucket's said of the tile's own figure.
+local function valueFlags(range, key, items)
+    local own, seed = {}, nil
+    local series = answer("ItemValueSeries", key, range.scale)
+    local first = type(series) == "table" and tonumber(series.firstBucket) or nil
+    if first ~= nil and type(series.flags) == "table" and type(series.values) == "table" then
+        local gap = gapValue()
+        for i, flag in ipairs(series.flags) do
+            local index = first + i - 1
+            if series.values[i] ~= gap then
+                own[index] = tonumber(flag) or 0
+                if index < range.first and (seed == nil or index > seed) then seed = index end
+            end
+        end
+    end
+    -- A carried bucket keeps what its reading left out, never that prices moved at it.
+    local repriced = BBB.VALUE_FLAG_REPRICED
+    local flags, current = {}, seed and own[seed] or nil
+    for i = 1, range.buckets do
+        local mine = own[range.first + i - 1]
+        if mine ~= nil then
+            current, flags[i] = mine, mine
+        elseif current ~= nil then
+            flags[i] = math.floor(current / repriced) % 2 == 1 and current - repriced or current
+        end
+    end
+    local detail = items.perCharacter[key]
+    local parts = type(detail) == "table" and detail.parts or {}
+    local live = 0
+    if parts.bank == nil then live = live + BBB.VALUE_FLAG_NO_BANK end
+    if parts.mail == nil or parts.mail.partial then live = live + BBB.VALUE_FLAG_NO_MAIL end
+    if (tonumber(items.unpriced) or 0) > 0 then live = live + BBB.VALUE_FLAG_UNPRICED end
+    flags[range.buckets] = live
+    return flags
+end
+
+-- The item value per bucket over the range: the gold's fold over the characters the tile
+-- prices here (so never across houses, editions or regions), each counted at its own
+-- recorded values, carried with no horizon, and now at the tile's figure for it; the
+-- newest point is the tile's own total. Only while the tile draws a figure.
+local function valueBlock(range, chars, items, now)
+    if type(items) ~= "table" or items.state ~= "ok" then
+        return { state = type(items) == "table" and items.state or "error" }
+    end
+    local here = {}
+    for _, c in ipairs(chars) do
+        local detail = items.perCharacter[c.key]
+        if type(detail) == "table" and detail.market == "here" then here[#here + 1] = c end
+    end
+    local block = goldBlock(range, here, {
+        cells = valueCells,
+        figure = function(c) return items.byCharacter[c.key], nil, now, nil end,
+    })
+    block.state = "ok"
+    local gap = gapValue()
+    local values = block.series.values
+    local n = #values
+    if n > 0 and values[n] ~= gap then
+        values[n] = items.total
+        block.now = items.total
+        if block.unmoved then
+            for i = 1, n do
+                if values[i] ~= gap and values[i] ~= items.total then block.unmoved = nil end
+            end
+        end
+    end
+    block.dataPriced = answer("PackagedPricesOpen") == true or nil
+    if #here == 1 and here[1].current then block.series.flags = valueFlags(range, here[1].key, items) end
+    return block
+end
+
+-- The character playing's item value now, as its own scope's tile values it, and its flag
+-- word; nil where no price is open, where BootyBayBroker Data priced any of it (decision 113:
+-- its prices are never written to a saved variable) or where nothing was ever read.
+local function ownValue()
+    local key = currentKey()
+    if key == nil then return nil end
+    local roster = rosterTable()
+    local entry = roster and roster[key]
+    local parts = characterParts({ key = key, current = true,
+        roster = type(entry) == "table" and entry or nil })
+    local merged, byId, any = {}, {}, false
+    for _, part in ipairs(ITEM_PARTS) do
+        if parts[part] ~= nil then
+            any = true
+            local rows = {}
+            partCounts(part, parts[part], rows)
+            for _, row in ipairs(rows) do
+                local held = byId[row.itemId]
+                if held == nil then
+                    held = { itemId = row.itemId, count = 0, isBound = true }
+                    byId[row.itemId] = held
+                    merged[#merged + 1] = held
+                end
+                held.count = math.min(held.count + row.count, MAX_COUNT)
+                if row.isBound ~= true then held.isBound = false end
+            end
+        end
+    end
+    if not any then return nil end
+    for _, held in ipairs(merged) do held.isBound = held.isBound or nil end
+    local total, unpriced
+    if #merged == 0 then
+        local _, _, open = answer("PriceSurfaceExpiresAt")
+        if open ~= true then return nil end
+        total, unpriced = 0, 0
+    else
+        total, unpriced = valueOf(merged)
+        if type(total) ~= "number" then return nil end
+    end
+    if answer("PackagedPricesOpen") == true then
+        for _, held in ipairs(merged) do
+            local copper, basis, quote = answer("ItemUnitValue", held.itemId)
+            local led = type(copper) == "number" and copper > 0 and valuedQuote(quote, basis) or nil
+            if type(led) == "table" and led.packaged == true and not led.fromScan then return nil end
+        end
+    end
+    local flags = 0
+    if parts.bank == nil then flags = flags + BBB.VALUE_FLAG_NO_BANK end
+    if parts.mail == nil or parts.mail.partial then flags = flags + BBB.VALUE_FLAG_NO_MAIL end
+    if (tonumber(unpriced) or 0) > 0 then flags = flags + BBB.VALUE_FLAG_UNPRICED end
+    return total, flags
+end
+
+-- File one item value sample, under the kill switch before any price call.
+local function sampleValue(repriced)
+    if BBB.FIRST_OPEN ~= true or not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
+    local ok, total, flags = pcall(ownValue)
+    if not ok or total == nil then return nil end
+    if repriced then flags = flags + BBB.VALUE_FLAG_REPRICED end
+    return answer("RecordItemValueSample", total, serverNow(), flags)
+end
+
 -- ── Your auctions ───────────────────────────────────────────────────────────
 
 local function auctionsBlock(chars, ledger)
@@ -2513,8 +2708,9 @@ local function guarded(fn, ...)
 end
 
 --- The dashboard for one range and scope. `scope` is "all" or a character key on
---- this game version; a key this computer does not hold reads as "all".
-function BBB:DashboardModel(rangeId, scope)
+--- this game version; a key this computer does not hold reads as "all". `opts.value` adds
+--- the item value by hour and day (`model.value`) on Retail and WoW Forever.
+function BBB:DashboardModel(rangeId, scope, opts)
     local now = serverNow() or math.floor(tonumber(BBB.ClientCall(_G.time)) or 0)
     local range = rangeSpec(type(rangeId) == "string" and rangeId or DEFAULT_RANGE, now)
     local list = collectCharacters()
@@ -2552,6 +2748,10 @@ function BBB:DashboardModel(rangeId, scope)
             c.value = model.items.byCharacter[c.key]
         end
     end
+    -- The item value by hour and day, for a caller that draws it (`opts.value`).
+    if type(opts) == "table" and opts.value == true and BBB.FIRST_OPEN == true then
+        model.value = guarded(valueBlock, range, chars, model.items, now)
+    end
     model.auctions = guarded(auctionsBlock, chars, model.ledger)
     model.todo = guarded(todoBlock)
     model.status = guarded(statusBlock)
@@ -2581,6 +2781,8 @@ local EVENTS = {
 }
 
 local BAG_DEBOUNCE = 1
+-- At most one item value sample a minute while items move.
+local VALUE_DEBOUNCE = 60
 
 local bankOpen = false
 local pending = {}
@@ -2636,6 +2838,28 @@ end
 
 local handlers = {}
 
+-- The sample a moved reading owes, taken once the minute is out, and the one prices that
+-- moved owe, taken with the next one or as the world is left (a delivery arms no timer of
+-- its own); flagged repriced where no item reading moved since the last.
+function valueWatch.sample()
+    if not (valueWatch.armed or valueWatch.repriced) then return end
+    local repriced = valueWatch.repriced and not valueWatch.items
+    valueWatch.armed, valueWatch.items, valueWatch.repriced = false, false, false
+    sampleValue(repriced)
+end
+
+function valueWatch.arm()
+    if BBB.FIRST_OPEN ~= true then return end
+    valueWatch.items, valueWatch.armed = true, true
+    later("value", VALUE_DEBOUNCE, valueWatch.sample)
+end
+
+if type(BBB.RegisterPriceSourcesListener) == "function" then
+    pcall(BBB.RegisterPriceSourcesListener, BBB, function()
+        if BBB.FIRST_OPEN == true then valueWatch.repriced = true end
+    end)
+end
+
 handlers.PLAYER_ENTERING_WORLD = function()
     bankOpen = false
     -- A zone change, a portal, an instance or a login: no mailbox frame survives it.
@@ -2648,7 +2872,10 @@ end
 -- net measures the account file and a later write would be a literal it never saw.
 -- GetMoney can answer 0 during the teardown with no money event, so this is a teardown
 -- read: Gold.lua answers an unvouched one with the last balance it vouched for.
-handlers.PLAYER_LEAVING_WORLD = function() BBB:DashboardRefreshRollup(true) end
+handlers.PLAYER_LEAVING_WORLD = function()
+    pcall(valueWatch.sample)
+    BBB:DashboardRefreshRollup(true)
+end
 
 -- With nothing to read, a change only tells the page, whose own notice is debounced and
 -- arms nothing while it is out of sight.

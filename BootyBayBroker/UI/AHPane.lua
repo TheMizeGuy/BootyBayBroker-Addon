@@ -203,11 +203,64 @@ function Pane.Mount(dock, host, on)
         if tab ~= nil then Pane.HideTab({ tab = tab }) end
         return nil, "CreateTab refused"
     end
-    call(frame, "SetScript", "OnShow", function() pcall(on.shown) end)
-    call(frame, "SetScript", "OnHide", function() pcall(on.hidden) end)
+    call(frame, "SetScript", "OnShow", function()
+        pcall(on.shown)
+        pcall(Pane.SkinTab, pane, true)
+    end)
+    call(frame, "SetScript", "OnHide", function()
+        pcall(on.hidden)
+        pcall(Pane.SkinTab, pane, false)
+    end)
     pane = { host = host, frame = frame, tab = tab }
     dock.pane = pane
+    -- The pane's text renders at the house's scale, a window mover's included.
+    local theme = UI.Theme
+    if type(theme) == "table" and type(theme.SetScaleHolder) == "function" then
+        pcall(theme.SetScaleHolder, frame, true)
+    end
     return pane
+end
+
+-- ── Our tab under a host skin ───────────────────────────────────────────────
+--
+-- Where the player's skinning suite has flattened the house and its look is our host theme
+-- (UI/HostSkin.lua), the house's own tabs wear the suite's look, so ours goes to the suite's
+-- own tab primitive, which reads the button's `isSelected` and empties its art until a
+-- reload. Hence the gate, as on the separate window's toggle: the house's nine-slice
+-- faded, our host theme in force and the suite's own switch on, each read at the call.
+-- One field on the button the library made for us, then the suite's own call on it.
+
+local function skinFacade()
+    local skin = UI.HostSkin
+    if type(skin) ~= "table" or type(skin.facade) ~= "function" then return nil end
+    local ok, facade = pcall(skin.facade)
+    if not ok or type(facade) ~= "table" then return nil end
+    local enabled = field(facade, "IsEnabled")
+    if type(enabled) ~= "function" or type(field(facade, "Tab")) ~= "function" then return nil end
+    local okOn, on = pcall(enabled)
+    if not okOn or secret(on) or not on then return nil end
+    return facade
+end
+
+local function houseSkinned(host)
+    local nine = frameOrNil(field(host, "NineSlice"))
+    return nine ~= nil and number(call(nine, "GetAlpha")) == 0
+end
+
+local function hostThemed()
+    local theme = UI.Theme
+    if type(theme) ~= "table" or type(theme.HostTheme) ~= "function" then return false end
+    local ok, spec = pcall(theme.HostTheme)
+    return ok and spec ~= nil
+end
+
+-- Paint our tab as the suite paints the house's, selected or not. Answers whether it did.
+function Pane.SkinTab(pane, selected)
+    local tab = type(pane) == "table" and frameOrNil(pane.tab) or nil
+    local facade = tab ~= nil and skinFacade() or nil
+    if facade == nil or not hostThemed() or not houseSkinned(pane.host) then return false end
+    tab.isSelected = selected and true or false
+    return (pcall(field(facade, "Tab"), tab))
 end
 
 -- ── Our tab in or out of the row ────────────────────────────────────────────

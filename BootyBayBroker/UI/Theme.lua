@@ -204,9 +204,9 @@ local PALETTE = {
     ["danger.fill"] = { hex = "#A83A34" },
     -- The danger press under the pointer and held down: opaque steps of the same hue, so
     -- the caption keeps the floor in every state where a white veil over the fill did
-    -- not. Text.hi caps how light the hover may go, so it lifts by saturation as well as
-    -- lightness, which is what makes it read as a change.
-    ["danger.hover"] = { hex = "#C6362F" },
+    -- not. Text.hi caps how light the hover may go; it stands near that cap, so the step
+    -- reads in lightness to a player who cannot see its added saturation.
+    ["danger.hover"] = { hex = "#C7392C" },
     ["danger.press"] = { hex = "#8E302B" },
     -- THE GREYED PRESS, a token pair of its own (rule L1 holds on it). A disabled
     -- primary that kept the accent fill under a text.low caption read as the one
@@ -310,6 +310,8 @@ end
 -- The host theme in force (Theme.SetHostTheme): its spec, its face and flags, and the
 -- palette entries it overrides, each shaped like a PALETTE entry.
 local host = { spec = nil, font = nil, flags = nil, overrides = {} }
+-- Whether a host face sets text too wide to wear (the typography below measures it).
+local hostFaceTooWide
 
 local function paletteEntry(token)
     if type(token) ~= "string" then return nil end
@@ -624,7 +626,8 @@ end
 --           from it by the shipped ladder's own steps in linear luminance, so the order a
 --           player reads as depth is kept. A ground too dark to sink a well under lifts
 --           the rest of the ladder until the well is black.
---   font    replaces the face of every token, its flags following fontFlag.
+--   font    replaces the face of every token, its flags following fontFlag, unless it
+--           sets text wider than the face it replaces by more than HOST_FACE_WIDEST.
 
 -- The shipped accent.dim, accent.muted and rim over the shipped accent, per channel; how
 -- far the hovered plate steps toward white or black; how far text.head leans to text.hi.
@@ -767,6 +770,10 @@ function Theme.SetHostTheme(spec)
     if type(flags) ~= "string" or #flags > 32 or not flags:match("^[A-Z, ]*$") then
         flags = ""
     end
+    if font ~= nil then
+        local okWide, wide = pcall(hostFaceTooWide, font, flags)
+        if okWide and wide then font, flags = nil, "" end
+    end
     local overrides = host.overrides
     if accent then
         local r, g, b = accent[1], accent[2], accent[3]
@@ -886,12 +893,12 @@ end
 --
 -- THE DICHROMAT COLUMN is blue/orange (the pair that survives protanopia, deuteranopia
 -- and tritanopia) with its own luminance step; `tritan` swaps `info` only. In both
--- palettes ok is far enough above danger in luminance to survive greyscale, and danger
--- is as light as that step allows, so its word reads on a card; `muted` follows
--- `text.low`.
+-- palettes ok is far enough above danger in luminance to survive greyscale, and every
+-- word reads on a dock's ground under the grain's brightest speck, which sets how light
+-- danger is and so how light ok is; `muted` follows `text.low`.
 local STATES = {
     ok = {
-        hex = "#5CBF83", dichromat = "#7FC4FF",
+        hex = "#61C287", dichromat = "#7FC4FF",
         glyphTexture = "|TInterface\\RaidFrame\\ReadyCheck-Ready:12|t",
         glyphText = "+",
     },
@@ -900,12 +907,12 @@ local STATES = {
         glyphTexture = "!", glyphText = "!",
     },
     danger = {
-        hex = "#E96D69", dichromat = "#E07B39",
+        hex = "#EC706C", dichromat = "#E07C3A",
         glyphTexture = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:12|t",
         glyphText = "x",
     },
     info = {
-        hex = "#5B9BD5", dichromat = "#8E8BE8", tritan = "#8E8BE8",
+        hex = "#5B9BD5", dichromat = "#8F8CEA", tritan = "#8F8CEA",
         glyphTexture = "i", glyphText = "i",
     },
     muted = {
@@ -1091,6 +1098,56 @@ local function probePath(face)
     return nil
 end
 
+-- THE WIDEST HOST FACE the theme wears, over the width the face it replaces sets the same
+-- words in at the body size. Every layout is measured in that face, and the client faces
+-- the layout is checked in run up to 22 % wider; a face wider still cuts text.
+Theme.HOST_FACE_WIDEST = 1.25
+local FACE_PROBE = "Auction House 0123456789 Buy Sell Posting"
+-- One hidden kit label on UIParent holding the probe, made the first time a host face is
+-- measured (UI/Widgets.lua loads after this file and before any host theme arrives).
+local faceProbe = nil
+
+local function probeText() return FACE_PROBE end
+
+-- The width `path` sets the probe in at the body size, or nil where it cannot be measured.
+local function faceWidth(path, flags)
+    if faceProbe == nil then
+        faceProbe = false
+        local parent = _G.UIParent
+        if type(UI.Label) == "function" and type(parent) == "table" then
+            local ok, region = pcall(UI.Label, parent, { font = "body" })
+            if ok and type(region) == "table" and type(region.SetResolver) == "function"
+                and pcall(region.SetResolver, region, probeText) then
+                faceProbe = region
+                if type(region.Hide) == "function" then pcall(region.Hide, region) end
+            end
+        end
+    end
+    local probe = faceProbe
+    if not probe or type(probe.SetFont) ~= "function"
+        or type(probe.GetStringWidth) ~= "function" then
+        return nil
+    end
+    local ok, accepted = pcall(probe.SetFont, probe, path, SIZES.body, flags)
+    if not ok or accepted == false then return nil end
+    local okWidth, width = pcall(probe.GetStringWidth, probe)
+    if not okWidth or type(width) ~= "number" or width ~= width or width <= 0
+        or width == math.huge then
+        return nil
+    end
+    return width
+end
+
+-- A face the client cannot load or a probe it cannot measure is no evidence: the face is
+-- worn, and a refused file falls through at the dress as it always did.
+hostFaceTooWide = function(path, flags)
+    local own = shippedFace("regular") or probePath(TEXT_FACE)
+    if own == nil or own == path then return false end
+    local theirs, ours = faceWidth(path, flags), faceWidth(own, "")
+    if theirs == nil or ours == nil then return false end
+    return theirs / ours > Theme.HOST_FACE_WIDEST
+end
+
 local function probeObject(names)
     for i = 1, #names do
         local object = _G[names[i]]
@@ -1144,10 +1201,49 @@ function Theme.physicalPixels(token)
     return SIZES[entry.step] * uiScale() * clientScale() * physicalRatio()
 end
 
+-- A TREE OF OURS HELD BY A CLIENT'S WINDOW (the auction pane, in the house) renders at that
+-- window's effective scale, a window mover's included, never at the scale the player set
+-- for ours: the legible floor of the text under it reads the holder.
+local scaleHolders = { frames = setmetatable({}, { __mode = "k" }), count = 0,
+    placed = setmetatable({}, { __mode = "k" }) }
+
+-- Make `frame` the scale the text under it is measured at, or let it go with `on` false.
+-- Set before anything under it is dressed, or follow with Theme.Rescope. Answers whether
+-- that changed anything.
+function Theme.SetScaleHolder(frame, on)
+    if type(frame) ~= "table" then return false end
+    on = on ~= false
+    if (scaleHolders.frames[frame] == true) == on then return false end
+    scaleHolders.frames[frame] = on or nil
+    scaleHolders.count = scaleHolders.count + (on and 1 or -1)
+    return true
+end
+
+-- The effective scale of the holder over `region`, or nil outside every holder.
+local function holderScale(region)
+    if scaleHolders.count == 0 then return nil end
+    local node, depth = region, 0
+    while node ~= nil and depth < 64 do
+        if scaleHolders.frames[node] then
+            local get = node.GetEffectiveScale
+            if type(get) ~= "function" then return nil end
+            local ok, scale = pcall(get, node)
+            if not ok or type(scale) ~= "number" or scale ~= scale or scale <= 0
+                or scale == math.huge then
+                return nil
+            end
+            return scale
+        end
+        node, depth = hueScope.parent(node), depth + 1
+    end
+    return nil
+end
+
 -- BELOW THE LEGIBLE FLOOR THE TYPE STEP RISES, never the window scale the player set.
-local function legibleStep(entry)
+-- `scale` is a holder's effective scale, which stands in for the window's and the client's.
+local function legibleStep(entry, scale)
     local step = entry.step
-    local toPixels = uiScale() * clientScale() * physicalRatio()
+    local toPixels = (scale or uiScale() * clientScale()) * physicalRatio()
     while SIZES[step] * toPixels < MIN_LEGIBLE_PIXELS and STEP_UP[step] ~= step do
         step = STEP_UP[step]
     end
@@ -1175,11 +1271,12 @@ end
 -- rungs offer: the rung for a string in a script neither of those files carries (a
 -- Cyrillic character or realm name on a Western client), which the kit's text sink
 -- detects per region (UI/Widgets.lua applyText) and Theme.SetClientFace applies.
-function Theme.font(token, clientFace)
+-- `scale` is the effective scale of a scale holder the text stands under (nil for none).
+function Theme.font(token, clientFace, scale)
     local requested = (type(token) == "string" and FONTS[token]) and token
         or DEFAULT_FONT_TOKEN
     local entry = FONTS[requested]
-    local step = legibleStep(entry)
+    local step = legibleStep(entry, scale)
     local object, objectName = probeObject(entry.objects)
     local path, face = nil, nil
     if clientFace ~= true then
@@ -1280,7 +1377,8 @@ applyFont = function(region, token, clientFace)
         dressed[region] = token
         clientFaced[region] = clientFace or nil
     end
-    local descriptor = Theme.font(token, clientFace)
+    local scale = holderScale(region)
+    local descriptor = Theme.font(token, clientFace, scale)
     local refusedNow = false
     local arm = nil
     if type(region.SetFont) == "function" then
@@ -1301,7 +1399,7 @@ applyFont = function(region, token, clientFace)
             refusedFaces[path] = true
             refusedNow = true
             if descriptor.face == "shipped" then note(FALLBACK_FONT) end
-            descriptor = Theme.font(token, clientFace)
+            descriptor = Theme.font(token, clientFace, scale)
         end
     end
     if arm ~= nil then
@@ -1862,6 +1960,12 @@ end
 -- only records where it is drawn. Answers whether it repainted.
 function Theme.Rescope(root)
     if type(root) ~= "table" then return false end
+    -- A tree whose holder's scale is not the one it was last placed at (a window mover
+    -- rescaled the holder, or the tree moved in or out of it) takes its type steps again.
+    local scale = holderScale(root) or false
+    local placed = scaleHolders.placed[root]
+    scaleHolders.placed[root] = scale
+    if placed ~= nil and placed ~= scale then Theme.Reapply() end
     local now = hueScope.count > 0 and hueScope.walk(root) or false
     local was = hueScope.painted[root]
     hueScope.painted[root] = now

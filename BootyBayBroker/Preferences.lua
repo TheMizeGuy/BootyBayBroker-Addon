@@ -523,7 +523,9 @@ declare({
 })
 
 -- How sure an estimate must be for the sold per day row to draw it: one switch a
--- confidence, all on until switched off, the three on one line under that row's switch.
+-- confidence, all on until switched off, the three on one line under that row's switch,
+-- offered where a delivery names a confidence (Tooltip.lua TooltipSoldTiersOffered: WoW
+-- Forever).
 local SOLD_TIERS = {
     { id = "high", field = "soldHigh",
         text = function() return label("PREF_TOOLTIP_SOLD_HIGH", "High") end },
@@ -538,7 +540,9 @@ for index, tier in ipairs(SOLD_TIERS) do
         id = "tooltip.sold." .. tier.id, page = "game", group = "tooltip", kind = "toggle",
         default = true, needs = "tooltip.sold", apply = refillPinned,
         beside = index > 1 and "tooltip.sold." .. SOLD_TIERS[1].id or nil,
-        offered = function(self) return self:PreferenceOffered("tooltip.sold") end,
+        offered = function(self)
+            return self:PreferenceOffered("tooltip.sold") and answers(self, "TooltipSoldTiersOffered")
+        end,
         label = function() return label("PREF_TOOLTIP_SOLD_TIER_LABEL", "Confidence") end,
         text = tier.text,
         hint = function()
@@ -547,11 +551,19 @@ for index, tier in ipairs(SOLD_TIERS) do
     }, cell("tooltip", tier.field))
 end
 
+-- The line the range and Seen stand on: the confidence line where its switches are offered,
+-- else the range's own in its place. The page reads `beside` as declared, so it is the
+-- client's at load.
+local TIER_LINE = (function()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and version == "forever"
+end)() and "tooltip.sold." .. SOLD_TIERS[1].id or nil
+
 -- The estimate's range beside it ("120 (80-200)"), off until asked for, on the confidence
--- line after its three switches.
+-- line after its three switches, or on Retail on a row of its own in that line's place.
 declare({
     id = "tooltip.sold.range", page = "game", group = "tooltip", kind = "toggle",
-    default = false, needs = "tooltip.sold", beside = "tooltip.sold." .. SOLD_TIERS[1].id,
+    default = false, needs = "tooltip.sold", beside = TIER_LINE,
     apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip.sold") end,
     label = function() return label("PREF_TOOLTIP_SOLD_RANGE_LABEL", "Range") end,
@@ -650,12 +662,12 @@ declare({
 -- The tooltip's row for what the auction house showed the player this session or a
 -- page-by-page scan read (Tooltip.lua TooltipSeenOffered: Retail and WoW Forever), on until
 -- switched off, under the min buyout's switch: the row is a min buyout and hides with it. Drawn on the confidence line,
--- after its range: the In game tab has no row to spare, and a line that holds one other
--- switch keeps it in the tab's one second column. The cell declares no AceDB default, so
+-- after its range, or on Retail on the range's line: the In game tab has no row to spare, and a
+-- line that holds one other switch keeps it in the tab's one second column. The cell declares no AceDB default, so
 -- Restore defaults clears it rather than writing one.
 declare({
     id = "tooltip.seen", page = "game", group = "tooltip", kind = "toggle", default = true,
-    needs = "tooltip.buyout", beside = "tooltip.sold.high", apply = refillPinned,
+    needs = "tooltip.buyout", beside = TIER_LINE or "tooltip.sold.range", apply = refillPinned,
     offered = function(self)
         return self:PreferenceOffered("tooltip.buyout") and answers(self, "TooltipSeenOffered")
     end,

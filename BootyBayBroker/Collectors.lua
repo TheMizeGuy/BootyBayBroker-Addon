@@ -439,14 +439,20 @@ local function payloadLanesClosedText(self)
     if localOnly ~= "" and self:CharacterCollectionConsented() then
         return (localOnly:gsub("^%s+", ""))
     end
-    -- Rungs 2 and 3: a missing policy (an overwritten AppData.lua) is told apart from a
-    -- switch that is off. The capability qualifier rides either.
-    local closed = self:CollectionPolicyUnwritten()
-        and BBB.LocaleLabel("CMD_CHAR_POLICY_UNWRITTEN",
+    -- Rungs 2 and 3: a missing policy (an overwritten AppData.lua, or a desktop app never
+    -- signed in, which waits on its sign-in) is told apart from a switch that is off. The
+    -- capability qualifier rides either.
+    local closed
+    if not self:CollectionPolicyUnwritten() then
+        closed = BBB.LocaleLabel("CMD_CHAR_SYNC_OFF",
+            "Character sync is off. Enable it in the BootyBayBroker desktop app, then /reload.")
+    elseif type(self.AppNotSignedIn) == "function" and self:AppNotSignedIn() then
+        closed = self:PolicyUnwrittenText() .. "."
+    else
+        closed = BBB.LocaleLabel("CMD_CHAR_POLICY_UNWRITTEN",
             "The desktop app has not written its settings to this install yet (an addon manager"
             .. " may have replaced AppData.lua). /reload after the desktop app's next sync.")
-        or BBB.LocaleLabel("CMD_CHAR_SYNC_OFF",
-            "Character sync is off. Enable it in the BootyBayBroker desktop app, then /reload.")
+    end
     return closed .. localOnly
 end
 
@@ -695,10 +701,7 @@ function BBB:PrintBmahStatus()
                 "Black Market data is recorded only when the desktop app is in use, and"
                 .. " this install runs without it."))
         elseif not self:MarketCollectionConsented() and self:CollectionPolicyUnwritten() then
-            self:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                "The desktop app has not written its settings to this install yet (an addon manager"
-                .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
-                .. ".")
+            self:Print(self:PolicyUnwrittenText() .. ".")
         elseif not self:MarketCollectionConsented() then
             -- The shared value carries no period; chat sentences add their own.
             self:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",

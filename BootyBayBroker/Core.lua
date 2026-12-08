@@ -81,10 +81,11 @@ local DB_DEFAULTS = {
         exports = {},
         -- A standalone install's own sweep summaries (ScanStore.lua's LOCAL_SCAN_STORE),
         -- never read by the helper. Declared so AceDB's logout sweep manages it (see
-        -- `locations`); cleared with the exports by a market revocation.
+        -- `locations`); a market revocation keeps it, as it keeps every store that stays
+        -- on this computer.
         localScanPrices = {},
         -- The Scan tab's page-by-page readings (BrowseWalk.lua), for the item tooltip alone;
-        -- never read by the helper. Cleared with the local store by a market revocation.
+        -- never read by the helper. Kept by a market revocation, as the local store is.
         pageScan = {},
         -- Realm registry: which region/realm/faction/version this account plays, so
         -- the desktop helper pulls the right price keys. Written on PLAYER_LOGIN.
@@ -112,15 +113,22 @@ function BBB:ApplyCollectionPolicy()
     -- AppData.lua ran as addon Lua before this, so `appInfo` may be anything.
     if type(self.appInfo) ~= "table" then return end
     if self.appInfo.marketCollectionEnabled == false then
+        -- Only what the desktop app uploads: the player's own readings (localScanPrices,
+        -- pageScan) never leave this computer, so a revocation keeps them.
         self.db.global.exports = {}
-        -- A revocation closes the scan-fresh source too.
-        self.db.global.localScanPrices = {}
-        self.db.global.pageScan = {}
         self.db.global.bmah = {}
         -- The realm registry is market-lane data (it plans which price keys to pull).
         self.db.global.realms = {}
-        -- The scanner's per-visit record names the market and how much of it was read.
-        self.db.global.scanner = nil
+        -- The scanner's visit and eviction records name the market and how much of it was
+        -- read; the account's whole-market allowance stamps are the server's window, which
+        -- the next read must still wait out.
+        local scanner = self.db.global.scanner
+        if type(scanner) == "table" then
+            scanner.lastVisit = nil
+            scanner.lastEviction = nil
+        else
+            self.db.global.scanner = nil
+        end
     end
     if self.appInfo.characterCollectionEnabled == false then
         -- GlobalTable resets a corrupt scalar before the pairs() loop (see Bridge.lua).
@@ -401,11 +409,16 @@ local realmEdge = { realm = nil, settling = 0, owed = false }
 
 -- What the login's loading screen captures, captured again for a realm named after it (the
 -- roster row, the gold hour, the location record): each collector's own entering-world
--- handler, behind its own consent gate, where this enable cycle wired it.
+-- handler, behind its own consent gate, where this enable cycle wired it. The edge is no
+-- world entry: Inventory and Locations hear a word of their own, which leaves a bank or
+-- mailbox standing open believed open.
 realmEdge.captures = {
-    { seam = "gold", handler = "OnGoldEvent" },                    -- Gold.lua
-    { seam = "inventory", handler = "OnInventoryEnteringWorld" },  -- Inventory.lua
-    { seam = "locations", handler = "OnLocationsEnteringWorld" },  -- Locations.lua
+    { seam = "gold", handler = "OnGoldEvent",                     -- Gold.lua
+      event = "PLAYER_ENTERING_WORLD" },
+    { seam = "inventory", handler = "OnInventoryEnteringWorld",   -- Inventory.lua
+      event = "BBB_REALM_SETTLED" },
+    { seam = "locations", handler = "OnLocationsEnteringWorld",   -- Locations.lua
+      event = "BBB_REALM_SETTLED" },
 }
 
 local function realmSettledHook()
@@ -415,7 +428,7 @@ local function realmSettledHook()
     for _, capture in ipairs(realmEdge.captures) do
         local run = BBB[capture.handler]
         if not inScreen and wiredSeams[capture.seam] and type(run) == "function" then
-            pcall(run, BBB, "PLAYER_ENTERING_WORLD")
+            pcall(run, BBB, capture.event)
         end
     end
     -- The account file's record of how the identity stands (Notices.lua), said nothing: an
@@ -992,22 +1005,6 @@ local function emptyDeliveryText(self)
     return BBB.LocaleLabel("CMD_STATUS_PRICES_EMPTY", " — nothing yet; /reload when it lands")
 end
 
--- The wait an unwritten policy names. A desktop app never signed in writes a sequenced
--- policy with no generation and no lane key: its wait is the player's sign-in, not a sync
--- an addon manager's copy of AppData.lua held back.
-local function policyUnwrittenText(self)
-    local p = self.appInfo
-    local sequence = type(p) == "table" and p.policySequence or nil
-    if type(sequence) == "number" and sequence >= 1 and sequence < 2 ^ 53
-        and sequence == math.floor(sequence) then
-        return BBB.LocaleLabel("STATUS_POLICY_NOT_SIGNED_IN",
-            "The desktop app has not been signed in yet; sign in to it, then /reload")
-    end
-    return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-        "The desktop app has not written its settings to this install yet (an addon manager"
-        .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
-end
-
 -- The one closed collection axis worth naming, or nil when nothing blocks collection;
 -- shared by /bbb status and AuctionTab.lua. The rungs are alternatives, in order. The
 -- printed data key keeps GetRegionKey's display fallback while every lane keys off the
@@ -1042,7 +1039,7 @@ function BBB:CollectionStatusText()
         -- nil here, and callers render StandaloneStatusText. An AppData.lua carrying no
         -- policy at all (an addon manager's clean copy) means a wait, not "sign in".
         if self:IsStandalone() then return nil end
-        if self:CollectionPolicyUnwritten() then return policyUnwrittenText(self), "policy_unwritten" end
+        if self:CollectionPolicyUnwritten() then return self:PolicyUnwrittenText(), "policy_unwritten" end
         -- One sentence for all three axes. The market lane has no switch, and is closed
         -- both while the app is signed out and while it holds its one-time Continue /
         -- Sign out screen, so the instruction is the one true of both.
@@ -1334,8 +1331,9 @@ function BBB:ScanStatusText()
     -- A standalone install's lane is open for its own prices (ScanSweepAllowed).
     if not self:MarketCollectionConsented() and not self:IsStandalone() then
         -- An addon manager's placeholder AppData.lua leaves sharing ON in the app, so
-        -- "turn it on" would be false advice; name the wait for the helper's repair.
-        if self:CollectionPolicyUnwritten() then return policyUnwrittenText(self) end
+        -- "turn it on" would be false advice; name the wait for the helper's repair, or the
+        -- sign-in an app never signed in is waiting for.
+        if self:CollectionPolicyUnwritten() then return self:PolicyUnwrittenText() end
         return BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
             "Auction scans are not collected; open the BootyBayBroker"
             .. " desktop app and follow its prompts, then /reload")
@@ -1473,6 +1471,13 @@ local function replicateVisitText(self, visit)
         else
             word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NO_ANSWER", "not answered")
         end
+    elseif visit.priced == "whole"
+        and (visit.withheldItems == nil or shareCount(visit.withheldItems) == 0) then
+        -- Every listing read and every item priced, however few rows the upload carries.
+        word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_COMPLETE", "complete")
+    elseif visit.priced == "whole" then
+        -- Items withheld, or a count of them that cannot be read.
+        word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_INCOMPLETE", "incomplete")
     elseif reason == "replicate-complete" then
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_COMPLETE", "complete")
     elseif reason == "replicate-row-cap" or reason == "replicate-unresolved" then
@@ -1499,10 +1504,19 @@ local function replicateVisitText(self, visit)
     else
         segments[1] = BBB.LocaleLabel("CMD_STATUS_REPLICATE_LAST_UNNAMED", "last scan")
     end
-    -- What reached the export against what the client advertised, when both read; the
-    -- banked count alone otherwise.
+    -- A whole read counts the listings read, and the rows the desktop app's copy carries
+    -- where it holds fewer. Otherwise what reached the export against what the client
+    -- advertised, when both read; the banked count alone otherwise.
     local banked, seen = shareCount(visit.rowsBanked), shareCount(visit.listingsSeen)
-    if banked and seen then
+    local read, shared = shareCount(visit.listingsRead), shareCount(visit.sharedRows)
+    if visit.priced == "whole" and read and self:ListingPhrase(read) then
+        segments[#segments + 1] = BBB.FormatLabel("CMD_STATUS_REPLICATE_READ", "%s read",
+            self:ListingPhrase(read))
+        if shared and shared < read then
+            segments[#segments + 1] = BBB.FormatLabel("CMD_STATUS_REPLICATE_SHARED",
+                "%s in the shared copy", groupDigits(shared))
+        end
+    elseif banked and seen then
         segments[#segments + 1] = BBB.FormatLabel("CMD_STATUS_REPLICATE_ROWS_OF",
             "%s of %s listings", groupDigits(banked), groupDigits(seen))
     elseif banked then
@@ -1861,6 +1875,20 @@ function BBB:ScanOutcomeText(outcome)
         -- The market lane refused what the visit read.
         return BBB.LocaleLabel("OUTCOME_SWEEP_FAILED", "scan failed: nothing was saved")
     end
+    -- The replicate lane's whole read, stored: complete with the listings it read, however
+    -- few rows the upload carries, or the Scan tab's account of the items the game never
+    -- loaded. No legacy lane sets `priced`.
+    local read = outcome.stored and outcome.priced == "whole" and shareCount(outcome.read)
+    if read and read > 0 then
+        local withheld = shareCount(outcome.withheld) or 0
+        if withheld == 0 then
+            return BBB.FormatLabel("OUTCOME_COMPLETE", "scan complete: %s captured",
+                self:ListingPhrase(read))
+        end
+        return BBB.FormatLabel("OUTCOME_ITEMS_UNREAD",
+            "scan read %s, priced all but %s the game did not load", self:ListingPhrase(read),
+            self:ItemCountPhrase(withheld))
+    end
     local rows = shareCount(outcome.rows)
     -- A count this file will not measure with is a corrupted record, not a state:
     -- say nothing rather than render a sentence around it.
@@ -1949,10 +1977,22 @@ function BBB:ScanCaptureText(outcome)
     -- The caller's record; a raise here would come out of a bare C_Timer closure.
     if type(outcome) ~= "table" then return nil end
     if not outcome.stored then return nil end
+    local hint = self:ScanSyncHintText()
+    -- The replicate lane's whole read (ScanOutcomeText's rung).
+    local read = outcome.priced == "whole" and shareCount(outcome.read)
+    if read and read > 0 then
+        local withheld = shareCount(outcome.withheld) or 0
+        if withheld == 0 then
+            return BBB.FormatLabel("SCANMSG_CAPTURE_COMPLETE", "Scan complete: %s. %s",
+                self:ListingPhrase(read), hint)
+        end
+        return BBB.FormatLabel("SCANMSG_CAPTURE_ITEMS_UNREAD",
+            "Scan read %s, priced all but %s the game did not load. %s",
+            self:ListingPhrase(read), self:ItemCountPhrase(withheld), hint)
+    end
     local rows = shareCount(outcome.rows)
     if not rows or rows == 0 then return nil end
     local captured = self:ListingPhrase(rows)
-    local hint = self:ScanSyncHintText()
     if capturedEverything(outcome) then
         return BBB.FormatLabel("SCANMSG_CAPTURE_COMPLETE", "Scan complete: %s. %s", captured, hint)
     end
@@ -2452,8 +2492,18 @@ end
 -- The same sentence for a store scoped by MARKET (`<Realm>-<Faction>` on every flavor:
 -- MailAdapter.lua's allowScope, Logistics.lua's ignoredScope) rather than by price
 -- pool, so a read-out never names a wider scope than its store. Falls back to the
--- store's own key.
+-- store's own key. A store keyed by the known market (IdentityRepair.lua's
+-- KnownMarketKey) has none while none is known, so none is named: the realm where it
+-- reads, else that it is unknown.
 local function displayMarketKey(self)
+    if type(self.KnownMarketKey) == "function" then
+        local okMarket, knownMarket = pcall(self.KnownMarketKey, self)
+        if okMarket and knownMarket == nil then
+            local okRealm, knownRealm = pcall(self.GetKnownRealmName, self)
+            if okRealm and knownRealm ~= nil then return displayRealmName(self) or knownRealm end
+            return BBB.LocaleLabel("STATUS_REALM_UNKNOWN", "realm unknown")
+        end
+    end
     local name = displayRealmName(self)
     if not name then return self:GetMarketKey() end
     return name .. "-" .. self:GetFactionKey()
@@ -2514,8 +2564,11 @@ local function autoscanLine(self, enabled, origin)
     -- sweep without consent.
     if enabled and not self:ScanSweepAllowed() then
         -- Turning the switch on cannot start a crawl the seam stops, so say what is
-        -- missing (an unwritten policy is a wait for the sync).
-        if self:CollectionPolicyUnwritten() then
+        -- missing (an unwritten policy is a wait for the sync, or for the sign-in of a
+        -- desktop app never signed in).
+        if self:AppNotSignedIn() then
+            line = line .. ". " .. self:PolicyUnwrittenText()
+        elseif self:CollectionPolicyUnwritten() then
             line = line .. BBB.LocaleLabel("CMD_AUTOSCAN_POLICY_UNWRITTEN",
                 " — nothing is scanned until you /reload after the desktop app's next sync")
         else
@@ -2617,12 +2670,12 @@ local function ledgerLines(self)
             moneyText(self, summary.fees), moneyText(self, summary.net))
     end
 
-    -- A standalone install's rows live in a local store nothing uploads and nothing
+    -- With no generation in force the rows live in a local store nothing uploads and nothing
     -- drops for room, so it prints the Ledger footer's own count and refusal sentences.
-    local standalone = state.standalone == true
+    local localOnly = state.localOnly == true
     -- Singular at one, each count its own phrase (BBB:ListingPhrase's rule).
     local rows, days = countOf(state.rows), countOf(state.retainDays)
-    if standalone then
+    if localOnly then
         local capacity = countOf(state.localCapacity or state.capacity)
         lines[#lines + 1] = rows == 1
             and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_ONE",
@@ -2631,6 +2684,13 @@ local function ledgerLines(self)
             or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_MANY",
                 "%d rows of %d kept on this computer. Rows older than %d days are removed.",
                 rows, capacity, days)
+        -- The generation's rows, which the figures above sum too.
+        local history = countOf(state.priorRows)
+        if history > 0 then
+            lines[#lines + 1] = BBB.FormatLabel("UI_LEDGER_FOOTER_APP_HISTORY",
+                "Rows recorded while the desktop app was connected also stay on this computer: %d.",
+                history)
+        end
         -- The one loss a full local store has: the rows it refused.
         local refused = countOf(state.localRefused)
         if refused > 0 then
@@ -2746,27 +2806,14 @@ local function ledgerLines(self)
             "Transaction recording is switched off, so nothing new is written.")
     end
 
-    -- Standalone mode has no transaction lane and no app to turn one on in: the line
-    -- says the addon runs on its own and shares nothing, and only while it records.
-    if standalone then
-        if state.enabled == true then
+    -- The local store has no transaction lane to name: a standalone install says it runs
+    -- on its own and shares nothing, and only while it records.
+    if localOnly then
+        if state.standalone == true and state.enabled == true then
             lines[#lines + 1] = BBB.LocaleLabel("UI_LEDGER_FOOTER_STANDALONE",
                 "Running without the desktop app: nothing is shared.")
         end
         return lines
-    end
-
-    -- Recording on with nowhere for a row to land (Ledger.lua LedgerDestination): an
-    -- install a desktop app wrote before, whose policy is not loaded now, records
-    -- nothing, so no consent line may describe entries that are not being made.
-    if state.enabled == true and type(self.LedgerDestination) == "function" then
-        local okWhere, where = pcall(self.LedgerDestination, self)
-        if okWhere and where == nil then
-            lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_UNRECORDED",
-                "Nothing new is recorded here until the desktop app's next sync and a"
-                .. " /reload.")
-            return lines
-        end
     end
 
     -- Three consent states: LedgerSyncAllowed is feature-detected and fails closed; an
@@ -4685,7 +4732,15 @@ function slash.logisticsAllow(self, verb, nameArg, ctx)
                 "%s is already on this realm's mail list.", shown))
         else
             local okAdd, added, why = pcall(self.AllowMailRecipient, self, shown)
-            if okAdd and added then
+            if okAdd and added and why == "already" then
+                self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_ALREADY",
+                    "%s is already on this realm's mail list.", shown))
+            elseif okAdd and added and why == "session" then
+                -- Held while no realm reads: gone at logout unless one reads first.
+                self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_SESSION",
+                    "%s may be offered as a mail recipient this session; it is saved once this realm can be read.",
+                    shown))
+            elseif okAdd and added then
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_ADDED",
                     "%s may now be offered as a mail recipient.", shown))
             elseif okAdd and why == "full" then

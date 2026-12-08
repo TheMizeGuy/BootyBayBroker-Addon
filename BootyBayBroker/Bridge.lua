@@ -29,6 +29,16 @@ local priceIndex = {}
 -- and Core:OnEnable releases the rest through SettlePrices once identity is stable.
 local pendingPrices = {}
 local pendingAppInfo = nil
+-- True while ResolveAppInfoPolicy applies that queue (an apply that raises leaves it set).
+local appInfoDraining = false
+
+-- The login file's line for a key while it waits undecoded and carries a market-value-by-day
+-- table, the string pendingPrices holds until a live slot's line, which never carries the
+-- table, replaces it there. resolvePending decodes it first when that slot's line is the first
+-- this key decodes, so the slot's line keeps its by-day lines. Released with its key's pending
+-- line (decoded, a later login line, a settle's release, a withdrawal), and never kept while the
+-- kill switch is off.
+local loginPrices = {}
 
 local function validSafeInteger(n)
     return type(n) == "number" and n > 0 and n < 2 ^ 53 and n == math.floor(n)
@@ -282,8 +292,8 @@ local function priceBucket(payload, resident, text)
         if type(payload.marketByDay) == "table" then
             byDay, byDayEnd = payload.marketByDay, payload.marketByDayEnd
         elseif payload.marketByDay == nil and resident then
+            -- No live slot carries the table, so keeping the resident's costs no wholeness.
             byDay, byDayEnd = resident.marketByDay, resident.marketByDayEnd
-            carried = byDay ~= nil
         end
         if type(payload.variants) == "table" then
             variants, variantMemo = payload.variants, {}
@@ -295,13 +305,14 @@ local function priceBucket(payload, resident, text)
             -- realm's resident tables; each variant figure is dated by its own instant.
             variants, variantMemo = resident.variants, resident.variantMemo
             lastSeen, lastSeenMemo = resident.variantsLastSeen, resident.lastSeenMemo
-            carried = carried or variants ~= nil or lastSeen ~= nil
+            carried = variants ~= nil or lastSeen ~= nil
         end
     end
     return {
         downloadTime = payload.downloadTime,
-        -- Every table here is one delivered line's own (live.resident holds a slot's line
-        -- only over such a bucket): false for a paste, and wherever tables were carried over.
+        -- Every table here but the by-day lines is one delivered line's own (live.resident
+        -- holds a slot's line only over such a bucket): false for a paste, and wherever
+        -- variant tables were carried over.
         wholeLine = text == true and not carried,
         -- When the MARKET was observed (downloadTime is when the desktop fetched it).
         -- Per chunk: the server's max(captured_at) over the rows served, so the age of
@@ -346,14 +357,8 @@ local function applyPrices(key, payload, text)
     priceIndex[key] = priceBucket(payload, priceIndex[key], text)
 end
 
--- Decode and index the pending chunk for `key`, if any. Returns the bucket or nil.
--- The chunk is released either way, so a chunk that cannot be read is not retried
--- on every subsequent hover.
-local function resolvePending(self, key)
-    if type(key) ~= "string" then return nil end
-    local chunk = pendingPrices[key]
-    if chunk == nil then return nil end
-    pendingPrices[key] = nil
+-- Decode and index one chunk for `key`. Returns the bucket or nil.
+local function decodeChunk(self, key, chunk)
     local payload, fault = chunk, nil
     if type(chunk) == "string" then payload, fault = loadDataChunk(chunk) end
     if fault then
@@ -382,6 +387,23 @@ local function resolvePending(self, key)
         return nil
     end
     return priceIndex[key]
+end
+
+-- Decode and index the pending chunk for `key`, if any. Returns the bucket or nil.
+-- The chunk is released either way, so a chunk that cannot be read is not retried
+-- on every subsequent hover.
+local function resolvePending(self, key)
+    if type(key) ~= "string" then return nil end
+    local chunk = pendingPrices[key]
+    if chunk == nil then return nil end
+    pendingPrices[key] = nil
+    local login = loginPrices[key]
+    loginPrices[key] = nil
+    if login ~= nil and login ~= chunk and priceIndex[key] == nil
+        and self.IN_GAME_PRICE_DELIVERY_ENABLED then
+        decodeChunk(self, key, login)
+    end
+    return decodeChunk(self, key, chunk)
 end
 
 local function readDbGlobal(db)
@@ -440,6 +462,15 @@ local function appInfoSemanticTuple(payload)
         tuple.itemHistorySyncEnabled = payload.itemHistorySyncEnabled
     end
     return tuple
+end
+
+-- No generation and no lane key: a payload that carries no policy (the packaged placeholder).
+local function carriesNoPolicy(payload)
+    if payload.collectionGeneration ~= nil then return false end
+    for key, value in pairs(appInfoSemanticTuple(payload)) do
+        if key ~= "tupleVersion" and key ~= "rule" and value ~= nil then return false end
+    end
+    return true
 end
 
 -- A tuple persisted before the version field existed was built from a four-field
@@ -685,11 +716,21 @@ function BBB:AppInfoRefusal()
     return appInfoRefusal
 end
 
+-- Whether the AppData.lua this session read is the packaged placeholder refused over the
+-- floor the desktop app left (an addon manager put it back): the app's own file was
+-- replaced, and its lanes stay shut until it writes the file again and the player reloads.
+function BBB:AppDataReplaced()
+    return appInfoRefusal == "unsequenced" and unsequencedBare == true
+end
+
 -- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua), the
 -- sightings capture (Sightings.lua) and the world-facts capture (WorldFacts.lua), which
 -- listen for their events only while armed, and holds a whole-market read and a page-by-page
 -- walk under way to the lane as it now stands (ReplicateScan.lua, BrowseWalk.lua).
 local function appInfoAccepted(self)
+    -- A policy accepted ends a replaced settings file's episode (Notices.lua).
+    local g = appInfoStore(self)
+    if g then g.appDataReplacedSaid = nil end
     for _, name in ipairs({ "ItemFlowPolicyChanged", "SightingsPolicyChanged",
         "WorldFactsPolicyChanged", "ReplicateLaneMoved", "BrowseWalkLaneMoved" }) do
         local changed = self[name]
@@ -701,7 +742,7 @@ end
 -- policy accepted outside a live receive, or in a receive refused after it). The login and
 -- LiveResettle carry out their own, for the policy a whole batch settled on, and tell the
 -- price surfaces; a refused receive whose policy moved tells them here (`tell`), since a
--- revocation clears the exports and the local scan prices.
+-- revocation clears the exports.
 local function carryOutPolicy(self, tell)
     if pendingAppInfo ~= nil or rawget(self, "db") == nil then return end
     local apply = self.ApplyCollectionPolicy
@@ -787,12 +828,7 @@ local function applyAppInfo(self, payload)
 
     if sequence == nil then
         if hasFloor then
-            unsequencedBare = payload.collectionGeneration == nil
-            for key, value in pairs(appInfoSemanticTuple(payload)) do
-                if key ~= "tupleVersion" and key ~= "rule" and value ~= nil then
-                    unsequencedBare = false
-                end
-            end
+            unsequencedBare = carriesNoPolicy(payload)
             return refuseAppInfo("unsequenced")
         end
         self.appInfo = payload
@@ -903,9 +939,10 @@ function live.headOf(chunk)
 end
 
 -- Whether a live slot's line for `key` is the delivery already resident there, on Retail
--- and WoW Forever: the resident chunk is one whole delivered line, the slot's head names its
--- own kind, download stamp, observation instant and window end, and nothing newer waits
--- undecoded, so decoding it again would change nothing.
+-- and WoW Forever: the resident chunk is one whole delivered line (its by-day lines may be
+-- an earlier line's, which no slot carries), the slot's head names its own kind, download
+-- stamp, observation instant and window end, and nothing newer waits undecoded, so
+-- decoding it again would change nothing.
 function live.resident(self, key, chunk)
     local bucket = key ~= nil and priceIndex[key] or nil
     if type(bucket) ~= "table" or bucket.wholeLine ~= true or pendingPrices[key] ~= nil then
@@ -982,6 +1019,9 @@ local function applyData(self, dataType, key, chunk)
                 live.receive.prices[key] = chunk
             else
                 pendingPrices[key] = chunk
+                -- The login file's line (a paste hands over a table).
+                loginPrices[key] = self.IN_GAME_PRICE_DELIVERY_ENABLED and type(chunk) == "string"
+                    and chunk:find("marketByDay=", 1, true) and chunk or nil
                 live.arrivals.PRICES = true
             end
         end
@@ -1069,9 +1109,11 @@ function BBB:ResolveAppInfoPolicy()
     if pendingAppInfo == nil then return end
     local queue = pendingAppInfo
     pendingAppInfo = nil
+    appInfoDraining = true
     for _, payload in ipairs(queue) do
         applyAppInfo(self, payload)
     end
+    appInfoDraining = false
 end
 
 -- Hold every chunk a live slot hands LoadData until `EndLiveReceive` (see `live`). A
@@ -1159,6 +1201,7 @@ function BBB:EndLiveReceive(discard)
         and (priceIndex[current] ~= nil or pendingPrices[current] ~= nil) then
         priceIndex[current] = nil
         pendingPrices[current] = nil
+        loginPrices[current] = nil
         anyPrices = true
     end
     if anyPrices then kinds[#kinds + 1] = "PRICES" end
@@ -1190,8 +1233,8 @@ end
 
 --- The install's region as the HELPER read it (`.build.info`, `APP_INFO.clientRegion`):
 --- "US", "EU" or nil. Install metadata, never authorization, and outside
---- appInfoSemanticTuple so naming or correcting it is not a new policy. Read only by
---- Constants.lua's Forever region fallback.
+--- appInfoSemanticTuple so naming or correcting it is not a new policy. Read by
+--- Constants.lua's WoW Forever region rule and /bbb probe.
 function BBB:HelperClientRegion()
     local p = policy(self)
     local region = p and p.clientRegion
@@ -1555,6 +1598,22 @@ function BBB:CollectionPolicyUnwritten()
         and p.localGoldCaptureEnabled == nil
 end
 
+--- Whether this session holds no collection policy for certain: the database is open and
+--- its policy floor absent or a whole number; no APP_INFO waits for it, is being applied or
+--- is held by a live slot; and the one in force is none or carries nothing (no sequence, no
+--- generation, no lane key, no region). Fails closed: a floor whose read raises raises here,
+--- and an apply that raised in the queue's drain leaves the session loaded. Constants.lua's
+--- WoW Forever region rule reads further only here.
+function BBB:CollectionPolicyAbsent()
+    if pendingAppInfo ~= nil or appInfoDraining or live.receive ~= nil then return false end
+    local g = appInfoStore(self)
+    if not g then return false end
+    local floor = g.appDataPolicySequenceFloor
+    if floor ~= nil and not validSafeInteger(floor) then return false end
+    local p = policy(self)
+    return p == nil or (p.policySequence == nil and p.clientRegion == nil and carriesNoPolicy(p))
+end
+
 -- Is this install running WITHOUT the desktop app (STANDALONE)? Only where no helper
 -- has EVER written: no policy (CollectionPolicyUnwritten) AND no
 -- appDataPolicySequenceFloor. The floor carries the weight: a hand-replaced install
@@ -1567,6 +1626,28 @@ function BBB:IsStandalone()
     local g = appInfoStore(self)
     if not g then return false end
     return g.appDataPolicySequenceFloor == nil
+end
+
+-- Is the policy in force the desktop app's own, accepted and sequenced, naming no generation
+-- and no lane: an app installed here that was never signed in? Nothing refused since.
+function BBB:AppNotSignedIn()
+    if appInfoRefusal ~= nil or not self:CollectionPolicyUnwritten() then return false end
+    local p = policy(self)
+    return p ~= nil and validSafeInteger(p.policySequence)
+end
+
+-- The sentence for a policy that grants and revokes nothing (CollectionPolicyUnwritten), on
+-- every surface that names it: the sign-in a desktop app never signed in waits on
+-- (AppNotSignedIn), or else the wait for the app to write its file again.
+function BBB:PolicyUnwrittenText()
+    local ok, notSignedIn = pcall(self.AppNotSignedIn, self)
+    if ok and notSignedIn == true then
+        return BBB.LocaleLabel("STATUS_POLICY_NOT_SIGNED_IN",
+            "The desktop app has not been signed in yet; sign in to it, then /reload")
+    end
+    return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
+        "The desktop app has not written its settings to this install yet (an addon manager"
+        .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
 end
 
 -- Does the game run on a Mac, where the desktop app does not? The client's IsMacClient,
@@ -1611,15 +1692,18 @@ end
 -- Do prices reach this install with no scan? Only on an install the desktop app writes
 -- (IsStandalone false) whose app says it delivers that way (HelperDeliveryWithoutScan), or
 -- on WoW Forever and Retail, whose delivery never needed a scan under any desktop app;
--- never on a market only the player's own sweep prices (LocalSweepOnlyMarket). The one
--- rule behind every sentence that tells the player the app delivers their prices, and the
--- automatic scan's default off Retail (AutoscanEnabled); elsewhere the player's own scan
+-- never on a market only the player's own sweep prices (LocalSweepOnlyMarket); and on WoW
+-- Forever only while a fresh delivery for this realm is held (FreshDeliveryHeld), since an
+-- app that is not signed in, or whose file an addon manager replaced, delivers nothing. The
+-- one rule behind every sentence that tells the player the app delivers their prices, and
+-- the automatic scan's default off Retail (AutoscanEnabled); elsewhere the player's own scan
 -- prices the realm, and on an older app's Classic install it still earns the window. Read
 -- at call time. An unreadable install answers false, so nothing promises a delivery it
 -- cannot vouch for.
 function BBB:PricesDeliveredWithoutScan()
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if not okVersion then return false end
     if not self:HelperDeliveryWithoutScan() then
-        local okVersion, version = pcall(self.GetGameVersion, self)
         if not (okVersion and (version == "forever" or version == "retail")) then
             return false
         end
@@ -1627,7 +1711,12 @@ function BBB:PricesDeliveredWithoutScan()
     local okLocal, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self)
     if okLocal and sweepsLocally == true then return false end
     local ok, alone = pcall(self.IsStandalone, self)
-    return ok and alone == false
+    if not (ok and alone == false) then return false end
+    if okVersion and version == "forever" then
+        local okHeld, held = pcall(self.FreshDeliveryHeld, self)
+        return okHeld and held == true
+    end
+    return true
 end
 
 -- Does the auction house get scanned on its own when it opens, and whose choice is that
@@ -1667,18 +1756,18 @@ function BBB:ScanCollectionAllowed(region)
     return self:MarketCollectionConsented() and self:IsScanUploadSupported(region)
 end
 
--- Is this a WoW Forever install the desktop app has written whose market lane it WITHHOLDS,
--- the key omitted (its token unavailable, no generation, a grant in flight, a lane never
--- decided, a desktop app never signed in, or an addon manager's placeholder over the floor; an
--- explicit sign-out writes false), on a market a consented install
--- would upload? Its sweeps are KEPT HERE: the local store alone, marked, never exported
--- (ReplicateScan.lua's kept visit, ScanStore.lua StoreExport). Every unknown answers false, a
--- raise included: a payload still queued, an unreadable store, policy or floor, a policy
--- refused for any reason but "unsequenced", a market key that is anything but absent. Where
--- the policy in force writes no lane, an accepted sequenced one (no generation and no lane
--- key: a desktop app that has granted and revoked nothing) opens it while nothing has been
--- refused since; else only the packaged placeholder refused over a valid floor does, where the
--- policy the floor recorded left the market absent or granted.
+-- Is this a WoW Forever install the desktop app has written whose market lane it does not
+-- grant: the key omitted (its token unavailable, no generation, a grant in flight, a lane never
+-- decided, a desktop app never signed in, or an addon manager's placeholder over the floor) or
+-- an explicit false (a sign-out or a withdrawal), on a market a consented install would upload?
+-- Its sweeps are KEPT HERE: the local store alone, marked, never exported (ReplicateScan.lua's
+-- kept visit, ScanStore.lua StoreExport). Every unknown answers false, a raise included: a
+-- payload still queued, an unreadable store, policy or floor, a policy refused for any reason
+-- but "unsequenced", a market key that is neither absent nor a boolean. Where the policy in
+-- force writes no lane, an accepted sequenced one (no generation and no lane key: a desktop app
+-- that has granted and revoked nothing) opens it while nothing has been refused since; else only
+-- the packaged placeholder refused over a valid floor does, where the policy the floor recorded
+-- left the market absent, granted or revoked.
 local function sweepKeptHere(self, region)
     if self:GetGameVersion() ~= "forever" or self:IsScanUploadSupported(region) ~= true then
         return false
@@ -1694,7 +1783,7 @@ local function sweepKeptHere(self, region)
     if self:MarketCollectionConsented() then return false end
     local p = policy(self)
     if not self:CollectionPolicyUnwritten() then
-        return p.marketCollectionEnabled == nil
+        return p.marketCollectionEnabled == nil or p.marketCollectionEnabled == false
     end
     if appInfoRefusal == nil and floor ~= nil and p ~= nil
         and validSafeInteger(p.policySequence) then
@@ -1706,7 +1795,7 @@ local function sweepKeptHere(self, region)
     local held = g.appDataPolicySemanticTuple
     if type(held) ~= "table" then return false end
     local market = held.marketCollectionEnabled
-    return market == nil or market == true
+    return market == nil or type(market) == "boolean"
 end
 
 function BBB:SweepKeptHere(region)
@@ -1718,20 +1807,16 @@ end
 -- sweep entry asks (Scanner.lua's automatic start, `/bbb scan` and retry;
 -- ReplicateScan.lua's visit and write). Disjoint ways in: a consented install sweeps
 -- for the upload (ScanCollectionAllowed), and a STANDALONE install, or a WoW Forever
--- install whose market lane the desktop app withholds (SweepKeptHere), sweeps for its
+-- install whose market lane the desktop app does not grant (SweepKeptHere), sweeps for its
 -- own prices into the local store the helper never reads. Each needs
 -- IsScanUploadSupported. A market with no scan lane, and a Retail market, sweep only into
--- that local store (Constants.lua LocalSweepOnlyMarket, RetailOwnScanMarket), unless the
--- desktop app's policy turns the market off: Core.lua ApplyCollectionPolicy clears that
--- store at every load under it, so a sweep there would be lost at the next /reload. What
--- a sweep may upload still asks ScanCollectionAllowed.
+-- that local store (Constants.lua LocalSweepOnlyMarket, RetailOwnScanMarket), whatever the
+-- desktop app's policy says: a revocation keeps that store (Core.lua ApplyCollectionPolicy).
+-- What a sweep may upload still asks ScanCollectionAllowed.
 function BBB:ScanSweepAllowed(region)
     if self:ScanCollectionAllowed(region) then return true end
     if self:SweepKeptHere(region) then return true end
-    if self:LocalSweepOnlyMarket(region) or self:RetailOwnScanMarket(region) then
-        local p = policy(self)
-        return not (p and p.marketCollectionEnabled == false)
-    end
+    if self:LocalSweepOnlyMarket(region) or self:RetailOwnScanMarket(region) then return true end
     return self:IsStandalone() and self:IsScanUploadSupported(region)
 end
 
@@ -2199,6 +2284,16 @@ function packagedPrices.unserved(self, key, now)
     return not packagedPrices.fresh(self, delivered, now)
 end
 
+--- Whether a fresh delivery from the desktop app is held for this realm's market now: the
+--- rule BootyBayBroker Data prices by (packagedPrices.unserved), read by the automatic
+--- scan's default on WoW Forever and by the own scan's window on Retail. False for a realm
+--- with no market key.
+function BBB:FreshDeliveryHeld()
+    local key = dataKey(self)
+    if key == nil then return false end
+    return not packagedPrices.unserved(self, key)
+end
+
 -- The folder this install asks for to price `key`, or nil: the kill switch, another edition,
 -- a key no house answers, a fresh delivery for that market.
 function packagedPrices.wanted(self, key)
@@ -2528,14 +2623,18 @@ function BBB:SettlePrices()
     if first then live.api.tell() end
     pcall(packagedPrices.settle, self, key)
     -- On WoW Forever this realm's other-ruleset twin survives: a ruleset corrected after
-    -- login re-settles under it (Core.lua ResetRulesetIdentity). At most one string.
-    local twin, held
+    -- login re-settles under it (Core.lua ResetRulesetIdentity). At most one string, and the
+    -- login line a live slot's line replaced there.
+    local twin, held, login
     if self:GetGameVersion() == "forever" then
         twin = key:match("^HC%-(.+)$") or ("HC-" .. key)
-        held = pendingPrices[twin]
+        held, login = pendingPrices[twin], loginPrices[twin]
     end
-    pendingPrices = {}
+    pendingPrices, loginPrices = {}, {}
     if held ~= nil then pendingPrices[twin] = held end
+    if held ~= nil and login ~= nil and self.IN_GAME_PRICE_DELIVERY_ENABLED then
+        loginPrices[twin] = login
+    end
 end
 
 --- Whether a read of this realm's prices now decodes nothing: this session's settle has run
@@ -3448,7 +3547,7 @@ end
 ---   the peer source left out: the min buyout the delivery and the player's own sweep
 ---   arbitrate, and the provenance of the figure that leads without a peer's. Another
 ---   player's figure is shown and named, never acted on, so a caller that moves money
----   reads these wherever `fromPeer` is true;
+---   reads these wherever `fromPeer` is true, or the quote they lead (OwnItemPriceQuote);
 --- * `rowSource` / `rowAsOf` — the delivered row's own provenance ("continuous" or
 ---   "delivered", and its stamp) whenever the bucket holds the row, whichever figure
 ---   leads: what `auctions` and `lastSeen` are dated by;
@@ -3673,6 +3772,30 @@ function BBB:ItemPriceQuote(itemId, into, variant)
         end
     end
     return quote
+end
+
+--- The same quote with other players' figures left out, for a caller whose figure moves money
+--- (a post price, a buy cap, a sale's verdict, the Sell slot's price): ItemPriceQuote's answer
+--- where no guildmate's or groupmate's scan leads it, else a copy whose min buyout, source,
+--- age and verdicts (`buyoutUnsupported`, `buyoutFarUnder`, `buyoutLevel`) are the `own*`
+--- half's, marked `peerLed`. Nil exactly where ItemPriceQuote is. `variant` is
+--- ItemPriceQuote's; `held`, optional: the quote ItemPriceQuote or ItemUnitValue already
+--- answered for the same item and variant, answered from instead of a second read.
+function BBB:OwnItemPriceQuote(itemId, variant, held)
+    local quote = held
+    if quote == nil then quote = self:ItemPriceQuote(itemId, nil, variant) end
+    if type(quote) ~= "table" or not quote.fromPeer then return quote end
+    local own = {}
+    for key, value in pairs(quote) do own[key] = value end
+    local buyout = tonumber(quote.ownBuyout)
+    own.buyout = (buyout ~= nil and buyout > 0) and buyout or nil
+    own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
+    own.source, own.asOf = quote.ownSource, quote.ownAsOf
+    own.fromPeer, own.peerFrom, own.peerLed = false, nil, true
+    own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
+    own.buyoutFarUnder = quote.ownBuyoutFarUnder == true
+    own.buyoutLevel = quote.ownBuyoutLevel
+    return own
 end
 
 --- When the figure `basis` names in a quote from ItemPriceQuote was read, for ordering

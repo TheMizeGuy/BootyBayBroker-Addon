@@ -561,6 +561,12 @@ function TEXT.localHistoryText(rows)
         rows)
 end
 
+-- With no generation in force, the rows the generation's store holds, which the list shows too.
+function TEXT.appHistoryText(rows)
+    return BBB.FormatLabel("UI_LEDGER_FOOTER_APP_HISTORY",
+        "Rows recorded while the desktop app was connected also stay on this computer: %d.", rows)
+end
+
 -- The banner's warning before the local store fills: how full, and that a full store never
 -- removes a row to make room, only by age, as the footer's retention line says.
 function TEXT.nearlyFullText(percent, rows, capacity, days)
@@ -695,28 +701,6 @@ end
 
 function TEXT.emptyFilterText()
     return label("UI_LEDGER_EMPTY_FILTER", "No row in this range matches the search.")
-end
-
--- Recording on and nowhere for a row to land (Ledger.lua `BBB:LedgerDestination`): an
--- install the desktop app wrote once, whose settings are not loaded now. Never standalone.
-function TEXT.notRecordingTitle()
-    return label("UI_LEDGER_UNRECORDED_TITLE", "Not recording here")
-end
-
-function TEXT.notRecordingText()
-    return label("UI_LEDGER_UNRECORDED",
-        "Nothing new is recorded here until the desktop app's next sync and a reload of the"
-        .. " interface.")
-end
-
--- Under the "Not recording here" title, which says the rest.
-function TEXT.notRecordingUntilText()
-    return label("UI_LEDGER_UNRECORDED_UNTIL", "Until the desktop app's next sync and a reload.")
-end
-
-function TEXT.notRecordingNextText()
-    return label("UI_LEDGER_UNRECORDED_NEXT",
-        "Leave sale mail in your mailbox until then.")
 end
 
 -- ── Where the money arithmetic lives ────────────────────────────────────────
@@ -863,14 +847,6 @@ local MAIL_FAULT_FIELD = {
     ledger_temp_invoices_seen = "tempInvoicesSeen",
     ledger_invoice_refused = "refused",
 }
-
--- Recording on with nowhere for a row to land (Ledger.lua `BBB:LedgerDestination` nil).
--- An absent or raising accessor claims nothing.
-local function notRecording()
-    if not ledgerEnabled() or type(BBB.LedgerDestination) ~= "function" then return false end
-    local ok, where = pcall(BBB.LedgerDestination, BBB)
-    return ok and where == nil
-end
 
 local function faultCount(word, state)
     if word == "ledger_unkeyable_no_server_clock" then
@@ -2273,10 +2249,10 @@ local function countedCaption(button, words)
     if region ~= nil then call(region, "SetWidth", width - 4) end
 end
 
--- Whether the press is offered: standalone mode, a store that has refused a row or is
+-- Whether the press is offered: the local store in use, a store that has refused a row or is
 -- past its warning share, and a row to clear.
 local function clearOffered(state)
-    if type(state) ~= "table" or not state.standalone then return false end
+    if type(state) ~= "table" or not state.localOnly then return false end
     if (tonumber(state.localRefused) or 0) <= 0 and state.localNearFull ~= true then
         return false
     end
@@ -2392,7 +2368,7 @@ local function paintBanner()
     local banner = view.banner
     if banner == nil then return false end
     local state = view.state
-    local refused = type(state) == "table" and state.standalone
+    local refused = type(state) == "table" and state.localOnly
         and (tonumber(state.localRefused) or 0) or 0
     local capacity = type(state) == "table" and tonumber(state.localCapacity) or 0
     if refused > 0 then
@@ -2431,11 +2407,17 @@ local function paintFooter()
     end
     local stored = counted(state.rows)
 
-    if state.standalone then
-        if stored > 0 then
-            put(footer.retention, "SetUntrusted", TEXT.localKeptText(stored,
+    if state.localOnly then
+        local history = counted(state.priorRows)
+        if stored > 0 or history > 0 then
+            local retention = stored > 0 and TEXT.localKeptText(stored,
                 counted(tonumber(state.localCapacity) or state.capacity),
-                counted(state.retainDays)))
+                counted(state.retainDays)) or nil
+            if history > 0 then
+                local named = TEXT.appHistoryText(history)
+                retention = retention and (retention .. " " .. named) or named
+            end
+            put(footer.retention, "SetUntrusted", retention)
         else
             clear(footer.retention)
         end
@@ -2468,13 +2450,9 @@ local function paintFooter()
         put(footer.consent, "SetResolver", TEXT.laneOffText)
     elseif state.standalone then
         put(footer.consent, "SetResolver", TEXT.standaloneText)
-    elseif notRecording() then
-        -- Beside rows kept from before; over none, the list's empty view says it.
-        if (view.storedRows or 0) > 0 then
-            put(footer.consent, "SetResolver", TEXT.notRecordingText)
-        else
-            clear(footer.consent)
-        end
+    elseif state.localOnly then
+        -- Kept on this computer, as the line above says, with no lane to name.
+        clear(footer.consent)
     elseif syncAllowed() == true then
         clear(footer.consent)
     else
@@ -4223,9 +4201,6 @@ end
 -- step) with the press for the next step where there is one:
 --
 --   unreadable  the shell's ERROR title over a record the addon could not read
---   unrecorded  nothing kept and nowhere for a row to land: the install records nothing
---               until the desktop app syncs it again, which the view says instead of
---               promising the mailbox books a sale
 --   store       nothing has ever been recorded: the shell's own empty title and
 --               sentence, read through the shell's model so the two cannot word it
 --               differently, and what will fill the list
@@ -4239,10 +4214,7 @@ end
 -- record.
 local function emptyKind()
     if view.unreadable then return "unreadable" end
-    if (view.storedRows or 0) == 0 then
-        if notRecording() then return "unrecorded" end
-        return "store"
-    end
+    if (view.storedRows or 0) == 0 then return "store" end
     if view.rangeRows == nil or #view.rangeRows == 0 then return "range" end
     local list = view.list
     if list ~= nil and type(list.Filter) == "function" then
@@ -4284,8 +4256,6 @@ local function emptyModel()
             local title = emptyTitle
             if kind == "unreadable" then
                 title = errorTitle
-            elseif kind == "unrecorded" then
-                title = TEXT.notRecordingTitle
             elseif kind == "range" then
                 title = TEXT.emptyRangeTitleText
             elseif (kind == "search" or kind == "filter")
@@ -4298,7 +4268,6 @@ local function emptyModel()
         becauseResolver = function()
             local kind = emptyKind()
             if kind == "unreadable" then return TEXT.storeUnreadableText() end
-            if kind == "unrecorded" then return TEXT.notRecordingUntilText() end
             if kind == "store" then
                 local because = shell and shell.becauseResolver or nil
                 if type(because) == "function" then return because() end
@@ -4309,7 +4278,6 @@ local function emptyModel()
         end,
         nextResolver = function()
             local kind = emptyKind()
-            if kind == "unrecorded" then return TEXT.notRecordingNextText() end
             if kind == "search" and type(UI.ListNoMatchNext) == "function" then
                 return UI.ListNoMatchNext()
             end
@@ -4681,7 +4649,7 @@ end
 local function lossSentence(state)
     if type(state) ~= "table" then return nil end
     local refused = tonumber(state.localRefused) or 0
-    if state.standalone and refused > 0 then return TEXT.localFullText(refused) end
+    if state.localOnly and refused > 0 then return TEXT.localFullText(refused) end
     local lost = tonumber(state.overflowLost) or 0
     if lost > 0 then
         return TEXT.droppedText((tonumber(state.overflowSent) or 0) + lost)

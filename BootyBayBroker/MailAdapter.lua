@@ -708,7 +708,7 @@ function allowHeld.add(self, scope, folded, typed)
         rows = {}
         store[scope] = rows
     end
-    if rows[folded] ~= nil then return true end
+    if rows[folded] ~= nil then return true, "already" end
     local cap = math.max(1, math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENTS_MAX) or 24))
     if nameCount(rows) >= cap then return false, "full" end
     rows[folded] = typed
@@ -753,21 +753,22 @@ function BBB:MailRecipientAllowlist()
     return out
 end
 
---- Allow one recipient on this realm-faction. Returns true, or false plus a closed
---- word (`invalid_name`, `no_scope`, `store_unreadable`, `full`, `markets_full`).
---- On a client that knows no realm yet the name holds for the session (`allowHeld`).
+--- Allow one recipient on this realm-faction. Returns true (and `already` where the list
+--- held the name in any spelling), or false plus a closed word (`invalid_name`,
+--- `no_scope`, `store_unreadable`, `full`, `markets_full`).
+--- On a client that knows no realm yet the name holds for the session (`allowHeld`):
+--- true and `session`.
 function BBB:AllowMailRecipient(name)
     local folded, typed = allowKeyOf(name)
     if not folded then return false, "invalid_name" end
     local scope = allowScope(self)
     if not scope then
         if not callable(self.KnownMarketKey) then return false, "no_scope" end
-        if allowHeld.names[folded] == nil then
-            allowHeld.names[folded] = typed
-            allowHeld.order[#allowHeld.order + 1] = folded
-        end
+        if allowHeld.names[folded] ~= nil then return true, "already" end
+        allowHeld.names[folded] = typed
+        allowHeld.order[#allowHeld.order + 1] = folded
         allowChanged(self)
-        return true
+        return true, "session"
     end
     allowHeld.land(self)
     return allowHeld.add(self, scope, folded, typed)

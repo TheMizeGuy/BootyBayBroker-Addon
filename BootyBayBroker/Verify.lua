@@ -819,7 +819,7 @@ function BBB:PrintWorkflowQueues()
     end
 
     local ledger = guardedTable(self, "LedgerState")
-    if ledger and ledger.standalone == true then
+    if ledger and ledger.localOnly == true then
         -- The local store, in the footer's own words: its count against its own cap and
         -- the days a row is kept, and the rows a full store could not keep.
         local rows = tonumber(ledger.rows) or 0
@@ -832,6 +832,12 @@ function BBB:PrintWorkflowQueues()
             or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_MANY",
                 "%d rows of %d kept on this computer. Rows older than %d days are removed.",
                 rows, capacity, days))
+        local history = tonumber(ledger.priorRows) or 0
+        if history > 0 then
+            self:Print(BBB.FormatLabel("UI_LEDGER_FOOTER_APP_HISTORY",
+                "Rows recorded while the desktop app was connected also stay on this computer: %d.",
+                history))
+        end
         local refused = tonumber(ledger.localRefused) or 0
         if refused > 0 then
             self:Print(refused == 1

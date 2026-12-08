@@ -4,7 +4,8 @@
 -- drawing through the tokens it already reads. None of the facade's frame primitives is
 -- ever called on a frame of ours: they fade a frame's own textures and fade them again
 -- later, which would erase our grounds, edges and marks. The facade is published only
--- for the auction-house dock, which hands the suite the client's own template pieces.
+-- for the docks beside the auction house, the merchant and the bank, which hand the suite
+-- the client's own template pieces.
 -- Where the suite is absent this costs one type check at login: no frame, no event.
 
 local _, BBB = ...

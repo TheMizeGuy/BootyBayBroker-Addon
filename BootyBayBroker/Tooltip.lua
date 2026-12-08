@@ -694,11 +694,22 @@ local function noteWindowClosed()
         "Your in-game prices for %s have ended.", spelled))
 end
 
-local function retailOrForever(addon)
+local function gameVersion(addon)
     local getVersion = addon.GetGameVersion
-    if type(getVersion) ~= "function" then return false end
+    if type(getVersion) ~= "function" then return nil end
     local ok, version = pcall(getVersion, addon)
-    return ok and (version == "retail" or version == "forever")
+    return ok and version or nil
+end
+
+local function retailOrForever(addon)
+    local version = gameVersion(addon)
+    return version == "retail" or version == "forever"
+end
+
+--- Whether this client's deliveries say how sure each sales estimate is, so the sold per day
+--- row's confidence switches are offered: WoW Forever. Elsewhere every estimate draws.
+function BBB:TooltipSoldTiersOffered()
+    return gameVersion(self) == "forever"
 end
 
 -- THE MIN BUYOUT AND MARKET VALUE ROWS on Retail and WoW Forever: each switch is a plain
@@ -712,9 +723,10 @@ end
 -- the price change row, which only hide within it, the change's span, whether both
 -- figure rows are plain switches (TooltipBuyoutOffered), the list of variants, the min
 -- buyout row and the sold per day row, which only hide within it too, that row's three
--- confidence switches (low, medium, high), whether it draws the estimate's range, which
--- is off until asked for, the auction count with the sell advice (TooltipSellOffered), and
--- the row for what the auction house showed the player (TooltipSeenOffered).
+-- confidence switches (low, medium, high; all on where TooltipSoldTiersOffered is false),
+-- whether it draws the estimate's range, which is off until asked for, the auction count
+-- with the sell advice (TooltipSellOffered), and the row for what the auction house showed
+-- the player (TooltipSeenOffered).
 -- All false for every way the preference
 -- cannot be read: Bridge:ProfileTable contains AceDB's raising section read and the
 -- index, and the containment at the call covers the cell dereferences. An unset stack,
@@ -725,16 +737,18 @@ end
 local function tooltipSwitches(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
     if not preference or not preference.enabled then return false, false, false, false end
-    local plain = retailOrForever(addon)
+    local version = gameVersion(addon)
+    local plain = version == "retail" or version == "forever"
+    local untiered = version ~= "forever"
     local trend = preference.trend ~= false
     local sold = preference.sold
     if sold == nil then sold = trend end
     return true, preference.stack ~= false, preference.market ~= false,
         trend, preference.change, plain,
         preference.variants == true, not plain or preference.buyout ~= false,
-        sold == true, preference.soldLow ~= false, preference.soldMedium ~= false,
-        preference.soldHigh ~= false, preference.soldRange == true, preference.sell ~= false,
-        preference.seen ~= false
+        sold == true, untiered or preference.soldLow ~= false,
+        untiered or preference.soldMedium ~= false, untiered or preference.soldHigh ~= false,
+        preference.soldRange == true, preference.sell ~= false, preference.seen ~= false
 end
 
 -- ── The stack the tooltip is showing ────────────────────────────────────────
@@ -1116,8 +1130,10 @@ local function soldCellText(addon, quote)
     if type(preference) ~= "table" then return nil end
     local sold = preference.sold
     if sold == nil then sold = preference.trend ~= false end
-    if sold ~= true or not soldTierShown(quote.soldPerDayTier, preference.soldLow ~= false,
-        preference.soldMedium ~= false, preference.soldHigh ~= false) then
+    local untiered = gameVersion(addon) ~= "forever"
+    if sold ~= true or not soldTierShown(quote.soldPerDayTier,
+        untiered or preference.soldLow ~= false, untiered or preference.soldMedium ~= false,
+        untiered or preference.soldHigh ~= false) then
         return nil
     end
     return soldPerDayText(quote.soldPerDay, quote.soldPerDayLow, quote.soldPerDayHigh, true)

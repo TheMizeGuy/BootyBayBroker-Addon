@@ -1123,7 +1123,37 @@ local function foreverRules(member)
     return token(value)
 end
 
+-- What keyed the upload region (Constants.lua BBB:RegionVia).
+local function foreverRegionVia()
+    local f = BBB.RegionVia
+    if type(f) ~= "function" then return nil end
+    local ok, via = pcall(f, BBB)
+    if not ok or type(via) ~= "string" then return nil end
+    return via
+end
+
+-- The realm id the region reads from the player's GUID (Constants.lua BBB:RegionRealmId),
+-- or "hidden".
+local function foreverRealmId()
+    local f = BBB.RegionRealmId
+    if type(f) ~= "function" then return "hidden" end
+    local ok, id = pcall(f, BBB)
+    if not ok or type(id) ~= "number" then return "hidden" end
+    return token(id)
+end
+
+-- The install region the desktop app read (Bridge.lua BBB:HelperClientRegion), or "none".
+local function foreverAppRegion()
+    local f = BBB.HelperClientRegion
+    if type(f) ~= "function" then return "none" end
+    local ok, region = pcall(f, BBB)
+    if ok and (region == "US" or region == "EU") then return region end
+    return "none"
+end
+
 local function foreverReadOut()
+    -- The region cells read nothing off WoW Forever.
+    local here = onForever(BBB)
     return {
         build = foreverBuild(),
         projectId = token(globalValue("WOW_PROJECT_ID")),
@@ -1131,6 +1161,9 @@ local function foreverReadOut()
         normalizedRealm = token(clientString("GetNormalizedRealmName")),
         regionId = token(clientValue("GetCurrentRegion")),
         regionName = token(clientString("GetCurrentRegionName")),
+        regionVia = here and token(foreverRegionVia()) or "n/a",
+        realmId = here and foreverRealmId() or "n/a",
+        appRegion = here and foreverAppRegion() or "n/a",
         faction = token(clientValue("UnitFactionGroup", "player")),
         hardcore = foreverRules("IsHardcoreActive"),
         gameMode = foreverRules("GetActiveGameMode"),
@@ -1147,9 +1180,9 @@ end
 -- Print order: which client, which market (the ruleset is part of it), which house,
 -- and what that house calls a stack.
 local FOREVER_READ_OUT_CELLS = {
-    "build", "projectId", "realm", "normalizedRealm", "regionId", "regionName",
-    "faction", "hardcore", "gameMode", "legacyPredicate", "legacyQuery", "replicate",
-    "commodity2589", "commodity6948", "rulesetGlobals",
+    "build", "projectId", "realm", "normalizedRealm", "regionId", "regionName", "regionVia",
+    "realmId", "appRegion", "faction", "hardcore", "gameMode", "legacyPredicate", "legacyQuery",
+    "replicate", "commodity2589", "commodity6948", "rulesetGlobals",
 }
 
 -- ── The loot sightings block (WoW Forever only) ─────────────────────────────

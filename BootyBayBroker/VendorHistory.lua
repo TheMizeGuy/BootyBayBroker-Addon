@@ -1900,23 +1900,13 @@ local function figureAge(self, quote, basis)
 end
 
 -- The same figure with another player's left out, for a verdict that tells the player to
--- do something with their goods: a guildmate's or groupmate's figure is shown and named
--- (Bridge.lua ItemPriceQuote's `own*` fields), never what such a verdict stands on, so a
--- peer-led buyout gives way to the player's own sources'. ItemUnitValue's answers, over a
--- copy of the quote whose leading figure and provenance are those sources'.
+-- do something with their goods: a guildmate's or groupmate's figure is shown and named,
+-- never what such a verdict stands on, so a peer-led buyout gives way to the player's own
+-- sources'. ItemUnitValue's answers, over the quote with it left out (BBB:OwnItemPriceQuote).
 local function ownUnitValue(self, itemId, variant)
     local unit, basis, quote = self:ItemUnitValue(itemId, nil, variant)
     if type(quote) ~= "table" or quote.fromPeer ~= true then return unit, basis, quote end
-    local own = {}
-    for key, value in pairs(quote) do own[key] = value end
-    local buyout = tonumber(quote.ownBuyout)
-    own.buyout = (buyout ~= nil and buyout > 0) and buyout or nil
-    own.fromScan = own.buyout ~= nil and quote.ownFromScan == true
-    own.source, own.asOf = quote.ownSource, quote.ownAsOf
-    own.fromPeer, own.peerFrom = false, nil
-    own.buyoutUnsupported = quote.ownBuyoutUnsupported == true
-    own.buyoutFarUnder = quote.ownBuyoutFarUnder == true
-    own.buyoutLevel = quote.ownBuyoutLevel
+    local own = self:OwnItemPriceQuote(itemId, variant, quote)
     if own.buyout and not own.buyoutUnsupported then
         if not own.buyoutFarUnder then return own.buyout, "buyout", own end
         if own.buyoutLevel then return own.buyoutLevel, "buyout", own end

@@ -183,8 +183,9 @@ shared.registerExportStoredListener = registerExportStoredListener
 -- and on Retail, whatever the install; and another addon's whole-market answer
 -- ReplicateScan.lua read, marked `origin = "foreign"`. The helper's reader (savedvars.rs
 -- parse_global_cursor) skips this key. A summary, never rows; at most LOCAL_SCAN_KEEP
--- markets; cleared by a revocation, and kept when a helper connects until a newer sweep
--- supersedes it.
+-- markets; kept by a revocation (Core.lua ApplyCollectionPolicy) and never offered to a
+-- guildmate without market consent (ScanPrices.lua ScanSnapshotForPeers); kept when a helper
+-- connects until a newer sweep supersedes it.
 local LOCAL_SCAN_STORE = "localScanPrices"
 
 -- Whether a sweep of `region` (nil: this client's) goes to that store, decided at each
@@ -750,6 +751,14 @@ function BBB:GetLastScanOutcome()
         -- off debugprofilestop; nil where the client has no profiler (/bbb perf).
         worstTurnMs = lastOutcome.worstTurnMs,
         packMs    = lastOutcome.packMs,
+        -- The replicate lane's facts (records.store): the listings it read; "whole" where
+        -- the store took a read of every listing, "none" where the read priced nothing;
+        -- the items a whole read withheld; the rows the export carries (nil for a write
+        -- to this computer's store). Never set by the legacy lanes.
+        read      = lastOutcome.read,
+        priced    = lastOutcome.priced,
+        withheld  = lastOutcome.withheld,
+        sharedRows = lastOutcome.sharedRows,
     }
 end
 
@@ -777,12 +786,13 @@ end
 -- formatters are feature-detected: a raise in a timer closure would cost the capture
 -- rather than the sentence.
 local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual,
-                                  seen, listingsTotal, house, origin)
+                                  seen, listingsTotal, house, origin, facts)
     if stored then
         if not (manual or (count and count > 0)) then return end
         if not manual and scanChatSwitchedOff() then return end
         -- `seen` and `listingsTotal` (raw listings walked, the house's advertised total)
-        -- let a stopped sweep say how much of the house it read.
+        -- let a stopped sweep say how much of the house it read; `facts` (the replicate
+        -- lane's) what it read and priced.
         local captured = BBB.ScanCaptureText and BBB:ScanCaptureText({
             complete = complete and true or false,
             stored = true,
@@ -791,20 +801,25 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
             total = listingsTotal,
             -- Another addon's answer is kept on this computer alone, so no strip carries it.
             origin = origin,
+            read = facts and facts.read,
+            priced = facts and facts.priced,
+            withheld = facts and facts.withheld,
         })
         -- Only a capture is announced; an unmeasurable count answers nil.
         if captured then BBB:Print(captured) end
         return
     end
     if not manual then return end
-    -- A count nothing will measure with says nothing (as ScanOutcomeText).
-    local captured = BBB.ListingPhrase and BBB:ListingPhrase(count)
+    -- The listings read where the lane counted them, else the rows. A count nothing will
+    -- measure with says nothing (as ScanOutcomeText).
+    local read = facts and tonumber(facts.read) or count
+    local captured = BBB.ListingPhrase and BBB:ListingPhrase(read)
     if not captured then return end
     if reason == "kept-better" then
         BBB:Print(BBB.FormatLabel("SCANMSG_KEPT_BETTER",
             "Scan read %s; your larger recent scan is kept.", captured))
     elseif reason == "ruleset" then
-        BBB:Print(shared.rulesetRefusalText((tonumber(count) or 0) >= 1 and captured or nil))
+        BBB:Print(shared.rulesetRefusalText((tonumber(read) or 0) >= 1 and captured or nil))
     elseif reason == "no-clock" then
         BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
             "Not saved: the game gave no server time (%s read).", captured))
@@ -861,7 +876,10 @@ local function retractSessionExports(self)
                 store[key] = nil
                 writes[key] = nil
                 closeScanPricesFor(key)
-                if lastVisit and lastVisit.key == key then lastVisit.stopReason = "ruleset" end
+                -- It no longer says what it priced, either.
+                if lastVisit and lastVisit.key == key then
+                    lastVisit.stopReason, lastVisit.priced = "ruleset", nil
+                end
                 withdrawn = true
             end
         end
@@ -1090,6 +1108,38 @@ function BBB:GetLastScanRows()
     end
     -- A missing or scalar row array answers nil, an empty one 0.
     return exportRowCount(e)
+end
+
+-- How many listings the last stored scan for this realm key READ, or nil: the scan's own
+-- count, which GetLastScanRows' rows may fall short of. Where the last visit is the
+-- replicate visit that stored this envelope from a read of every listing, the listings it
+-- read (on MoP Classic its export holds only the rows the cap admits). Otherwise a
+-- standalone envelope's count; a WoW Forever whole-market export's advertised total, since
+-- one is only ever stored from a read that reached its last listing (ReplicateScan.lua
+-- keepWholeItems); and any other export's rows. Read-only, as its twin.
+function BBB:GetLastScanListings()
+    local e, standalone = lastScanEnvelope(self)
+    if type(e) ~= "table" then return nil end
+    local g = self.db.global
+    local visit = type(g.scanner) == "table" and g.scanner.lastVisit or nil
+    if type(visit) == "table" and visit.lane == "replicate" and visit.priced == "whole"
+        and type(visit.key) == "string" then
+        local store = g[standalone and LOCAL_SCAN_STORE or "exports"]
+        local read = visit.listingsRead
+        if type(store) == "table" and rawequal(store[visit.key], e)
+            and type(read) == "number" and read >= 0 and read < 2 ^ 53
+            and read == math.floor(read) then
+            return read
+        end
+    end
+    if not standalone and e.gameVersion == "forever" and e.scanType == "getAll" then
+        local total = e.listingsTotal
+        if type(total) == "number" and total >= 0 and total < 2 ^ 53
+            and total == math.floor(total) then
+            return total
+        end
+    end
+    return self:GetLastScanRows()
 end
 
 -- Whether a sweep ending now could be banked as far as this character's identity goes:
@@ -1739,14 +1789,16 @@ end
 -- shipped `commit` as a player-confirmed act). opts: region, house ("Neutral" for a
 -- neutral goblin house's own market, else nil), scanType ("getAll" | "partial"),
 -- startedAt, manual (whether a refusal reaches chat), priceMap, uniqueCount, packer (used
--- only where its count matches `rows`), stats. A sweep that keeps no rows hands an empty
+-- only where its count matches `rows`), stats, and the read's facts: read (listings
+-- read), priced ("whole" for a read of every listing, "none" for one that priced nothing)
+-- and withheld (items a whole read left unpriced). A sweep that keeps no rows hands an empty
 -- `rows` with rowCount (the listings it read), summaryPacked (its own summary chunks)
 -- and ownedPrices (its map is adopted as the snapshot, not copied: it is done with it).
 -- localOnly keeps the write in the local store whatever the install, and origin marks
 -- the envelope: "foreign" another addon's answer, which unless a player's press adopted it
 -- says nothing and, where it stored nothing, leaves the last verdict as it was; "kept" a
 -- sweep read while the market lane was withheld, which reports as any own sweep.
--- Returns (stored, refusal).
+-- Returns (stored, refusal, the rows the export carries where the write was an export).
 function records.store(rows, opts)
     opts = opts or {}
     if type(rows) ~= "table" then return false, "identity" end
@@ -1770,6 +1822,15 @@ function records.store(rows, opts)
     stats.localOnly = opts.localOnly == true or nil
     stats.origin = origin
     local stored, reason, key, envelope = StoreExport(rows, opts.region, stats)
+    local sharedRows = nil
+    if stored and type(envelope) == "table"
+        and (envelope.auctionsPacked ~= nil or envelope.auctionsFlat ~= nil) then
+        sharedRows = exportRowCount(envelope)
+    end
+    local priced = opts.priced == "none" and "none"
+        or (stored and opts.priced == "whole" and "whole") or nil
+    local facts = { read = tonumber(opts.read), priced = priced,
+        withheld = priced == "whole" and tonumber(opts.withheld) or nil }
     -- Adopt prices only where the write landed, and only under the key it landed at: a
     -- refusal leaves the snapshot describing the incumbent.
     adoptScanPrices({ priceMap = opts.priceMap, owned = opts.ownedPrices and true or nil },
@@ -1782,7 +1843,7 @@ function records.store(rows, opts)
         if not stored then return stored, reason end
     else
         reportStoreOutcome(stats.complete and true or false, stored, reason, count,
-            opts.uniqueCount, manual, nil, nil, opts.house, origin)
+            opts.uniqueCount, manual, nil, nil, opts.house, origin, facts)
     end
     -- The verdict GetLastScanOutcome serves, in the shape the legacy finishers write.
     lastOutcome = {
@@ -1799,9 +1860,13 @@ function records.store(rows, opts)
         -- The market the rows went to: "Neutral" never prices this client's tooltips.
         house = opts.house,
         origin = origin,
+        read = facts.read,
+        priced = facts.priced,
+        withheld = facts.withheld,
+        sharedRows = sharedRows,
     }
     notifyScanState()
-    return stored, reason
+    return stored, reason, sharedRows
 end
 
 -- The verdict for a visit that ended with no rows (recordEmptyOutcome's replicate twin).

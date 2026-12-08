@@ -1,7 +1,8 @@
 -- Notices.lua — what the addon says unasked about its own state, on Retail and WoW Forever
 -- (no other manifest lists this file): a character whose identity cannot key an upload
--- (docs/superpowers/specs/2026-11-20-identity-resilience.md § 6), and what the desktop app
--- carries for a running game (§ 9): the newer addon it installed and the operator's notice.
+-- (docs/superpowers/specs/2026-11-20-identity-resilience.md § 6), what the desktop app
+-- carries for a running game (§ 9): the newer addon it installed and the operator's notice,
+-- and the app's own AppData.lua put back as the packaged placeholder by an addon manager.
 -- Each is one chat line, said once a session on a turn of its own; how the identity stands
 -- is also kept in the account file for the desktop app (`identityHealth`).
 local _, BBB = ...
@@ -35,12 +36,14 @@ local CONFIRM_DELAY = 1.5
 local READING_HOLD = 1
 
 -- Session state: whether the identity line was said and since when this session found a
--- fault; a settle check waiting on its timer; whether the login's lines were scheduled;
+-- fault; a settle check waiting on its timer; whether the login's lines were scheduled, and
+-- whether the replaced settings file's line was (the account file keeps `appDataReplacedSaid`
+-- across sessions, until a policy is next accepted);
 -- the GetTime before which no line of this file is scheduled, and the GetTime the last line
 -- was said at; the disk versions and notice ids scheduled or said this session (nothing about
 -- them is kept across sessions); the last identity reading and when it was taken.
 local voice = { said = false, since = nil, armed = false, confirming = false, landed = false,
-    nextAt = 0, saidAt = nil, disk = {}, notices = {}, reading = nil }
+    replaced = false, nextAt = 0, saidAt = nil, disk = {}, notices = {}, reading = nil }
 
 local function clientNow()
     local now = BBB.PlainValue(clientCall(rawget(_G, "GetTime")))
@@ -438,6 +441,25 @@ function BBB:SayHelperNotices(delay)
     end
 end
 
+-- The desktop app's own AppData.lua put back as the packaged placeholder (Bridge.lua
+-- AppDataReplaced): said once until a policy is next accepted (Bridge.lua appInfoAccepted
+-- clears the mark), at the login, on a turn of its own, so a player who removed the
+-- desktop app hears it once.
+local function sayAppDataReplaced(self)
+    if voice.replaced or clientCall(self.AppDataReplaced, self) ~= true then return end
+    local g = accountGlobal(self)
+    if g and g.appDataReplacedSaid == true then return end
+    voice.replaced = true
+    sayLater(self, LOGIN_SAY_DELAY, function()
+        if clientCall(self.AppDataReplaced, self) ~= true then return nil end
+        local held = accountGlobal(self)
+        if held then held.appDataReplacedSaid = true end
+        return BBB.LocaleLabel("NOTICE_APPDATA_REPLACED",
+            "The desktop app's settings file was replaced. Open the app; /reload after its next"
+            .. " sync.")
+    end)
+end
+
 -- ── The loading screens ──────────────────────────────────────────────────────
 
 --- On the PLAYER_ENTERING_WORLD fan-out: the decision point once the world has loaded, and at
@@ -458,6 +480,7 @@ function BBB:OnIdentityCheckpoint()
     end
     if not voice.landed then
         voice.landed = true
+        sayAppDataReplaced(self)
         self:SayHelperNotices(LOGIN_SAY_DELAY)
     end
 end

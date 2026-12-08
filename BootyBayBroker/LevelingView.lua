@@ -178,7 +178,7 @@ function W.each(figure, named)
     if word ~= nil then
         local age = safe(BBB:CraftFigureText(figure, true))
         each = BBB.FormatLabel("CRAFT_FIGURE_EACH_SOURCE", "each · %s",
-            age ~= nil and (word .. " · " .. age) or word)
+            age ~= nil and (word .. BBB.JoinSeparator() .. age) or word)
     end
     local unit = inlineMoney(figure.copper)
     if unit == nil then return each end
@@ -194,7 +194,7 @@ function W.eachForms(figure, named)
     local word = named and W.figureWord(figure.basis) or nil
     local unit = inlineMoney(figure.copper)
     local function led(words) return unit ~= nil and (unit .. " " .. words) or words end
-    local forms = { W.each(figure, named), led(word ~= nil and (word .. " · " .. age) or age) }
+    local forms = { W.each(figure, named), led(word ~= nil and (word .. BBB.JoinSeparator() .. age) or age) }
     local bare = W.age(figure)
     if bare ~= nil then forms[3] = led(bare) end
     return forms
@@ -1278,7 +1278,8 @@ function V.fillMaterials(provider, vm)
         cache:Set(id, "item", name)
         local have = BBB.FormatLabel("CRAFT_LEVEL_HAVE_NEED", "%s / %s", count(row.have), count(row.need))
         if whole(row.coming) > 0 then
-            have = have .. " · " .. BBB.FormatLabel("CRAFT_LEVEL_IN_MAIL", "%s in the mail", count(row.coming))
+            have = have .. BBB.JoinSeparator()
+                .. BBB.FormatLabel("CRAFT_LEVEL_IN_MAIL", "%s in the mail", count(row.coming))
         end
         cache:Set(id, "have", have)
         provider.covered[id] = whole(row.buy) + whole(row.spare) == 0 or nil
@@ -2440,15 +2441,10 @@ local function leave()
     V.shown = false
 end
 
--- What the skill bar is asked to fill. The kit's fill never draws narrower than the bar
--- is tall, and its capsule's two caps then meet with no middle between them; any skill
--- above zero is asked for at least the share that leaves the middle two units.
+-- What the skill bar is asked to fill: the skill's own share. The kit's fill draws at least
+-- its two round ends however little is done (UI.ProgressBar).
 function V.barDone(skill, cap)
-    local done, total = whole(skill), whole(cap)
-    if done <= 0 or total <= 0 or done >= total then return done end
-    local least = total * (M.BAR_HEIGHT + 2) / M.BAR_WIDTH
-    if done < least then return math.min(total, least) end
-    return done
+    return whole(skill)
 end
 
 function V.typing(stepper)
@@ -2803,7 +2799,7 @@ function V.auctionLine(auction)
     if not ok or type(age) ~= "string" or age == "" then return nil end
     return { "age", BBB.FormatLabel("CRAFT_LEVEL_AUCTION_MORE",
         "What you make brings %s more at auction", inlineMoney(auction.copper) or "")
-        .. " · " .. age, false }
+        .. BBB.JoinSeparator() .. age, false }
 end
 
 -- The runner-up's own walk over the whole route: the difference, then one reason for it.
@@ -2830,7 +2826,7 @@ function V.exactSource(exact)
         why = label("CRAFT_LEVEL_WHY_SLOWER", "slower")
     end
     if why == nil then return lead end
-    return lead .. " · " .. why
+    return lead .. BBB.JoinSeparator() .. why
 end
 
 -- A holding the route draws none of, on the card's hover: what forcing it in would cost.
@@ -3128,7 +3124,7 @@ local function detailLines(vm, step)
             (figures and seen ~= nil) and tonumber(learn.fee) or nil, seen)
     elseif type(learn) == "table" and learn.kind == "trainer" then
         add(warnGlyph() .. " " .. BBB.FormatLabel("CRAFT_LEVEL_LEARN_TRAINER", "Learn at a trainer from skill %d",
-            whole(learn.skill)) .. " · " .. label("CRAFT_LEVEL_LEARN_UNSEEN", "no trainer has shown it yet"),
+            whole(learn.skill)) .. BBB.JoinSeparator() .. label("CRAFT_LEVEL_LEARN_UNSEEN", "no trainer has shown it yet"),
             nil, nil, "warn", true)
     elseif type(learn) == "table" and learn.kind == "scroll" and learn.held then
         add(BBB.FormatLabel("CRAFT_LEVEL_USE_RECIPE", "Use %s from your bags", itemName(learn.item)),
@@ -3380,8 +3376,9 @@ local function paintDetail(vm, step)
         V.headItem(panel, nil)
     else
         panel.title:SetUntrusted(W.recipe(step))
-        panel.meta:SetUntrusted(W.span(step.from, step.to) .. " · " .. W.aboutCrafts(W.crafts(step))
-            .. " · " .. W.chance(step))
+        local join = BBB.JoinSeparator()
+        panel.meta:SetUntrusted(W.span(step.from, step.to) .. join .. W.aboutCrafts(W.crafts(step))
+            .. join .. W.chance(step))
         V.headItem(panel, step.output)
     end
     local lines = detailLines(vm, step)
@@ -3657,18 +3654,18 @@ local function paintBar(vm, current, shown)
         -- Shop missing over part of the route: the bar's total is what the press adds.
         if shop.span ~= nil then total = vm.figures and tonumber(shop.buy) or nil end
         if total ~= nil and total <= 0 then total = nil end
-        -- A sentence after a press follows the total as the note does: set off by a dot.
-        local note = V.said
-        if note ~= nil and total ~= nil then note = "· " .. note end
-        if note == nil and total ~= nil and shop.span ~= nil then note = "· " .. W.spanNote(shop.span, merchant) end
+        -- A sentence after a press follows the total as the note does: set off by the join.
+        local note, led = V.said, (BBB.JoinSeparator():gsub("^%s+", ""))
+        if note ~= nil and total ~= nil then note = led .. note end
+        if note == nil and total ~= nil and shop.span ~= nil then note = led .. W.spanNote(shop.span, merchant) end
         if note == nil and total ~= nil and merchant == 1 then
-            note = "· " .. label("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT_ONE",
+            note = led .. label("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT_ONE",
                 "to buy, with a margin; 1 of them from a merchant")
         elseif note == nil and total ~= nil and merchant > 1 then
-            note = "· " .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT",
+            note = led .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT",
                 "to buy, with a margin; %s of them from a merchant", count(merchant))
         elseif note == nil and total ~= nil then
-            note = "· " .. label("CRAFT_LEVEL_SHOP_NOTE", "to buy, with a margin")
+            note = led .. label("CRAFT_LEVEL_SHOP_NOTE", "to buy, with a margin")
         end
         V.setContext(bar, total, note)
     end)
@@ -3899,7 +3896,7 @@ function V.paintMaterials(vm, wanted)
         title = label("CRAFT_LEVEL_MATERIALS_TITLE", "Materials")
         local changed = basis ~= nil and whole(basis.changed) or 0
         if changed > 0 then
-            title = title .. " · " .. BBB.FormatLabel("CRAFT_LEVEL_BASIS_CHANGED", "%s changed",
+            title = title .. BBB.JoinSeparator() .. BBB.FormatLabel("CRAFT_LEVEL_BASIS_CHANGED", "%s changed",
                 count(changed))
         end
     end
@@ -4043,10 +4040,11 @@ local function paintShown(ctx)
                 crafts = crafts + W.crafts(step)
             end
         end
-        meta = W.steps(steps) .. " · " .. W.aboutCrafts(crafts)
+        local join = BBB.JoinSeparator()
+        meta = W.steps(steps) .. join .. W.aboutCrafts(crafts)
         local casting = type(vm.totals) == "table" and W.casting(vm.totals.seconds) or nil
         if casting ~= nil then
-            meta = meta .. " · " .. BBB.FormatLabel("CRAFT_LEVEL_CASTING", "%s crafting", casting)
+            meta = meta .. join .. BBB.FormatLabel("CRAFT_LEVEL_CASTING", "%s crafting", casting)
         end
     else
         title, because = W.state(vm, state)

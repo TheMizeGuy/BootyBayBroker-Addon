@@ -2847,11 +2847,12 @@ function BBB:WorkflowScanCursor(taskUid)
 end
 
 -- Record where the next visit resumes. Monotonic within a sequence (a lower index would
--- loop over the same head while later items stayed unreachable); a recompile restarts
+-- loop over the same head while later items stayed unreachable), except where a sweep
+-- starts a new pass over a worklist it swept to the end (`restart`); a recompile restarts
 -- as a new sequence. `nextIndex` runs 1..(items + 1), the ceiling meaning "swept".
 -- Answers the recorded index, or nil and `plan_stale`, `out_of_range`, `regression`,
 -- `cursor_full` or `unwritable`.
-function BBB:AdvanceWorkflowScanCursor(taskUid, nextIndex)
+function BBB:AdvanceWorkflowScanCursor(taskUid, nextIndex, restart)
     local plan, sequence = workflowCursorScope(self, taskUid)
     if not plan then return nil, "plan_stale" end
     if not validSafeInteger(nextIndex) or nextIndex < 1 then
@@ -2864,7 +2865,7 @@ function BBB:AdvanceWorkflowScanCursor(taskUid, nextIndex)
     local rows = workflowCursorRows(self, sequence)
     if not rows then return nil, "unwritable" end
     local row = rows[taskUid]
-    if type(row) == "table" and validSafeInteger(row.nextIndex)
+    if restart ~= true and type(row) == "table" and validSafeInteger(row.nextIndex)
         and nextIndex < row.nextIndex then
         return nil, "regression"
     end

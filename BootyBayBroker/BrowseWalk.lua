@@ -668,14 +668,25 @@ local function finish(self, reason)
     notify(self)
 end
 
---- A policy the desktop app wrote was accepted (Bridge.lua appInfoAccepted). A revocation is
---- a delete order: a walk under way and a reading still being packed keep nothing, whatever
---- a later policy grants before their next step.
-function BBB:BrowseWalkLaneMoved()
+-- Whether the desktop app's policy in force revokes the market lane.
+local function marketRevoked(self)
     local p = rawget(self, "appInfo")
-    if type(p) ~= "table" or p.marketCollectionEnabled ~= false then return end
-    if K.walk ~= nil then K.walk.revoked = true end
-    if K.pack ~= nil then K.pack.w.revoked = true end
+    return type(p) == "table" and p.marketCollectionEnabled == false
+end
+
+--- A policy the desktop app wrote was accepted (Bridge.lua appInfoAccepted). A revocation that
+--- lands on a walk under way or a reading still being packed keeps nothing of it, whatever a
+--- later policy grants before their next step; one in force since the walk began is the lane
+--- it was shaped for.
+function BBB:BrowseWalkLaneMoved()
+    local revoked = marketRevoked(self)
+    for _, w in ipairs({ K.walk or false, K.pack and K.pack.w or false }) do
+        if w and not revoked then
+            w.underRevocation = nil
+        elseif w and not w.underRevocation then
+            w.revoked = true
+        end
+    end
 end
 
 -- A page of ours the walk will not read: its request is let go, and the walk ends with
@@ -1142,7 +1153,7 @@ function BBB:StartBrowseWalk()
     if frame == nil then return false, "client" end
     local key, region = marketKey(self)
     K.walk = { key = key, region = region, version = version(self), startedAt = clock(), pages = 0,
-        cursor = 0,
+        cursor = 0, underRevocation = marketRevoked(self) or nil,
         firstKey = nil, firstAnswerAt = nil, keyUnit = {}, keyDt = {}, keyCount = 0,
         itemKeys = {}, items = {}, itemDt = {}, itemBuckets = {}, variantUnit = {},
         variantDt = {}, variantBuckets = {}, pairs = 0, pending = nil, rows = nil,

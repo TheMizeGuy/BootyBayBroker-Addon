@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.86.0"
+BBB.PACKAGE_VERSION = "0.88.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -811,13 +811,25 @@ local REGION_BY_ID = {
 -- WoW Forever's beta is the one exception: its rows live in a pool no other client
 -- writes, and before launch the beta population is the whole population. Observed, not
 -- inferred: the beta client answers GetCurrentRegion() = 90 with an empty region name
--- on the US test portal, and its one megaserver house keys to US. 91-95 stay unmapped;
--- a second row needs a second observation (test_constants pins the count).
+-- on the US test portal, and its one megaserver house keys to US. 91-95 stay out of it
+-- (92-95: FOREVER_FAMILY_REGION_BY_ID); a second row needs a second observation
+-- (test_constants pins the count).
 local FOREVER_TEST_REGION_BY_ID = { [90] = "US" }
+
+-- WoW Forever's own region family in Blizzard's Cfg_Regions, by Blizzard's labels (decision
+-- 114). 91, labelled US, is left out: which clients answer it is unread.
+local FOREVER_FAMILY_REGION_BY_ID = { [92] = "KR", [93] = "EU", [94] = "TW", [95] = "CN" }
+
+-- Blizzard's "WoW Forever PTR" region.
+local FOREVER_PTR_REGION_ID = 70
 
 -- The realm ladder (Identity.lua), installed by the one manifest that lists that file,
 -- Retail's and WoW Forever's; nil on every other client, which keeps the rules below.
 local identityLadder
+
+-- Defined below: the region of the shipped realm row the player's GUID names, and the
+-- public-test check.
+local foreverRowRegion, isPublicTestClient
 
 -- A ladder that raises answers nothing: every realm read fails closed rather than out.
 local function ladderAnswer(read, self, ...)
@@ -848,6 +860,35 @@ local function helperClientRegion()
     local ok, region = pcall(f, BBB)
     if ok and (region == "US" or region == "EU") then return region end
     return nil
+end
+
+-- Whether the desktop app's collection policy is loaded: anything but a plain true from
+-- Bridge.lua's CollectionPolicyAbsent counts as loaded.
+local function policyLoaded()
+    local f = BBB.CollectionPolicyAbsent
+    if type(f) ~= "function" then return true end
+    local ok, absent = pcall(f, BBB)
+    return not (ok and absent == true)
+end
+
+-- WoW Forever's region where the client's own id mapped nothing (docs/addon-design.md
+-- decision 114), and what keyed it (BBB:RegionVia). The desktop app's install region; else
+-- nothing while a collection policy is loaded. Only an install with neither, which no lane
+-- can upload from, reads further, and not while the ladder's build is unread, on a
+-- public-test client (`ptr`, the caller's one reading) or under id 70: the region of the
+-- shipped row naming its GUID's realm, else a 92, 94 or 95 id (93 only vetoes), and nothing
+-- where the id contradicts the row.
+local function foreverRegionAfterId(id, ptr)
+    local a = helperClientRegion()
+    if a then return a, "app" end
+    if policyLoaded() then return nil, "none" end
+    if identityLadder and BBB.INTERFACE == nil then return nil, "none" end
+    if ptr or id == FOREVER_PTR_REGION_ID then return nil, "none" end
+    local g, f = foreverRowRegion(), FOREVER_FAMILY_REGION_BY_ID[id]
+    if g and f and f ~= g then return nil, "conflict" end
+    if g then return g, "realm" end
+    if f and f ~= "EU" then return f, "family" end
+    return nil, "none"
 end
 
 -- Whether a WoW Forever ruleset reading the client cannot give closes every lane.
@@ -956,7 +997,12 @@ function BBB:GetRegionKey()
     -- chunk up under the wrong region.
     if not code and (ok or identityLadder) and BBB:GetGameVersion() == "forever" then
         if foreverBetaWindowOpen() then code = FOREVER_TEST_REGION_BY_ID[id] end
-        code = code or helperClientRegion()
+        if not code then
+            -- A row's or a family id's answer only where the upload key would take it, so
+            -- the two agree under FOREVER_RULESET_FAIL_CLOSED.
+            local found, via = foreverRegionAfterId(id, isPublicTestClient())
+            if via == "app" or (found and specialModePrefix() ~= nil) then code = found end
+        end
     end
     -- Under FOREVER_RULESET_FAIL_CLOSED an unreadable Forever ruleset keeps the base
     -- spelling here; the upload accessor refuses it.
@@ -969,7 +1015,7 @@ end
 -- into `_ptr_`/`_beta_` directories under live slugs, so PTR captures would upload as
 -- live market data; IsPublicTestClient (the OnlyBetaAndPTR directive) refuses them. It
 -- fails OPEN (absent API => live): a missing build API is not an identity ambiguity.
-local function isPublicTestClient()
+function isPublicTestClient()
     local f = _G.IsPublicTestClient
     if type(f) ~= "function" then return false end
     local ok, isPtr = pcall(f)
@@ -981,45 +1027,59 @@ function BBB:IsPublicTestClient()
     return isPublicTestClient()
 end
 
-local function uploadRegionKey()
+-- The upload region and what keyed it: "id", "app", "realm" or "family"; "conflict" where
+-- WoW Forever's own id contradicted the realm's row; "none" otherwise.
+local function resolveUploadRegion()
     -- Refused here, the one identity boundary every upload-bound record crosses; the
     -- display accessor GetRegionKey still renders a key on a PTR client. WoW Forever's
     -- beta is exempt until launch (FOREVER_BETA_UPLOAD_UNTIL): it has no live realm to
     -- be confused with. Every other client, the Classic Era PTR included, is refused.
     local foreverBeta = BBB:GetGameVersion() == "forever" and foreverBetaWindowOpen()
-    if isPublicTestClient() and not foreverBeta then return nil end
+    local ptr = isPublicTestClient()
+    if ptr and not foreverBeta then return nil, "none" end
     -- Under the ladder an unread build keys no upload: a WoW Forever client may answer
     -- MAINLINE, and until its build reads it would upload as Retail.
-    if identityLadder and BBB.INTERFACE == nil then return nil end
+    if identityLadder and BBB.INTERFACE == nil then return nil, "none" end
     local f, ok, id = _G.GetCurrentRegion, false, nil
     if type(f) == "function" then ok, id = pcall(f) end
     -- An absent or raising call answers nothing; under the ladder WoW Forever still
-    -- takes the helper's region below, as it does for an unmapped id.
+    -- takes foreverRegionAfterId's answer below, as it does for an unmapped id.
     if not ok and not (identityLadder and BBB:GetGameVersion() == "forever") then
-        return nil
+        return nil, "none"
     end
     id = ok and BBB.PlainValue(id) or nil
-    local code = id and REGION_BY_ID[id] or nil
+    local code, via = id and REGION_BY_ID[id] or nil, "id"
     -- The Forever beta's own id, only after the base map declined and only inside the
     -- pre-launch window; the same id on any other client stays unmapped.
     if not code and foreverBeta then
         code = FOREVER_TEST_REGION_BY_ID[id]
     end
     if not code and BBB:GetGameVersion() == "forever" then
-        code = helperClientRegion()
+        code, via = foreverRegionAfterId(id, ptr)
     end
-    if not code then return nil end
+    if not code then return nil, via == "conflict" and via or "none" end
     -- nil only under FOREVER_RULESET_FAIL_CLOSED: an unreadable ruleset is an
     -- unresolved identity.
     local prefix = specialModePrefix()
-    if prefix == nil then return nil end
-    return prefix .. code
+    if prefix == nil then return nil, "none" end
+    return prefix .. code, via
+end
+
+local function uploadRegionKey()
+    return (resolveUploadRegion())
 end
 
 -- Fail-closed region identity for every collection payload: the exact region value
 -- that authorized the capture.
 function BBB:GetUploadRegionKey()
     return uploadRegionKey()
+end
+
+-- What keys the upload region as it resolves now, for /bbb probe: "id", "app", "realm",
+-- "family", "conflict" or "none".
+function BBB:RegionVia()
+    local _, via = resolveUploadRegion()
+    return via
 end
 
 -- Read a client global whose absence, wrong type and raise must all mean "cannot
@@ -1304,6 +1364,49 @@ local FOREVER_REALM_BY_GUID_ID = {
         [6872] = "CAMWOW TW4 Realm 2 PvP",
     },
 }
+
+-- The realm id in the player's GUID, for foreverRegionAfterId. The id is held while the
+-- client hides the GUID (one Lua session is one character): a readable player GUID replaces
+-- it, an unrowed one too, and anything else (nil, "", a non-string, a secret, no player GUID,
+-- an id of 2^53 or more) keeps it. A GUID string read last time is not matched again.
+local heldRealmId, lastGuid
+
+-- The realm id a GUID string names, or nil where it is no player GUID or no id below 2^53.
+local function guidRealmId(guid)
+    local digits = guid:match("^Player%-([1-9]%d*)%-%x+$")
+    local id = digits and tonumber(digits)
+    if id and id < 2 ^ 53 then return id end
+    return nil
+end
+
+local function realmIdNow()
+    local guid = BBB.PlainValue(clientCall(_G.UnitGUID, "player"))
+    if type(guid) == "string" and guid ~= lastGuid then
+        heldRealmId = guidRealmId(guid) or heldRealmId
+        lastGuid = guid
+    end
+    return heldRealmId
+end
+
+-- The region whose shipped row names the held realm id, or nil (test_forever_region holds
+-- every id to one region).
+function foreverRowRegion()
+    local id = realmIdNow()
+    if id == nil then return nil end
+    for region, rows in pairs(FOREVER_REALM_BY_GUID_ID) do
+        if rows[id] ~= nil then return region end
+    end
+    return nil
+end
+
+-- The realm id the player's GUID names now, else the one foreverRegionAfterId holds, for
+-- /bbb probe: parsed apart from the hold, which it never moves. Nil off WoW Forever, where
+-- nothing is read.
+function BBB:RegionRealmId()
+    if self:GetGameVersion() ~= "forever" then return nil end
+    local guid = BBB.PlainValue(clientCall(_G.UnitGUID, "player"))
+    return type(guid) == "string" and guidRealmId(guid) or heldRealmId
+end
 
 -- The realm a WoW Forever client's own GUID names, as the client spelled it, or nil: on
 -- every other client, for an id with no row, and where the row's region is not this

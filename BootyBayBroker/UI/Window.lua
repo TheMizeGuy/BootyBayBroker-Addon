@@ -757,7 +757,7 @@ end
 
 -- A stored place for the auction-house dock, as the offset of its top-left from the
 -- house's top-right, or nil, nil where none is stored. Nothing writes the pair: a drag on
--- the dock is kept for the session only (the dock's `moved`), so a pair here is one an
+-- the dock is kept in `dockPlaces` (UI/AHDock.lua PANE.keepPlace), so a pair here is one an
 -- older install stored, which this bounds and UI.ResetDockPosition clears. (0, 0) is a
 -- place, so absent is not zero, and both cells or neither are used.
 local function storedDockOffset()
@@ -6533,7 +6533,8 @@ end
 
 -- THE SECOND COLUMN: on the shown tab, a switch that is the one other switch on its line
 -- stands at one x, a gutter after the widest such line, wherever it still fits there; a
--- line of three or more keeps its own gutters. Answers { [row] = x }.
+-- line of three or more keeps its own gutters, and one whose second takes a row of its own
+-- sets no column. Answers { [row] = x }.
 function grid.prefs.secondColumn(section, column, step, right)
     local rows, lines = section.prefRows, {}
     for i = 1, #rows do
@@ -6555,12 +6556,13 @@ function grid.prefs.secondColumn(section, column, step, right)
             local at = column + host.indent * step
             local own = host.check:Measure()
             if at + own > right then own = math.max(right - at, UI.WINDOW_HIT_TARGET) end
-            if x == nil or at + own + step > x then x = at + own + step end
+            local onLine = at + own + step + line.second.check:Measure() <= right
+            if onLine and (x == nil or at + own + step > x) then x = at + own + step end
         end
     end
     local out = {}
     for _, line in pairs(lines) do
-        if line.count == 1 and x + line.second.check:Measure() <= right then
+        if line.count == 1 and x ~= nil and x + line.second.check:Measure() <= right then
             out[line.second] = x
         end
     end
@@ -8120,7 +8122,8 @@ end
 --   6. Every call into another addon's library is pcall'd, and a refusal (a taken name,
 --      a registration that raises) leaves the native button.
 --   7. The native button stands off the map's edge for the shape a minimap addon
---      publishes (`GetMinimapShape`), and is placed again when the map's size changes.
+--      publishes (`GetMinimapShape`), and is placed again when the map's size changes or
+--      a mask set on it brings another shape.
 -- Each is pinned by a case in test_ui_launcher.lua.
 
 -- 31 x 31 is the footprint the client's own minimap buttons occupy, so ours does not read
@@ -8320,13 +8323,25 @@ function ring.standing(button)
         and BBB.PlainValue(relativePoint) == "CENTER"
 end
 
--- Placed again whenever the map's size changes, which moves the edge the button stands off.
--- A shape changed with no change of size (a square option switched on in play) is read at
--- the next placement, a drag or a reload. The mask is not hooked: an addon may set it on
--- every pass, and a placement there would take back a button its collector placed.
+-- Placed again whenever the map's size changes, which moves the edge the button stands off,
+-- and when a mask set on the map brings a shape other than the one it was placed for (a
+-- square option switched on in play). An addon may set the mask on every pass, so the same
+-- shape places nothing.
+function ring.reshape(button)
+    if ring.standing(button) and ring.shape() ~= button._shape then
+        placeLauncher(button, button._angle)
+    end
+end
+
 function ring.follow(button)
     local map = button._ring
     if type(map) ~= "table" or type(map.HookScript) ~= "function" then return false end
+    local hook = rawget(_G, "hooksecurefunc")
+    if type(hook) == "function" and type(map.SetMaskTexture) == "function" then
+        pcall(hook, map, "SetMaskTexture", function()
+            pcall(ring.reshape, button)
+        end)
+    end
     return (pcall(map.HookScript, map, "OnSizeChanged", function()
         if ring.standing(button) then placeLauncher(button, button._angle) end
     end))

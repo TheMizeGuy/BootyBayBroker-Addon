@@ -1280,6 +1280,10 @@ end
 -- and none was seen running: whatever an upload consent says, never stored.
 local cooldownSeen = {}
 
+-- The longest a global cooldown runs. No recipe's cooldown is that short, so a read no longer
+-- is the global cooldown on a client that does not flag it, and counts as no read.
+local GLOBAL_COOLDOWN_SECONDS = 1.5
+
 local function noteCooldown(self, spell)
     local id = positiveInt(spell, MAX_KEY_ID)
     if id == nil or BBB.FIRST_OPEN ~= true or not callable(self.ProfessionCooldownSeconds) then
@@ -1289,7 +1293,7 @@ local function noteCooldown(self, spell)
     seconds = ok and BBB.PlainValue(seconds) or nil
     local at = now()
     if type(seconds) ~= "number" or seconds ~= seconds or seconds < 0 or seconds >= MAX_STORED_INT
-        or at == 0 then
+        or at == 0 or (seconds > 0 and seconds <= GLOBAL_COOLDOWN_SECONDS) then
         return
     end
     local held = cooldownSeen[id]
@@ -1318,6 +1322,9 @@ local function readWindow(self)
         { limit = window, startIndex = live.cursor, unlearned = room })
     if not read or type(result) ~= "table" or type(result.rows) ~= "table" then
         -- Broken off part way, the walk read only some of the list: it only adds.
+        if not read and type(BBB.NoteFault) == "function" then
+            BBB.NoteFault("data", result, "recipe walk")
+        end
         live.done, live.cut = true, true
         return
     end

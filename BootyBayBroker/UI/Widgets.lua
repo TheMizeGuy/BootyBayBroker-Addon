@@ -6761,10 +6761,42 @@ end
 -- A round-ended track and a round-ended fill on it, both the kit's own art
 -- (UI.Material.pill: two caps and the run between) on plain frames, so the bar draws
 -- alike on every client and needs no StatusBar. The fill is a frame as wide as the share
--- done, never narrower than the bar is tall while anything is done (round ends need
--- that much). A non-finite or out-of-range pair renders an INDETERMINATE track, never a
--- clamped number.
+-- done, never narrower than the bar is tall nor than its two whole-pixel caps while
+-- anything is done (round ends need that much), and the run between the caps is drawn only
+-- where it spans a physical pixel. A non-finite or out-of-range pair renders an
+-- INDETERMINATE track, never a clamped number.
 local DEFAULT_BAR_HEIGHT = 8
+
+-- The least the fill is drawn: as tall as the bar, and never under its pill's two caps.
+local function fillLeast(bar)
+    local shape = bar.fill and bar.fill.shape
+    local cap = shape ~= nil and not shape.flat and tonumber(shape.corner) or nil
+    if cap ~= nil and 2 * cap > bar._barHeight then return 2 * cap end
+    return bar._barHeight
+end
+
+-- The width a share is drawn at: a pill whose run would be under a physical pixel gives the run
+-- up, so its caps meet with nothing showing between them; one held as wide as the bar is tall
+-- draws a run of one whole pixel instead.
+local function fillWidth(bar, drawn)
+    local shape = bar.fill.shape
+    local cap = shape ~= nil and not shape.flat and tonumber(shape.corner) or nil
+    if cap == nil then return drawn end
+    local run, pixel = drawn - 2 * cap, ctl.onePixel(bar.fill)
+    if run <= 1e-6 or run >= pixel - 1e-6 then return drawn end
+    if 2 * cap < bar._barHeight then return 2 * cap + pixel end
+    return 2 * cap
+end
+
+-- The run between the fill's caps, drawn only where it spans a physical pixel: at the least
+-- fill the caps meet, and a run of nothing between them draws a seam.
+local function trimRun(bar, width)
+    local shape = bar.fill.shape
+    local run = shape ~= nil and not shape.flat and shape.regions[2] or nil
+    if run == nil then return end
+    local spans = width - 2 * (tonumber(shape.corner) or 0) >= ctl.onePixel(bar.fill) - 1e-6
+    call(run, spans and "Show" or "Hide")
+end
 
 function UI.ProgressBar(parent, opts)
     opts = options(opts) or {}
@@ -6820,7 +6852,9 @@ function UI.ProgressBar(parent, opts)
         self._fillSpan, self._fillShare = span, fraction
         local share = span * fraction
         if share > 0 then
-            call(fill, "SetWidth", math.max(share, math.min(self._barHeight, span)))
+            local drawn = fillWidth(self, math.max(share, math.min(fillLeast(self), span)))
+            call(fill, "SetWidth", drawn)
+            trimRun(self, drawn)
             call(fill, "Show")
         else
             call(fill, "Hide")
@@ -6829,6 +6863,13 @@ function UI.ProgressBar(parent, opts)
     end
     -- A size hook, never a poll: the client says when the span moved.
     ctl.hookScript(frame, "OnSizeChanged", function(self) self:FillToWidth() end)
+    -- A new scale cuts the pill's caps again (UI.Material), and the fill follows them.
+    function frame:OnThemeChanged(kind)
+        if kind ~= nil and kind ~= "scale" then return end
+        self._fillSpan = nil
+        self:FillToWidth()
+    end
+    if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(frame) end
 
     -- Latched on BOTH inputs, so a list rebinding the same pair to the same bar
     -- does no arithmetic and no client call at all.
@@ -6953,8 +6994,13 @@ UI.STATUS_IDS = { "ready", "queued", "waiting", "blocked", "attention", "done", 
 
 -- A MARK OF ITS OWN for a surface's word in a status's tone that is not that status,
 -- named where SetState takes a status id: a note to read is info beside Waiting, under
--- lines of text, so a column tells the two apart without the word. ASCII beside it.
-local OWN_MARKS = { toRead = { glyph = "=", glyphName = "menu" } }
+-- lines of text, and a task the player makes by hand in the game's own window under the
+-- mark that points out of this one, so a column tells the three apart without the word.
+-- ASCII beside each.
+local OWN_MARKS = {
+    toRead = { glyph = "=", glyphName = "menu" },
+    byHand = { glyph = "^", glyphName = "external" },
+}
 
 -- The theme state (tone) a status id renders in, or nil for an id this build does
 -- not ship.
@@ -9456,9 +9502,9 @@ end
 -- `gapsYield = "always"`: wherever the page runs past its frame, scroll or not, so a
 -- page that scrolls shows as much of itself as it can. `yieldDeeper = n` beside it: where the
 -- yielded gaps still leave a scroll, up to n deeper levels in turn, the first that ends it
--- kept: from level 2 the padding above and below the children takes the yielded gap too, and
--- `stack:YieldDepth()` (0 at rest, 1 with the gaps yielded) tells a child how far its own
--- spacing may yield.
+-- kept (under "always", the deepest where none does): from level 2 the padding above and
+-- below the children takes the yielded gap too, and `stack:YieldDepth()` (0 at rest, 1
+-- with the gaps yielded) tells a child how far its own spacing may yield.
 UI.STACK_WHEEL_ROWS = 3
 
 local function spaceValue(token, fallback)
@@ -9820,13 +9866,9 @@ function UI.Stack(parent, opts)
         for depth = 2, 1 + self._yieldDeeper do
             if overrun(tight, height) <= 0 then break end
             self._depth = depth
-            local deeper = pass(self)
-            if overrun(deeper, height) <= 0 then return deeper end
-        end
-        if self._depth > 1 then
-            self._depth = 1
             tight = pass(self)
         end
+        -- Past the frame at every level: "always" keeps the deepest, which scrolls least.
         if overrun(tight, height) <= 0 or self._gapsYield == "always" then return tight end
         self._tight, self._depth = false, 0
         return pass(self)

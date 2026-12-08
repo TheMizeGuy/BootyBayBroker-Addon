@@ -193,6 +193,12 @@ end
 --                    the identities a take can have removed
 --   invoiceTakes   — per tuple and expiry bucket, takes this visit no absence has
 --                    answered yet; cleared at the close
+--   goldReadAt     — when (nowSeconds) a sweep last wrote the mailbox gold
+--   goldReadWhole  — that sweep's walk was read whole by the mail history
+--   listRead       — a sweep this visit read a mail
+--   emptyUnsettled — an empty reading before that, settled when the visit ends on it or has
+--                    stood on it past EMPTY_READING_HOLD_SECONDS: `{ complete, hold, at }` as
+--                    its sweep would have settled it, and when the first one was read
 local function freshState(owner)
     return {
         owner = owner,
@@ -205,6 +211,10 @@ local function freshState(owner)
         invoiceRetiredOrder = {},
         invoiceVisible = nil,
         invoiceTakes = {},
+        goldReadAt = nil,
+        goldReadWhole = false,
+        listRead = false,
+        emptyUnsettled = nil,
     }
 end
 
@@ -1056,12 +1066,21 @@ end
 -- after the walk because identity and `inboxTruncated` need the whole sweep. Truncation
 -- is a coverage fact on the row, never an identity one: a seller whose inbox is always a
 -- slice must still book sales. A sweep with no identity clock settles nothing, or it
--- would retire the whole inbox.
-local function flushInvoicePass(self, pass, truncated)
+-- would retire the whole inbox. An empty list before the visit's first mail is also what
+-- the client answers between MAIL_SHOW and the list, where a late inbox update can land:
+-- it is settled only once the visit ends on it, and a list read first replaces it.
+local function flushInvoicePass(self, pass, truncated, empty)
     if pass.serverNow then
         local held, visible = resolveInvoiceIdentities(self, pass)
-        settleInvoicePresence(self, held, visible,
-            not truncated and not pass.partial and pass.readable, pass.hold)
+        local complete = not truncated and not pass.partial and pass.readable
+        if empty and not state.listRead then
+            local first = state.emptyUnsettled
+            state.emptyUnsettled = { complete = complete, hold = pass.hold,
+                at = first and first.at or nowSeconds() }
+        else
+            state.emptyUnsettled = nil
+            settleInvoicePresence(self, held, visible, complete, pass.hold)
+        end
     end
     local partial = truncated or pass.partial
     if pass.hold then return holdInvoices(pass, partial) end
@@ -1173,6 +1192,28 @@ bookHeld = function(self, prefix)
     return booked
 end
 
+-- The mailbox gold reading, and the gold history's bucket on one guarded line passing the
+-- record's own values (balance, the reading's stamp, the mail sum and its flag), so a
+-- reading reaches the graph at once and graph and roster cannot disagree.
+local function writeMailGold(self, entry, copper, stamp, truncated)
+    entry.mailGold = copper
+    entry.mailGoldAt = stamp
+    entry.mailGoldTruncated = truncated
+    if self.RecordGoldSample then self:RecordGoldSample(entry.gold, entry.mailGoldAt, entry.mailGold, entry.mailGoldTruncated) end
+end
+
+-- How long an empty reading waits for the visit's list before it stands as the inbox's own
+-- answer: longer than a list takes to follow MAIL_SHOW.
+local EMPTY_READING_HOLD_SECONDS = 30
+
+-- The visit ended on an empty reading no list replaced, or stood on it past the hold: settled
+-- as its sweep would have.
+local function settleEmptyReading(self)
+    local empty = state.emptyUnsettled
+    state.emptyUnsettled = nil
+    if empty then settleInvoicePresence(self, {}, {}, empty.complete, empty.hold) end
+end
+
 -- Read the open mailbox and record this character's mail gold and items. Built into
 -- locals and written only once the read is trustworthy: an inbox the client cannot read
 -- answers 0 mails, exactly like one just emptied, and a stored 0 reads as fact
@@ -1199,6 +1240,13 @@ local function sweepInbox(self, atClose)
     -- as a refused sweep.
     local cap = math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100))
     local walk = math.min(n, cap)
+
+    -- An empty reading the visit has stood on this long was the inbox's own answer, not the
+    -- gap before its list: settled before the list that follows it is read.
+    local waited = state.emptyUnsettled
+    if n > 0 and waited and nowSeconds() - (waited.at or math.huge) >= EMPTY_READING_HOLD_SECONDS then
+        settleEmptyReading(self)
+    end
 
     -- Opened after the cheap refusals, so a sweep that reads nothing spends no calls.
     local invoices = openInvoicePass(self)
@@ -1266,11 +1314,14 @@ local function sweepInbox(self, atClose)
 
     -- Invoices are filed before the gold gates below: they guard the gold record, and an
     -- unread invoice refused here would be lost for good.
-    if invoices then flushInvoicePass(self, invoices, truncated) end
+    if invoices then flushInvoicePass(self, invoices, truncated, n == 0) end
+    -- A list replaces an empty reading before it, also where its pass could settle nothing.
+    if n > 0 then state.listRead, state.emptyUnsettled = true, nil end
 
     -- The mail history reads letters leaving only from a walk that covered every mail
     -- the client holds, at an open mailbox: a slice would read as letters taken.
-    if refused == 0 and walk == n and state.mailOpen then
+    local whole = refused == 0 and walk == n and state.mailOpen
+    if whole then
         addonAnswer(self, "MailHistoryObserveInbox", letters, readCount(rawTotal))
         addonAnswer(self, "BoughtObserveInbox", letters, readCount(rawTotal))
     end
@@ -1303,15 +1354,9 @@ local function sweepInbox(self, atClose)
     -- so its age is its own. nil, never 0 or a stale stamp, on a clockless client.
     local stamp = self:ServerNow()
     if writeGold then
-        entry.mailGold = copper
-        entry.mailGoldAt = stamp
         -- Always written, so "complete" differs from "written before the field existed".
-        entry.mailGoldTruncated = truncated
-
-        -- The gold history's bucket on one guarded line, passing the record's own values
-        -- (balance, this sweep's stamp, the mail sum and its flag), so a mailbox visit
-        -- reaches the graph at once and graph and roster cannot disagree.
-        if self.RecordGoldSample then self:RecordGoldSample(entry.gold, entry.mailGoldAt, entry.mailGold, entry.mailGoldTruncated) end
+        writeMailGold(self, entry, copper, stamp, truncated)
+        state.goldReadAt, state.goldReadWhole = nowSeconds(), whole
     end
     if writeItems then
         local previous = entry.mail
@@ -1355,13 +1400,14 @@ local function rescanInboxThrottled(self)
     end
     if state.rescanArmed then return end
     state.rescanArmed = true
-    -- claimStateFor replaces `state`, so the callback checks the owner it was armed for.
-    local owner = state.owner
+    -- claimStateFor replaces `state` for another character and keeps it for one named
+    -- late, so the callback checks the table it was armed on.
+    local armedState = state
     -- The arm survives a timer that did not take: it means "a sweep is owed", and the
     -- close flush, which cannot be retried, depends on it.
     BBB.ClientAfter(throttle, function()
         -- Not ours any more, or answered by a sweep that wrote.
-        if state.owner ~= owner or not state.rescanArmed then return end
+        if state ~= armedState or not state.rescanArmed then return end
         if not state.mailOpen then
             state.rescanArmed = false
             return
@@ -1468,8 +1514,10 @@ end
 -- bags, cannot be read away from a mailbox.
 function BBB:OnMailEnteringWorld()
     claimStateFor(self:GetCharacterKey())
+    settleEmptyReading(self)
     state.mailOpen = false
     state.inboxVouched = false
+    state.listRead = false
     state.invoiceTakes = {}
 end
 
@@ -1479,6 +1527,7 @@ function BBB:OnMailShow()
     -- MAIL_SHOW is the request (Blizzard's own mail window makes it; the addon asks the
     -- server for nothing); MAIL_INBOX_UPDATE is the answer that vouches for the list.
     state.inboxVouched = false
+    state.listRead = false
     -- A fresh throttle window per visit.
     state.rescanAt = nil
     -- NO SWEEP HERE: the request has only just gone out, so the inbox reads 0 mails whether
@@ -1510,12 +1559,32 @@ function BBB:OnMailClosed()
     -- Flush a deferred sweep while the inbox may still answer, before mailOpen drops, so a
     -- double dispatch flushes once; sweepInbox's close-path gate covers either answer.
     if state.rescanArmed and state.mailOpen then sweepInbox(self, true) end
+    settleEmptyReading(self)
+    addonAnswer(self, "MailHistoryClosed")
     state.rescanArmed = false
     state.mailOpen = false
     state.inboxVouched = false
+    state.listRead = false
     -- A take no absence answered this visit must not retire a mail the next visit merely
     -- stops showing.
     state.invoiceTakes = {}
+end
+
+--- MailHistory.lua's account of a take no walk saw: `copper` reached the purse at `at`
+--- (GetTime) once the mailbox closed. A mailbox gold reading stored before that still
+--- counts it, and so does a later one whose walk the mail history read whole where an earlier
+--- walk had listed the letter (`listed`), since that walk saw the letter still holding it; it
+--- has left the mail. Answers whether the stored reading moved.
+function BBB:MailGoldLeft(copper, at, listed)
+    claimStateFor(self:GetCharacterKey())
+    local gold, moved, readAt = readCopper(copper), tonumber(at), state.goldReadAt
+    if not gold or gold <= 0 or not moved or not readAt then return false end
+    if moved < readAt and not (state.goldReadWhole and listed) then return false end
+    local entry = self:EnsureCharacterEntry(true)
+    local stored = entry and readCopper(entry.mailGold)
+    if not stored then return false end
+    writeMailGold(self, entry, math.max(0, stored - gold), self:ServerNow(), entry.mailGoldTruncated)
+    return true
 end
 
 -- The public entry point for the /bbb surfaces and the suite: always the non-close path.

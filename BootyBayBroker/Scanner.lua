@@ -2361,11 +2361,8 @@ function BBB:StartScan(manual, shown)
                 self:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
                     "Auction scan sharing is not available for this game version or region") .. ".")
             elseif BBB:CollectionPolicyUnwritten() then
-                -- No policy in AppData.lua: the app's sync is still to land.
-                self:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                    "The desktop app has not written its settings to this install yet (an addon manager"
-                    .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
-                    .. ".")
+                -- No policy in AppData.lua: the app's sync is still to land, or its sign-in.
+                self:Print(BBB:PolicyUnwrittenText() .. ".")
             else
                 self:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
                     "Auction scans are not collected; open the BootyBayBroker"

@@ -447,6 +447,9 @@ TEXT.capBasis = {
     buyout = function() return label("SHOP_CAP_BASIS_BUYOUT", "from min buyout") end,
     -- Copied from a synced list's own cap; its age is when that figure was read.
     synced = function() return label("SHOP_CAP_BASIS_SYNCED", "from your synced list") end,
+    -- A flip line the Market's Shop these wrote: held as from the market value (check 8c), its
+    -- figure that value after the house's cut less the minimum profit.
+    deal = function() return label("SHOP_CAP_BASIS_DEAL", "from a deal") end,
 }
 
 function TEXT.localCapSource(basis, age)
@@ -776,7 +779,7 @@ end
 function TEXT.stockLine(stock, coming)
     if (coming or 0) <= 0 then return TEXT.stock(stock) end
     if (stock or 0) <= 0 then return TEXT.inMail(coming) end
-    return TEXT.stock(stock) .. " · " .. TEXT.inMail(coming)
+    return TEXT.stock(stock) .. BBB.JoinSeparator() .. TEXT.inMail(coming)
 end
 
 -- The DISPLAYED remaining, and the only line the stock offset reaches. `%d of %d`
@@ -978,7 +981,11 @@ local visitEpoch = 0
 -- `own` is the namespace the player-list half keeps its state and helpers in: the main
 -- chunk sits near the 200-local ceiling.
 local own = { filter = "all", viewCache = nil, generationSeen = nil, pendingUids = {},
-    sweepWatch = {} }
+    sweepWatch = {}, housesClosed = 0 }
+
+-- Which visit to the house this is, for what the frames hold for one (UI/ShoppingFrames.lua):
+-- it moves as the house closes, so a view shown as the house opens is in the visit it opened.
+function own.visitNow() return own.housesClosed end
 
 local function invalidateTasks()
     memo.tasks, memo.byUid, memo.itemIds, own.viewCache = nil, nil, nil, nil
@@ -1038,6 +1045,7 @@ function own.localRows()
                     capCopper = line.capCopper,
                     capBasis = line.capBasis,
                     capSetAt = line.capSetAt,
+                    origin = line.origin,
                 }
             end
         end
@@ -1595,26 +1603,16 @@ function own.targetList()
     return BBB:ShoppingLocalCreateList(TEXT.defaultListName())
 end
 
--- The figures a line can save, read through the one quote the in-game menus may read
--- (Bridge.lua `ItemPriceQuote`), for the line the editor or a press is about and, at the
--- list's fill press, each line of that list with no max price (BBB:ShoppingFillListCaps).
--- nil when no price source is open — the kill switch, a closed window. Every figure
--- here can become a saved max price, so where another player's scan leads the min
--- buyout this answers a copy carrying the min buyout, source, age and verdict the
--- delivery and the player's own sweep give without it (`peerLed` marks the copy).
+-- The figures a line can save, read through the quote the in-game menus may read, for the
+-- line the editor or a press is about and, at the list's fill press, each line of that list
+-- with no max price (BBB:ShoppingFillListCaps). nil when no price source is open — the kill
+-- switch, a closed window. Every figure here can become a saved max price, so it is the
+-- quote with another player's scan left out (Bridge.lua `OwnItemPriceQuote`; `peerLed`
+-- marks one such a scan led).
 function own.quote(itemId, variant)
-    local quote = ask("ItemPriceQuote", itemId, nil, variant)
+    local quote = ask("OwnItemPriceQuote", itemId, variant)
     if type(quote) ~= "table" then return nil end
-    if not quote.fromPeer then return quote end
-    local copy = {}
-    for key, value in pairs(quote) do copy[key] = value end
-    local buyout = tonumber(quote.ownBuyout)
-    copy.buyout = (buyout ~= nil and buyout > 0) and buyout or nil
-    copy.buyoutUnsupported = quote.ownBuyoutUnsupported == true
-    copy.fromScan = copy.buyout ~= nil and quote.ownFromScan == true
-    copy.source, copy.asOf = quote.ownSource, quote.ownAsOf
-    copy.fromPeer, copy.peerFrom, copy.peerLed = false, nil, true
-    return copy
+    return quote
 end
 
 -- The quote a line's editor and far-below words read, and whether the line names a
@@ -1651,20 +1649,22 @@ function own.itemQuality(itemId)
 end
 
 -- The figure a max price nobody typed is held against at the press (AHBuy.lua check
--- 8c): the item's market value, else its min buyout, never another player's, with what
--- names its source and age. nil where nothing open prices the item.
-function own.heldFigure(itemId)
+-- 8c): the item's market value, else its min buyout, never another player's nor one the
+-- delivered row's own verdict leaves unsupported (BBB:ItemUnitValue's rule), with what
+-- names its source and age. nil where nothing open prices the item. `shown` keeps a
+-- figure the verdict leaves unsupported: the one the pane shows, which an offer is held to.
+function own.heldFigure(itemId, shown)
     local id = tonumber(itemId)
-    return own.heldOf(id and own.quote(id) or nil)
+    return own.heldOf(id and own.quote(id) or nil, shown)
 end
 
-function own.heldOf(quote)
+function own.heldOf(quote, shown)
     if type(quote) ~= "table" then return nil end
-    if quote.market then
+    if quote.market and (shown or quote.marketUnsupported ~= true) then
         return { copper = quote.market, basis = "market", source = quote.marketSource,
             asOf = quote.marketAsOf, fetchedAt = quote.fetchedAt }
     end
-    if quote.buyout then
+    if quote.buyout and (shown or quote.buyoutUnsupported ~= true) then
         return { copper = quote.buyout, basis = "buyout", source = quote.source,
             asOf = quote.asOf, fromScan = quote.fromScan, fetchedAt = quote.fetchedAt }
     end
@@ -1672,15 +1672,17 @@ function own.heldOf(quote)
 end
 
 -- The figure a press on the line `uid` is held against: a version's own delivered figure,
--- never the item's any-variant one, else the item's.
+-- never the item's any-variant one, else the item's. A listing bought at its own price is
+-- held against the figure the pane shows.
 function own.heldFigureFor(uid, itemId)
     local task = taskByUid(uid)
     -- A deal is bounded by what a vendor pays, never by a held market figure.
     if type(task) == "table" and task.deal then return nil end
+    local shown = own.anyPrice(task)
     if isLocal(task) and (tonumber(task.suffix) or 0) > 0 then
-        return own.heldOf((own.lineQuote(task)))
+        return own.heldOf((own.lineQuote(task)), shown)
     end
-    return own.heldFigure(itemId)
+    return own.heldFigure(itemId, shown)
 end
 
 -- A held figure's source and age, in the tooltip's words, from what the press read.
@@ -3202,8 +3204,18 @@ function BBB:ShoppingSearch(runToken)
             return selected == uid and searchingUid == uid and own.shopInSight()
                 and not own.purchaseAfoot()
         end,
+        -- A retry the search window armed goes out only with the line's tab in sight (Retail and
+        -- WoW Forever); one out of sight ends preempted, and a Shopping line's is held as the
+        -- walk's read is, read once a Shopping mount is back in sight.
+        inSight = own.updatedClient() and function()
+            if own.isWatchUid(uid) then return own.watchViewVisible() end
+            return own.shopInSight()
+        end or nil,
         onDone = function(ok, result, why)
             if searchingUid == uid then searchingUid = nil end
+            if why == "surface_hidden" and uid == selected and not own.isWatchUid(uid) then
+                own.holdWalkRead(uid, nil)
+            end
             local reading
             if ok and type(result) == "table" then
                 -- `at` IS THE READING'S OWN INSTANT, taken where the answer lands, on
@@ -3555,10 +3567,11 @@ local function stepOnce()
                         revision = task.revision, at = frameNow(), funds = playerMoney() }
                 end
             end
-            -- The first line the run found something to buy for, so a run that ends with
-            -- nothing selected can hand it over (own.selectFirstHit).
-            if uid ~= selected and run.firstHit == nil and ok
-                and #own.buyRows(result) > 0 then
+            -- The first line of the list the run found something to buy for, so a run that
+            -- ends with nothing selected can hand it over (own.selectFirstHit).
+            local hit = run.firstHit
+            if uid ~= selected and ok and #own.buyRows(result) > 0 and (hit == nil
+                or (run.place[uid] or 0) < (run.place[hit.taskUid] or 0)) then
                 run.firstHit = { taskUid = uid, revision = task.revision }
             end
             if uid == selected then
@@ -3617,6 +3630,33 @@ runStep = function()
     if run ~= nil then run.driving = false end
 end
 
+-- The order the run searches its lines in: a line of the player's own whose held min buyout
+-- (never another player's, nor one the delivered row's verdict leaves unsupported) is at or
+-- under its max price first, one the held row says nothing lists now last, every other between,
+-- each group in list order. A synced task reads no price and keeps its place among the others.
+function own.runOrder(tasks)
+    local first, middle, last = {}, {}, {}
+    for _, task in ipairs(tasks) do
+        local group = middle
+        if isLocal(task) then
+            local quote = own.lineQuote(task)
+            local buyout = type(quote) == "table" and quote.buyoutUnsupported ~= true
+                and tonumber(quote.buyout) or nil
+            local cap = tonumber(task.capCopper)
+            if buyout ~= nil and cap ~= nil and buyout <= cap then
+                group = first
+            elseif buyout == nil and type(quote) == "table" and quote.notListed == true then
+                group = last
+            end
+        end
+        group[#group + 1] = task
+    end
+    for _, group in ipairs({ middle, last }) do
+        for _, task in ipairs(group) do first[#first + 1] = task end
+    end
+    return first
+end
+
 --- Start the sweep. Returns false plus a reason where there is nothing to run or
 --- the client is not ready for the first step.
 function BBB:ShoppingRunStart()
@@ -3647,11 +3687,14 @@ function BBB:ShoppingRunStart()
         pcall(BBB.AHBeginListRun, BBB)
     end
     local state = ask("AHCoordinatorState")
-    local queue = {}
-    for index, task in ipairs(tasks) do queue[index] = task.taskUid end
+    local queue, place = {}, {}
+    for index, task in ipairs(own.runOrder(tasks)) do queue[index] = task.taskUid end
+    for index, task in ipairs(tasks) do place[task.taskUid] = index end
     run = {
         token = "shop:" .. tostring(frameNow()) .. ":" .. tostring(#queue),
         queue = queue,
+        -- Each line's place in the list, so the hand-over is the list's first line with a buy.
+        place = place,
         index = 0,
         searched = 0,
         total = #queue,
@@ -6202,6 +6245,10 @@ function own.paintLinePresses(detail, task)
     call(presses.remove, "Show")
 end
 
+-- The editor's ratio line is drawn only under this percent, as the Market's are
+-- (UI/MarketFrames.lua F.PERCENT_CAP).
+own.PERCENT_CAP = 100000
+
 -- A local line's editor (states (b) and (c)). Answers whether a market figure is on
 -- the pane, so the caller arms the retraction for exactly that.
 function own.paintEditor(detail, task)
@@ -6332,8 +6379,10 @@ function own.paintEditor(detail, task)
         local cap, value = tonumber(task.capCopper), tonumber(quote.market)
         if not drafting and cap ~= nil and value ~= nil and value > 0 then
             local percent = math.floor(cap * 100 / value + 0.5)
-            setResolver(market.ratio, function() return TEXT.capRatio(percent) end)
-            call(market.ratio, "Show")
+            if percent < own.PERCENT_CAP then
+                setResolver(market.ratio, function() return TEXT.capRatio(percent) end)
+                call(market.ratio, "Show")
+            end
         end
     end
 
@@ -6903,7 +6952,7 @@ function own.readingWords(result, task)
     if BBB.FIRST_OPEN == true and type(result) == "table" and result.soldOut == true
         and (tonumber(result.bidOnlyCount) or 0) == 0 then
         if (tonumber(result.matched) or 0) == 0 or own.anyPrice(task) then
-            return label("AUC_CANCEL_TITLE_NO_LISTINGS", "Nothing listed")
+            return COLS.status.none_listed()
         end
         return COLS.status.none_at_cap()
     end
@@ -8769,11 +8818,16 @@ own.WATCH_REASONS = {
         "the game answered with numbers this addon cannot compare exactly" },
 }
 
--- `press` greyed with the reason for refusal `word`, or offered again for nil.
+-- `press` greyed with the reason for refusal `word` (or a draft's own block, its key and
+-- sentence), or offered again for nil.
 function own.watchReason(press, word)
     if type(press) ~= "table" or type(press.SetReason) ~= "function" then return end
     if word == nil then
         press:SetReason(nil)
+        return
+    end
+    if type(word) == "table" then
+        press:SetReason(word[1], word[2])
         return
     end
     local pair = own.WATCH_REASONS[word]
@@ -8794,6 +8848,28 @@ function own.watchSaying(name, word, detail)
         local text = ask(name, word, detail)
         return type(text) == "string" and text or ""
     end
+end
+
+-- Why Start waits on what the editor holds for a Watch item, as a press block, or nil: a figure
+-- Start's settle would drop (one the max price box cannot read, a max price or a quantity the
+-- line cannot hold) holds the press under its own reason, as own.draftReason holds Buy next.
+function own.watchDraftHold()
+    local box = own.capDraftBox
+    if own.isWatchUid(own.capDraftKey) and box ~= nil then
+        if not box:IsValid() then return { "SHOP_EDIT_CAP_INVALID", TEXT.capInvalid } end
+        local copper = box:GetCopper()
+        if copper ~= nil and own.capRefusal(copper) ~= nil then
+            return { "SHOP_LIST_REFUSE_CAP", function()
+                return own.capRefusal(copper) or TEXT.capRefusedBlock()
+            end }
+        end
+    end
+    local stepper = own.qtyDraftBox
+    if own.isWatchUid(own.qtyDraftKey) and stepper ~= nil and stepper.box ~= nil
+        and own.qtyTyped(stepper.box:GetContents()) == nil then
+        return { "SHOP_LIST_REFUSE_QTY", TEXT.qtyRefused }
+    end
+    return nil
 end
 
 -- Why Start would refuse now, or nil: the word the tab's one press greys with.
@@ -8933,8 +9009,10 @@ function own.paintWatchWords(detail, task, row)
         or snapshot.taskUid ~= task.taskUid then
         return
     end
-    -- The listing on screen and its row's Found say the rest.
+    -- The listing on screen and its row's Found say the rest; the editor's own line, where it
+    -- says no price is held, says that once.
     local verdict = own.farBelow(task, row)
+    if verdict == "no_market" and shownFlag(detail.noMarket) then return end
     local words = (verdict == "far" and TEXT.watchFarBelow)
         or (verdict == "no_market" and TEXT.watchNoMarket) or nil
     if words == nil then return end
@@ -9054,6 +9132,7 @@ local function ensureListener()
         end
         if event == "AUCTION_HOUSE_CLOSED" then
             visitEpoch = visitEpoch + 1
+            own.housesClosed = own.housesClosed + 1
             own.runRefusal = nil
             own.unheldYes, own.fillYes = nil, nil
             -- The Watch tab's last add or refusal was about this visit.

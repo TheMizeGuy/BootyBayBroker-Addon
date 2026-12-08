@@ -1997,15 +1997,20 @@ function BBB:VendorBuySettle(prepared)
 end
 
 --- A purchase of ours that settled `unknown` (the window closed before the bags moved),
---- read again on a later bag reading. What has arrived since, in the purchase's own
---- context (the merchant offering the item open, no other window an item arrives
---- through), is credited ONCE as a superseding result, capped at the lot; the rest of a
---- lot that trickles in after that is not. Answers `confirmed` and `{ bought, spent }`,
---- `unknown` while nothing has arrived, or `lapsed` once no reading can be this
---- purchase's any more (the context or the window gone, or already credited).
+--- read again on each later bag reading. What has arrived since its own before-reading, in
+--- the purchase's own context (the merchant offering the item open, no other window an
+--- item arrives through), is credited as a superseding result: capped at the lot, less
+--- what this purchase was already credited (`lateBought`), so a lot that lands over
+--- several readings is credited once, whole. Answers `confirmed` and `{ bought, spent }`
+--- for the part this reading adds, `unknown` while nothing more has arrived, or `lapsed`
+--- once no reading can be this purchase's any more (the context or the window gone, or
+--- the lot credited whole).
 function BBB:VendorBuyLateSettle(prepared)
     if type(prepared) ~= "table" or prepared.attempted ~= true then return "lapsed" end
-    if prepared.settled ~= "unknown" then return "lapsed" end
+    local lateDone = positive(prepared.lateBought) or 0
+    if prepared.settled ~= (lateDone > 0 and "confirmed" or "unknown") then return "lapsed" end
+    local lot = positive(prepared.buyQty)
+    if lot ~= nil and lateDone >= lot then return "lapsed" end
     local before = type(prepared.before) == "table" and tonumber(prepared.before.carried)
         or nil
     local api = BBB.Containers.readApi()
@@ -2015,9 +2020,20 @@ function BBB:VendorBuyLateSettle(prepared)
         return "lapsed"
     end
     local arrived = carriedCount(api, BBB.Containers.carriedBags(), prepared.itemKey) - before
-    if arrived <= 0 then return "unknown" end
-    local bought = math.min(arrived, positive(prepared.buyQty) or arrived)
-    local detail = { bought = bought, spent = guidedSpend(prepared, bought) }
+    local reached = math.min(arrived, lot or arrived)
+    if reached <= lateDone then return "unknown" end
+    local bought = reached - lateDone
+    -- The lot's spend across its credits: each books what the credits so far come to less
+    -- what the earlier ones booked, never past the lot's own total.
+    local whole = positive(prepared.totalCopper)
+    local function spentFor(n)
+        local spent = guidedSpend(prepared, n)
+        if spent ~= nil and whole ~= nil and spent > whole then spent = whole end
+        return spent
+    end
+    local spent = spentFor(reached)
+    if spent ~= nil then spent = spent - (spentFor(lateDone) or 0) end
+    local detail = { bought = bought, spent = spent }
     local wanted = positive(prepared.qty) or 0
     local done = doneSoFar(BOUGHT, prepared.taskUid, prepared.taskRevision,
         taskRecord(self, prepared.taskUid))
@@ -2045,7 +2061,9 @@ function BBB:VendorBuyLateSettle(prepared)
         unitCopper = prepared.unitCopper,
         totalCopper = detail.spent,
     })
-    prepared.settled, prepared.settledDetail = "confirmed", detail
+    prepared.lateBought = reached
+    prepared.settled = "confirmed"
+    prepared.settledDetail = { bought = reached, spent = spentFor(reached) }
     return "confirmed", detail
 end
 

@@ -143,6 +143,42 @@ end
 -- A figure the min price held up where the listing less the undercut fell under it.
 function TEXT.floorHeld() return label("AUC_SOURCE_FLOOR_HELD", "held to your min price") end
 
+-- A figure held to a max price the vendor floor raised over the player's (AHPost.lua
+-- steps.vendorRaised): the vendor's price, where `held` is "cut" the least price that brings
+-- it after the house's cut (steps.vendorHeld); in the row's cell with an age, and on its line.
+-- `silver` is that price lifted to a whole silver (steps.vendorSetMin).
+function TEXT.vendorCell(held, age)
+    if held == "cut" then
+        return BBB.FormatLabel("AUC_SOURCE_VENDOR_CUT", "vendor price after cut · %s", age)
+    elseif held == "silver" then
+        return BBB.FormatLabel("AUC_SOURCE_VENDOR_CUT_SILVER",
+            "vendor price after cut in whole silver · %s", age)
+    end
+    return BBB.FormatLabel("AUC_SOURCE_VENDOR_PRICE", "vendor price · %s", age)
+end
+function TEXT.vendorHeld(held)
+    if held == "cut" then
+        return label("AUC_SOURCE_VENDOR_HELD", "held to vendor price after cut")
+    end
+    return label("AUC_SOURCE_VENDOR_PRICE_HELD", "held to vendor price")
+end
+
+-- A figure held up to a min price the vendor's price set (AHPost.lua steps.vendorSetMin), on
+-- its line.
+function TEXT.vendorRaised(held)
+    if held == "silver" then
+        return label("AUC_SOURCE_VENDOR_RAISED_SILVER",
+            "held to vendor price after cut in whole silver")
+    end
+    return label("AUC_SOURCE_VENDOR_RAISED", "held to vendor price after cut")
+end
+
+-- A row under a min price that is the vendor's price in whole silver (AHPost.lua
+-- steps.vendorSilver), which the player never set.
+function TEXT.belowVendorSilver()
+    return label("AUC_SOURCE_BELOW_VENDOR_SILVER", "under the vendor price in whole silver")
+end
+
 -- Pane 1's fold press: it unfolds the player's own listings over a bag row being
 -- edited in the dock's column, and folds them again (relayout).
 function TEXT.myShow() return label("AUC_MY_SHOW", "Show") end
@@ -401,6 +437,12 @@ local STATE_TEXT = {
     over_max = function()
         return label("AUC_STATE_OVER_MAX", "use your min price or type a price.")
     end,
+    -- Either row where the min price is the vendor's price after the cut in whole silver
+    -- (AHPost.lua steps.vendorSilver), which "Use min price" takes as the player's price.
+    vendor_min = function()
+        return label("UI_GUIDED_AUC_VENDOR_MIN",
+            "use the min price, set by the vendor price, or type a price.")
+    end,
 }
 
 --- The sentence a section state renders, or nil for a token outside the closed set.
@@ -487,8 +529,9 @@ end
 -- it is worth more instead: "vendor it".
 local function rowBadgeKey(model, postingOff, running)
     if model.pricing then return "checking" end
-    -- A task list's row shown away from the house waits for the visit, as a bag row does.
-    if model.state == "blocked" and model.reason == "house_closed" then return "deferred" end
+    -- A task list's row shown away from the house waits for the visit, as a bag row does,
+    -- and says so in the bag row's word.
+    if model.state == "blocked" and model.reason == "house_closed" then return "unpriced" end
     -- A waiting row the held min buyout prices under the player's min price asks for
     -- their own figure, as its search would (AHPost.lua steps.heldUnderMin).
     if model.state == "deferred" and type(model.held) == "table" then
@@ -828,6 +871,7 @@ local function figureSource(model, wide)
         if skip ~= nil and tonumber(skip.vendorCopper) ~= nil then
             return TEXT.vendorMore(skip.lowestCopper, skip.vendorCopper), tick
         end
+        if skip ~= nil and skip.vendorSilver then return TEXT.belowVendorSilver(), tick end
         return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
     end
     if model.state == "deferred" and type(model.held) == "table" then
@@ -835,6 +879,7 @@ local function figureSource(model, wide)
         if tonumber(model.held.vendorCopper) ~= nil then
             return TEXT.vendorMore(model.held.lowestCopper, model.held.vendorCopper), tick
         end
+        if model.held.vendorSilver then return TEXT.belowVendorSilver(), tick end
         return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
     end
     local live = type(model.live) == "table" and model.live or nil
@@ -847,6 +892,8 @@ local function figureSource(model, wide)
         if live.basis == "normal" then
             return BBB.FormatLabel("AUC_SOURCE_LIVE_EMPTY",
                 "nobody else is selling it · %s", age), tick, nil, age
+        elseif (live.basis == "ceiling" or live.basis == "floor") and live.vendorHeld then
+            return TEXT.vendorCell(live.vendorHeld, age), tick, nil, age
         elseif live.basis == "ceiling" then
             return BBB.FormatLabel("AUC_SOURCE_CEILING", "your max price · %s", age), tick,
                 nil, age
@@ -873,6 +920,8 @@ local function figureSource(model, wide)
                 end
                 return BBB.FormatLabel("AUC_SOURCE_BUYOUT", "undercut min buyout · %s", age),
                     tick, age
+            elseif (basis == "ceiling" or basis == "floor") and estimate.vendorHeld then
+                return TEXT.vendorCell(estimate.vendorHeld, age), tick, age
             elseif basis == "ceiling" then
                 return BBB.FormatLabel("AUC_SOURCE_CEILING", "your max price · %s", age),
                     tick, age
@@ -1326,11 +1375,12 @@ end
 -- which the figure may be); or `none` (nothing priced for exactly that item or version). A
 -- version is judged against the player's cheapest listing of that version, sold ones
 -- included, since the delivered min buyout counts their own listings too; and not by that
--- figure where this character posted that version since it was read. Where the post lane
--- read the house whole for the item no earlier than the figure (surface.liveReading), each
--- listing is judged by that reading instead, `{ verdict, lowestCopper, at, live }`: its
--- lowest leaves the player's own listings out, so each stands against it alone. Nothing is
--- judged where PriceQuoteHeldVerdict judges nothing, a WoW Forever goblin house.
+-- figure where this character posted or cancelled that version since it was read. Where the
+-- post lane read the house whole for the item no earlier than the figure
+-- (surface.liveReading), each listing is judged by that reading instead, `{ verdict,
+-- lowestCopper, at, live }`: its lowest leaves the player's own listings out, so each stands
+-- against it alone. Nothing is judged where PriceQuoteHeldVerdict judges nothing, a WoW
+-- Forever goblin house.
 function surface.heldVerdicts(rows)
     local out = {}
     local version = ask("GetGameVersion")
@@ -1377,7 +1427,10 @@ function surface.heldVerdicts(rows)
         local heldAt = type(at) == "number" and at or nil
         if surface.HELD_WORDS[verdict] then
             local posted = ask("AHPostLastPostedAt", group.itemId, suffix)
-            if (type(posted) == "number" and posted >= at) or not surface.heldAge(quote) then
+            local cancelled = ask("AHPostLastCancelledAt", group.itemId, suffix)
+            if (type(posted) == "number" and posted >= at)
+                or (type(cancelled) == "number" and cancelled >= at)
+                or not surface.heldAge(quote) then
                 verdict = nil
             end
         end
@@ -3498,6 +3551,10 @@ local function rowStateText(model, full)
                 "min buyout %s · %s · vendor price %s", low, age, vendor)
         end
         if low ~= nil and min ~= nil and type(age) == "string" and age ~= "" then
+            if model.held.vendorSilver then
+                return BBB.FormatLabel("AUC_HELD_UNDER_VENDOR_SILVER",
+                    "min buyout %s · %s · vendor price in whole silver %s", low, age, min)
+            end
             return BBB.FormatLabel("AUC_HELD_UNDER_MIN",
                 "min buyout %s · %s · your min price %s", low, age, min)
         end
@@ -3526,6 +3583,11 @@ local function rowStateText(model, full)
             -- A min price the house's whole silver put over the max price: both figures,
             -- whatever the listing.
             local max = tonumber(skip.maxCopper) ~= nil and surface.coins(skip.maxCopper) or nil
+            if max ~= nil and min ~= nil and skip.vendorSilver == true then
+                return BBB.FormatLabel("AUC_SOURCE_OVER_MAX_VENDOR_SILVER",
+                    "this house posts whole silver · vendor price after cut in whole silver %s"
+                        .. " · your max price %s", min, max)
+            end
             if max ~= nil and min ~= nil then
                 return BBB.FormatLabel("AUC_SKIP_OVER_MAX",
                     "this house posts whole silver · your min price %s · your max price %s",
@@ -3547,7 +3609,14 @@ local function rowStateText(model, full)
             -- under the min price over.
             local nextOver = tonumber(skip.offerCopper) ~= nil and tonumber(skip.nextCopper) ~= nil
                 and surface.coins(skip.nextCopper) or nil
+            -- A min price that is the vendor's price in whole silver is named as that.
+            local silver = skip.vendorSilver == true
             if low ~= nil and min ~= nil and nextOver ~= nil then
+                if silver then
+                    return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER_NEXT",
+                        "lowest listing %s · vendor price in whole silver %s · next listing %s",
+                        low, min, nextOver)
+                end
                 return BBB.FormatLabel("AUC_SKIP_NEXT",
                     "lowest listing %s · your min price %s · next listing %s", low, min, nextOver)
             end
@@ -3555,9 +3624,18 @@ local function rowStateText(model, full)
                 -- The lowest listing is a figure and names its age where the lane says
                 -- it (`skip.ageSeconds`).
                 if tonumber(skip.ageSeconds) ~= nil then
+                    if silver then
+                        return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER_AGED",
+                            "lowest listing %s · %s · vendor price in whole silver %s", low,
+                            (ageWords(skip.ageSeconds)), min)
+                    end
                     return BBB.FormatLabel("AUC_SKIP_FIGURES_AGED",
                         "lowest listing %s · %s · your min price %s", low,
                         (ageWords(skip.ageSeconds)), min)
+                end
+                if silver then
+                    return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER",
+                        "lowest listing %s · vendor price in whole silver %s", low, min)
                 end
                 return BBB.FormatLabel("AUC_SKIP_FIGURES",
                     "lowest listing %s · your min price %s", low, min)
@@ -5751,11 +5829,11 @@ local function buildDetail(view, host)
         point = { "LEFT", detail.depositLabel or detail, "RIGHT", themeSpace("sm", 4), 0 },
     })
     -- Up to four lines where one does not hold it (a translated source and verdict, a
-    -- blocked row's reason and the way past it); a row that cannot post opens no editor,
-    -- so the band has the room (the dock budgets three editor lines over it), and
-    -- relayout grows it.
+    -- blocked row's reason and the way past it), and five under no editor (placeNote): a
+    -- row that cannot post opens no editor, so the band has the room (the dock budgets
+    -- three editor lines over it), and relayout grows it.
     detail.note = UI.TextBlock(detail, {
-        maxLines = 4, font = "small", color = "text.mid",
+        maxLines = 5, font = "small", color = "text.mid",
     })
     return detail
 end
@@ -8455,15 +8533,27 @@ local function offerText(offer)
     end
     local lowest, unit = tonumber(offer.lowestCopper), tonumber(offer.unitCopper)
     local listing = lowest ~= nil and surface.coins(lowest) or nil
-    local named = (listing ~= nil and unit ~= nil)
+    local named = (listing ~= nil and unit ~= nil and not offer.own)
         and surface.undercutNamed(offer.undercutCopper, lowest, unit) or nil
-    if named ~= nil then
-        return surface.passed(BBB.FormatLabel("AUC_OFFER_LINE",
-            "no market value to compare with · lowest listing %s, less your %s undercut · %s",
+    -- Past a bait the listing named is not the lowest; matched, it is the player's own.
+    local passed = surface.baitPassed(offer.bait)
+    if named ~= nil and passed then
+        return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_LISTING",
+            "no market value to compare with · listing %s, less your %s undercut · %s",
             listing, surface.coins(named) or "", age), offer.bait)
+    elseif named ~= nil then
+        return BBB.FormatLabel("AUC_OFFER_LINE",
+            "no market value to compare with · lowest listing %s, less your %s undercut · %s",
+            listing, surface.coins(named) or "", age)
+    elseif listing ~= nil and offer.own then
+        return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_OWN_AT",
+            "no market value to compare with · your listing %s · %s", listing, age), offer.bait)
+    elseif listing ~= nil and passed then
+        return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_LISTING_AT",
+            "no market value to compare with · listing %s · %s", listing, age), offer.bait)
     elseif listing ~= nil then
-        return surface.passed(BBB.FormatLabel("AUC_OFFER_LINE_AT",
-            "no market value to compare with · lowest listing %s · %s", listing, age), offer.bait)
+        return BBB.FormatLabel("AUC_OFFER_LINE_AT",
+            "no market value to compare with · lowest listing %s · %s", listing, age)
     end
     return BBB.FormatLabel("AUC_OFFER_LINE_AGE", "no market value to compare with · %s", age)
 end
@@ -8514,17 +8604,21 @@ function surface.asksText(asks, offer)
     local lowest = tonumber(asks.lowestCopper)
     local listing = lowest ~= nil and surface.coins(lowest) or nil
     local unit = type(offer) == "table" and tonumber(offer.unitCopper) or nil
-    local named = (listing ~= nil and unit ~= nil)
+    local named = (listing ~= nil and unit ~= nil and not asks.own)
         and surface.undercutNamed(offer.undercutCopper, lowest, unit) or nil
-    if named ~= nil then
+    local bait = surface.baitPassed(asks.bait) and asks.bait or nil
+    if named ~= nil and bait ~= nil then
+        text = BBB.FormatLabel("AUC_SOURCE_LIVE_UNDERCUT_BAIT",
+            "listing %s, less your %s undercut · skipped %s listed %s%% lower · %s", listing,
+            surface.coins(named) or "", tostring(bait.farUnits or bait.units),
+            tostring(bait.percent), (ageWords(asks.ageSeconds)))
+    elseif named ~= nil then
         text = BBB.FormatLabel("AUC_SOURCE_LIVE_UNDERCUT",
             "lowest listing %s, less your %s undercut · %s", listing,
             surface.coins(named) or "", (ageWords(asks.ageSeconds)))
     elseif listing ~= nil then
-        text = BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s", listing,
-            (ageWords(asks.ageSeconds)))
+        text = surface.passed(surface.listingAt(listing, asks.ageSeconds, asks.own, bait), bait)
     end
-    if text ~= nil then text = surface.passed(text, asks.bait) end
     local max = tonumber(asks.maxCopper) ~= nil and surface.coins(asks.maxCopper) or nil
     local from = type(asks.maxFrom) == "table" and asks.maxFrom or nil
     if max ~= nil and from ~= nil then
@@ -8588,6 +8682,23 @@ function surface.passed(text, bait)
         "skipped %s listed %s%% lower", tostring(bait.farUnits or bait.units), tostring(bait.percent)))
 end
 
+-- Whether a reading passed a bait (the note surface.passed says).
+function surface.baitPassed(bait)
+    return type(bait) == "table" and tonumber(bait.units) ~= nil and tonumber(bait.percent) ~= nil
+end
+
+-- A reading's listing with no undercut taken off, at its age: the player's own (`own`), the
+-- price past a bait (`passed`, never the lowest: the bait is cheaper), else the lowest.
+function surface.listingAt(listing, ageSeconds, own, passed)
+    local age = (ageWords(ageSeconds))
+    if own then
+        return BBB.FormatLabel("AUC_SOURCE_LIVE_OWN_AT", "your listing %s · %s", listing, age)
+    elseif passed then
+        return BBB.FormatLabel("AUC_SOURCE_LISTING_AT", "listing %s · %s", listing, age)
+    end
+    return BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s", listing, age)
+end
+
 -- The undercut a line names under `lowest` for a price of `unit`: the amount the player
 -- set (`set`), or the smaller gap where something else held the price nearer the listing;
 -- nil where they set none, so a price the house's grain alone put under the listing names
@@ -8616,13 +8727,9 @@ function surface.undercutLine(live)
         local said = bait ~= nil and tonumber(bait.units) ~= nil and tonumber(bait.percent) ~= nil
         local listing = said and surface.coins(lowest) or nil
         if listing == nil then return nil end
-        if live.own then
-            -- Matched to the player's own listing, which no undercut is taken off.
-            return surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_OWN_AT",
-                "your listing %s · %s", listing, (ageWords(live.ageSeconds))), bait)
-        end
-        return surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s",
-            listing, (ageWords(live.ageSeconds))), bait)
+        -- Matched to the player's own listing, which no undercut is taken off, or to the
+        -- price past the bait.
+        return surface.passed(surface.listingAt(listing, live.ageSeconds, live.own, true), bait)
     end
     local listing, under = surface.coins(lowest), surface.coins(named)
     if listing == nil or under == nil then return nil end
@@ -8646,9 +8753,12 @@ function surface.heldLine(live)
     end
     local listing = tonumber(live.lowestCopper) ~= nil and surface.coins(live.lowestCopper) or nil
     if listing == nil then return nil end
-    local read = surface.passed(BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s",
-        listing, (ageWords(live.ageSeconds))), live.bait)
-    if live.basis == "floor" then return read, TEXT.floorHeld() end
+    local read = surface.passed(surface.listingAt(listing, live.ageSeconds, live.own,
+        surface.baitPassed(live.bait)), live.bait)
+    if live.basis == "floor" then
+        return read, live.vendorHeld and TEXT.vendorRaised(live.vendorHeld) or TEXT.floorHeld()
+    end
+    if live.vendorHeld then return read, TEXT.vendorHeld(live.vendorHeld) end
     local from = type(live.maxFrom) == "table" and live.maxFrom or nil
     if from ~= nil and from.kind == "market" then
         return read, BBB.FormatLabel("AUC_SOURCE_CEILING_MARKET",
@@ -8809,6 +8919,7 @@ local function placeNote(view, detail, anchor, line, parts)
     -- Measured where the deposit's caption stands, before the line is placed after it.
     detail._noteTop = detail._noteTop or UI.AUCTIONING_DETAIL_NOTE_INSET
     surface.anchorLine(view)
+    call(note, "SetMaxLines", view.editorShown and 4 or nil)
     if line ~= nil then setResolver(note, line) else call(note, "Clear") end
     local x = 0
     if anchor ~= nil then
@@ -9190,8 +9301,10 @@ local function sectionLine(bar, state, row)
         -- any offered price; the detail line names the figures.
         local offer = not overMax and type(row.skip) == "table"
             and tonumber(row.skip.offerCopper) ~= nil
-        bar:SetState("guided", { becauseResolver = overMax and STATE_TEXT.over_max
-            or offer and STATE_TEXT.needs_price or STATE_TEXT.below_floor })
+        local silver = type(row.skip) == "table" and row.skip.vendorSilver == true
+        bar:SetState("guided", { becauseResolver = offer and STATE_TEXT.needs_price
+            or silver and STATE_TEXT.vendor_min or overMax and STATE_TEXT.over_max
+            or STATE_TEXT.below_floor })
         return true
     end
     -- A focused task the search cannot address: the way past it on the bar, in the

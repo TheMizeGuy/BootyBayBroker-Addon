@@ -9,6 +9,9 @@
 -- The series lives in the per-character SavedVariables file (decision 18), is recorded
 -- whatever the player shares, and is never uploaded: the helper reads none of it. Its one
 -- client read is the realm's clock, which a reading may not be stamped ahead of.
+--
+-- On Retail and WoW Forever a second series on the same machinery, `valueSeries`, holds
+-- the character's item value (Dashboard.lua samples it), its flag word the VALUE_FLAG bits.
 
 local _, BBB = ...
 
@@ -42,6 +45,14 @@ BBB.GOLD_SERIES_MAX_POINTS = MAX_HOURLY_CELLS + MAX_DAILY_CELLS
 -- The not-observed sentinel and the mail-unknown flag bit, published for the renderer.
 BBB.GOLD_SERIES_GAP = -1
 BBB.GOLD_FLAG_MAIL_UNKNOWN = 1
+
+-- The item value series' flag bits: no bank reading ever taken, no whole mailbox reading,
+-- an item held that no price reached, and a sample taken because prices moved.
+BBB.VALUE_FLAG_NO_BANK = 1
+BBB.VALUE_FLAG_NO_MAIL = 2
+BBB.VALUE_FLAG_UNPRICED = 4
+BBB.VALUE_FLAG_REPRICED = 8
+local VALUE_FLAG_ALL = 15
 
 local GAP = -1
 local FLAG_MAIL_UNKNOWN = 1
@@ -207,22 +218,22 @@ end
 -- scoped to a collection generation: the history is the player's own and outlives every
 -- consent era. Strict about every table a reader walks: `pairs()` on a scalar raises
 -- inside a frame's OnShow. A corrupt store reads as empty.
-local function peekStore(self)
+local function peekStore(field)
     local db = BBB.CharacterDb()
     if not db then return nil end
-    local store = db.goldSeries
+    local store = db[field]
     if type(store) ~= "table" then return nil end
     if type(store.chars) ~= "table" then return nil end
     return store
 end
 
 -- The writable store, created on first use; a corrupt one is rebuilt by the next capture.
-local function seriesStore(self)
+local function seriesStore(field)
     local db = BBB.CharacterDb(true)
-    local store = db.goldSeries
+    local store = db[field]
     if type(store) ~= "table" then
         store = {}
-        db.goldSeries = store
+        db[field] = store
     end
     if type(store.chars) ~= "table" then store.chars = {} end
     return store
@@ -345,27 +356,16 @@ local function seriesKey(self)
     return region .. "/" .. realm .. "/" .. name
 end
 
--- Record one balance reading, from Gold.lua's CaptureGold and SampleLocalGold and
--- Mail.lua's sweep. A truncated mail sum contributes NOTHING to the cell: gold plus part
--- of the mail is a wrong balance, gold alone a known-smaller one, and the flag says which.
-function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
-    if not validCopper(copper) then return nil end
-    if not validIndex(at) then return nil end
+-- File one cell's value and flag word on both scales of `field`'s store, under the
+-- clock and key rules every series shares.
+local function fileSample(self, field, value, flag, at)
+    if not validCopper(value) or not validIndex(at) then return nil end
     local realm = realmClock()
     if not realm or at > realm + CLOCK_LEAD_SECONDS then return nil end
     local key = seriesKey(self)
     if not key then return nil end
-    local store = seriesStore(self)
+    local store = seriesStore(field)
     if not store then return nil end
-
-    local value, flag = copper, FLAG_MAIL_UNKNOWN
-    if mailTruncated ~= true and validCopper(mailCopper) then
-        local sum = copper + mailCopper
-        -- The sum too: two safe integers can add up to one that is not.
-        if validCopper(sum) then
-            value, flag = sum, 0
-        end
-    end
 
     local entry = store.chars[key]
     if type(entry) ~= "table" then
@@ -390,6 +390,34 @@ function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
     return true
 end
 
+-- Record one balance reading, from Gold.lua's CaptureGold and SampleLocalGold and
+-- Mail.lua's sweep. A truncated mail sum contributes NOTHING to the cell: gold plus part
+-- of the mail is a wrong balance, gold alone a known-smaller one, and the flag says which.
+function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
+    if not validCopper(copper) then return nil end
+    local value, flag = copper, FLAG_MAIL_UNKNOWN
+    if mailTruncated ~= true and validCopper(mailCopper) then
+        local sum = copper + mailCopper
+        -- The sum too: two safe integers can add up to one that is not.
+        if validCopper(sum) then
+            value, flag = sum, 0
+        end
+    end
+    return fileSample(self, "goldSeries", value, flag, at)
+end
+
+--- Record the character's item value (Dashboard.lua's sampler), on Retail and WoW Forever
+--- only: `flags` a sum of the VALUE_FLAG bits. A secret input files nothing.
+function BBB:RecordItemValueSample(copper, at, flags)
+    if BBB.FIRST_OPEN ~= true then return nil end
+    copper, at, flags = BBB.PlainValue(copper), BBB.PlainValue(at), BBB.PlainValue(flags)
+    local flag = 0
+    if type(flags) == "number" and flags == flags and flags >= 0 and flags <= VALUE_FLAG_ALL then
+        flag = math.floor(flags)
+    end
+    return fileSample(self, "valueSeries", copper, flag, at)
+end
+
 --- A mailbox visit's balance where no character record keys one (Mail.lua, on Retail and
 --- WoW Forever while no realm keys an upload): the live balance with the mail the sweep
 --- read, under the known realm (seriesKey). Answers whether a cell was written.
@@ -402,12 +430,12 @@ end
 
 -- ── The reads ───────────────────────────────────────────────────────────────
 
--- One character's series on one scale, as a bounded COPY: a caller editing it must not
--- edit SavedVariables.
-function BBB:GoldSeries(charKey, scale)
+-- One character's series on one scale out of `field`'s store, as a bounded COPY: a caller
+-- editing it must not edit SavedVariables.
+local function readSeries(self, field, charKey, scale)
     scale = SCALE_BY_NAME[scale]
     if not scale then return nil end
-    local store = peekStore(self)
+    local store = peekStore(field)
     if not store then return nil end
     local key = charKey or seriesKey(self)
     if type(key) ~= "string" then return nil end
@@ -437,6 +465,15 @@ function BBB:GoldSeries(charKey, scale)
     end
     out.firstBucket = last - (#out.values - 1)
     return out
+end
+
+function BBB:GoldSeries(charKey, scale)
+    return readSeries(self, "goldSeries", charKey, scale)
+end
+
+--- The item value series (RecordItemValueSample) on one scale, in GoldSeries' shape.
+function BBB:ItemValueSeries(charKey, scale)
+    return readSeries(self, "valueSeries", charKey, scale)
 end
 
 -- ── The ranges ──────────────────────────────────────────────────────────────

@@ -685,7 +685,7 @@ function Paint:PartLines(detail)
         if part.copper ~= nil and not part.aged then
             -- A figure whose own age cannot be stated says so, never nothing.
             local unknown = label("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "age unknown")
-            source = source and (source .. " · " .. unknown) or unknown
+            source = source and (source .. BBB.JoinSeparator() .. unknown) or unknown
         end
         table.insert(detail.lines, at + offset, { kind = "part", label = part.label,
             item = part.itemId,
@@ -927,7 +927,7 @@ function BBB:CraftOverlayRowEnter(frame)
     local word = (model.tone == "profit" and label("CRAFT_FIGURE_PROFIT", "Profit"))
         or (model.tone == "loss" and label("CRAFT_FIGURE_LOSS", "Loss")) or nil
     if word ~= nil then
-        heading = heading .. (callable(BBB.JoinSeparator) and BBB.JoinSeparator() or " · ") .. word
+        heading = heading .. BBB.JoinSeparator() .. word
     end
     local rr, rg, rb = toneRGB(model.tone)
     local sr, sg, sb = toneRGB("source")

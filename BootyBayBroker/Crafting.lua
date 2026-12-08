@@ -8388,11 +8388,11 @@ local function paintNeedsFooter(self, rows, needs)
         if (needs.unpriced or 0) > 0 then
             local unpriced = BBB.FormatLabel("CRAFT_NEEDS_UNPRICED", "plus %d with no price",
                 needs.unpriced)
-            note = note and (note .. " · " .. unpriced) or unpriced
+            note = note and (note .. BBB.JoinSeparator() .. unpriced) or unpriced
         end
         -- Set off from the total it follows: the bar lays the note straight after
         -- "… total", and unled it read on as "total oldest price: …".
-        if total ~= nil and note ~= nil then note = "· " .. note end
+        if total ~= nil and note ~= nil then note = (BBB.JoinSeparator():gsub("^%s+", "")) .. note end
     end
     -- The total of the list's To buy column and its age on the bar's context line,
     -- beside the press that buys it; no bar under a list with no row (its empty view
@@ -10079,7 +10079,7 @@ function BBB:CraftQueueTotals(rows, carried, memo)
     end
     if toBuy == nil and unpriced > 0 then return nil end
     local stamp = self:CraftOldestText({ parts = parts }, true)
-    if more ~= nil then stamp = stamp ~= nil and (stamp .. " · " .. more) or more end
+    if more ~= nil then stamp = stamp ~= nil and (stamp .. BBB.JoinSeparator() .. more) or more end
     return { toBuy = toBuy, profit = unpriced == 0 and profit or nil, stamp = stamp }
 end
 

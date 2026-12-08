@@ -481,12 +481,12 @@ function F.rowsOf(r)
         -- The mark the verdict's comparison leaves, in words, only beside a drawn figure;
         -- where the header already says every row is worth more, no row repeats it.
         if source ~= nil and row.overLoot == true and r.verdict ~= "leave_it" then
-            source = source .. " · " .. F.TEXT.overLoot()
+            source = source .. BBB.JoinSeparator() .. F.TEXT.overLoot()
         end
         -- Said with or without a figure: where the stack sits decides what it frees. The
         -- row's hover says what that means.
         if stack.reagentBag then
-            source = (source ~= nil and (source .. " · ") or "") .. F.TEXT.reagentRow()
+            source = (source ~= nil and (source .. BBB.JoinSeparator()) or "") .. F.TEXT.reagentRow()
         end
         local entry = { id = id, row = row, itemId = stack.itemId, link = stack.link,
             quality = stack.quality, count = stack.count, loss = loss, source = source }

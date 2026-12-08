@@ -490,14 +490,15 @@ BBB.CharacterDb = characterDb
 
 -- ── Standalone mode: the store the helper never reads ───────────────────────
 --
--- An install no desktop app has written (Bridge.lua BBB:IsStandalone) has no collection
--- generation, so it records into `BootyBayBrokerCharDB.localLedger`, which nothing uploads:
--- the helper's reader (savedvars.rs parse_character_db_cursor) takes only the `ledger`,
--- `professions` and `itemFlow` fields and skips every sibling whole, a match test_ledger.lua
--- holds. It is the player's own history: never evicted by the budget, refused and counted
--- past its cap, emptied only by age (`maintainLocal`) or the player's clear; a refused MAIL
--- sale waits in `refusedInvoices` to be offered again. Once a desktop app connects, new rows
--- go to the generation store and this one stays readable as history. Rows are packed like the
+-- An install with no collection generation in force (Bridge.lua BBB:CollectionGeneration):
+-- one no desktop app has written, one whose app was never signed in, or an addon manager's
+-- placeholder over the app's floor. It records into `BootyBayBrokerCharDB.localLedger`, which
+-- nothing uploads: the helper's reader (savedvars.rs parse_character_db_cursor) takes only
+-- the `ledger`, `professions` and `itemFlow` fields and skips every sibling whole, a match
+-- test_ledger.lua holds. It is the player's own history: never evicted by the budget, refused
+-- and counted past its cap, emptied only by age (`maintainLocal`) or the player's clear; a
+-- refused MAIL sale waits in `refusedInvoices` to be offered again. Once a generation is in
+-- force, new rows go to the generation store and this one stays readable as history. Rows are packed like the
 -- generation store's; nothing for the upload (identity, watermark, floor, market) is kept.
 local LOCAL_LEDGER_KEY = "localLedger"
 
@@ -530,13 +531,12 @@ end
 -- PEEK at the store without creating or rescoping it: the sub-table only when it is a
 -- table scoped to the CURRENT generation, so reading never creates bookkeeping. Strict
 -- about every table a reader walks (a raise inside an OnShow takes the surface down); a
--- corrupt store reads as empty. In standalone mode the local store answers instead, and
--- the second value says so.
+-- corrupt store reads as empty. With no generation in force the local store answers
+-- instead, and the second value says so.
 local function peekStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
     if not generation then
-        if not standalone(self) then return nil end
         local held = peekLocal(true)
         if held == nil then return nil end
         return held, true
@@ -582,18 +582,25 @@ local function priorList(store)
 end
 
 -- Every row a VIEW may read: the store whatever era it is scoped to, so a store the helper
--- has rotated away from reads as history rather than as an empty ledger.
+-- has rotated away from reads as history rather than as an empty ledger, and so does one
+-- read with no generation in force (writes then go to the local store, and nothing drains).
 local function readableStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
-    if not generation then return nil end
     local db = characterDb()
     if not db then return nil end
     local store = db.ledger
     if type(store) ~= "table" then return nil end
     if type(store.rows) ~= "table" or type(store.keys) ~= "table" then return nil end
     if type(store.chars) ~= "table" or type(store.names) ~= "table" then return nil end
-    return store, store.generation == generation
+    return store, generation ~= nil and store.generation == generation
+end
+
+-- With no generation in force, the generation's store as history: what it booked is not
+-- booked again into the local store. Nil under a generation.
+local function bookedHistory(self)
+    if self:CollectionGeneration() then return nil end
+    return (readableStore(self))
 end
 
 -- The rows a rotation carries forward: every prior row, then the outgoing era's with their
@@ -745,6 +752,7 @@ local function ledgerStore(self)
         store.uploadedThru = 0
         store.overflowSent = 0
         store.overflowLost = 0
+        store.overflowAt = nil
         store.rows = {}
         store.keys = {}
         if #carried > 0 then
@@ -1404,7 +1412,15 @@ end
 -- Record that `preImage`'s mail has left the inbox; answers whether that is now on disk.
 function BBB:RetireLedgerObservation(preImage)
     if type(preImage) ~= "string" then return false end
-    local store = peekStore(self)
+    local store, isLocal = peekStore(self)
+    -- With no generation in force, a sale the generation's store booked is retired there.
+    if store == nil or (isLocal and store.seen[preImage] == nil) then
+        local history = bookedHistory(self)
+        if history and type(history.seen) == "table" and type(history.seenOrder) == "table"
+            and history.seen[preImage] ~= nil then
+            store = history
+        end
+    end
     if not store then return false end
     if store.seen[preImage] == nil then
         -- A refused sale whose mail left unrecorded is lost for good.
@@ -1434,11 +1450,18 @@ end
 
 -- Has `preImage`'s mail been recorded as gone? Read-only, like LedgerObservationSeen,
 -- and false for an entry whose seen entry has since left.
+local function retiredIn(store, preImage)
+    return type(store) == "table" and type(store.retired) == "table"
+        and type(store.seen) == "table" and store.retired[preImage] == true
+        and store.seen[preImage] ~= nil
+end
+
 function BBB:LedgerObservationRetired(preImage)
     if type(preImage) ~= "string" then return false end
-    local store = peekStore(self)
-    if not store or type(store.retired) ~= "table" then return false end
-    return store.retired[preImage] == true and store.seen[preImage] ~= nil
+    local store, isLocal = peekStore(self)
+    if retiredIn(store, preImage) then return true end
+    if store and not isLocal then return false end
+    return retiredIn(bookedHistory(self), preImage)
 end
 
 -- ── Maintenance: reclamation, the capture floor, retention ──────────────────
@@ -1601,6 +1624,15 @@ local function uploadedForOverflow(store, ordinal, at, floor)
     return ordinal <= legacyWatermark(store) and at > (floor or 0)
 end
 
+-- The newest moment of a row overflow took (`overflowAt`): rows leave in the order they were
+-- booked, and a row booked after its moment can be older than rows already gone.
+local function noteOverflow(store, row)
+    local at = type(row) == "table" and row[2] or nil
+    if not validSafeInteger(at) then return end
+    local held = store.overflowAt
+    if not validSafeInteger(held) or at > held then store.overflowAt = at end
+end
+
 local function evictOldest(store, keyedOnly, floor)
     local fallback = nil
     for i = 1, #store.rows do
@@ -1615,6 +1647,7 @@ local function evictOldest(store, keyedOnly, floor)
                 store.keys[ordinal] = nil
                 rowsRemoved = rowsRemoved + 1
                 bumpCounter(store, "overflowSent")
+                noteOverflow(store, row)
                 return true
             end
             fallback = fallback or i
@@ -1629,6 +1662,7 @@ local function evictOldest(store, keyedOnly, floor)
     end
     rowsRemoved = rowsRemoved + 1
     bumpCounter(store, "overflowLost")
+    noteOverflow(store, row)
     return true
 end
 
@@ -1908,13 +1942,17 @@ function BBB:RecordLedgerObservation(kind, details)
         return false, "invalid_details"
     end
 
-    -- The store the row lands in: the generation's, which the helper drains; in
-    -- standalone mode the local one, which nothing reads but the views (see
-    -- "Standalone mode"); and otherwise none at all.
+    -- The store the row lands in: the generation's, which the helper drains; with no
+    -- generation in force the local one, which nothing reads but the views (see
+    -- "Standalone mode").
     local store, isLocal = nil, false
     if self:CollectionGeneration() then
         store = ledgerStore(self)
-    elseif laneEnabled() and standalone(self) then
+    elseif laneEnabled() then
+        -- A sale the generation's store holds was booked there, and is booked once.
+        if keyed and not recovered and RC.holds(bookedHistory(self), preImage) then
+            return true, "held"
+        end
         store, isLocal = localStore(), true
     end
     if not store or (recovered and isLocal) then return false, "store_unreadable" end
@@ -1994,14 +2032,21 @@ end
 -- Has this pre-image been observed on this client under this generation? Mail.lua's
 -- resolveInvoiceIdentities asks per occurrence ordinal and adopts a STORED pre-image on a
 -- hit. A sale the full local store refused is not seen. A pending capture-floor advance is
--- settled first, so a sweep never matches against a set trimmed mid-sweep.
+-- settled first, so a sweep never matches against a set trimmed mid-sweep. With no
+-- generation in force, what the generation's store booked is seen too.
 function BBB:LedgerObservationSeen(preImage)
     if type(preImage) ~= "string" then return false end
     local store, isLocal = peekStore(self)
-    if not store or type(store.seen) ~= "table" then return false end
-    -- A capture floor is a grant's, and the local store was never granted anything.
-    if not isLocal then reconcileCaptureFloor(self, store) end
-    return store.seen[preImage] ~= nil
+    if store and type(store.seen) == "table" then
+        -- A capture floor is a grant's, and the local store was never granted anything.
+        if not isLocal then reconcileCaptureFloor(self, store) end
+        if store.seen[preImage] ~= nil then return true end
+    end
+    if store and not isLocal then return false end
+    local history = bookedHistory(self)
+    if history == nil then return false end
+    return (type(history.seen) == "table" and history.seen[preImage] ~= nil)
+        or RC.holds(history, preImage)
 end
 
 -- The CURRENT era's rows, every cell decoded, oldest first, as FRESH records
@@ -2029,30 +2074,37 @@ BBB._seams.LedgerRows = function(filter)
     return out
 end
 
---- Whether the current era already holds this BUYER invoice as a booking: same item name,
---- count and amount paid, and a frozen expiry within `expiryTolerance` of `expiryEpoch` (an
---- absent one matches on the cells alone). AHBuy.lua asks before confirming an attempt from
+--- Whether the ledger already holds this BUYER invoice as a booking, in the current era's rows
+--- or an earlier era's: same item name, count and amount paid, and a frozen expiry within
+--- `expiryTolerance` of `expiryEpoch` (an absent one matches on the cells alone). AHBuy.lua asks before confirming an attempt from
 --- an invoice, so one purchase is not booked twice. Read-only.
 function BBB:LedgerHoldsBuyerInvoice(invoice)
     if type(invoice) ~= "table" or type(invoice.itemName) ~= "string" then return false end
     local count, paid = tonumber(invoice.count), tonumber(invoice.bidCopper)
     if count == nil or paid == nil then return false end
-    local store = peekStore(self)
-    if not store or type(store.rows) ~= "table" then return false end
     local expiry = tonumber(invoice.expiryEpoch)
     local tolerance = math.max(0, tonumber(invoice.expiryTolerance) or 0)
-    for i = 1, #store.rows do
-        local ordinal, _, kind, _, _, itemName = decodeRow(store, store.rows[i])
-        local held = decoded[12]
-        if ordinal ~= nil and kind == "sale_invoice_observed"
-            and math.floor((tonumber(decoded[11]) or 0) / LEDGER_FLAG_BUYER) % 2 == 1
-            and itemName == invoice.itemName
-            and decoded[6] == count and decoded[7] == paid
-            and (expiry == nil or held == nil or math.abs(held - expiry) <= tolerance) then
-            return true
+    local function holds(store, rows)
+        for i = 1, rows and #rows or 0 do
+            local ordinal, _, kind, _, _, itemName = decodeRow(store, rows[i])
+            local held = decoded[12]
+            if ordinal ~= nil and kind == "sale_invoice_observed"
+                and math.floor((tonumber(decoded[11]) or 0) / LEDGER_FLAG_BUYER) % 2 == 1
+                and itemName == invoice.itemName
+                and decoded[6] == count and decoded[7] == paid
+                and (expiry == nil or held == nil or math.abs(held - expiry) <= tolerance) then
+                return true
+            end
         end
+        return false
     end
-    return false
+    local store, isLocal = peekStore(self)
+    if store and type(store.rows) == "table" and holds(store, store.rows) then return true end
+    if store and not isLocal then return holds(store, priorList(store)) end
+    -- A purchase the store booked in another era is held too: with no generation in force,
+    -- and under one the store has not yet rotated to.
+    local history = readableStore(self)
+    return history ~= nil and (holds(history, priorList(history)) or holds(history, history.rows))
 end
 
 -- ── Recovered rows: an auction mail no invoice pass booked ──────────────────
@@ -3313,13 +3365,15 @@ end
 
 -- The store's own state for the Ledger footer, /bbb tasks and the suite: counts and
 -- switches only. The one read that runs `maintain`, so a floor advance reconciles on the
--- first touch; it never creates the store. In standalone mode it describes the local store
--- (`localRefused`: refused sales waiting plus rows lost for good); otherwise the generation
--- store, with `localRows` counting standalone history.
+-- first touch; it never creates the store. With no generation in force (`localOnly`) it
+-- describes the local store (`localRefused`: refused sales waiting plus rows lost for good);
+-- otherwise the generation store, with `localRows` counting the local history. `standalone`
+-- is Bridge.lua's BBB:IsStandalone: no desktop app has ever written this install.
 function BBB:LedgerState()
     local store, isLocal = peekStore(self)
     if store and not isLocal then maintain(self, store) end
     local isStandalone = standalone(self)
+    local localOnly = isStandalone or not self:CollectionGeneration()
     local localHeld = readLocal(self, false)
     local localRows, localRefused = 0, 0
     if localHeld then
@@ -3336,8 +3390,10 @@ function BBB:LedgerState()
         prior = held and #held or 0
         if not current then prior = prior + #readable.rows end
     end
-    local rows, keyed, seen = prior, 0, 0
-    local uploadedThru, overflowSent, overflowLost = 0, 0, 0
+    -- The local store in use counts its own rows against its own cap; what it reads beside
+    -- them is history.
+    local rows, keyed, seen = localOnly and localRows or prior, 0, 0
+    local uploadedThru, overflowSent, overflowLost, overflowAt = 0, 0, 0, nil
     if store and isLocal then
         rows = #store.rows
         keyed = keyedRowCount(store)
@@ -3349,6 +3405,7 @@ function BBB:LedgerState()
         uploadedThru = tonumber(store.uploadedThru) or 0
         overflowSent = tonumber(store.overflowSent) or 0
         overflowLost = tonumber(store.overflowLost) or 0
+        if validSafeInteger(store.overflowAt) then overflowAt = store.overflowAt end
     end
     return {
         rows = rows,
@@ -3358,20 +3415,22 @@ function BBB:LedgerState()
         uploadedThru = uploadedThru,
         overflowSent = overflowSent,
         overflowLost = overflowLost,
+        overflowAt = overflowAt,
         unkeyable = tonumber(self.ledgerUnkeyableObservations) or 0,
-        capacity = isStandalone and localCap() or queueCap(),
+        capacity = localOnly and localCap() or queueCap(),
         seenCapacity = seenCap(),
         retainDays = BBB.StoredBound(BBB.LEDGER_RETAIN_DAYS, 90),
         enabled = laneEnabled(),
         consent = syncAllowed(self),
         captureFloor = captureFloor(self),
         standalone = isStandalone,
+        localOnly = localOnly,
         localRows = localRows,
         localCapacity = localCap(),
         localRefused = localRefused,
-        -- The standalone store at or past its warning share: the one answer the Ledger's
+        -- The local store in use, at or past its warning share: the one answer the Ledger's
         -- banner and the Dashboard's ledger line both read.
-        localNearFull = isStandalone
+        localNearFull = localOnly
             and localRows >= math.ceil(localCap() * LOCAL_WARN_SHARE) or false,
         -- Recovered rows waiting for a helper that reads them (RC.wait).
         recoveredWaiting = RC.peek() and #RC.peek().rows or 0,
@@ -3421,14 +3480,12 @@ function BBB:LedgerRevision()
     return mark.n
 end
 
---- Where a new ledger row lands now: "generation" (drained by the helper), "local"
---- (standalone), or nil (recording off, or a helper-written install whose policy is not
---- loaded). The Dashboard reads it.
+--- Where a new ledger row lands now: "generation" (drained by the helper), "local" (no
+--- generation in force), or nil (recording off). The Dashboard reads it.
 function BBB:LedgerDestination()
     if not laneEnabled() then return nil end
     if self:CollectionGeneration() then return "generation" end
-    if standalone(self) then return "local" end
-    return nil
+    return "local"
 end
 
 -- ── Standalone mode's clear: the player's own press ─────────────────────────
@@ -3611,6 +3668,10 @@ function IF.store(self)
         db[IF.KEY] = store
     end
     if store.generation ~= generation then
+        if type(store.rows) == "table" and type(store.chars) == "table"
+            and type(store.names) == "table" then
+            IF.keep(store, store.rows)
+        end
         store.generation = generation
         store.nextOrdinal = 1
         store.uploadedThru = 0
@@ -3678,11 +3739,12 @@ function IF.maintain(self, store)
     if stamp then applyStamp(self, store, stamp) end
     local floor = IF.floor(self)
     if #store.rows == 0 or not IF.spent(store, store.rows[1], floor) then return end
-    local kept = {}
+    local kept, gone = {}, {}
     for i = 1, #store.rows do
         local row = store.rows[i]
-        if not IF.spent(store, row, floor) then kept[#kept + 1] = row end
+        if IF.spent(store, row, floor) then gone[#gone + 1] = row else kept[#kept + 1] = row end
     end
+    IF.keep(store, gone)
     rowsRemoved = rowsRemoved + (#store.rows - #kept)
     store.rows = kept
     IF.forget(store)
@@ -3721,7 +3783,7 @@ function IF.admit(store, row)
     local cap = IF.cap()
     local budget = MAX_LEDGER_EVICTIONS_PER_ADMISSION
     while #store.rows >= cap and budget > 0 do
-        table.remove(store.rows, IF.victim(store.rows))
+        IF.keep(store, { table.remove(store.rows, IF.victim(store.rows)) })
         rowsRemoved = rowsRemoved + 1
         bumpCounter(store, "overflowLost")
         IF.forget(store)
@@ -3935,10 +3997,11 @@ function BBB:RecordItemFlowObservation(kind, details)
     local now = addonClock(self)
     if not now then return false, "no_server_clock" end
     now = math.floor(now)
-    local store = IF.store(self)
-    if not store then return false, "store_unreadable" end
+    -- Named before the store: a generation reset keeps the removals only for a named character.
     local character = playerName()
     if not character then return false, "store_unreadable" end
+    local store = IF.store(self)
+    if not store then return false, "store_unreadable" end
     IF.maintain(self, store)
     -- A market the wire cannot name (a Hardcore Forever or CN character) would be held by
     -- the helper for good, so nothing is written.
@@ -3973,14 +4036,106 @@ function BBB:RecordItemFlowObservation(kind, details)
     return true
 end
 
+-- ── The removals kept after their rows leave ────────────────────────────────
+--
+-- The cost basis replays every removal the item-flow record named, so one whose row leaves the
+-- store (collected by the desktop app, at or below the capture floor, given up past the cap, or
+-- dropped with its generation) is kept on Retail and WoW Forever in `ledgerLeft`,
+-- `{ v, owner, rows = "<at>:<itemId>:<qty>:<via>;..." }`, oldest first, `via` 0 for a removal,
+-- 1 for mail and 2 for trade given away; past MAX_LEDGER_LEFT_ROWS the oldest leaves. The
+-- desktop app reads none of it; a record of another shape is read as none and never written
+-- over.
+local MAX_LEDGER_LEFT_ROWS = 2000
+IF.LEFT_KEY = "ledgerLeft"
+IF.LEFT_SHAPE = 1
+IF.LEFT_VIA = { mail = 1, trade = 2 }
+IF.LEFT_WORD = { "mail", "trade" }
+IF.leftParsed = {}
+
+function IF.leftShaped(held)
+    return type(held) == "table" and held.v == IF.LEFT_SHAPE and type(held.rows) == "string"
+end
+
+-- The record, or nil. With `create`, made for the live character where there is none, and
+-- taken over where it is another character's (a copied file), whose rows are never this one's.
+function IF.left(create)
+    if not laneEnabled() then return nil end
+    local db = characterDb(create)
+    if type(db) ~= "table" then return nil end
+    local held = db[IF.LEFT_KEY]
+    if create then
+        local live = BBB.KeptOwner()
+        if live == nil then return nil end
+        if held == nil or (IF.leftShaped(held) and BBB.KeptStanding(held.owner, live) ~= "mine") then
+            held = { v = IF.LEFT_SHAPE, owner = live, rows = "" }
+            db[IF.LEFT_KEY] = held
+        end
+    end
+    if not IF.leftShaped(held) then return nil end
+    return held
+end
+
+-- The record's entries, parsed once per string: `list` (each well-formed entry's text) and
+-- `records` (`{ at, itemId, qty, via }`), oldest first. A malformed entry is skipped.
+function IF.leftEntries(held)
+    local text = held.rows
+    local memo = IF.leftParsed
+    if memo.text == text and memo.list ~= nil then return memo end
+    local list, records = {}, {}
+    for entry in text:gmatch("[^;]+") do
+        local at, itemId, qty, via = entry:match("^(%d+):(%d+):(%d+):(%d)$")
+        at, itemId, qty, via = tonumber(at), tonumber(itemId), tonumber(qty), tonumber(via)
+        if validSafeInteger(at) and validItemId(itemId) and validCount(qty, IF.MAX_QTY)
+            and qty >= 1 and (via == 0 or IF.LEFT_WORD[via] ~= nil) then
+            list[#list + 1] = entry
+            records[#records + 1] = { at = at, itemId = itemId, qty = qty, via = IF.LEFT_WORD[via] }
+        end
+    end
+    memo.text, memo.list, memo.records = text, list, records
+    return memo
+end
+
+-- Keep the removals among `rows`, which are leaving `store`: this character's alone, on the
+-- clients whose Holdings and Profit read them.
+function IF.keep(store, rows)
+    if BBB.FIRST_OPEN ~= true then return end
+    local live = BBB.KeptOwner()
+    if live == nil then return end
+    local entries = {}
+    for i = 1, #rows do
+        local record = IF.decode(store, rows[i])
+        if record ~= nil and (record.kind == "item_removed_observed"
+            or record.kind == "item_given_observed")
+            and BBB.KeptStanding(record.character, live) == "mine" then
+            entries[#entries + 1] = ("%.0f:%.0f:%.0f:%d"):format(record.at, record.itemId,
+                record.qty, IF.LEFT_VIA[record.via] or 0)
+        end
+    end
+    if #entries == 0 then return end
+    local held = IF.left(true)
+    if held == nil then return end
+    local list = {}
+    local kept = IF.leftEntries(held).list
+    for i = 1, #kept do list[i] = kept[i] end
+    for i = 1, #entries do list[#list + 1] = entries[i] end
+    local from = #list > MAX_LEDGER_LEFT_ROWS and #list - MAX_LEDGER_LEFT_ROWS + 1 or 1
+    held.rows = table.concat(list, ";", from)
+end
+
 -- This character's item-flow rows that say units left its bags with no money: salvaged, opened,
--- handed in, destroyed, or given away by mail or trade. The store keeps a row only until the
--- desktop app collects it, so a removal older than that is one no record names.
+-- handed in, destroyed, or given away by mail or trade; first those whose rows have left the
+-- store, from the record kept of them.
 flowLeaves = function(self, live)
-    local store = IF.peek(self)
-    if store == nil then return nil end
     local out = {}
-    for i = 1, #store.rows do
+    local held = IF.left(false)
+    if held ~= nil and (live == nil or BBB.KeptStanding(held.owner, live) == "mine") then
+        for _, entry in ipairs(IF.leftEntries(held).records) do
+            out[#out + 1] = { at = entry.at, itemId = entry.itemId, qty = entry.qty,
+                via = entry.via }
+        end
+    end
+    local store = IF.peek(self)
+    for i = 1, store and #store.rows or 0 do
         local record = IF.decode(store, store.rows[i])
         if record ~= nil and (record.kind == "item_removed_observed"
             or record.kind == "item_given_observed")
@@ -4168,9 +4323,10 @@ function PF.split(amount, parts, total, order)
     return out
 end
 
--- The day a period's figures run from where rows have left the Ledger (its overflow counts)
--- and the oldest row it still holds is later than the period's first day; nil where it holds
--- the period whole as far as it can say.
+-- The day a period's figures run from where rows have left the Ledger (its overflow counts):
+-- the later of the oldest row it still holds and the day after the newest row its overflow
+-- took, where that is later than the period's first day; nil where it holds the period whole
+-- as far as it can say.
 function PF.heldFrom(self, rows, firstDay)
     local ok, state = pcall(self.LedgerState, self)
     if not ok or type(state) ~= "table" then return nil end
@@ -4183,6 +4339,8 @@ function PF.heldFrom(self, rows, firstDay)
     end
     if oldest == nil then return nil end
     local day = PF.day(oldest)
+    local gone = state.overflowAt
+    if validSafeInteger(gone) and PF.day(gone) + 1 > day then day = PF.day(gone) + 1 end
     if day <= firstDay then return nil end
     local y, m, d = PF.civil(day)
     return { year = y, month = m, day = d, dayIndex = day }

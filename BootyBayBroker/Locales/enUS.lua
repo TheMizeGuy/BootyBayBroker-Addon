@@ -490,6 +490,10 @@ L["SCANMSG_CAPTURE_STOPPED"] = "Scan stopped early: %s. %s"
 -- scanned.
 L["SCANMSG_CAPTURE_STOPPED_SHARE"] = "Scan stopped early: %s, %d%% of this house. %s"
 L["SCANMSG_CAPTURE_STOPPED_SHARE_SMALL"] = "Scan stopped early: %s, under 1%% of this house. %s"
+-- A whole-market scan that read every listing and priced every item but those whose data
+-- the game never loaded (the Scan tab's UI_DOCK_SCAN_ITEMS_UNREAD): the listings read
+-- (STATUS_LISTING_*), how many items (ITEM_COUNT), then SCANMSG_CHAT_SAVE.
+L["SCANMSG_CAPTURE_ITEMS_UNREAD"] = "Scan read %s, priced all but %s the game did not load. %s"
 -- The capture line's instruction, synced or kept alike.
 L["SCANMSG_CHAT_SAVE"] = "/reload to save."
 -- After UI_DOCK_SCAN_PRICED under the dock's "Scan complete" title on a Retail scan, where
@@ -550,6 +554,9 @@ L["OUTCOME_NOTHING_USABLE"] = "scan stopped: %s read, none usable"
 -- the auction house.
 L["OUTCOME_SWEEP_FAILED"] = "scan failed: nothing was saved"
 L["OUTCOME_COMPLETE"] = "scan complete: %s captured"
+-- SCANMSG_CAPTURE_ITEMS_UNREAD's status: the listings read, then how many items
+-- (ITEM_COUNT) are unpriced because the game never loaded their data.
+L["OUTCOME_ITEMS_UNREAD"] = "scan read %s, priced all but %s the game did not load"
 -- A visit that banked nothing of its own (a resumed crawl begins holding an earlier
 -- visit's pages). "Nothing new captured" is the negation of the counted forms below and
 -- shares their verb.
@@ -849,6 +856,10 @@ L["CMD_STATUS_REPLICATE_EMPTY"] = "empty answer"
 L["CMD_STATUS_REPLICATE_NOT_SENT"] = "not sent"
 L["CMD_STATUS_REPLICATE_NOT_SAVED"] = "not saved"
 L["CMD_STATUS_REPLICATE_ROWS_OF"] = "%s of %s listings"
+-- A scan that read every listing: what it read (STATUS_LISTING_MANY), and the rows the
+-- desktop app's upload carries where that is fewer.
+L["CMD_STATUS_REPLICATE_READ"] = "%s read"
+L["CMD_STATUS_REPLICATE_SHARED"] = "%s in the shared copy"
 
 -- The in-game price window: realm, deadline and reason, and nothing else (no price, no
 -- market value, no count of priced items).
@@ -2688,7 +2699,8 @@ L["UI_DOCK_SCAN_PRICED_TOOLTIPS"] = "Your item tooltips now use this scan's pric
 L["UI_DOCK_SCAN_PRICED_BAGS"] = "Your bags now use this scan's prices."
 L["UI_DOCK_SCAN_READING"] = "Read %s of %s."
 -- The same on Retail, where a scan is kept only once every listing is read and closing
--- the auction house can end the read: the count, then what to do until it is done.
+-- the auction house can end the read, and on WoW Forever while more listings remain than
+-- a close would still read: the count, then what to do until it is done.
 L["UI_DOCK_SCAN_READING_KEEP_OPEN"] = "Read %s of %s. Keep the auction house open until the"
     .. " scan finishes."
 -- The settled verdicts, one per stop reason the replicate lane can end on. A
@@ -2707,18 +2719,28 @@ L["UI_DOCK_SCAN_DROPPED"] = "The auction house dropped the request. Try again in
 L["UI_DOCK_SCAN_PARTIAL"] = "The game could not read some listings."
 -- Under "Scan stopped" on Retail, where a scan that did not read every listing keeps
 -- nothing: a read cut short by a reload or logout, or one with listings the game could
--- not read. The earlier scan, if any, still prices the realm. Chat prints the same
--- sentence to a player who asked for the scan, and it names no retry: the next
--- whole-market scan waits for the allowance.
+-- not read; and on WoW Forever where a listing named no item. The earlier scan, if any,
+-- still prices the realm. Chat prints the same sentence to a player who asked for the
+-- scan, and it names no retry: the next whole-market scan waits for the allowance.
 L["UI_DOCK_SCAN_NOTHING_PRICED"] = "The scan could not read every listing, so nothing was"
     .. " priced."
--- The OTHER partial, and the two are told apart by whose limit stopped the scan: above
--- the game could not answer for some listings, here it answered for all of them and
--- the addon's own export ceiling refused the rest (40,000 rows off Forever). No "try
--- again" — nothing the player does makes a market smaller than it is. Both stand under
--- the "Scan incomplete" title, so a partial scan is never read as a whole one.
-L["UI_DOCK_SCAN_CAPPED"] = "Stopped at this addon's listing limit. The auction house holds"
-    .. " more than one scan can save."
+-- Under "Scan incomplete" where the scan read every listing and priced every item but a
+-- few the game never loaded: %s is how many items (ITEM_COUNT). Those items keep no price
+-- from this scan, since an unloaded listing may be their cheapest.
+L["UI_DOCK_SCAN_ITEMS_UNREAD"] = "This scan priced everything except %s the game did not"
+    .. " load."
+-- After UI_DOCK_SCAN_PRICED under "Scan complete" on an install whose desktop app uploads
+-- the scan, where the house holds more listings than one upload carries: the first %s is
+-- how many the desktop app shares, the second every listing read (STATUS_LISTING_MANY).
+-- The player's own prices cover the whole house all the same.
+L["UI_DOCK_SCAN_SHARED_PART"] = "The desktop app shares %s of these %s: one upload holds no"
+    .. " more."
+-- Under "Scan stopped" where the auction house closed (or the game reloaded) before the
+-- scan read every listing: the listings read, then the house's count (STATUS_LISTING_MANY).
+-- A part of the house is no item's cheapest, so nothing was priced and the last scan's
+-- prices stand; a house this large finishes only while it stays open.
+L["UI_DOCK_SCAN_CUT_SHORT"] = "The auction house closed after %s of %s were read, so this"
+    .. " scan priced nothing. Keep it open until the scan finishes."
 -- A third reading under "Scan incomplete": the house answered with no listings at all
 -- (empty, or not ready yet), so nothing was read. The allowance is spent all the same,
 -- and the countdown on the row under it says when the next scan can run.
@@ -3862,11 +3884,6 @@ L["CMD_LEDGER_SHARING_OFF"] = "These entries stay on this computer. Your own sal
 L["CMD_LEDGER_SHARING_UNKNOWN"] = "The desktop app has not said whether Your own sales and"
     .. " purchases is on, so nothing leaves this computer."
 L["CMD_LEDGER_LANE_OFF"] = "Transaction recording is switched off, so nothing new is written."
--- Recording is on but no row can land: an install the desktop app wrote before whose
--- policy is not loaded now (a hand-replaced copy, an update over a helper-managed
--- install). Said in place of the consent line, which would describe entries not made.
-L["CMD_LEDGER_UNRECORDED"] =
-    "Nothing new is recorded here until the desktop app's next sync and a /reload."
 -- Worded exactly as UI_LEDGER_STORE_UNREADABLE: two surfaces read one store and say
 -- its failure once, by the name the nav row and `/bbb ledger` give it. Short enough
 -- for one line in the Dashboard's narrow column.
@@ -4090,15 +4107,6 @@ L["UI_LEDGER_EMPTY_RANGE"] = "Nothing was recorded in this range. A longer range
 L["UI_LEDGER_EMPTY_RANGE_TITLE"] = "Nothing to show"
 L["UI_LEDGER_EMPTY_RANGE_ACTION"] = "Show all"
 L["UI_LEDGER_EMPTY_FILTER"] = "No row in this range matches the search."
--- Recording on and nowhere for a row to land (Ledger.lua `LedgerDestination` nil): an
--- install the desktop app wrote once whose settings are not loaded now, a hand-replaced
--- copy or an update over a helper-managed install. The whole sentence is the footer's line
--- beside rows kept from before; the empty view says its title, _UNTIL under it (a clause
--- the title completes) and the next step. CMD_LEDGER_UNRECORDED says the same in chat.
-L["UI_LEDGER_UNRECORDED_TITLE"] = "Not recording here"
-L["UI_LEDGER_UNRECORDED"] = "Nothing new is recorded here until the desktop app's next sync and a reload of the interface."
-L["UI_LEDGER_UNRECORDED_UNTIL"] = "Until the desktop app's next sync and a reload."
-L["UI_LEDGER_UNRECORDED_NEXT"] = "Leave sale mail in your mailbox until then."
 -- The drilled item's panel, where its average auction sale price would be, when only
 -- vendors bought it in the range: there is no auction price to average.
 L["UI_LEDGER_ITEM_VENDOR_ONLY"] = "Sold to vendors only"
@@ -5700,6 +5708,12 @@ L["UI_LEDGER_FOOTER_LOCAL_HISTORY_ONE"] = "%d row recorded before the desktop ap
     .. " connected stays on this computer."
 L["UI_LEDGER_FOOTER_LOCAL_HISTORY_MANY"] = "%d rows recorded before the desktop app was"
     .. " connected stay on this computer."
+-- Their mirror in a session with no generation in force (an addon manager's placeholder over
+-- the desktop app's floor), beside the local store's count in the footer, /bbb ledger and
+-- /bbb tasks receipts: how many rows the desktop app's own store holds, which the Ledger also
+-- lists and sums. %d at the end, so one sentence reads for every count.
+L["UI_LEDGER_FOOTER_APP_HISTORY"] = "Rows recorded while the desktop app was connected also stay"
+    .. " on this computer: %d."
 -- The Dashboard's "Prices and sync" card: the value beside its "Desktop app" line name
 -- (UI_DASH_STATUS_APP) where the addon runs on its own. Lowercase, like "not connected",
 -- and about as short: it shares one line with its name.
@@ -7564,6 +7578,11 @@ L["IDENTITY_CHAT_PARTIAL_PRICES_STANDALONE"] = "Your character is not fully read
     .. " are paused."
 -- %s is the addon version the desktop app installed while the game ran ("0.77.0").
 L["NOTICE_ADDON_ON_DISK"] = "Version %s is installed. Type /reload to load it."
+-- Said at the login where an addon manager put the packaged AppData.lua back over the desktop
+-- app's own (Bridge.lua AppDataReplaced), once until the app's next settings are loaded. The app
+-- may already be running: the player waits for its next sync, then types /reload.
+L["NOTICE_APPDATA_REPLACED"] = "The desktop app's settings file was replaced. Open the app; /reload"
+    .. " after its next sync."
 -- /bbb status's first line while the identity cannot key an upload.
 L["CMD_STATUS_VERDICT_IDENTITY"] = "Your realm is unreadable, so prices and sync are paused"
     .. " until it is readable."
@@ -8262,8 +8281,9 @@ L["ALERT_TOAST_ALREADY_ON"] = "Already on %s"
 -- The merchant dock's callout over a sold WoW Forever version judged by its item's figure
 -- (VendorHistory.lua): %s the piece, %d its count, %s that figure, which is any variant's.
 L["VENDOR_WARN_WORTH_AUCTION_ANY_VARIANT"] = "%s ×%d: %s at auction, any variant"
--- /bbb status where a desktop app never signed in wrote its policy (a sequence, no generation
--- and no lane key): the wait is the player's sign-in, not a sync. No trailing period, like
+-- Where a desktop app never signed in wrote its policy (a sequence, no generation and no lane
+-- key): /bbb status, the scan verdict, a refused scan or Black Market read and the Scan tab's
+-- hover. The wait is the player's sign-in, not a sync. No trailing period, like
 -- STATUS_POLICY_UNWRITTEN beside which it stands.
 L["STATUS_POLICY_NOT_SIGNED_IN"] = "The desktop app has not been signed in yet; sign in to it, then /reload"
 -- The Leveling page's materials head, its hover while no material is selected: the title over
@@ -8273,6 +8293,91 @@ L["CRAFT_LEVEL_BASIS_OFF_ROUTE"] = "Changed, not on this route"
 -- itself counts this character's banks, so the line says they hold none and names the places
 -- this list still does not count.
 L["CRAFT_NEEDS_BANK_ONLY"] = "None in your banks. This list does not count your mail or other characters."
+-- The focused row's listing where its reading passed a bait listing (AUC_BAIT_PASSED follows):
+-- the first price past it, which is not the lowest, then the reading's age. As
+-- AUC_SOURCE_LIVE_UNDERCUT_BAIT says "listing".
+L["AUC_SOURCE_LISTING_AT"] = "listing %s · %s"
+-- The offer line (AUC_OFFER_LINE, AUC_OFFER_LINE_AT) where its reading passed a bait listing:
+-- the price past it, with and without the undercut taken off; and where the listing it
+-- matches is the player's own (AUC_SOURCE_LIVE_OWN_AT).
+L["AUC_SOURCE_OFFER_LISTING"] = "no market value to compare with · listing %s, less your %s undercut · %s"
+L["AUC_SOURCE_OFFER_LISTING_AT"] = "no market value to compare with · listing %s · %s"
+L["AUC_SOURCE_OFFER_OWN_AT"] = "no market value to compare with · your listing %s · %s"
+-- A bag row's min price where it is the vendor's price the house's whole silver lifted to a
+-- post that earns more than the vendor pays after the cut: the figure is named as that, never
+-- as a min price the player set. The skip line with and without the reading's age and beside
+-- the next listing (as AUC_SKIP_FIGURES, AUC_SKIP_FIGURES_AGED and AUC_SKIP_NEXT), the
+-- waiting row's line (as AUC_HELD_UNDER_MIN), and the row's cell (as AUC_SOURCE_BELOW_FLOOR).
+L["AUC_SKIP_VENDOR_SILVER"] = "lowest listing %s · vendor price in whole silver %s"
+L["AUC_SKIP_VENDOR_SILVER_AGED"] = "lowest listing %s · %s · vendor price in whole silver %s"
+L["AUC_SKIP_VENDOR_SILVER_NEXT"] = "lowest listing %s · vendor price in whole silver %s · next listing %s"
+L["AUC_HELD_UNDER_VENDOR_SILVER"] = "min buyout %s · %s · vendor price in whole silver %s"
+L["AUC_SOURCE_BELOW_VENDOR_SILVER"] = "under the vendor price in whole silver"
+-- The Dashboard's item value chart (UI/ViewDashboard.lua, Retail and WoW Forever), the line
+-- under its time labels: each point is the items valued at the prices open at that hour or day.
+L["UI_DASH_VALUE_PRICED_THEN"] = "Each point is what the items were worth at that time's prices."
+-- Beside it on "All characters" where a character not played since stands at its last
+-- recorded value (Dashboard.lua keeps it with no time limit, as the Item value tile does).
+L["UI_DASH_VALUE_CARRY"] = "A character counts at its last recorded item value until it is played again."
+-- The chart's sentence before any value has been recorded.
+L["UI_DASH_VALUE_NO_HISTORY"] = "No item value recorded yet: it is kept hour by hour from now on."
+-- The chart's hover on the hour or day a character is first counted: %s the character's name.
+L["UI_DASH_VALUE_JOINS_ONE"] = "%s's items added"
+-- The same for several characters at once: %s the first name, %d how many more.
+L["UI_DASH_VALUE_JOINS_MANY"] = "Items added for %s and %d more"
+-- Under the chart wherever such a line is drawn.
+L["UI_DASH_VALUE_RULES"] = "A vertical line marks where a character's items are first counted."
+-- The hover's clauses on one hour's value, joined (AUC_STATUS_JOIN): no bank reading yet,
+L["UI_DASH_VALUE_NO_BANK"] = "Bank not read yet"
+-- a mailbox never read or read in part,
+L["UI_DASH_VALUE_NO_MAIL"] = "Mailbox not fully read"
+-- an item held that no price reached,
+L["UI_DASH_VALUE_SOME_UNPRICED"] = "Some items have no price"
+-- and a value taken because prices arrived, with no item moved since the last one.
+L["UI_DASH_VALUE_REPRICED"] = "New prices arrived"
+-- Why the chart keeps nothing while BootyBayBroker Data (WoW Forever's optional price addon)
+-- prices the items: its prices are never saved, so no total priced from them is either.
+L["UI_DASH_VALUE_NOT_KEPT"] = "Prices from BootyBayBroker Data are not saved, so no item value is kept while they price your items."
+-- Shopping's editor, beside a deals line's max price: the Market's Shop these wrote it, from the
+-- market value after the house's cut less the player's minimum profit.
+L["SHOP_CAP_BASIS_DEAL"] = "from a deal"
+-- The Scan tab's title while it reads page by page (UI_DOCK_SCAN_STATE_WALKED once it has).
+L["UI_DOCK_SCAN_STATE_WALKING"] = "Reading page by page"
+-- The Scan tab's line under UI_DOCK_SCAN_STATE_WALKED when a page-by-page read ended because the
+-- whole-market scan is allowed again (%s ITEM_COUNT's phrase; "Scan now" is UI_DOCK_SCAN_NOW's
+-- caption).
+L["UI_DOCK_SCAN_WALK_HANDED_BACK"] = "%s, shown on your tooltips. Scan now reads the whole market again."
+-- The chat line a "Skip this item in every task" press prints where no realm can be read yet:
+-- the skip holds until logout and is saved only once the realm reads that session.
+L["LOGISTICS_SKIP_SESSION"] = "Skipped for this session; it is saved once this realm can be read."
+-- `/bbb logistics allow <name>` where no realm can be read yet (%s is the name as typed): the
+-- name may be offered until logout and is saved only once the realm reads that session.
+L["CMD_LOGISTICS_ALLOW_SESSION"] = "%s may be offered as a mail recipient this session; it is saved once this realm can be read."
+-- A bag row's figure held to a max price the vendor floor raised over the player's own: on
+-- Retail and WoW Forever the least price that, once the auction house takes its cut, still
+-- brings what a vendor pays. The row's cell with the reading's age (as AUC_SOURCE_CEILING; as
+-- short as AUC_SOURCE_FLOOR_HELD), and its line (as AUC_SOURCE_CEILING_HELD). Then the skip
+-- line where that price, lifted to a whole silver, stands over the player's max price (as
+-- AUC_SKIP_OVER_MAX). Last, the cell and the line where the figure is the vendor's price
+-- itself, with no cut (the Classic clients).
+L["AUC_SOURCE_VENDOR_CUT"] = "vendor price after cut · %s"
+L["AUC_SOURCE_VENDOR_HELD"] = "held to vendor price after cut"
+L["AUC_SOURCE_OVER_MAX_VENDOR_SILVER"] = "this house posts whole silver · vendor price after cut in whole silver %s · your max price %s"
+L["AUC_SOURCE_VENDOR_PRICE"] = "vendor price · %s"
+L["AUC_SOURCE_VENDOR_PRICE_HELD"] = "held to vendor price"
+-- A bag row's figure held UP to a min price the vendor's price set (Retail and WoW Forever),
+-- where the listing less the undercut fell under it: the cell on a house that posts whole
+-- silver, where the figure is the vendor's price after the cut lifted to a whole silver (as
+-- AUC_SOURCE_VENDOR_CUT); then the line on a house that takes copper and on one that posts
+-- whole silver (as AUC_SOURCE_FLOOR_HELD: "held" is raised to, never capped at). Last, the
+-- bar's sentence after "Your move:" over a row skipped under that min price, or with it over
+-- the max price, where it is the vendor's price in whole silver (as AUC_STATE_BELOW_FLOOR and
+-- AUC_STATE_OVER_MAX): "the min price" is the one "Use min price" (AUC_EDIT_ACCEPT_FLOOR)
+-- takes as the player's price.
+L["AUC_SOURCE_VENDOR_CUT_SILVER"] = "vendor price after cut in whole silver · %s"
+L["AUC_SOURCE_VENDOR_RAISED"] = "held to vendor price after cut"
+L["AUC_SOURCE_VENDOR_RAISED_SILVER"] = "held to vendor price after cut in whole silver"
+L["UI_GUIDED_AUC_VENDOR_MIN"] = "use the min price, set by the vendor price, or type a price."
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────
 --

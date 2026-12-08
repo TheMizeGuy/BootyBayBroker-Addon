@@ -1538,7 +1538,7 @@ function F.layout(view)
     local inPane, paneNeed = false, nil
     if paneW ~= nil then
         local paneTop = F.titleHeight(view) + md + (chipRow and (sm + ctrl) or 0)
-        local listH = F.tableRoom(view, kind, width, height, paneTop)
+        local listH = F.paneRoom(view, kind, width, height, paneTop)
         local least = UI.MARKET_PANE_MIN_ROWS * F.navRow()
         if listH < least then paneW = nil end
         -- The legacy house's filters stand over the categories where the column still
@@ -1915,6 +1915,17 @@ function F.measureRoom(view, kind, width, height, top, commit)
         end
     end
     return listH, bandH, gap, bandShown, rows, whole, settled
+end
+
+-- The table's height the pane is decided on: where the band stands folded, the height the
+-- first pick leaves it once the band opens, so that pick neither takes the pane nor brings it.
+function F.paneRoom(view, kind, width, height, top)
+    local listH, _, _, bandShown, _, whole = F.tableRoom(view, kind, width, height, top)
+    if bandShown and whole ~= nil and F.bandFolded(view) then
+        local header, pitch = F.listPitch(view)
+        return header + math.max(1, whole) * pitch
+    end
+    return listH
 end
 
 -- Once a layout pass, at the table's final top, after the category pane was decided on the

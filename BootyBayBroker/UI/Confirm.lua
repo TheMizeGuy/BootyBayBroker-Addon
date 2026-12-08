@@ -261,7 +261,8 @@ function UI.DiffReasonText(reason, taskUid)
 end
 
 -- WHAT CHANGED, as the stop's title: the title names the thing, the sentence beside it
--- says what it means. A reason with no title of its own keeps UI.DiffTitle.
+-- says what it means where the title does not (confirmKit.reviewModel). A reason with no
+-- title of its own keeps UI.DiffTitle.
 do
     local DIFF_REASON_TITLES = {
         price_changed = function() return label("UI_DIFF_TITLE_PRICE", "Price changed") end,
@@ -2497,6 +2498,14 @@ function UI.ActionBar(parent, opts)
         return math.ceil(w)
     end
 
+    -- On Retail and WoW Forever a figure's word keeps the room a client drawing the game's own,
+    -- wider face takes past it (UI.FaceRoom), in the gap after it: what the line holds is
+    -- measured without it, so no part gives way for it.
+    local function faceRoom(region)
+        if BBB.FIRST_OPEN ~= true then return 0 end
+        return math.min(UI.FaceRoom(UI.TextWidth(region, 0)), gap)
+    end
+
     local function naturalWidth(self, handle)
         if handle == "contextQty" then
             return shownWidth(self.contextQty, ACTION_BAR_QTY_WIDTH)
@@ -2634,21 +2643,24 @@ function UI.ActionBar(parent, opts)
         return math.min(cellWidth, math.ceil(nameInset(cell) + drawn))
     end
 
-    -- A figure's width in the spaced form, measured once per amount whatever form the line
-    -- draws, so one width has one form and a resize never flaps at the boundary.
-    local function spacedWidth(self, cell)
-        if cell._spacedOf ~= cell._copper or cell._spacedW == nil then
-            local tight = cell._tight == true
-            if tight then cell:SetTight(false) end
-            cell._spacedW = shownWidth(cell, self._moneyWidth)
-            cell._spacedOf = cell._copper
-            if tight then cell:SetTight(true) end
+    -- A figure's width in one money form (`tight`), measured once per amount whatever form the
+    -- line draws, so one width has one form and a resize never flaps at the boundary.
+    local function formWidth(self, cell, tight)
+        local key, of = tight and "_tightW" or "_spacedW", tight and "_tightOf" or "_spacedOf"
+        if cell[of] ~= cell._copper or cell[key] == nil then
+            local was = cell._tight == true
+            if was ~= tight then cell:SetTight(tight) end
+            cell[key] = shownWidth(cell, self._moneyWidth)
+            cell[of] = cell._copper
+            if was ~= tight then cell:SetTight(was) end
         end
-        return cell._spacedW
+        return cell[key]
     end
 
     -- Whether the whole line holds `width` with its figures spaced: the item's whole name,
-    -- the count, each figure with its word, and a note whole after them.
+    -- the count, each figure with its word, and a note after them. A note the compact form
+    -- would leave whole beside the whole name weighs whole (the spaces would cost its end);
+    -- one cut in either form gives way to the figures, down to its floor.
     local function spacedHolds(self, width)
         local item, qty, note = self.contextItem, self.contextQty, self.contextNote
         local need = 0
@@ -2656,17 +2668,19 @@ function UI.ActionBar(parent, opts)
         if qty ~= nil and qty._contextShown then
             need = need + naturalWidth(self, "contextQty") + gap
         end
+        local compact = need
         for handle, wordHandle in pairs(CONTEXT_WORDS) do
             local cell = self[handle]
             if cell ~= nil and cell._contextShown then
-                need = need + spacedWidth(self, cell) + gap
-                if self[wordHandle] ~= nil then
-                    need = need + shownWidth(self[wordHandle], 0) + gap
-                end
+                local said = self[wordHandle] ~= nil and (shownWidth(self[wordHandle], 0) + gap) or 0
+                need = need + formWidth(self, cell, false) + gap + said
+                compact = compact + formWidth(self, cell, true) + gap + said
             end
         end
         if note ~= nil and note._contextShown and note.text ~= nil then
-            return need + math.ceil(UI.TextWidth(note.text, 0)) <= width
+            local noted = math.ceil(UI.TextWidth(note.text, 0))
+            if compact + noted > width then noted = math.min(noted, ACTION_BAR_NOTE_MIN) end
+            return need + noted <= width
         end
         return need - gap <= width
     end
@@ -2847,7 +2861,10 @@ function UI.ActionBar(parent, opts)
                 local region = wordHandle and self[wordHandle] or nil
                 if region ~= nil then
                     if region._contextKept then
-                        place(region, shownWidth(region, 0))
+                        local w = shownWidth(region, 0)
+                        place(region, w)
+                        local room = faceRoom(region)
+                        if room > 0 then call(region, "SetWidth", w + room) end
                     else
                         call(region, "Hide")
                     end
@@ -4105,7 +4122,7 @@ function UI.ActionBar(parent, opts)
             and self._outer < UI.ACTION_BAR_NARROW)
         self._slotNeed = nil
         for handle in pairs(CONTEXT_WORDS) do
-            if self[handle] ~= nil then self[handle]._spacedW = nil end
+            if self[handle] ~= nil then self[handle]._spacedW, self[handle]._tightW = nil, nil end
         end
         -- A text size the player chose decides the name's row again (nameRowFor).
         if self._nameRow ~= nil then self._nameRow.split = nil end
@@ -5234,11 +5251,20 @@ function confirmKit.quietWait(st)
     return nil
 end
 
--- The review state's model: the title names what changed, the sentence says why.
--- `taskUid` (optional) is the task the stop is about.
+-- The reasons whose title says all their sentence would: the stop draws the title over the
+-- figures that moved and no sentence (for listing_gone and item_changed a held press's
+-- hover keeps it, holdDeadEnd).
+confirmKit.TITLE_SAYS_IT = {
+    price_changed = true, qty_changed = true, listing_gone = true, bid_changed = true,
+    time_left_changed = true, realm_changed = true, item_changed = true,
+}
+
+-- The review state's model: the title names what changed, the sentence says why where the
+-- title does not. `taskUid` (optional) is the task the stop is about.
 function confirmKit.reviewModel(diff, taskUid)
     local reason = type(diff) == "table" and diff.reason or nil
-    local because = DIFF_REASONS[reason]
+    local because = nil
+    if not confirmKit.TITLE_SAYS_IT[reason] then because = DIFF_REASONS[reason] end
     if reason == "plan_stale" then
         because = function() return UI.DiffReasonText(reason, taskUid) end
     end

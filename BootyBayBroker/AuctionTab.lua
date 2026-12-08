@@ -204,7 +204,7 @@ local function progressLine(p, percent)
         -- header indicator carries the count.
         segments[#segments + 1] = label("AH_TAB_SCAN_DOWNLOAD",
             "asking for the whole listing at once")
-        return wrapProgress(p, table.concat(segments, " · "))
+        return wrapProgress(p, table.concat(segments, BBB.JoinSeparator()))
     end
     if p.sprinting then
         if pages and pages > 0 then
@@ -219,7 +219,7 @@ local function progressLine(p, percent)
                     groupDigits(visit))
         end
         if #segments > 0 then
-            return wrapProgress(p, table.concat(segments, " · "))
+            return wrapProgress(p, table.concat(segments, BBB.JoinSeparator()))
         end
     end
     -- The accent the bar fills in (Blizzard's NORMAL_FONT_COLOR without the palette),
@@ -273,7 +273,7 @@ local function progressLine(p, percent)
             segments[1] = label("AH_TAB_SCAN_WAIT", "waiting for the auction house to answer")
         end
     end
-    return wrapProgress(p, table.concat(segments, " · "))
+    return wrapProgress(p, table.concat(segments, BBB.JoinSeparator()))
 end
 
 -- ── The bar's own fill: a PHASE model, not a row ratio ──────────────────────────
@@ -819,7 +819,7 @@ end
 -- "loaded" count, and no line saying where prices are viewed or where a scan goes.
 local function signOffLine()
     local identity, app = identityLine(), appVersionLine()
-    if identity and app then return identity .. " · " .. app end
+    if identity and app then return identity .. BBB.JoinSeparator() .. app end
     return identity or app
 end
 
