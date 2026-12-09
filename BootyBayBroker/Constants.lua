@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.88.0"
+BBB.PACKAGE_VERSION = "0.88.1"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -686,7 +686,7 @@ end
 -- only when BBB:HelperMaxSvSchema() says the helper reads it.
 -- SCAN_SV_SCHEMA_LARGE is the same packed shape stamped on every scan envelope of more than
 -- SCAN_WHOLE_READ_ROWS rows, the most every desktop app reads whole: an older one cuts a
--- larger file at that many rows in file order, and skips this stamp whole instead. A sweep
+-- larger file at that many rows in file order, and skips this stamp whole instead. An export
 -- grows past those rows only while BBB:HelperMaxSvSchema() reads the stamp (ScanStore.lua).
 BBB.SV_SCHEMA = 2
 BBB.SCAN_SV_SCHEMA_PACKED = 3

@@ -1375,8 +1375,8 @@ function BBB:ScanSharePercent(progress)
     local total = shareCount(progress.total)
     -- An empty auction house is nothing to measure.
     if not total or total <= 0 then return nil end
-    -- Where the per-sweep cap binds (40,000; on Forever 200,000 unless the desktop app
-    -- reads more, BBB:ScanRowCap) the share is of THIS SWEEP'S SLICE, and the numerator is
+    -- Where the per-sweep cap binds (40,000; on Forever what the desktop app reads,
+    -- BBB:ScanRowCap) the share is of THIS SWEEP'S SLICE, and the numerator is
     -- retained rows (`progress.rows`) over the retained cap: `seen` counts raw listings,
     -- which the export filter thins, so raw over the cap read 100% half way. Smaller
     -- realms stay raw over raw.

@@ -26,11 +26,11 @@ local floor = math.floor
 -- and past it the file fails to compile and AceDB resets every export. A flat row spends
 -- a slot per distinct number, a packed chunk one slot, so StoreExport writes packed
 -- whenever the helper reads it (docs/addon-design.md decision 19). Per-sweep caps: 40,000
--- rows on the loading clients, and on Forever 200,000 unless the desktop app says it reads
--- more (foreverFigure), read at call time; the aggregate is four packed sweeps on the
--- loading clients and two 200,000-row sweeps of weight on Forever, whatever the cap: the
--- sweep just written is kept whole past it (PruneExports), so the file holds two such
--- sweeps or one larger one (decision 19).
+-- rows on the loading clients, and on Forever what the desktop app reads (foreverFigure),
+-- read at call time; the aggregate is four packed sweeps on the loading clients and two
+-- 200,000-row sweeps of weight on Forever, whatever the cap: the sweep just written is
+-- kept whole past it (PruneExports), so the file holds two such sweeps or one larger one
+-- (decision 19).
 -- defaultScanMaxRows() answers the per-sweep cap, defaultScanMaxRows(true) the aggregate.
 local defaultScanMaxRows
 do
@@ -40,13 +40,13 @@ do
     -- Whole packed sweeps the aggregate holds by default.
     local SCAN_LOADING_AGGREGATE_SWEEPS = 4
     local SCAN_FOREVER_AGGREGATE_SWEEPS = 2
-    -- A Forever sweep goes past SCAN_FOREVER_MAX_ROWS only under the desktop app's own
-    -- figure (BBB:HelperMaxScanRows) where it also reads the stamp such a sweep carries
-    -- (BBB.SCAN_SV_SCHEMA_LARGE): an older desktop app cuts a larger file at 200,000 rows
-    -- in file order, and skips that stamp whole even under a figure a newer one left
-    -- behind. A sweep no desktop app uploads (a standalone install, a market only the
-    -- player's own sweep prices, an install whose market lane is withheld) gains nothing
-    -- from a figure, so it never takes one.
+    -- A Forever export's cap is what the desktop app reads. One that reads the stamp a sweep
+    -- past SCAN_FOREVER_MAX_ROWS carries (BBB.SCAN_SV_SCHEMA_LARGE, desktop app 1.47.1 on)
+    -- takes BBB:HelperMaxScanRows: the figure it names, else 200,000, since it learns the
+    -- website's figure from an uploaded scan's answer. Any other app reads 200,000: it cuts a
+    -- larger file at 200,000 rows in file order and skips a stamped one whole, so more rows
+    -- would turn its partial upload into none (an install no desktop app writes reads as
+    -- one). A visit that writes no export takes no cap (ReplicateScan.lua beginVisit).
     local function foreverFigure()
         local ok, figure = pcall(function()
             local large = BBB.SCAN_SV_SCHEMA_LARGE
@@ -56,15 +56,7 @@ do
             then
                 return nil
             end
-            local figure = BBB:HelperMaxScanRows()
-            if type(figure) ~= "number" or figure <= SCAN_FOREVER_MAX_ROWS
-                or (type(BBB.IsStandalone) == "function" and BBB:IsStandalone())
-                or (type(BBB.LocalSweepOnlyMarket) == "function" and BBB:LocalSweepOnlyMarket())
-                or (type(BBB.SweepKeptHere) == "function" and BBB:SweepKeptHere())
-            then
-                return nil
-            end
-            return figure
+            return BBB:HelperMaxScanRows()
         end)
         if ok and type(figure) == "number" then return figure end
         return SCAN_FOREVER_MAX_ROWS
@@ -1789,10 +1781,11 @@ end
 -- shipped `commit` as a player-confirmed act). opts: region, house ("Neutral" for a
 -- neutral goblin house's own market, else nil), scanType ("getAll" | "partial"),
 -- startedAt, manual (whether a refusal reaches chat), priceMap, uniqueCount, packer (used
--- only where its count matches `rows`), stats, and the read's facts: read (listings
--- read), priced ("whole" for a read of every listing, "none" for one that priced nothing)
--- and withheld (items a whole read left unpriced). A sweep that keeps no rows hands an empty
--- `rows` with rowCount (the listings it read), summaryPacked (its own summary chunks)
+-- only where its count matches `rows`), levelRows (every row the sweep held, where it
+-- holds more than `rows`: what the level pass reads), stats, and the read's facts: read
+-- (listings read), priced ("whole" for a read of every listing, "none" for one that priced
+-- nothing) and withheld (items a whole read left unpriced). A sweep that keeps no rows hands
+-- an empty `rows` with rowCount (the listings it read), summaryPacked (its own summary chunks)
 -- and ownedPrices (its map is adopted as the snapshot, not copied: it is done with it).
 -- localOnly keeps the write in the local store whatever the install, and origin marks
 -- the envelope: "foreign" another addon's answer, which unless a player's press adopted it
@@ -1837,7 +1830,8 @@ function records.store(rows, opts)
         stored, key, envelope)
     -- A goblin house's sweep prices no surface of this client, so nothing in it is judged.
     if stored and opts.house == nil and records.sweepIsFeed() then
-        setAsideLowListings(rows, opts.priceMap, key, envelope)
+        setAsideLowListings(type(opts.levelRows) == "table" and opts.levelRows or rows,
+            opts.priceMap, key, envelope)
     end
     if origin == "foreign" and not manual then
         if not stored then return stored, reason end

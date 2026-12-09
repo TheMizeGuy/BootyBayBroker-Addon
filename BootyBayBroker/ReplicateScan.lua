@@ -650,16 +650,13 @@ local function bankRow(row)
     -- The ceiling is noticed here, the one site every banked row passes (the retry banks
     -- rows queued before the cap was reached), before the append, so a market that
     -- exactly fills the cap stays whole. Where the export is whole items (keepWholeItems)
-    -- rows past it are still held for the choice, up to visit.holdCap; elsewhere holdCap
-    -- is the cap and the export is the prefix. visit.rowCap is always set by beginVisit,
-    -- so a nil raises rather than banking.
+    -- every row past it is still held, for the choice and the store's level pass, which
+    -- reads every held row; elsewhere the export is the prefix. visit.rowCap is set by
+    -- beginVisit, or by readMarket for a visit that writes no export, so a nil raises
+    -- rather than banking.
     if #rows >= visit.rowCap then
         visit.truncated = true
-        -- Past the hold an item can no longer be exported whole.
-        if #rows >= visit.holdCap then
-            visit.partialItems[itemID] = true
-            return
-        end
+        if not visit.wholeItems then return end
     elseif visit.packer and not visit.packLater then
         -- Packed as banked when the helper reads packed, so an export of these rows takes
         -- finished chunks; any other export is packed when it is chosen. A read finished
@@ -684,7 +681,7 @@ end
 -- under way, the second takes what the sweep left. It frees memory and decides nothing.
 BBB.SCAN_COLLECT_MIN_ROWS = BBB.SCAN_COLLECT_MIN_ROWS or 60000
 local collect = { SLICE_MS = 2, STEP_KB = 64, STEPS_MAX = 256, CYCLES = 2, SECONDS = 10,
-    WAIT_SECONDS = 60, gen = 0, run = nil }
+    WAIT_SECONDS = 300, gen = 0, run = nil }
 
 function collect.clock()
     local now = BBB.PlainValue(BBB.ClientCall(rawget(_G, "GetTime")))
@@ -794,43 +791,36 @@ local function maxRows()
     return records.maxRows()
 end
 
--- Rows a visit holds past its cap for the whole-item choice: they are memory the client
--- holds on top of the cap, so they stay at what a 200,000-row cap held, whatever the cap.
-local HOLD_PAST_CAP_ROWS_MAX = 200000
 -- The most rows an unbounded read (completeReadNow, or a refused timer) takes in its one
--- frame: what it could take at a 200,000-row cap, the cap and a quarter more. The client
--- is frozen for that frame, so a larger cap buys no longer freeze; the rest stays unread.
+-- frame. The client is frozen for that frame, so this bounds the freeze, not the house:
+-- the rest stays unread.
 local UNBOUNDED_READ_ROWS_MAX = 250000
 
--- The rows a visit at `rowCap` holds for the whole-item choice (bankRow).
-local function holdCapFor(rowCap, wholeItems)
-    return wholeItems and rowCap + math.min(rowCap, HOLD_PAST_CAP_ROWS_MAX) or rowCap
-end
-
--- The bounds a visit opened now reads under (BBB._introspect.ReplicateRowBounds).
+-- The bounds a visit opened now reads under (BBB._introspect.ReplicateRowBounds): the export
+-- cap an uploading visit writes under (one that writes no export takes none: readMarket);
+-- the rows it holds, nil on the feed edition, where every listing read is held; what an
+-- unbounded read takes past the cap; and what it takes in all. Whole numbers or nil.
 if type(BBB._seams) == "table" then
     BBB._seams.ReplicateRowBounds = function()
         local rowCap = maxRows()
-        local feed = records.sweepIsFeed()
-        return { rowCap = rowCap, holdCap = holdCapFor(rowCap, feed),
-            tailRows = math.floor(rowCap / 4), unboundedReadRows = UNBOUNDED_READ_ROWS_MAX,
-            -- A feed-edition visit that writes no export holds this many rows (beginVisit).
-            keptHereRows = feed and holdCapFor(rowCap, true) or nil }
+        return { rowCap = rowCap, holdCap = not records.sweepIsFeed() and rowCap or nil,
+            tailRows = floor(rowCap / 4), unboundedReadRows = UNBOUNDED_READ_ROWS_MAX }
     end
 end
 
--- An incomplete visit's export where the sweep is the edition's feed (WoW Forever),
--- chosen in place: only items whose every listing the visit holds, since the site
--- publishes each item a large incomplete sweep carries from the rows it carries and
--- keeps its last price for an item the sweep left out. Items are taken in the order the
--- visit first held them while the total stays within the cap, and one that would
--- overflow it is skipped while the walk goes on; an item with a listing refused, never
--- answered or past the hold is left out. A listing never read, or one whose item the
--- client never named, could belong to any item, so such a visit keeps nothing. Compacts
--- `current.rows` in banked order and recounts its items; answers whether any row went,
--- and whether the visit vouched (read every listing, each named), so the choice was made
--- from the whole market.
-local function keepWholeItems(current)
+-- An incomplete visit's export where the sweep is the edition's feed (WoW Forever): only
+-- items whose every listing the visit holds, since the site publishes each item a large
+-- incomplete sweep carries from the rows it carries and keeps its last price for an item
+-- the sweep left out. Items are taken in the order the visit first held them while the
+-- total stays within the cap, and one that would overflow it is skipped while the walk
+-- goes on; an item with a listing refused or never answered is left out. A listing never
+-- read, or one whose item the client never named, could belong to any item, so such a
+-- visit keeps nothing. Leaves `current.rows` whole (the store's level pass reads every
+-- held row) and recounts its items. Answers the export's rows in banked order (`current.rows`
+-- itself where none went, else a new array; none for `factsOnly`, a visit that writes no
+-- export), how many they are, and whether the visit vouched (read every listing, each
+-- named), so the choice was made from the whole market.
+local function keepWholeItems(current, factsOnly)
     local partial = current.partialItems
     -- A raise leaves the cursor past the listing it raised on, the last one included.
     local vouched = not current.readRaised
@@ -859,18 +849,20 @@ local function keepWholeItems(current)
             end
         end
     end
-    local rows, kept = current.rows, 0
+    current.uniqueCount = unique
+    if factsOnly then return nil, total, vouched end
+    local rows = current.rows
     local held = #rows
+    if total == held then return rows, total, vouched end
+    local kept, n = {}, 0
     for i = 1, held do
         local row = rows[i]
         if admitted[row[1]] then
-            kept = kept + 1
-            rows[kept] = row
+            n = n + 1
+            kept[n] = row
         end
     end
-    for i = held, kept + 1, -1 do rows[i] = nil end
-    current.uniqueCount = unique
-    return kept ~= held, vouched
+    return kept, n, vouched
 end
 
 -- The visit's price map as the store may publish it, whether it is whole (every listing
@@ -878,8 +870,7 @@ end
 -- never read could be any item's cheapest, so a read that stopped short, or a queued
 -- listing with no item id, withholds every price. Otherwise an item with a listing still
 -- queued or refused prices nothing, under the cap or past it, and every other item keeps
--- its price: bankRow notes it before the cap, so an item cut by the hold had every
--- listing read.
+-- its price, which bankRow notes before the cap.
 local function publishablePrices(current)
     if current.tailUnread or current.readRaised
         or (current.readCursor or 0) <= (current.readLast or -1)
@@ -957,7 +948,7 @@ local settlePrices
 -- Pack the banked rows the packer has not taken (a read finished at the close banks them
 -- unpacked), one bounded turn unless `unbounded`; answers whether none is left.
 local function packCatchUp(unbounded)
-    local packer, rows = visit.packer, visit.rows
+    local packer, rows = visit.packer, visit.choice and visit.choice[3] or visit.rows
     local last = math.min(#rows, visit.rowCap)
     local done = packer:count()
     local rowBudget = 4 * math.max(1, BBB.StoredBound(BBB.SCAN_ROWS_PER_TICK, 500))
@@ -1018,6 +1009,7 @@ local function settleSpoiled()
     local current = visit
     visit = nil
     generation = generation + 1
+    if onForever() and not current.priceOnly then pcall(collect.start, #current.rows) end
     local read = current.priceOnly and (current.readCursor or 0) or current.listingsSeen
     local record = current.record
     if record then
@@ -1045,13 +1037,17 @@ settle = function(stopReason, complete)
     if visit.spoiled then return settleSpoiled() end
     if visit.priceOnly then return settlePrices(stopReason, complete) end
     -- Whichever site settles an incomplete visit on the feed edition, its export is whole
-    -- items within the cap, chosen once (a settle owed to the pack turns comes back here).
-    -- The kept rows are another export than the one packed as banked, so they are packed
-    -- afresh in the turns below rather than in the store's one frame.
+    -- items within the cap, chosen once (a settle owed to the pack turns comes back here):
+    -- whether any held row went, whether the visit vouched, the export's rows and their
+    -- count. The kept rows are another export than the one packed as banked, so they are
+    -- packed afresh in the turns below rather than in the store's one frame.
     if not visit.choice then
-        local chosen, vouched = false, false
-        if not complete and visit.wholeItems then chosen, vouched = keepWholeItems(visit) end
-        visit.choice = { chosen, vouched }
+        local exportRows, kept, vouched = visit.rows, #visit.rows, false
+        if not complete and visit.wholeItems then
+            exportRows, kept, vouched = keepWholeItems(visit, visit.keptHere)
+        end
+        local chosen = kept ~= #visit.rows
+        visit.choice = { chosen, vouched, exportRows, kept }
         if chosen and visit.packer then
             visit.packer = records.newPacker()
             visit.packLater = visit.packer and true or nil
@@ -1083,7 +1079,9 @@ settle = function(stopReason, complete)
     -- Another addon's answer nobody here asked about leaves no verdict of its own.
     local reported = not current.foreign or current.manual
     local chosen, vouched = current.choice[1], current.choice[2]
-    local rows = current.rows
+    -- The rows the export carries (a visit that writes no export hands the store every row it
+    -- held), and how many the choice kept; every held row goes to the store's level pass.
+    local rows, kept = current.choice[3] or current.rows, current.choice[4]
     local record = current.record
     -- What the visit read, and what of it may be priced: the facts every surface words
     -- the ending from (the record's listingsRead, priced, withheldItems, sharedRows).
@@ -1093,13 +1091,13 @@ settle = function(stopReason, complete)
     -- A whole read no item of which fits one upload still prices: its prices are kept on
     -- this computer, and the export on disk stands. A goblin house's sweep prices no surface
     -- of this client, so it has nothing to keep.
-    local pricesOnly = not writesLocal and current.house == nil and #rows == 0 and whole
+    local pricesOnly = not writesLocal and current.house == nil and kept == 0 and whole
         and next(prices) ~= nil
     if pricesOnly then writesLocal = true end
     if record then
         record.listingsSeen = current.listingsSeen
         record.listingsRead = current.read and listingsRead or nil
-        record.rowsBanked = #rows
+        record.rowsBanked = kept
         record.unresolved = current.unresolved
         record.stopReason = stopReason
         -- Written before any surface hears of the ending.
@@ -1135,7 +1133,7 @@ settle = function(stopReason, complete)
         return "ruleset"
     end
     -- A write to this computer's store keeps a whole read's prices even where no row fits.
-    if #rows == 0 and not (writesLocal and whole and next(prices) ~= nil) then
+    if kept == 0 and not (writesLocal and whole and next(prices) ~= nil) then
         -- A read that stopped short of its last listing priced nothing.
         if record and current.read and not whole then record.priced = "none" end
         -- Rows were held but no item could be kept whole: the verdict counts what was read,
@@ -1206,6 +1204,7 @@ settle = function(stopReason, complete)
         startedAt = current.startedAt,
         manual = current.manual,
         priceMap = prices,
+        levelRows = current.rows,
         localOnly = writesLocal,
         origin = current.foreign and "foreign" or current.dest == "kept" and "kept" or nil,
         -- The rows already packed, as they banked or in the turns above, so the store
@@ -1888,11 +1887,12 @@ end
 -- turn runs in the event itself; the rest follow a frame apart. Answers true once the read
 -- is over, false when the turn's budget ran out.
 -- An unbounded read (completeReadNow, or a refused timer) reads up to the cap and then at
--- most a quarter of the cap more, and at most UNBOUNDED_READ_ROWS_MAX rows in all; a market
--- past that leaves its tail unread, and the visit then publishes no price (`tailUnread`)
--- and, on WoW Forever, exports no item (keepWholeItems). A row's link read is part of that
--- row's cost, so the same clock bounds it: a turn passes its budget by at most the two rows
--- read between samples.
+-- most a quarter of the cap more (a visit that writes no export has no cap below the house's
+-- own total), and at most UNBOUNDED_READ_ROWS_MAX rows in all; a market past that leaves its
+-- tail unread, and the visit then publishes no price (`tailUnread`) and, on WoW Forever,
+-- exports no item (keepWholeItems). A row's link read is part of that row's cost, so the
+-- same clock bounds it: a turn passes its budget by at most the two rows read between
+-- samples.
 local function readRows()
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
@@ -2128,16 +2128,27 @@ local function finishVisitNow()
     end
 end
 
+-- The house's listing count: a whole number from 0 to 2^53, whatever it answered. A fraction
+-- counts the listings below it, the indexes a read under it reaches.
+local function wholeCount(n)
+    if n ~= n or n <= 0 then return 0 end
+    if n >= 2 ^ 53 then return 2 ^ 53 end
+    return floor(n)
+end
+
 local function readMarket()
     local count = houseCall("GetNumReplicateItems")
     local total = 0
     if count then
         local ok, n = pcall(count)
-        total = (ok and tonumber(n)) or 0
+        total = wholeCount((ok and tonumber(n)) or 0)
     end
     visit.listingsSeen = total
     visit.readCursor = 0
     visit.readLast = total - 1
+    -- A visit that writes no export takes the house's own total for its cap, so it holds
+    -- every listing it reads.
+    if visit.keptHere then visit.rowCap = total end
     noteVisit("listingsSeen", total)
     if visit.priceOnly then
         priceTurn(visit.generation)
@@ -2684,10 +2695,9 @@ beginVisit = function(manual, foreign)
     -- and still earns the delivery window.
     local wholeItems = records.sweepIsFeed()
     -- A feed-edition visit that writes no export (another addon's answer, or rows kept on
-    -- this computer) keeps every row a capped visit holds, for its level pass: the cap
-    -- bounds only what an upload carries.
+    -- this computer) takes no cap: the cap bounds only what an upload carries, and such a
+    -- visit holds every listing for its level pass (readMarket sets its cap to the house's).
     local keptHere = wholeItems and (foreign or dest == "kept" or dest == "local") or nil
-    if keptHere then rowCap = holdCapFor(rowCap, true) end
     -- A Retail market's visit keeps prices alone (the price-only read).
     local priceOnly = answersTrue("RetailOwnScanMarket", region)
     -- Each listing's variant, read where the sweep is the feed (WoW Forever), is uploaded
@@ -2723,11 +2733,9 @@ beginVisit = function(manual, foreign)
         requested = false,
         waitingForThrottle = false,
         read = false,
-        rowCap = rowCap,
+        rowCap = not keptHere and rowCap or nil,
         wholeItems = wholeItems,
         keptHere = keptHere,
-        -- How many rows a truncated visit holds for the whole-item choice (bankRow).
-        holdCap = keptHere and rowCap or holdCapFor(rowCap, wholeItems),
         -- Raised by either cap site, read by settleRead and settle.
         truncated = false,
         -- Raised by readRows when an unbounded read left the tail unread: prices are a slice.
@@ -3194,6 +3202,8 @@ function BBB:ReplicateScanState()
         local remaining = (tonumber(visit.listingsSeen) or 0) - (visit.readCursor or 0)
         if visit.priceOnly then
             keepOpen = remaining > 0
+        elseif visit.keptHere then
+            keepOpen = remaining > UNBOUNDED_READ_ROWS_MAX
         else
             local cap = visit.rowCap
             keepOpen = remaining > math.min(UNBOUNDED_READ_ROWS_MAX,

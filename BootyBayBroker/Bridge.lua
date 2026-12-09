@@ -1412,23 +1412,38 @@ function BBB:HelperMaxSvSchema()
     return 2
 end
 
--- The per-scan rows BBB:HelperMaxScanRows admits: every desktop app reads a 200,000-row
--- scan whole, and this build's scan lane holds at most 1,000,000 rows a visit.
+-- The per-scan row figure a desktop app may name: every desktop app reads a 200,000-row
+-- scan whole, and one that reads the stamp a larger scan carries reads 1,000,000, the most
+-- this build's export carries.
 local HELPER_SCAN_ROWS_FLOOR = 200000
 local HELPER_SCAN_ROWS_CEILING = 1000000
 
---- The most auction rows one WoW Forever scan may carry for the desktop app that writes
---- this install (`APP_INFO.maxScanRows`, the smaller of its own reader's ceiling and the
---- website's), or 200,000. Only a whole number from 200,000 to 1,000,000 counts: absent,
---- fractional, out of range or not a number reads as 200,000, which every desktop app
---- reads whole. ScanStore.lua takes it only beside maxSvSchema 5 (BBB:ScanRowCap). A
---- capability, outside the semantic tuple, read at call time.
-function BBB:HelperMaxScanRows()
+--- The per-scan row figure the desktop app that writes this install names
+--- (`APP_INFO.maxScanRows`, the smaller of its own reader's ceiling and the website's), or
+--- nil where it names none: only a whole number from 200,000 to 1,000,000 is one, and an
+--- app that has not heard the website's figure yet writes no key. A capability, outside
+--- the semantic tuple, read at call time.
+function BBB:HelperScanRowsFigure()
     local p = policy(self)
     local advertised = p and p.maxScanRows
     if validSafeInteger(advertised) and advertised >= HELPER_SCAN_ROWS_FLOOR
         and advertised <= HELPER_SCAN_ROWS_CEILING then
         return advertised
+    end
+    return nil
+end
+
+--- The most auction rows one WoW Forever scan may carry for the desktop app that writes
+--- this install: the figure it names (HelperScanRowsFigure) where it reads the stamp a scan
+--- past 200,000 rows carries (BBB.SCAN_SV_SCHEMA_LARGE), else 200,000, which every desktop
+--- app reads whole. One that names no figure yet learns the website's from an uploaded
+--- scan's answer, so its first upload stays at 200,000 rows. ScanStore.lua takes it only
+--- beside maxSvSchema 5 (BBB:ScanRowCap).
+function BBB:HelperMaxScanRows()
+    local large = BBB.SCAN_SV_SCHEMA_LARGE
+    if type(large) == "number" and self:HelperMaxSvSchema() >= large then
+        local figure = self:HelperScanRowsFigure()
+        if figure then return figure end
     end
     return HELPER_SCAN_ROWS_FLOOR
 end
