@@ -1,5 +1,5 @@
 -- FarmDocuments.lua — WoW Forever only: the reader of the farm documents the desktop app writes
--- into AppData.lua (FARM_YIELDS, FARM_ROUTES, CHEST_PLACES, FARM_OFF), whose text Bridge.lua
+-- into AppData.lua (FARM_YIELDS, FARM_ROUTES, CHEST_PLACES, FARM_INSTANCES, FARM_OFF), whose text Bridge.lua
 -- holds in memory alone. Here: the one envelope every document passes before anything else,
 -- the route, chest and off-list decoders, which copy of each document is in use (the delivered
 -- one, only beside a delivered off list and where its part is on and its surface can draw,
@@ -28,9 +28,10 @@ local D = {
         FARM_YIELDS = { magic = "farmyields 1", cap = 1048576 },
         FARM_ROUTES = { magic = "farmroutes 1", cap = 4194304 },
         CHEST_PLACES = { magic = "chestplaces 1", cap = 1048576 },
+        FARM_INSTANCES = { magic = "farminstances 1", cap = 1048576 },
         FARM_OFF = { magic = "farmoff 1", cap = 65536 },
     },
-    ORDER = { "FARM_YIELDS", "FARM_ROUTES", "CHEST_PLACES", "FARM_OFF" },
+    ORDER = { "FARM_YIELDS", "FARM_ROUTES", "CHEST_PLACES", "FARM_INSTANCES", "FARM_OFF" },
     -- Anything but LF and printable ASCII, and the double quote, the backslash and "]": a class
     -- of two items, then the three bytes found plain, faster than one class of them all.
     UNPRINTABLE = "[^\n -~]", PLAIN_FORBIDDEN = { '"', "\\", "]" },
@@ -46,6 +47,15 @@ local D = {
         MAX_BYTES = 1048576, MAX_LINE = 8192, MAX_HEADER = 1024, SETS_MAX = 200, MAX_LINES = 207,
         SET_MAX = 400, MARKS_MAX = 4000, NAME_MAX = 40, GRID = 10000,
         OPENS = { open = 0, lockpicking = 1 },
+    },
+    I = {
+        MAGIC = "farminstances 1",
+        HEADER = { "edition", "generated", "to", "capture", "floor", "rows" },
+        MAX_BYTES = 1048576, MAX_LINE = 4096, MAX_ROWS = 512, MAX_LINES = 520,
+        GENERATED_MAX = 4102444800, MAP_MAX = 65535, LEVEL_MAX = 255, PACE_MAX = 30000,
+        COPPER_MAX = 10000000, UNITS_MAX = 100000000, FLAGS_MAX = 65535,
+        STEADY_CAP = 16, RARE_CAP = 4, BOUND_CAP = 48, FIELDS = 14,
+        ADJ = { [100] = true, [90] = true, [75] = true, [50] = true },
     },
     O = {
         MAGIC = "farmoff 1", HEADER = { "edition", "generated", "parts", "farms", "routes", "chests" },
@@ -768,6 +778,222 @@ function D.chestData(raw)
     return { format = 1, zones = zones }
 end
 
+-- ── The instances document ──────────────────────────────────────────────────
+
+local function twoFigures(n)
+    if n == 0 then return true end
+    while n % 10 == 0 do n = n / 10 end
+    return n < 100
+end
+
+local function parseCapture(text)
+    local out = {}
+    if text == "" then return out end
+    local prevRev, prevBuild = nil, nil
+    for i, pair in ipairs(D.split(text, ",")) do
+        local p = D.split(pair, ":", 3)
+        if #p ~= 2 then return nil end
+        local rev, build = D.int(p[1], 0, D.ID_MAX), D.int(p[2], 0, D.ID_MAX)
+        if rev == nil or build == nil then return nil end
+        if prevRev ~= nil and (rev < prevRev or (rev == prevRev and build <= prevBuild)) then
+            return nil
+        end
+        prevRev, prevBuild = rev, build
+        out[i] = { rev = rev, build = build }
+    end
+    return out
+end
+
+-- Check the three lists across all entries in contract § 1.6 rule order:
+-- cap, fields, range, figures, order, twice.
+local function parseInstanceLists(f10, f11, f12)
+    local I = D.I
+    local specs = {
+        { field = f10, cap = I.STEADY_CAP, need = 3, scale = 10000 },
+        { field = f11, cap = I.RARE_CAP, need = 3, scale = 1000000 },
+        { field = f12, cap = I.BOUND_CAP, need = 5, scale = 10000 },
+    }
+    local raw = {}
+    for k = 1, 3 do
+        local sp = specs[k]
+        local entries = sp.field ~= "" and D.split(sp.field, ",", sp.cap + 1) or {}
+        if #entries > sp.cap then return nil, nil, nil, "cap" end
+        raw[k] = entries
+    end
+    local split = { {}, {}, {} }
+    for k = 1, 3 do
+        local need, dst = specs[k].need, split[k]
+        for i, entry in ipairs(raw[k]) do
+            local p = D.split(entry, ":", need + 1)
+            if #p ~= need then return nil, nil, nil, "fields" end
+            dst[i] = p
+        end
+    end
+    local parsed = { {}, {}, {} }
+    for k = 1, 3 do
+        local isBound, dst = k == 3, parsed[k]
+        for i, p in ipairs(split[k]) do
+            local item = D.int(p[1], 1, D.ID_MAX)
+            local units = D.int(p[2], 1, I.UNITS_MAX)
+            local vendor = nil
+            if p[3] ~= "" then
+                vendor = D.int(p[3], 0, I.COPPER_MAX)
+                if vendor == nil then return nil, nil, nil, "range" end
+            end
+            if item == nil or units == nil then return nil, nil, nil, "range" end
+            if isBound then
+                local mat = D.int(p[4], 0, D.ID_MAX)
+                local matUnits = D.int(p[5], 0, I.UNITS_MAX)
+                if mat == nil or matUnits == nil or (mat == 0) ~= (matUnits == 0) then
+                    return nil, nil, nil, "range"
+                end
+                dst[i] = { item = item, units = units, vendor = vendor, mat = mat, matUnits = matUnits }
+            else
+                dst[i] = { item = item, units = units, vendor = vendor }
+            end
+        end
+    end
+    for k = 1, 3 do
+        for _, e in ipairs(parsed[k]) do
+            if not twoFigures(e.units) or (k == 3 and not twoFigures(e.matUnits)) then
+                return nil, nil, nil, "figures"
+            end
+        end
+    end
+    for k = 1, 3 do
+        local list = parsed[k]
+        for i = 2, #list do
+            if list[i].item <= list[i - 1].item then return nil, nil, nil, "order" end
+        end
+    end
+    local seen, out = {}, { {}, {}, {} }
+    for k = 1, 3 do
+        local scale, dst = specs[k].scale, out[k]
+        for i, e in ipairs(parsed[k]) do
+            if seen[e.item] then return nil, nil, nil, "twice" end
+            seen[e.item] = true
+            if k == 3 then
+                dst[i] = {
+                    item = e.item, units = e.units / scale, vendor = e.vendor,
+                    material = e.mat ~= 0 and e.mat or nil, materialUnits = e.matUnits / scale,
+                }
+            else
+                dst[i] = { item = e.item, units = e.units / scale, vendor = e.vendor }
+            end
+        end
+    end
+    return out[1], out[2], out[3]
+end
+
+local function parseInstanceLine(f, id, inst, meth)
+    local I = D.I
+    if #f ~= I.FIELDS then return nil, "fields" end
+    if f[1] ~= "d" then return nil, "kind" end
+    local level = D.int(f[4], 1, I.LEVEL_MAX)
+    local paceX10 = D.int(f[5], 1, I.PACE_MAX)
+    local adjPct = D.int(f[6], 0, 100)
+    local coin = D.int(f[7], 0, I.COPPER_MAX)
+    local grey = D.int(f[8], 0, I.COPPER_MAX)
+    local gear = D.int(f[9], 0, I.COPPER_MAX)
+    local flags = D.int(f[13], 0, I.FLAGS_MAX)
+    local uiMap = D.int(f[14], 0, I.MAP_MAX)
+    if inst == nil or meth == nil or level == nil or paceX10 == nil or adjPct == nil
+        or not I.ADJ[adjPct] or coin == nil or grey == nil or gear == nil
+        or flags == nil or uiMap == nil then
+        return nil, "range"
+    end
+    if not (twoFigures(paceX10) and twoFigures(coin) and twoFigures(grey) and twoFigures(gear)) then
+        return nil, "figures"
+    end
+    local steady, rare, bound, why = parseInstanceLists(f[10], f[11], f[12])
+    if steady == nil then return nil, why end
+    return {
+        id = id, kind = "d", instance = inst, method = meth,
+        level = level, lvlMin = level, lvlMax = level,
+        pace = paceX10 / 10, adjPct = adjPct, coin = coin, grey = grey, gear = gear,
+        steady = steady, rare = rare, bound = bound,
+        flags = flags, uiMap = uiMap, map = "i:" .. inst, x = 0, y = 0,
+    }
+end
+
+--- Decode a dungeon farms document (`farminstances 1`): { generated, to, floor, capture,
+--- farms, dropped, reasons }, or nil and the refusal's word.
+function D.instances(text)
+    local I = D.I
+    local ok, why = D.envelope("FARM_INSTANCES", text)
+    if not ok then return nil, why end
+    if byte(text, -1) ~= 10 then return nil, "end" end
+    local lines, cutWhy = D.cut(text, I.MAX_LINES)
+    if lines == nil then return nil, cutWhy end
+    local head = D.header(lines, I.HEADER, I.MAX_LINE)
+    -- In rules 7, 9 and 10, the end line is the text's last line, whatever it holds.
+    if head == nil or #lines[#lines] > I.MAX_LINE then return nil, "header" end
+    local generated = D.int(head.generated, 0, I.GENERATED_MAX)
+    local capture = parseCapture(head.capture)
+    local floorOf = D.int(head.floor, 0, D.ID_MAX)
+    local rows = D.int(head.rows, 0, I.MAX_ROWS)
+    if generated == nil or not D.realDay(head.to) or capture == nil or floorOf == nil or rows == nil
+        or (rows > 0 and #capture == 0) then
+        return nil, "header"
+    end
+    local first = #I.HEADER + 2
+    if #lines ~= first + rows then return nil, "count" end
+    local ending = lines[#lines]
+    if sub(ending, 1, 4) ~= "end " then return nil, "end" end
+    if D.int(sub(ending, 5), 0, I.MAX_ROWS) ~= rows then return nil, "count" end
+    local farms, dropped, reasons = {}, 0, {}
+    local seen, prev, dup, outOfOrder = {}, nil, false, false
+    for i = first, first + rows - 1 do
+        local line = lines[i]
+        local farm, dropWhy
+        if #line > I.MAX_LINE then
+            dropWhy = "length"
+        else
+            local f = D.split(line, ";", I.FIELDS + 1)
+            local inst = #f >= 3 and f[1] == "d" and D.int(f[2], 1, I.MAP_MAX) or nil
+            local meth = inst ~= nil and D.int(f[3], 1, 2) or nil
+            local id = nil
+            if meth ~= nil then
+                id = "d:" .. inst .. ":" .. meth
+                if seen[id] then dup = true end
+                if prev ~= nil and not D.less(prev, id) then outOfOrder = true end
+                seen[id], prev = true, id
+            end
+            farm, dropWhy = parseInstanceLine(f, id, inst, meth)
+        end
+        if farm ~= nil then
+            farms[#farms + 1] = farm
+        else
+            dropped = dropped + 1
+            reasons[dropWhy] = (reasons[dropWhy] or 0) + 1
+        end
+    end
+    if dup then return nil, "duplicate" end
+    if outOfOrder then return nil, "order" end
+    return { generated = generated, to = head.to, floor = floorOf, capture = capture, farms = farms,
+        dropped = dropped, reasons = reasons }
+end
+
+local function instancesHeaderRows(text)
+    if type(text) ~= "string" then return nil end
+    local I, from = D.I, 1
+    for i = 0, #I.HEADER do
+        local at = find(text, "\n", from, true)
+        if at == nil then return nil end
+        local line = sub(text, from, at - 1)
+        if i == 0 then
+            if line ~= I.MAGIC then return nil end
+        else
+            if #line > I.MAX_LINE then return nil end
+            local key = I.HEADER[i]
+            if sub(line, 1, #key + 1) ~= key .. "=" then return nil end
+            if key == "rows" then return D.int(sub(line, #key + 2), 0, I.MAX_ROWS) end
+        end
+        from = at + 1
+    end
+    return nil
+end
+
 -- ── The off list ────────────────────────────────────────────────────────────
 
 -- A farm id (`<kind>:<map>:<key>`: a kill area names its creature, a gathering farm 0).
@@ -931,6 +1157,18 @@ function D.yieldsListed()
     return (Y.headerRows(text) or 0) > 0
 end
 
+--- Whether a usable delivered instances document lists a farm (`rows=` above 0), read off its
+--- header without decoding until instancesInUse settles it.
+function D.instancesListed()
+    if not D.here() then return false end
+    if S.instancesRead then return S.instances ~= nil and #S.instances.farms > 0 end
+    local off = D.offInUse()
+    local text = bridge.held.FARM_INSTANCES
+    if off == nil or off.parts.page or text == nil then return false end
+    if bridge.closed and D.stale(text) then return false end
+    return (instancesHeaderRows(text) or 0) > 0
+end
+
 -- The committed yields file's own text: a document with no farm, for a part the off list empties.
 D.NO_YIELDS = "farmyields 1\nedition=forever\ngenerated=0\nto=1970-01-01\ncapture=\nfloor=3\nnodes=0\nrows=0\naddons=0\nend 0\n"
 
@@ -1031,6 +1269,48 @@ function D.yieldsInUse(fileDoc, fileWhy)
     settle("FARM_YIELDS", st)
     if type(doc) == "table" then doc.off = off and off.farms or nil end
     return doc, why
+end
+
+--- The delivered instances document in use, or nil and the refusal's word; decoded once and
+--- kept. No shipped copy or file fallback.
+function D.instancesInUse()
+    if S.instancesRead then
+        if not D.here() then return nil, S.instances ~= nil and "off-client" or S.instancesWhy end
+        return S.instances, S.instancesWhy
+    end
+    D.close()
+    local off = D.offInUse()
+    local text = bridge.held.FARM_INSTANCES
+    if not D.here() then
+        elsewhere("FARM_INSTANCES", text)
+        local why = S.status.FARM_INSTANCES and S.status.FARM_INSTANCES.word or nil
+        S.instancesRead, S.instances, S.instancesWhy = true, nil, why
+        return nil, why
+    end
+    local st, doc = { copy = "none" }, nil
+    if text ~= nil then
+        if off == nil then
+            st.word = "no-off-list"
+        elseif off.parts.page then
+            st.word = "part-off"
+        elseif D.stale(text) then
+            st.word = "stale"
+        else
+            local delivered = D.instances(text)
+            if delivered == nil then
+                st.word = "decode"
+            elseif delivered.floor < D.FLOOR then
+                st.word = "floor"
+            elseif delivered.dropped > 0 then
+                st.word = "decode"
+            else
+                doc, st.copy, st.date = delivered, "delivered", D.day(delivered.generated)
+            end
+        end
+    end
+    S.instancesRead, S.instances, S.instancesWhy = true, doc, st.word
+    settle("FARM_INSTANCES", st)
+    return doc, st.word
 end
 
 -- Whether a data file's table holds a route, or a place; a table that cannot be read so (a
@@ -1242,6 +1522,7 @@ local PART = {
     FARM_YIELDS = function() return BBB.LocaleLabel("CMD_STATUS_FARM_YIELDS", "yields") end,
     FARM_ROUTES = function() return BBB.LocaleLabel("CMD_STATUS_FARM_ROUTES", "routes") end,
     CHEST_PLACES = function() return BBB.LocaleLabel("CMD_STATUS_FARM_CHESTS", "chests") end,
+    FARM_INSTANCES = function() return BBB.LocaleLabel("CMD_STATUS_FARM_INSTANCES", "dungeons") end,
     FARM_OFF = function() return BBB.LocaleLabel("CMD_STATUS_FARM_OFF", "off list") end,
 }
 
@@ -1258,6 +1539,7 @@ function BBB:FarmDocumentsStatusRows()
         pcall(D.offInUse)
         local Y = rawget(BBB, "FarmYields")
         if S.status.FARM_YIELDS == nil and type(Y) == "table" and type(Y.shipped) == "function" then pcall(Y.shipped) end
+        if S.status.FARM_INSTANCES == nil then pcall(D.instancesInUse) end
     end
     local rows, any = {}, false
     for _, dataType in ipairs(D.ORDER) do
@@ -1307,16 +1589,32 @@ do
             if not D.here() then
                 pcall(D.offInUse)
                 for _, dataType in ipairs(D.ORDER) do elsewhere(dataType, bridge.held[dataType]) end
-            elseif bridge.held.FARM_YIELDS ~= nil and D.withheld() then
-                local Y = rawget(BBB, "FarmYields")
-                if type(Y) == "table" and type(Y.shipped) == "function" then pcall(Y.shipped) end
-            elseif bridge.held.FARM_YIELDS ~= nil then
-                -- No off list read beside the yields, or one that turns them off: nothing can
-                -- use them this session, so their text goes now and their row keeps the word.
-                local okOff, off = pcall(D.offInUse)
-                if okOff and (off == nil or off.parts.yields) then
-                    S.yieldsGone = off == nil and "no-off-list" or "part-off"
-                    bridge.held.FARM_YIELDS = nil
+                S.instancesRead = true
+                S.instances = nil
+                S.instancesWhy = S.status.FARM_INSTANCES and S.status.FARM_INSTANCES.word or nil
+            else
+                if bridge.held.FARM_YIELDS ~= nil and D.withheld() then
+                    local Y = rawget(BBB, "FarmYields")
+                    if type(Y) == "table" and type(Y.shipped) == "function" then pcall(Y.shipped) end
+                elseif bridge.held.FARM_YIELDS ~= nil then
+                    -- No off list read beside the yields, or one that turns them off: nothing can
+                    -- use them this session, so their text goes now and their row keeps the word.
+                    local okOff, off = pcall(D.offInUse)
+                    if okOff and (off == nil or off.parts.yields) then
+                        S.yieldsGone = off == nil and "no-off-list" or "part-off"
+                        bridge.held.FARM_YIELDS = nil
+                    end
+                end
+                if bridge.held.FARM_INSTANCES ~= nil then
+                    local okOff, off = pcall(D.offInUse)
+                    if okOff then
+                        local why = off == nil and "no-off-list" or (off.parts.page and "part-off")
+                            or (D.stale(bridge.held.FARM_INSTANCES) and "stale") or nil
+                        if why ~= nil then
+                            S.instancesRead, S.instances, S.instancesWhy = true, nil, why
+                            settle("FARM_INSTANCES", { copy = "none", word = why })
+                        end
+                    end
                 end
             end
             pcall(self.UnregisterEvent, self, "PLAYER_LOGIN")

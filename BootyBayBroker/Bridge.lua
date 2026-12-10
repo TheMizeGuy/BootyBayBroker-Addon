@@ -955,14 +955,15 @@ function live.resident(self, key, chunk)
         and expires == bucket.expiresAt and continuous == (bucket.deliveryMode == "continuous")
 end
 
--- The farm documents (FARM_YIELDS, FARM_ROUTES, CHEST_PLACES, FARM_OFF): WoW Forever's reader,
+-- The farm documents (FARM_YIELDS, FARM_ROUTES, CHEST_PLACES, FARM_INSTANCES, FARM_OFF): WoW Forever's reader,
 -- FarmDocuments.lua, takes this table at load, leaves its envelope on it and closes it at its
 -- first login work. Each type's string is held here as delivered, in memory alone, until the
 -- reader settles it, with the word a refused line left and the lines refused as live. The
 -- login file alone carries them, one line a type: a second line of a type, a line inside a live
 -- receive or one once the window closed changes nothing in use, and no live receive withdraws one.
 local farm = {
-    caps = { FARM_YIELDS = 1048576, FARM_ROUTES = 4194304, CHEST_PLACES = 1048576, FARM_OFF = 65536 },
+    caps = { FARM_YIELDS = 1048576, FARM_ROUTES = 4194304, CHEST_PLACES = 1048576,
+        FARM_INSTANCES = 1048576, FARM_OFF = 65536 },
     held = {}, refused = {}, live = {}, taken = {}, envelope = nil, closed = false,
 }
 BBB._farmDocumentsBridge = farm

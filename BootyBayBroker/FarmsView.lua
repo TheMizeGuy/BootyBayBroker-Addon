@@ -116,6 +116,7 @@ W.KIND = {
     k = function() return label("FARMS_KIND_KILLS", "Kills") end,
     m = function() return label("FARMS_KIND_MINING", "Mining") end,
     h = function() return label("FARMS_KIND_HERBALISM", "Herbalism") end,
+    d = function() return label("FARMS_KIND_DUNGEONS", "Dungeons") end,
 }
 
 -- Why a ride leads nowhere now, by BBB:FarmRouteWaiting's word: a lower-case clause after
@@ -144,6 +145,8 @@ W.UNFIT = {
         return label("FARMS_UNFIT_PROFESSION_TIP", "You have not learned this profession.")
     end,
     skill = function() return label("FARMS_UNFIT_SKILL_TIP", "Most nodes here need more skill.") end,
+    rogue = function() return label("FARMS_UNFIT_ROGUE_TIP", "Pickpocketing needs a Rogue.") end,
+    unread = function() return label("FARMS_UNFIT_UNREAD_TIP", "Your level or class could not be read.") end,
 }
 
 -- A row's marks are symbols, each with its one clause on hover: elite creatures and creatures
@@ -154,13 +157,35 @@ W.UNPRICED_TIP = function() return label("FARMS_MARK_UNPRICED_TIP", "Some drops 
 W.THIN, W.UNPRICED = "~", "?"
 
 -- Each kind of row's glyph from the theme's atlas; a mining zone wears the page's own pick.
-W.GLYPH = { k = "kindKill", m = "navRoutes", h = "kindHerb", r = "kindRoute" }
+W.GLYPH = { k = "kindKill", m = "navRoutes", h = "kindHerb", r = "kindRoute", d = "kindKill" }
 
 -- What a row's figure is, in one clause: players' measured pace, or a route's ceiling.
 W.KIND_TIP = {
     farm = function() return label("FARMS_KIND_FARM_TIP", "Players' pace here, at your prices.") end,
     route = function() return label("FARM_ROUTE_GOLD_TIP", "If no one else mines it, at your prices.") end,
 }
+
+function W.dungeonTip(method)
+    if method == 2 then
+        return label("FARMS_DUNGEON_PICK_TIP", "Measured from players who farm it alone.")
+    end
+    return label("FARMS_DUNGEON_TIP", "Measured from players who farm it alone. Class not measured.")
+end
+
+function W.boundTip(row)
+    if type(row) ~= "table" or row.kind ~= "d" or type(row.figures) ~= "table" then return nil end
+    local fig = row.figures
+    if fig.ranks == "with" and fig.disenchants == true
+        and type(fig.with) == "number" and type(fig.without) == "number"
+        and fig.with == fig.with and fig.without == fig.without
+        and fig.with ~= fig.without then
+        return label("FARMS_BOUND_ENCHANTING_TIP", "Bound drops counted disenchanted: you know Disenchant.")
+    end
+    if fig.ranks == "without" and fig.disenchants == true then
+        return label("FARMS_BOUND_VENDOR_TIP", "Bound drops counted at vendor pay.")
+    end
+    return nil
+end
 
 -- The words before a route's figure, which is a ceiling.
 function W.upTo() return label("FARMS_UP_TO_LEAD", "Up to") end
@@ -259,7 +284,7 @@ function W.name(row, onArrive)
     if row.kind == "r" then
         return BBB.FormatLabel("FARM_ROUTE_NAME", "%s · %d-min route", zone, W.minutes(row))
     end
-    if row.kind == "m" or row.kind == "h" then return zone end
+    if row.kind == "m" or row.kind == "h" or row.kind == "d" then return zone end
     local lead
     if name.lead ~= nil then
         lead = callable(UI.ItemName) and UI.ItemName(name.lead, onArrive) or nil
@@ -305,14 +330,28 @@ function W.needs(row)
         local fit = type(row.fit) == "table" and row.fit or {}
         return W.band(fit.min, fit.max) or ""
     end
+    if row.kind == "d" then
+        local needs = type(row.needs) == "table" and row.needs or {}
+        local level = needs.level or (type(row.fit) == "table" and row.fit.level) or nil
+        if type(level) ~= "number" or level <= 0 then return "" end
+        if needs.rogue or row.method == 2 then
+            return BBB.FormatLabel("FARMS_NEEDS_LEVEL_ROGUE", "Level %d, Rogue", level)
+        end
+        return BBB.FormatLabel("FARMS_NEEDS_LEVEL", "Level %d", level)
+    end
     local word = row.kind == "h" and W.KIND.h() or W.KIND.m()
     local skill = type(row.needs) == "table" and row.needs.skill or nil
     return skill and BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", word, skill) or word
 end
 
-function W.needsSamples()
-    return { W.band(60, 60) or "", BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", W.KIND.m(), 300),
+function W.needsSamples(dungeons)
+    local out = { W.band(60, 60) or "", BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", W.KIND.m(), 300),
         BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", W.KIND.h(), 300) }
+    if dungeons then
+        out[#out + 1] = BBB.FormatLabel("FARMS_NEEDS_LEVEL", "Level %d", 60)
+        out[#out + 1] = BBB.FormatLabel("FARMS_NEEDS_LEVEL_ROGUE", "Level %d, Rogue", 60)
+    end
+    return out
 end
 
 -- The mark after a row's figure: "?" where some drops have no price, else "~" where few runs
@@ -366,6 +405,24 @@ V.COLUMNS = {
             return label("FARMS_COL_GOLD_TIP", "Estimates at your prices; a route's assumes no one else mines it.")
         end },
 }
+
+-- Separate Needs column table when dungeons are listed so UI.List re-measures wider level/class samples.
+function V.columnsWithDungeons()
+    if V.dungeonColumns ~= nil then return V.dungeonColumns end
+    local cols = {}
+    for i, col in ipairs(V.COLUMNS) do
+        if col.key == "needs" then
+            local copy = {}
+            for k, v in pairs(col) do copy[k] = v end
+            copy.sample = function(measure) return W.widest(measure, W.needsSamples(true)) end
+            cols[i] = copy
+        else
+            cols[i] = col
+        end
+    end
+    V.dungeonColumns = cols
+    return cols
+end
 
 -- The theme's ink for a token, as r, g, b, a.
 function V.ink(region, token)
@@ -493,7 +550,10 @@ function V.rowHover(row)
         if measured ~= nil then lines[#lines + 1] = measured end
     else
         lines[#lines + 1] = W.KIND_TIP.farm()
+        if row.kind == "d" then lines[#lines + 1] = W.dungeonTip(row.method) end
     end
+    local bound = figures and W.boundTip(row) or nil
+    if bound then lines[#lines + 1] = bound end
     local unfit = row.fits == false and W.UNFIT[row.reason] or nil
     if unfit then lines[#lines + 1] = unfit() end
     if row.elite and not (unfit and row.reason == "elite") then lines[#lines + 1] = W.ELITE_TIP() end
@@ -611,7 +671,7 @@ function V.fill(provider, vm)
         end
     end
     V.goldMost, V.goldLower = most > 0 and most or nil, lower
-    provider.columns = V.COLUMNS
+    provider.columns = (type(vm) == "table" and vm.dungeons == true) and V.columnsWithDungeons() or V.COLUMNS
 end
 
 -- The list's own state, read through resolvers each paint: one sentence and no title, so it
@@ -839,7 +899,7 @@ function V.makeItemProvider(listOf)
         local full = self.full[id]
         if items == nil or full == nil or full == "" then return end
         local ok, shown = call(items, "ColumnShown", "age")
-        if self.names[id] or not (ok and shown) then write:Text(full) end
+        if self.names[id] or (self.de and self.de[id]) or not (ok and shown) then write:Text(full) end
     end
     return provider
 end
@@ -866,10 +926,42 @@ function W.count(n)
     return floor(tenths / 10) .. mark .. (tenths % 10)
 end
 
+local function disenchantFallbackName()
+    local cur = (V.filters and V.filters.basis)
+        or (callable(BBB.FarmsBasis) and BBB:FarmsBasis()) or "market"
+    return cur == "buyout" and label("MARKET_COL_MARKET", "Market value")
+        or label("MARKET_COL_BUYOUT", "Min buyout")
+end
+
+-- Short auction age for an aggregate "more drops" row: a disenchanted drop reports its
+-- material's auction age instead of labelling every mixed drop with one disenchant material.
+function W.otherAge(item)
+    if item.basis ~= "disenchant" then return W.age(item, true) end
+    local words = item.short or item.age
+    if type(words) ~= "string" or words == "" then return nil end
+    if item.other then
+        return BBB.FormatLabel("FARMS_SOURCE_OTHER", "%s · %s", disenchantFallbackName(), words)
+    end
+    return words
+end
+
 -- One item's source and age: an auction figure's own words, a merchant's word for a vendor
 -- figure, and the other figure's name where the basis asked for had none.
 function W.age(item, short)
     if item.basis == "vendor" then return label("FARMS_SOURCE_VENDOR", "vendor") end
+    if item.basis == "disenchant" then
+        if item.material == nil then return nil end
+        local dated = short and (item.short or item.age) or item.age
+        if type(dated) ~= "string" or dated == "" then return nil end
+        local matName = callable(UI.ItemName) and UI.ItemName(item.material, V.scheduleNames) or nil
+        matName = matName or BBB.FormatLabel("FARMS_ITEM_UNREAD", "Item %d", item.material)
+        local de = BBB.FormatLabel("FARMS_SOURCE_DISENCHANT", "disenchanted: %s", matName)
+        if short then return de end
+        if item.other then
+            dated = BBB.FormatLabel("FARMS_SOURCE_OTHER", "%s · %s", disenchantFallbackName(), dated)
+        end
+        return BBB.FormatLabel("FARMS_SOURCE_OTHER", "%s · %s", de, dated)
+    end
     local words = short and item.short or item.age
     if type(words) ~= "string" or words == "" then return nil end
     if item.other then
@@ -903,7 +995,7 @@ function V.fillItems(provider, detail)
     provider.cache:InvalidateAll()
     provider.index, provider.rows, provider.each, provider.gold, provider.full, provider.names =
         {}, {}, {}, {}, {}, {}
-    provider.auction = {}
+    provider.auction, provider.de = {}, {}
     local most, ages, held = { each = 0, gold = 0 }, {}, {}
     for i, entry in ipairs(V.tableRows(detail and detail.items)) do
         local id = entry.kind == "item" and entry.id or V.ROW_IDS[entry.kind]
@@ -927,6 +1019,7 @@ function V.fillItems(provider, detail)
         if gold and gold > most.gold then most.gold = gold end
         provider.cache:Set(id, "age", entry.kind == "item" and age and W.age(entry, true) or (age or ""))
         provider.full[id] = age
+        if entry.kind == "item" and entry.basis == "disenchant" and age ~= nil then provider.de[id] = true end
         if entry.kind == "other" then
             -- Its figure's sources and ages: each drop's on hover, the oldest auction one's in its
             -- cell, as every other row says its own.
@@ -935,7 +1028,7 @@ function V.fillItems(provider, detail)
                 local words = item.copper and W.age(item) or nil
                 local name = W.entryName(item)
                 names[#names + 1] = words and BBB.FormatLabel("FARMS_ROW_OTHER_LINE", "%s · %s", name, words) or name
-                if item.copper and item.basis ~= "vendor" and type(item.at) == "number"
+                if item.copper and words ~= nil and item.basis ~= "vendor" and type(item.at) == "number"
                     and (oldest == nil or item.at < oldest.at) then
                     oldest = item
                 elseif item.copper and item.basis == "vendor" then
@@ -943,7 +1036,7 @@ function V.fillItems(provider, detail)
                 end
             end
             provider.full[id], provider.names[id] = table.concat(names, "\n"), true
-            local short = oldest and W.age(oldest, true) or (vendor and label("FARMS_SOURCE_VENDOR", "vendor")) or ""
+            local short = oldest and W.otherAge(oldest) or (vendor and label("FARMS_SOURCE_VENDOR", "vendor")) or ""
             provider.cache:Set(id, "age", short)
             provider.auction[id] = oldest ~= nil or nil
         end
@@ -963,6 +1056,9 @@ W.PACE_KILL_TIP = function()
     return label("FARMS_PACE_KILL_TIP", "Kills up to 5 minutes apart counted; trips away not.")
 end
 W.PACE_NODE_TIP = function() return label("FARMS_PACE_NODE_TIP", "Waits of up to 15 minutes counted; trips away not.") end
+W.PACE_RUN_TIP = function()
+    return label("FARMS_PACE_RUN_TIP", "Runs and resets counted; stops over 20 minutes not.")
+end
 W.LAP_TIP = function() return label("FARM_ROUTE_LAP_TIP", "Riding, mining and fights included.") end
 W.NEEDS_UNKNOWN_TIP = function() return label("FARMS_NEEDS_UNKNOWN_TIP", "Some nodes have no known skill.") end
 
@@ -1008,15 +1104,23 @@ V.KPI = {
     m = { "unit", "pace", "needs", "chests", "session" },
     h = { "unit", "pace", "needs", "chests", "session" },
     r = { "lap", "needs", "chests", "session" },
+    d = { "unit", "pace", "needs" },
 }
 V.KPI_KEYS = { "unit", "pace", "needs", "lap", "chests", "session" }
 
 W.KPI = {
-    unit = function(kind)
-        return kind == "k" and label("FARMS_DETAIL_EACH_KILL", "Each looted kill")
+    unit = function(kind, method)
+        if kind == "d" and method == 2 then
+            return label("FARMS_DETAIL_EACH_PICK", "Each pickpocket")
+        end
+        return (kind == "k" or kind == "d") and label("FARMS_DETAIL_EACH_KILL", "Each looted kill")
             or label("FARMS_DETAIL_EACH_NODE", "Each node visit")
     end,
-    pace = function(kind)
+    pace = function(kind, method)
+        if kind == "d" then
+            if method == 2 then return label("FARMS_KPI_PICKS", "Pickpockets an hour") end
+            return label("FARMS_KPI_KILLS_RUNS", "Kills an hour")
+        end
         return kind == "k" and label("FARMS_KPI_KILLS", "Kills an active hour")
             or label("FARMS_KPI_NODES", "Nodes an active hour")
     end,
@@ -1031,14 +1135,30 @@ W.KPI = {
 
 -- Each slot's widest words, for its width: every kind's label (`labels`, the small face) and
 -- the widest value it holds (`values`, the body face).
-function W.kpiSamples(key)
-    if key == "unit" then return { W.KPI.unit("k"), W.KPI.unit("m") }, { W.about(99000), W.about(990000) } end
+function W.kpiSamples(key, dungeons)
+    if key == "unit" then
+        local labels = { W.KPI.unit("k"), W.KPI.unit("m") }
+        if dungeons then labels[#labels + 1] = W.KPI.unit("d", 2) end
+        return labels, { W.about(99000), W.about(990000) }
+    end
     if key == "pace" then
-        return { W.KPI.pace("k"), W.KPI.pace("m") }, { BBB.FormatLabel("FARMS_KPI_ABOUT", "About %d", 999) }
+        local labels = { W.KPI.pace("k"), W.KPI.pace("m") }
+        local values = { BBB.FormatLabel("FARMS_KPI_ABOUT", "About %d", 999) }
+        if dungeons then
+            labels[#labels + 1] = W.KPI.pace("d", 1)
+            labels[#labels + 1] = W.KPI.pace("d", 2)
+            values[#values + 1] = BBB.FormatLabel("FARMS_KPI_ABOUT", "About %d", 9999)
+        end
+        return labels, values
     end
     if key == "needs" then
-        return { W.KPI.needs() }, { BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", W.KIND.m(), 300),
+        local values = { BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", W.KIND.m(), 300),
             BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", W.KIND.h(), 300) }
+        if dungeons then
+            values[#values + 1] = BBB.FormatLabel("FARMS_NEEDS_LEVEL", "Level %d", 60)
+            values[#values + 1] = BBB.FormatLabel("FARMS_NEEDS_LEVEL_ROGUE", "Level %d, Rogue", 60)
+        end
+        return { W.KPI.needs() }, values
     end
     if key == "lap" then return { W.KPI.lap() }, { W.lap(5940, 99) } end
     if key == "chests" then return { W.KPI.chests("k"), W.KPI.chests("r") }, { "99" } end
@@ -1091,11 +1211,13 @@ end
 -- A slot's width: the widest of its words measured on the page's probes, past SLACK, never
 -- under KPI_W; kept until the text scale changes (V.kpiWidths).
 function V.kpiWidth(key)
+    local dungeons = V.vm ~= nil and V.vm.dungeons == true
+    local slot = dungeons and (key .. ":d") or key
     V.kpiWidths = V.kpiWidths or {}
-    local held = V.kpiWidths[key]
+    local held = V.kpiWidths[slot]
     if held ~= nil then return held end
     local widest = M.KPI_W
-    local labels, values = W.kpiSamples(key)
+    local labels, values = W.kpiSamples(key, dungeons)
     for _, set in ipairs({ { V.probeSmall, labels }, { V.probe, values } }) do
         local probe = set[1]
         for _, words in ipairs(set[2]) do
@@ -1108,7 +1230,7 @@ function V.kpiWidth(key)
             end
         end
     end
-    V.kpiWidths[key] = widest
+    V.kpiWidths[slot] = widest
     return widest
 end
 
@@ -1190,16 +1312,20 @@ function V.paintKpi(strip, detail)
     local figures = detail.prices ~= "off" and detail.prices ~= "closed"
     local lowered = (detail.adjPct or 100) <= M.LOWERED and W.LOWERED(100 - detail.adjPct) or nil
     if kind ~= "r" then
-        V.setCell(strip, "unit", W.KPI.unit(kind), figures and W.about(detail.unitCopper) or nil)
+        V.setCell(strip, "unit", W.KPI.unit(kind, detail.method), figures and W.about(detail.unitCopper) or nil)
         local count = type(detail.count) == "number" and floor(detail.count + 0.5) or nil
-        local paceTip = kind == "k" and W.PACE_KILL_TIP or W.PACE_NODE_TIP
-        V.setCell(strip, "pace", W.KPI.pace(kind),
+        local paceTip = kind == "d" and W.PACE_RUN_TIP or (kind == "k" and W.PACE_KILL_TIP or W.PACE_NODE_TIP)
+        V.setCell(strip, "pace", W.KPI.pace(kind, detail.method),
             count and BBB.FormatLabel("FARMS_KPI_ABOUT", "About %d", count) or nil,
             function() return lowered and (paceTip() .. "\n" .. lowered) or paceTip() end)
     else
         V.setCell(strip, "lap", W.KPI.lap(), W.lap(detail.lap, detail.spots), W.LAP_TIP)
     end
-    if kind == "m" or kind == "h" or kind == "r" then
+    if kind == "d" then
+        local value = W.needs(detail)
+        local unfit = detail.fits == false and W.UNFIT[detail.reason] or nil
+        V.setCell(strip, "needs", W.KPI.needs(), value ~= "" and value or nil, unfit, unfit and "warn" or nil)
+    elseif kind == "m" or kind == "h" or kind == "r" then
         local needs = detail.needs or {}
         local word = (kind == "h" and W.KIND.h or W.KIND.m)()
         local value = needs.skill and BBB.FormatLabel("FARMS_NEEDS_SKILL", "%s %d", word, needs.skill) or word
@@ -1210,12 +1336,13 @@ function V.paintKpi(strip, detail)
         V.setCell(strip, "needs", W.KPI.needs(), value,
             #tips > 0 and function() return table.concat(tips, "\n") end or nil, unfit and "warn" or nil)
     end
-    local chests = type(detail.chests) == "number" and detail.chests > 0 and tostring(detail.chests) or nil
+    local chests = kind ~= "d" and type(detail.chests) == "number" and detail.chests > 0
+        and tostring(detail.chests) or nil
     V.setCell(strip, "chests", W.KPI.chests(kind), chests)
     -- This session stands on the row ridden or led to, or on its map's only row: Yours is
     -- counted by map, so on any other row it would be a neighbour's.
-    local own = detail.alone == true or (V.led ~= nil and V.led == detail.id)
-        or (kind == "r" and V.riddenId == detail.id)
+    local own = kind ~= "d" and (detail.alone == true or (V.led ~= nil and V.led == detail.id)
+        or (kind == "r" and V.riddenId == detail.id))
     local session = own and figures and W.session(detail.yours) or nil
     local yours = detail.yours
     V.setCell(strip, "session", W.KPI.session(), session, session and function()
@@ -1446,7 +1573,11 @@ function V.buildHead(host)
     band.hero:SetResolver(function() return V.heroText end)
     band.unit = UI.Label(band, { font = "small", color = "text.mid",
         point = { "LEFT", band.rowA, "LEFT", 0, 0 } })
-    band.unit:SetResolver(function() return V.heroText and label("FARMS_HERO_HOUR", "an active hour") or nil end)
+    band.unit:SetResolver(function()
+        if not V.heroText then return nil end
+        if V.heroDungeon then return label("FARMS_HERO_HOUR_RUNS", "an hour, resets included") end
+        return label("FARMS_HERO_HOUR", "an active hour")
+    end)
     band.mark = UI.Label(band, { font = "small", color = "text.mid",
         point = { "LEFT", band.rowA, "LEFT", 0, 0 } })
     band.mark:SetResolver(function() return V.heroText and V.heroMark or nil end)
@@ -1454,7 +1585,8 @@ function V.buildHead(host)
         point = { "LEFT", band.rowB, "LEFT", 0, 0 } })
     band.facts:SetResolver(function() return V.factsText end)
     band.heroHover = V.hoverOver(band, band.hero, function()
-        local tip = W.GOLD_TIP()
+        local tip = V.heroDungeon and (W.KIND_TIP.farm() .. "\n" .. W.dungeonTip(V.heroMethod)) or W.GOLD_TIP()
+        if V.boundTip then tip = tip .. "\n" .. V.boundTip end
         if V.lowered then tip = tip .. "\n" .. V.lowered end
         if V.unpricedTip then tip = tip .. "\n" .. V.unpricedTip end
         return tip
@@ -1609,6 +1741,7 @@ function V.buildBar(host)
             { id = "k", text = W.KIND.k },
             { id = "m", text = W.KIND.m },
             { id = "h", text = W.KIND.h },
+            { id = "d", text = W.KIND.d },
         },
         selected = "all",
         onSelect = function(id)
@@ -1617,6 +1750,9 @@ function V.buildBar(host)
             if not BBB:FarmsSetKind(id) then V.repaintBar() end
         end,
     })
+    if bar.kind ~= nil and callable(bar.kind.SetChipShown) then
+        bar.kind:SetChipShown("d", false)
+    end
     -- A filter, never a sort or a search: every zone with a row, the player's first.
     if callable(UI.Dropdown) then
         bar.zone = UI.Dropdown(bar, {
@@ -1637,7 +1773,7 @@ function V.buildBar(host)
         end })
     if bar.fits ~= nil then
         bar.fits._hintFn = function()
-            return label("FARMS_FITS_TIP", "Hides farms above your level or skill.")
+            return label("FARMS_FITS_TIP", "Hides farms above your level, skill or class.")
         end
     end
     bar.basis = UI.ChipGroup(bar, {
@@ -1698,14 +1834,18 @@ end
 -- A press the store could not keep: the bar back to what is stored.
 function V.repaintBar()
     local container = V.container
-    if container ~= nil then V.paintBar(container.bar, BBB:FarmsFilters(), V.vm) end
+    if container ~= nil then V.paintBar(container.bar, BBB:FarmsFilters(V.vm and V.vm.dungeons), V.vm) end
 end
 
 -- The bar as the stored filters say, without a press of its own: the basis greyed where no
 -- auction figure is held, saying why on its hover.
 function V.paintBar(bar, filters, vm)
     if bar == nil then return end
-    if bar.kind ~= nil then bar.kind:Select(filters.kind or "all", true) end
+    if bar.kind ~= nil then
+        local dungeons = type(vm) == "table" and vm.dungeons == true
+        if callable(bar.kind.SetChipShown) then bar.kind:SetChipShown("d", dungeons) end
+        bar.kind:Select(filters.kind or "all", true)
+    end
     if bar.fits ~= nil then bar.fits:SetChecked(filters.fits) end
     if bar.basis ~= nil then
         bar.basis:Select(filters.basis, true)
@@ -2066,7 +2206,8 @@ function V.rowName(id)
     if id ~= nil and V.rowNames ~= nil and V.rowNames[id] ~= nil then return V.rowNames[id] end
     local detail = V.memo ~= nil and BBB:FarmsDetail(id, V.memo) or nil
     if detail ~= nil then return W.name(detail, V.scheduleNames) end
-    local map = tonumber(tostring(id):match("^%a:(%d+):"))
+    local kind, num = tostring(id):match("^(%a):(%d+):")
+    local map = kind == "d" and ("i:" .. num) or tonumber(num)
     return map and W.zone(V.zoneOf(map)) or nil
 end
 
@@ -2520,7 +2661,7 @@ function V.layList(ranked)
         rows = floor((h - above - M.PANE - M.HEADER) / M.ROW)
     else
         local bar = container.bar
-        rows = (bar ~= nil and bar.lines == 2) and M.SHORT - 1 or M.SHORT
+        rows = M.SHORT - math.max(0, (bar ~= nil and bar.lines or 1) - 1)
     end
     spec.height = M.HEADER + math.max(M.LEAST, rows) * M.ROW
 end
@@ -2625,7 +2766,7 @@ end
 -- The farm's band: every word gone.
 function V.clearHead(band)
     V.titleText, V.heroText, V.factsText, V.factsTip, V.lowered = nil, nil, nil, nil, nil
-    V.heroMark, V.unpricedTip = nil, nil
+    V.heroMark, V.unpricedTip, V.heroDungeon, V.heroMethod, V.boundTip = nil, nil, nil, nil, nil
     if band == nil then return end
     band.title:SetUntrusted(nil)
     for _, region in ipairs({ band.hero, band.unit, band.mark, band.facts }) do region:Refresh() end
@@ -2649,22 +2790,31 @@ function V.paintHead(band, detail)
     V.titleText = listed or W.name(named, V.scheduleNames)
     band.title:SetUntrusted(V.titleText)
     local figures = detail.prices ~= "off" and detail.prices ~= "closed"
+    V.heroDungeon = detail.kind == "d"
+    V.heroMethod = V.heroDungeon and detail.method or nil
     V.heroText = figures and W.hero(detail.copper) or nil
+    V.boundTip = figures and W.boundTip(detail) or nil
     V.lowered = figures and (detail.adjPct or 100) <= M.LOWERED and W.LOWERED(100 - detail.adjPct) or nil
     V.unpricedTip = figures and detail.unpriced and W.UNPRICED_TIP() or nil
     V.heroMark = figures and W.markOf(detail) or nil
-    local levels = detail.kind == "k" and type(detail.fit) == "table" and W.band(detail.fit.min, detail.fit.max) or nil
-    local place = W.where(detail.where)
-    levels = levels and BBB.FormatLabel("FARMS_LEVELS", "Levels %s", levels) or nil
-    V.factsText = (levels and place) and BBB.FormatLabel("FARMS_FACTS", "%s · %s", levels, place) or levels or place
+    if V.heroDungeon then
+        local need = W.needs(detail)
+        V.factsText = need ~= "" and need or nil
+    else
+        local levels = detail.kind == "k" and type(detail.fit) == "table" and W.band(detail.fit.min, detail.fit.max) or nil
+        local place = W.where(detail.where)
+        levels = levels and BBB.FormatLabel("FARMS_LEVELS", "Levels %s", levels) or nil
+        V.factsText = (levels and place) and BBB.FormatLabel("FARMS_FACTS", "%s · %s", levels, place) or levels or place
+    end
     local unfit = detail.fits == false and W.UNFIT[detail.reason] or nil
     local notes = {}
     if unfit then notes[#notes + 1] = unfit() end
+    if V.heroDungeon then notes[#notes + 1] = W.dungeonTip(detail.method) end
     if detail.elite and not (unfit and detail.reason == "elite") then notes[#notes + 1] = W.ELITE_TIP() end
     local over = type(detail.fit) == "table" and detail.fit.over == true
     if over then notes[#notes + 1] = W.DANGER_TIP() end
     V.factsTip = #notes > 0 and table.concat(notes, "\n") or nil
-    V.factsWarn = (unfit ~= nil and detail.kind == "k") or over
+    V.factsWarn = (unfit ~= nil and (detail.kind == "k" or V.heroDungeon)) or over
     V.layTrip(V.container.detail, detail)
 end
 
@@ -2672,7 +2822,8 @@ end
 -- is not at the farm: off its own map, more than NEAR yards from its centre, or where neither
 -- is read.
 function V.tripOffered(detail)
-    local where = type(detail) == "table" and detail.where or nil
+    if type(detail) ~= "table" or detail.kind == "d" then return false end
+    local where = detail.where
     if where == nil or where.x == nil or where.y == nil then return false end
     if not (callable(BBB.FarmTripOffered) and BBB:FarmTripOffered()) then return false end
     if BBB:FarmsPlayerMap() ~= where.map then return true end
@@ -2813,7 +2964,7 @@ function V.paintList(memo, vm)
     V.loading = nil
     V.vm, V.memo = vm, memo
     BBB:FarmsPainted(memo)
-    V.filters = BBB:FarmsFilters()
+    V.filters = BBB:FarmsFilters(vm.dungeons)
     V.paintBar(container.bar, V.filters, vm)
     local warn
     V.stampText, warn, V.stampTip = V.stampModel(vm)

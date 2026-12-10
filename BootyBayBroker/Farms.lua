@@ -35,7 +35,8 @@ local C = {
     ID_MAX = 2 ^ 31 - 1, COUNT_MAX = 1000000,
     LINES = { { id = 186, word = "mining", kind = "m" }, { id = 182, word = "herbalism", kind = "h" } },
     FACTION_BIT = { Alliance = 1, Horde = 2 },
-    KINDS = { "k", "m", "h" },
+    KINDS = { "k", "m", "h", "d" },
+    OLD_KINDS = { "k", "m", "h" },
     -- A loop's sizes, in the order the page names them; a loop row has no level band.
     ROUTES = { tight = 1, medium = 2, wide = 3 }, LOOP_BAND = { lvlMin = 0, lvlMax = 0 },
     -- A job's turn: TURN_MS milliseconds of the client's clock, or TURN_WORK units of work (an
@@ -116,6 +117,9 @@ F.rule = {
     line = function(v) return whole(v, 1, 1000000) end,
     map = function(v) return whole(v, 1, C.MAP_MAX) end,
     faction = function(v) return (v == "Alliance" or v == "Horde") and v or nil end,
+    class = function(v)
+        return type(v) == "string" and #v >= 1 and #v <= 16 and v:find("^[A-Z]+$") and v or nil
+    end,
     text = function(v) return type(v) == "string" and v ~= "" and v or nil end,
     realm = function(v)
         return type(v) == "string" and v ~= "" and v ~= C.PLACEHOLDER and v or nil
@@ -123,6 +127,17 @@ F.rule = {
     build = function(v) return type(v) == "string" and v:find("^%d+$") and v or nil end,
     copper = function(v) return whole(v, 0, C.COPPER_MAX) end,
 }
+
+function F.instanceId(map)
+    if type(map) ~= "string" then return nil end
+    local digits = map:match("^i:([1-9][0-9]*)$")
+    if digits == nil or #digits > 5 then return nil end
+    return whole(tonumber(digits), 1, C.MAP_MAX)
+end
+
+function F.zoneKey(map)
+    return F.rule.map(map) ~= nil or F.instanceId(map) ~= nil
+end
 
 -- ── Identity: the three tests, decided before any shared cause is asked ─────
 
@@ -443,12 +458,121 @@ function F.hourValue(yield, ctx, bare)
             if fig.basis == "vendor" then info.vendorOnly = info.vendorOnly + 1 end
         end
         if fig.auction ~= nil and fig.basis ~= "vendor" and (oldest == nil or fig.at < oldest.at) then
-            oldest = { at = fig.at, text = fig.age, quote = fig.quote, figure = fig.figure,
-                part = { figure = { copper = fig.auction, basis = fig.figure and "market" or "buyout",
-                    quote = fig.quote } } }
+            oldest = F.oldestOf(fig)
         end
     end
     return total, oldest, lacked, info
+end
+
+function F.oldestOf(fig)
+    return { at = fig.at, text = fig.age, quote = fig.quote, figure = fig.figure,
+        part = { figure = { copper = fig.auction, basis = fig.figure and "market" or "buyout",
+            quote = fig.quote } } }
+end
+
+-- Client-first vendor pay for dungeon rows: 0 means no vendor buys it; document fallback only on nil.
+function F.dungeonVendor(memo, read, id, docVendor)
+    local vendor = nil
+    if read ~= nil then
+        vendor = read.sold
+    elseif memo.items ~= nil then
+        for _, reads in pairs(memo.items) do
+            local held = reads[id]
+            if held ~= nil and held.sold ~= nil then
+                vendor = held.sold
+                break
+            end
+        end
+    end
+    if vendor == nil then
+        memo.shop = memo.shop or {}
+        if memo.shop[id] == nil then
+            local shop = F.rule.copper(F.shared("VendorSellValue", id))
+            memo.shop[id] = shop ~= nil and shop or false
+        end
+        if memo.shop[id] ~= false then vendor = memo.shop[id] end
+    end
+    if vendor == nil then vendor = F.rule.copper(docVendor) end
+    if vendor == 0 then return nil end
+    return vendor
+end
+
+-- Dual valuation of one dungeon farm line (without and with Enchanting) in ascending item id order.
+function F.instanceValue(farm, ctx, disenchant)
+    local pace = farm.pace
+    local entries, yield = {}, {}
+    local lacked, disenchants = false, false
+    for _, it in ipairs(farm.steady or {}) do
+        local read = F.read(ctx.memo, it.item, ctx.basis, ctx.gate)
+        if read.auction == nil then lacked = true end
+        local vendor = F.dungeonVendor(ctx.memo, read, it.item, it.vendor)
+        local worth, source, src = nil, nil, nil
+        if read.auction ~= nil and (vendor == nil or read.auction >= vendor) then
+            worth, source, src = read.auction, read.basis, read
+        elseif vendor ~= nil then
+            worth, source = vendor, "vendor"
+        end
+        local perHour = it.units * pace
+        yield[it.item] = perHour
+        entries[#entries + 1] = { item = it.item, list = "steady", perHour = perHour,
+            vendor = vendor, worth0 = worth, source0 = source, src0 = src,
+            worth1 = worth, source1 = source, src1 = src }
+    end
+    for _, it in ipairs(farm.bound or {}) do
+        local vendor = F.dungeonVendor(ctx.memo, nil, it.item, it.vendor)
+        local worth0, source0 = vendor, vendor ~= nil and "vendor" or nil
+        local matId = type(it.material) == "number" and it.material > 0 and it.material or nil
+        local matRead = nil
+        if matId ~= nil then
+            disenchants = true
+            matRead = F.read(ctx.memo, matId, ctx.basis, ctx.gate)
+            if matRead.auction == nil then lacked = true end
+        end
+        local de = matRead ~= nil and matRead.auction ~= nil and it.materialUnits > 0
+            and (it.materialUnits * matRead.auction) or nil
+        local byMat = de ~= nil and (worth0 == nil or de > worth0)
+        local perHour = it.units * pace
+        yield[it.item] = perHour
+        entries[#entries + 1] = { item = it.item, list = "bound", perHour = perHour,
+            vendor = vendor, worth0 = worth0, source0 = source0, src0 = nil,
+            worth1 = byMat and de or worth0,
+            source1 = byMat and "disenchant" or source0,
+            src1 = byMat and matRead or nil,
+            material = byMat and matId or nil }
+    end
+    sort(entries, function(a, b) return a.item < b.item end)
+    local items0, items1, unpriced0, unpriced1 = 0, 0, 0, 0
+    local oldest0, oldest1 = nil, nil
+    for _, e in ipairs(entries) do
+        if e.worth0 == nil then
+            unpriced0 = unpriced0 + 1
+        else
+            items0 = items0 + e.perHour * e.worth0
+            if e.src0 ~= nil and (oldest0 == nil or e.src0.at < oldest0.at) then
+                oldest0 = F.oldestOf(e.src0)
+            end
+        end
+        if e.worth1 == nil then
+            unpriced1 = unpriced1 + 1
+        else
+            items1 = items1 + e.perHour * e.worth1
+            if e.src1 ~= nil and (oldest1 == nil or e.src1.at < oldest1.at) then
+                oldest1 = F.oldestOf(e.src1)
+            end
+        end
+    end
+    local base = pace * (farm.coin + farm.grey + farm.gear)
+    local hour0, hour1 = items0 + base, items1 + base
+    local figure0 = floor(hour0 * farm.adjPct / 100 + C.EPS)
+    local figure1 = floor(hour1 * farm.adjPct / 100 + C.EPS)
+    local withEnch = disenchant == "known"
+    return { rows = entries, yield = yield, items0 = items0, items1 = items1, base = base,
+        hour0 = hour0, hour1 = hour1, figure0 = figure0, figure1 = figure1,
+        unpriced0 = unpriced0, unpriced1 = unpriced1, oldest0 = oldest0, oldest1 = oldest1,
+        disenchants = disenchants, withEnch = withEnch,
+        hour = withEnch and hour1 or hour0, copper = withEnch and figure1 or figure0,
+        oldest = withEnch and oldest1 or oldest0,
+        unpriced = withEnch and unpriced1 or unpriced0, lacked = lacked }
 end
 
 -- The paint's pricing context: whether figures may be drawn at all, the identity tests read
@@ -538,6 +662,47 @@ function F.document()
     return ok and type(doc) == "table" and doc or nil
 end
 
+function F.instancesDoc()
+    local docs = rawget(BBB, "FarmDocuments")
+    if type(docs) ~= "table" or not callable(docs.instancesInUse) then return nil end
+    local ok, doc = pcall(docs.instancesInUse)
+    if not ok then return nil end
+    local plain = BBB.PlainValue(doc)
+    if type(plain) ~= "table" then return nil end
+    local farms = BBB.PlainValue(rawget(plain, "farms"))
+    return type(farms) == "table" and plain or nil
+end
+
+function F.instancesListed()
+    local docs = rawget(BBB, "FarmDocuments")
+    if type(docs) ~= "table" or not callable(docs.instancesListed) then return false end
+    local ok, listed = pcall(docs.instancesListed)
+    return ok and listed == true
+end
+
+function F.disenchant()
+    local word = F.shared("DisenchantKnownState")
+    if word == "known" or word == "unlearned" or word == "unknown" then return word end
+    return "unknown"
+end
+
+-- Plain string or nil for id 65535 is cached for the session; secret, raise, absent or other
+-- shape stays uncached and is re-asked at the next paint.
+function F.instanceNamesById()
+    if F.unknownZone ~= nil then return F.unknownZone end
+    local state, text = F.ask("GetRealZoneText", C.MAP_MAX)
+    if state ~= "read" then return true end
+    if text == nil or text == "" then
+        F.unknownZone = true
+        return true
+    end
+    if F.rule.text(text) ~= nil then
+        F.unknownZone = false
+        return false
+    end
+    return true
+end
+
 -- The node kinds of a gathering farm as this character can gather them: each mix entry's
 -- share and node, whether it counts (an unknown skill counts in full; a known one only at or
 -- under the character's rank), the shares of unknown and unmet skill, and the mix's whole.
@@ -597,6 +762,15 @@ end
 -- rests on its profession and skill alone, its creatures' danger never failing it.
 function F.fit(farm, who, extra)
     local level = who.level
+    if farm.kind == "d" then
+        if level == nil then return false, "unread" end
+        if level < farm.level then return false, "level" end
+        if farm.method == 2 then
+            if who.class == nil then return false, "unread" end
+            if who.class ~= "ROGUE" then return false, "rogue" end
+        end
+        return true
+    end
     if farm.kind == "k" then
         if level == nil or who.faction == nil then return nil end
         local bits = farm.flags % 4
@@ -619,14 +793,72 @@ function F.fit(farm, who, extra)
     return true
 end
 
--- A zone's name as the client gives it, kept once read.
+-- A zone's name as the client gives it, kept once read (`i:<instance>` via GetRealZoneText).
 function F.zone(map)
     local held = F.zones[map]
     if held ~= nil then return held end
-    local state, info = F.ask("C_Map.GetMapInfo", map)
-    local name = state == "read" and type(info) == "table" and F.rule.text(BBB.PlainValue(info.name)) or nil
+    local instance = F.instanceId(map)
+    local name
+    if instance ~= nil then
+        local state, text = F.ask("GetRealZoneText", instance)
+        name = state == "read" and F.rule.text(text) or nil
+    else
+        local state, info = F.ask("C_Map.GetMapInfo", map)
+        name = state == "read" and type(info) == "table" and F.rule.text(BBB.PlainValue(info.name)) or nil
+    end
     F.zones[map] = name
     return name
+end
+
+function F.instanceRow(farm, ctx, who, disenchant)
+    local zone = F.zone(farm.map)
+    if zone == nil then return nil end
+    local val = F.instanceValue(farm, ctx, disenchant)
+    local row = { id = farm.id, kind = "d", map = farm.map, method = farm.method, farm = farm,
+        yield = val.yield, val = val, vendor = {}, oldest = val.oldest, lacked = val.lacked,
+        info = { unpriced = val.unpriced, vendorOnly = 0 }, extra = {} }
+    row.figures = { without = ctx.figures and val.figure0 or nil,
+        with = ctx.figures and val.figure1 or nil,
+        ranks = val.withEnch and "with" or "without",
+        disenchants = val.disenchants }
+    if ctx.figures then
+        row.hour = val.hour
+        row.copper = val.copper
+    end
+    row.name = { zone = zone }
+    row.fit = { level = farm.level, rogue = farm.method == 2 }
+    row.needs = { level = farm.level, rogue = farm.method == 2 }
+    row.fits, row.reason = F.fit(farm, who)
+    row.adjPct, row.unpriced = farm.adjPct, val.unpriced > 0
+    if farm.adjPct < C.THIN then
+        row.mark = "thin"
+    elseif val.unpriced > 0 then
+        row.mark = "unpriced"
+    end
+    local ids = F.ids(val.yield)
+    sort(ids, function(a, b)
+        if val.yield[a] ~= val.yield[b] then return val.yield[a] > val.yield[b] end
+        return a < b
+    end)
+    row.items = {}
+    for i = 1, math.min(C.LEADS, #ids) do row.items[i] = ids[i] end
+    return row
+end
+
+function F.instances(idoc, ctx, who)
+    local out = {}
+    if #idoc.farms == 0 or not F.instanceNamesById() then return out end
+    local st, _, token = F.ask("UnitClass", "player")
+    who.class = st == "read" and F.rule.class(token) or nil
+    local disenchant = F.disenchant()
+    for _, farm in ipairs(idoc.farms) do
+        if type(farm) == "table" and farm.kind == "d" and type(farm.map) == "string" then
+            local row = F.instanceRow(farm, ctx, who, disenchant)
+            if row ~= nil then out[#out + 1] = row end
+            F.turn()
+        end
+    end
+    return out
 end
 
 -- One farm's row and the figures behind it.
@@ -845,9 +1077,28 @@ function F.loopNeeds(ores, yield, need)
     return { profession = "mining", skill = skill > 0 and skill or nil, unknown = unknown }
 end
 
+function F.instanceLead(row, ctx)
+    local best, bestGold, bestUnits = nil, -1, -1
+    local val = row.val
+    for _, e in ipairs(val.rows) do
+        if e.perHour > 0 then
+            local gold = -1
+            if ctx.figures then
+                local worth = val.withEnch and e.worth1 or e.worth0
+                if worth ~= nil then gold = e.perHour * worth end
+            end
+            if gold > bestGold or (gold == bestGold and e.perHour > bestUnits) then
+                best, bestGold, bestUnits = e.item, gold, e.perHour
+            end
+        end
+    end
+    return best
+end
+
 -- A row's lead item: the most gold an hour at the paint's figures, by units an hour where no
 -- figure may be read, the lower id on a tie; nil where its yield lists no item.
 function F.leadOf(row, ctx)
+    if row.kind == "d" then return F.instanceLead(row, ctx) end
     local best, bestGold, bestUnits = nil, -1, -1
     for _, id in ipairs(F.ids(row.yield)) do
         local units, gold = row.yield[id], -1
@@ -925,10 +1176,17 @@ function F.rank(memo)
         end
     end
     for _, row in ipairs(F.loops(doc, ctx, who)) do rows[#rows + 1] = row end
+    local idoc = F.instancesDoc()
+    if idoc ~= nil then
+        for _, row in ipairs(F.instances(idoc, ctx, who)) do rows[#rows + 1] = row end
+    end
     -- A figure taken back takes its age with it.
     if ctx.memo.broken then
         ctx.figures = false
-        for _, row in ipairs(rows) do row.copper, row.hour, row.oldest = nil, nil, nil end
+        for _, row in ipairs(rows) do
+            row.copper, row.hour, row.oldest = nil, nil, nil
+            if row.figures ~= nil then row.figures.without, row.figures.with = nil, nil end
+        end
     end
     -- Each row's lead by its gold (a kill area's the one its name leads with), and each loop's
     -- zone's mining farm, whose measured figure its hover sets beside the loop's.
@@ -936,6 +1194,8 @@ function F.rank(memo)
     for _, row in ipairs(rows) do
         if row.kind == "k" then
             row.lead = row.name.lead
+        elseif row.kind == "d" then
+            row.lead = F.instanceLead(row, ctx)
         else
             row.lead = F.leadOf(row, ctx)
             if row.lead == nil and row.kind == "r" then
@@ -971,7 +1231,7 @@ function F.rank(memo)
             row.name.where = { x = row.where.x, y = row.where.y }
         end
     end
-    return rows, ctx, who, doc
+    return rows, ctx, who, doc, idoc
 end
 
 -- The prices state of a paint, and the cause words where no auction figure is drawn.
@@ -993,6 +1253,8 @@ function F.zoneList(maps)
         if (a.map == here) ~= (b.map == here) then return a.map == here end
         if (a.name == nil) ~= (b.name == nil) then return a.name ~= nil end
         if a.name ~= nil and a.name ~= b.name then return a.name < b.name end
+        local an, bn = type(a.map) == "number", type(b.map) == "number"
+        if an ~= bn then return an end
         return a.map < b.map
     end)
     return out
@@ -1002,30 +1264,63 @@ end
 function F.public(row)
     local measured = nil
     if row.kind == "r" then measured = row.measuredRow and { copper = row.measuredRow.copper } or false end
-    return { id = row.id, kind = row.kind, map = row.map, route = row.route, name = row.name,
-        fit = row.fit, fits = row.fits, reason = row.reason, copper = row.copper, mark = row.mark,
-        items = row.items, lap = row.lap, spots = row.spots, adjPct = row.adjPct, elite = row.elite,
-        unpriced = row.unpriced, needs = row.needs, where = row.where, minutes = row.minutes,
-        lead = row.lead, measured = measured }
+    local figures = nil
+    if row.kind == "d" and type(row.figures) == "table" then
+        figures = { without = row.figures.without, with = row.figures.with,
+            ranks = row.figures.ranks, disenchants = row.figures.disenchants }
+    end
+    return { id = row.id, kind = row.kind, map = row.map, route = row.route, method = row.method,
+        name = row.name, fit = row.fit, fits = row.fits, reason = row.reason, copper = row.copper,
+        figures = figures, mark = row.mark, items = row.items, lap = row.lap, spots = row.spots,
+        adjPct = row.adjPct, elite = row.elite, unpriced = row.unpriced, needs = row.needs,
+        where = row.where, minutes = row.minutes, lead = row.lead, measured = measured }
+end
+
+function F.headerDate(doc, yieldFarms, idoc, dungeonFarms)
+    local hasYield = yieldFarms > 0 and doc ~= nil
+    local hasInst = dungeonFarms > 0 and idoc ~= nil
+    if hasYield and hasInst then
+        if type(idoc.to) == "string" and (type(doc.to) ~= "string" or F.bytesBefore(idoc.to, doc.to)) then
+            return idoc
+        end
+        return doc
+    end
+    if hasYield then return doc end
+    if hasInst then return idoc end
+    return nil
 end
 
 function F.build(memo)
-    local rows, ctx, who, doc = F.ranked(memo)
+    local rows, ctx, who, doc, idoc = F.ranked(memo)
     F.turn()
-    local filters = BBB:FarmsFilters()
+    local dungeons = false
+    for _, row in ipairs(rows) do
+        if row.kind == "d" then dungeons = true break end
+    end
+    local filters = BBB:FarmsFilters(dungeons)
     local prices, cause = F.prices(ctx)
-    local vm = { prices = prices, cause = cause, rows = {}, fit = who.missing[1] and "unknown" or "read",
+    local vm = { prices = prices, cause = cause, rows = {}, dungeons = dungeons,
+        fit = who.missing[1] and "unknown" or "read",
         fitMissing = who.missing, missing = prices == "unavailable" and ctx.identity.missing or nil }
-    local anyFit, oldest, auction, farms, loops, figured = false, nil, false, 0, 0, false
+    local anyFit, oldest, auction, yieldFarms, dungeonFarms, loops, figured = false, nil, false, 0, 0, 0, false
     local zones, zoned = {}, {}
     for _, row in ipairs(rows) do
-        if row.kind ~= "r" then farms = farms + 1 end
+        if row.kind == "d" then
+            dungeonFarms = dungeonFarms + 1
+        elseif row.kind ~= "r" then
+            yieldFarms = yieldFarms + 1
+        end
         if not zoned[row.map] then
             zoned[row.map] = true
             zones[#zones + 1] = row.map
         end
-        -- A loop is a mining row: the Mining choice shows it.
-        local fits = vm.fit == "unknown" or not filters.fits or row.fits ~= false
+        -- A loop is a mining row: the Mining choice shows it. A dungeon row fails closed on its own fit.
+        local fits
+        if row.kind == "d" then
+            fits = not filters.fits or row.fits == true
+        else
+            fits = vm.fit == "unknown" or not filters.fits or row.fits ~= false
+        end
         if fits then anyFit = true end
         local kinded = filters.kinds[row.kind == "r" and "m" or row.kind]
         if kinded and (filters.zone == nil or row.map == filters.zone) then
@@ -1070,7 +1365,8 @@ function F.build(memo)
         stamp = { vendor = true }
     end
     -- A table that holds no farm, the empty one beside the addon among them, dates nothing.
-    local dated = farms > 0 and doc or nil
+    local farms = yieldFarms + dungeonFarms
+    local dated = F.headerDate(doc, yieldFarms, idoc, dungeonFarms)
     vm.header = { farms = farms, shown = #vm.rows, loops = loops, stamp = stamp,
         to = dated and dated.to or nil, generated = dated and dated.generated or nil,
         realm = ctx.identity.realm, faction = ctx.identity.faction,
@@ -1083,7 +1379,8 @@ function F.build(memo)
     local closed = fresh and (not ctx.gate or ctx.memo.broken or F.lost(last.ctx.memo.open, ctx.memo.open))
     if closed then last.ctx.memo.broken = true end
     F.prev = (fresh and not closed) and last or nil
-    F.last = { rows = rows, ctx = ctx, who = who, doc = doc, vm = vm, broken = ctx.memo.broken == true }
+    F.last = { rows = rows, ctx = ctx, who = who, doc = doc, idoc = idoc, vm = vm,
+        broken = ctx.memo.broken == true }
     return vm
 end
 
@@ -1191,7 +1488,7 @@ end
 -- one before it), else a fresh one.
 function F.ranked(memo)
     local held = F.holds(F.last, memo) and F.last or F.holds(F.prev, memo) and F.prev or nil
-    if held ~= nil then return held.rows, held.ctx, held.who, held.doc end
+    if held ~= nil then return held.rows, held.ctx, held.who, held.doc, held.idoc end
     return F.rank(memo)
 end
 
@@ -1241,13 +1538,46 @@ function F.yieldRowsAt(yield, factor, vendor, memo)
     return rows
 end
 
--- A farm's breakdown: its items, then a kill area's coin and vendor goods a kill at its kills
--- an hour, each after the thin-data factor, so the gold of the rows sums to its figure.
+function F.instanceBreakdownRows(row, ctx, wordless)
+    local val = row.val
+    local factor = row.farm and row.farm.adjPct or 100
+    local rows, share = {}, factor / 100
+    for _, e in ipairs(val.rows) do
+        if e.perHour > 0 then
+            local worth = val.withEnch and e.worth1 or e.worth0
+            local source = val.withEnch and e.source1 or e.source0
+            local src = val.withEnch and e.src1 or e.src0
+            local auction = ctx.figures and src ~= nil and worth ~= nil
+            local count = e.perHour * share
+            local copper = ctx.figures and worth or nil
+            local basis = ctx.figures and source or nil
+            local entry = { kind = "item", id = e.item, perHour = e.perHour, count = count,
+                copper = copper, gold = copper and count * copper or nil, basis = basis,
+                other = auction and src.other == true, at = auction and src.at or nil,
+                vendor = e.vendor, material = basis == "disenchant" and e.material or nil }
+            if auction and not wordless then
+                entry.age, entry.short = F.words(src) or src.age, F.words(src, true)
+                F.ages[entry] = src
+            end
+            rows[#rows + 1] = entry
+        end
+    end
+    sort(rows, function(a, b)
+        local aw, bw = a.gold or -1, b.gold or -1
+        if aw ~= bw then return aw > bw end
+        return a.id < b.id
+    end)
+    return rows
+end
+
+-- A farm's breakdown: its items, then a kill area's or dungeon farm's coin and vendor goods a
+-- unit at its units an hour, each after the thin-data factor, so the gold sums to its figure.
 function F.breakdown(row, ctx)
     local farm = row.farm
     local factor = farm and farm.adjPct or 100
-    local rows = F.yieldRows(row.yield, row.vendor, factor, ctx, row.kind == "r")
-    if farm ~= nil and farm.kind == "k" and ctx.figures then
+    local rows = row.kind == "d" and F.instanceBreakdownRows(row, ctx)
+        or F.yieldRows(row.yield, row.vendor, factor, ctx, row.kind == "r")
+    if farm ~= nil and (farm.kind == "k" or farm.kind == "d") and ctx.figures then
         local kills = farm.pace * factor / 100
         local goods = farm.grey + farm.gear
         if farm.coin > 0 then
@@ -1367,19 +1697,21 @@ function F.detail(id, memo)
             out.adjPct = farm.adjPct
             out.stamp = F.stamp(row.oldest)
             if row.hour ~= nil and farm.pace > 0 then out.unitCopper = floor(row.hour / farm.pace + C.EPS) end
-            if farm.kind == "k" then
+            if farm.kind == "k" or farm.kind == "d" then
                 out.coin, out.grey, out.gear = farm.coin, farm.grey, farm.gear
             elseif doc ~= nil then
                 out.needs = F.needs(doc, farm, who)
             end
             out.items = F.breakdown(row, ctx)
-            out.jackpot = F.jackpots(doc, farm, who, row.yield)
+            out.jackpot = F.jackpots(doc, farm, who, row.yield, ctx)
             out.yours = F.yoursOf(row, ctx)
             out.alone = F.onMap(rows, row.map) == 1
-            -- A centre of 0:0 is the document's word for no place.
-            local placed = farm.x ~= 0 or farm.y ~= 0
-            out.where = { map = farm.map, x = placed and farm.x or nil, y = placed and farm.y or nil }
-            if placed then out.chests = F.chestsOf(ctx, row, { farm.x / 100, farm.y / 100 }, C.NEAR_CHESTS) end
+            if farm.kind ~= "d" then
+                -- A centre of 0:0 is the document's word for no place.
+                local placed = farm.x ~= 0 or farm.y ~= 0
+                out.where = { map = farm.map, x = placed and farm.x or nil, y = placed and farm.y or nil }
+                if placed then out.chests = F.chestsOf(ctx, row, { farm.x / 100, farm.y / 100 }, C.NEAR_CHESTS) end
+            end
             return out
         end
     end
@@ -1388,7 +1720,7 @@ end
 
 -- A farm's jackpot items at vendor pay: one in how many units (at least one), never an
 -- auction figure, and none its breakdown already lists (`listed`, its yield).
-function F.jackpots(doc, farm, who, listed)
+function F.jackpots(doc, farm, who, listed, ctx)
     local chance, vendor = {}, {}
     local function add(list, share)
         for _, it in ipairs(list) do
@@ -1398,6 +1730,8 @@ function F.jackpots(doc, farm, who, listed)
     end
     if farm.kind == "k" then
         add(farm.jackpot, 1)
+    elseif farm.kind == "d" then
+        add(farm.rare or {}, 1)
     elseif doc ~= nil then
         for _, kind in ipairs((F.kinds(doc, farm, who.lines[farm.kind] or { state = "unread" }))) do
             if kind.counts then add(kind.node.jackpot, kind.share) end
@@ -1414,7 +1748,15 @@ function F.jackpots(doc, farm, who, listed)
     local out = {}
     for i = 1, math.min(C.JACKPOTS, #ids) do
         local item = ids[i]
-        out[i] = { id = item, oneIn = math.max(1, floor(1 / chance[item] + 0.5)), vendor = vendor[item] }
+        local pay = vendor[item]
+        if farm.kind == "d" then
+            if ctx ~= nil then
+                pay = F.dungeonVendor(ctx.memo, nil, item, pay)
+            elseif pay == 0 then
+                pay = nil
+            end
+        end
+        out[i] = { id = item, oneIn = math.max(1, floor(1 / chance[item] + 0.5)), vendor = pay }
     end
     return out
 end
@@ -1475,10 +1817,17 @@ function BBB:FarmsDrops(id, memo)
         local rows, ctx = F.ranked(memo)
         for _, row in ipairs(rows) do
             if row.id == id then
-                local factor = row.farm and row.farm.adjPct or 100
-                local items = F.yieldRows(row.yield, row.vendor, factor, ctx, row.kind == "r", true)
+                local items
+                if row.kind == "d" then
+                    items = F.instanceBreakdownRows(row, ctx, true)
+                else
+                    local factor = row.farm and row.farm.adjPct or 100
+                    items = F.yieldRows(row.yield, row.vendor, factor, ctx, row.kind == "r", true)
+                end
                 if ctx.memo.broken then
-                    for _, entry in ipairs(items) do entry.copper, entry.gold = nil, nil end
+                    for _, entry in ipairs(items) do
+                        entry.copper, entry.gold, entry.basis, entry.material = nil, nil, nil, nil
+                    end
                 end
                 return items
             end
@@ -1558,18 +1907,23 @@ end
 --- registered where one does or where the routes are offered.
 function BBB:FarmsListed()
     local yields = BBB.FarmYields
-    if type(yields) ~= "table" or not callable(yields.listed) then return false end
-    local ok, listed = pcall(yields.listed)
-    return ok and listed == true
+    if type(yields) == "table" and callable(yields.listed) then
+        local ok, listed = pcall(yields.listed)
+        if ok and listed == true then return true end
+    end
+    return F.instancesListed()
 end
 
---- Whether the yields document in use holds a farm, opening it where it is not open yet.
+--- Whether the yields or instances document in use holds a farm, opening where not open yet.
 function BBB:FarmsHoldFarm()
     local doc = F.document()
     local yields = BBB.FarmYields
-    if doc == nil or type(yields) ~= "table" or not callable(yields.anyFarm) then return false end
-    local ok, any = pcall(yields.anyFarm, doc)
-    return ok and any == true
+    if doc ~= nil and type(yields) == "table" and callable(yields.anyFarm) then
+        local ok, any = pcall(yields.anyFarm, doc)
+        if ok and any == true then return true end
+    end
+    local idoc = F.instancesDoc()
+    return idoc ~= nil and #idoc.farms > 0
 end
 
 --- Whether a farm of the yields document in use stands on map `uiMap` with its centre at map
@@ -1587,28 +1941,49 @@ end
 
 -- ── Filters and the store ───────────────────────────────────────────────────
 
--- The one kind the store shows: "k", "m" or "h" where its kinds hidden (`off`) leave exactly
--- one shown, else "all". A store from the three hide switches reads the same way, so one that
--- showed a single kind keeps it and any other shows all.
-function F.kindOf(store)
+-- The one kind the store shows: "k", "m", "h" or "d", else "all". A pre-dungeon choice with
+-- no "d" and two of k/m/h hidden stays the remaining one; a stored choice leaving only "d"
+-- reads as "all" while no named dungeon row is listed, store untouched.
+function F.kindOf(store, dungeonsListed)
     local off = store and type(store.off) == "string" and store.off or ""
-    local shown = nil
-    for _, kind in ipairs(C.KINDS) do
-        if not off:find(kind, 1, true) then
-            if shown ~= nil then return "all" end
-            shown = kind
+    local hasD = off:find("d", 1, true) ~= nil
+    local oldShown, oldCount = nil, 0
+    for _, kind in ipairs(C.OLD_KINDS) do
+        if off:find(kind, 1, true) then
+            oldCount = oldCount + 1
+        else
+            oldShown = kind
         end
     end
-    return shown or "all"
+    local picked
+    if not hasD and oldCount == 2 then
+        picked = oldShown
+    else
+        local shown = nil
+        for _, kind in ipairs(C.KINDS) do
+            if not off:find(kind, 1, true) then
+                if shown ~= nil then return "all" end
+                shown = kind
+            end
+        end
+        picked = shown or "all"
+    end
+    if picked == "d" and not dungeonsListed then return "all" end
+    return picked
 end
 
---- The page's filters as this character keeps them: { kind ("all", or one of "k", "m", "h";
---- a loop is a mining row), kinds = { k, m, h } (true shown, the kind as a set), zone (the
---- uiMap the list is held to this session, nil for all), fits ("Fits this character", on by
---- default), basis ("market" by default, or "buyout") }.
-function BBB:FarmsFilters()
+--- The page's filters as this character keeps them: { kind ("all", or one of "k", "m", "h", "d";
+--- a loop is a mining row), kinds = { k, m, h, d } (true shown), zone (uiMap or "i:<instance>"
+--- held this session, nil for all), fits ("Fits this character", on by default), basis ("market"
+--- by default, or "buyout") }.
+function BBB:FarmsFilters(dungeons)
     local store = F.store(false)
-    local kind = F.kindOf(store)
+    if dungeons == nil then
+        dungeons = F.last ~= nil and F.last.vm ~= nil and F.last.vm.dungeons == true
+    else
+        dungeons = dungeons == true
+    end
+    local kind = F.kindOf(store, dungeons)
     local kinds = {}
     for _, each in ipairs(C.KINDS) do kinds[each] = kind == "all" or kind == each end
     return { kind = kind, kinds = kinds, zone = F.zonePick, fits = not (store and store.fitsOff == true),
@@ -1620,10 +1995,10 @@ function F.changed(reason)
     for _, fn in ipairs(F.listeners) do pcall(fn, reason) end
 end
 
---- Show one kind of row ("k", "m", "h"; the mining loops with "m") or every kind ("all"):
+--- Show one kind of row ("k", "m", "h", "d"; the mining loops with "m") or every kind ("all"):
 --- stored as the kinds hidden. Answers whether it was written.
 function BBB:FarmsSetKind(kind)
-    if kind ~= "all" and kind ~= "k" and kind ~= "m" and kind ~= "h" then return false end
+    if kind ~= "all" and kind ~= "k" and kind ~= "m" and kind ~= "h" and kind ~= "d" then return false end
     local store = F.store(true)
     if store == nil then return false end
     local off = ""
@@ -1637,10 +2012,10 @@ function BBB:FarmsSetKind(kind)
     return true
 end
 
---- Hold the list to zone `map` this session, or to every zone (nil). Kept in session memory
---- alone: a reload shows every zone. Answers whether it was taken.
+--- Hold the list to zone `map` this session (uiMap or `i:<instance>`), or to every zone (nil).
+--- Kept in session memory alone: a reload shows every zone. Answers whether it was taken.
 function BBB:FarmsSetZone(map)
-    if map ~= nil and F.rule.map(map) == nil then return false end
+    if map ~= nil and not F.zoneKey(map) then return false end
     F.zonePick = map
     F.changed("filters")
     return true
@@ -1835,6 +2210,7 @@ end
 -- item and a weapon or armor piece at vendor pay alone; anything else the same as a listed
 -- item where the client says what it is, else at vendor pay; and the coin. Reads only.
 function F.yoursOf(row, ctx)
+    if row.kind == "d" then return nil end
     local rec = F.Y.maps[row.map]
     if rec == nil or rec.events < 1 or not ctx.on or ctx.memo.broken then return nil end
     local total, oldest = rec.coin, nil
@@ -2003,9 +2379,9 @@ function BBB:FarmsIdentityMissing()
     return concat(missing, ",")
 end
 
---- The client's name for zone `map`, read through the page's guard, or nil.
+--- The client's name for zone `map` (uiMap or `i:<instance>`), read through the page's guard, or nil.
 function BBB:FarmsZoneName(map)
-    if F.rule.map(map) == nil then return nil end
+    if not F.zoneKey(map) then return nil end
     return F.zone(map)
 end
 

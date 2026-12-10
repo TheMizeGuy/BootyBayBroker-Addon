@@ -501,6 +501,8 @@ local function spellKnown(spellId)
     return value and "known" or "unlearned"
 end
 
+function BBB:DisenchantKnownState() return spellKnown(13262) end
+
 -- ── The money leaves, read once and rendered as they arrived ────────────────
 --
 -- An unknown value is rendered as unknown, never as a zero.
