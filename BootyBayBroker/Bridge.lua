@@ -1419,9 +1419,10 @@ local HELPER_SCAN_ROWS_FLOOR = 200000
 local HELPER_SCAN_ROWS_CEILING = 1000000
 
 --- The per-scan row figure the desktop app that writes this install names
---- (`APP_INFO.maxScanRows`, the smaller of its own reader's ceiling and the website's), or
---- nil where it names none: only a whole number from 200,000 to 1,000,000 is one, and an
---- app that has not heard the website's figure yet writes no key. A capability, outside
+--- (`APP_INFO.maxScanRows`: the website's figure held to its own reader's ceiling, and from
+--- desktop app 1.52.12 that ceiling, 1,000,000, until it hears the figure), or nil where it
+--- names none: only a whole number from 200,000 to 1,000,000 is one, and a desktop app
+--- before 1.52.12 writes no key until it hears the website's figure. A capability, outside
 --- the semantic tuple, read at call time.
 function BBB:HelperScanRowsFigure()
     local p = policy(self)
@@ -1436,9 +1437,9 @@ end
 --- The most auction rows one WoW Forever scan may carry for the desktop app that writes
 --- this install: the figure it names (HelperScanRowsFigure) where it reads the stamp a scan
 --- past 200,000 rows carries (BBB.SCAN_SV_SCHEMA_LARGE), else 200,000, which every desktop
---- app reads whole. One that names no figure yet learns the website's from an uploaded
---- scan's answer, so its first upload stays at 200,000 rows. ScanStore.lua takes it only
---- beside maxSvSchema 5 (BBB:ScanRowCap).
+--- app reads whole. A desktop app before 1.52.12 names no figure until an uploaded scan's
+--- answer teaches it the website's, so its first upload stays at 200,000 rows; 1.52.12 names
+--- 1,000,000 until then. ScanStore.lua takes it only beside maxSvSchema 5 (BBB:ScanRowCap).
 function BBB:HelperMaxScanRows()
     local large = BBB.SCAN_SV_SCHEMA_LARGE
     if type(large) == "number" and self:HelperMaxSvSchema() >= large then
