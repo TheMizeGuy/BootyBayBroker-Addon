@@ -15,18 +15,21 @@
 -- never Inventory.lua (an upload collector).
 --
 -- Where BagHighlight.lua loaded (Retail and WoW Forever) the line's figure is SPLIT: each
--- carried stack counts at its auction figure, or at what a vendor pays, or nowhere
--- (`tallySplit`); the row inside the window shows both parts on hover and carries the
--- tickbox for the marks BagHighlight.lua paints. BBB:ValueItemCounts and every other
--- client keep the one total.
+-- carried stack counts at its auction figure, or at what a vendor pays, or at its
+-- disenchant value, or nowhere (`tallySplit`); the row inside the window shows the parts
+-- on hover and carries the tickbox for the marks BagHighlight.lua paints.
+-- BBB:ValueItemCounts keeps one total, and there counts a bound copy as the line does
+-- (`held`); every other client keeps the one total.
 
 local _, BBB = ...
 
--- ── Bound and never-listable items: the COUNT, not the TOTAL ───────────────
+-- ── Bound and never-listable items ──────────────────────────────────────────
 --
--- The TOTAL prices a bound copy of a listed item at what it would cost to buy (a
--- substitution value). The UNPRICED COUNT leaves out an item no source priced when every
--- stack of it is POSITIVELY known never to be listable:
+-- On Retail and WoW Forever a bound copy counts at what a vendor pays for it, or at its
+-- disenchant value where that is known and higher (`held`); on the Classic editions the
+-- TOTAL prices a bound copy of a listed item at what it would cost to buy (a substitution
+-- value). The UNPRICED COUNT leaves out an item no source priced when every stack of it is
+-- POSITIVELY known never to be listable:
 --   * the slot says `isBound == true` (ContainerItemInfo, on every supported client); or
 --   * its bind type binds every copy on arrival: OnAcquire (1), Quest (4), ToWoWAccount (7)
 --     or ToBnetAccount (8), GetItemInfo's fourteenth return; or
@@ -255,13 +258,19 @@ end
 -- running tally fed one counted row at a time, by the bag walk slot by slot or by
 -- BBB:ValueItemCounts from a list.
 
-local function newTally(split)
+local function newTally(split, boundRule)
     return {
-        -- The bag line's two parts where the figure is split, else nil: `vendorUnit` is
+        -- The bag line's parts where the figure is split, else nil: `vendorUnit` is
         -- what a vendor pays per item (false while unread), `lacking` the items a
         -- listable stack of which no source prices, `added` those counted in a part.
-        split = split and { auction = 0, vendor = 0, vendorUnit = {}, lacking = {},
-            added = {}, addedItems = 0 } or nil,
+        split = split and { auction = 0, vendor = 0, disenchant = 0, vendorUnit = {},
+            lacking = {}, added = {}, addedItems = 0 } or nil,
+        -- Where one total counts a bound copy as the bag line does (`held`): the items an
+        -- unbound copy of which no source prices and could be listed.
+        boundRule = boundRule or nil,
+        lacking = {}, lackingItems = 0,
+        -- Item id -> a bound copy's disenchant figure for the walk (false for none).
+        yields = {},
         total = 0,
         -- Item id -> true, for every carried item and every priced one.
         carried = {}, priced = {},
@@ -300,19 +309,83 @@ local function vendorUnit(addon, itemId, link)
     return math.floor(value)
 end
 
+-- ── A bound copy: what a vendor pays, or its disenchant value ──────────────
+--
+-- On Retail and WoW Forever a copy the slot flags bound counts at what a vendor pays for
+-- it, never at an auction figure, or at what disenchanting it brings where the character
+-- holding it knows Disenchant, the dungeon farms document names its material and that is
+-- strictly more.
+local held = {}
+
+-- Whether a bound copy counts at vendor or disenchant value: where the bag line splits.
+function held.rule(addon) return type(addon.BagHighlightVerdict) == "function" end
+
+-- Whether the character playing knows Disenchant (DestroyAdapter.lua, resolved at call time).
+function held.selfDisenchants(addon)
+    local known = addon.DisenchantKnownState
+    if type(known) ~= "function" then return false end
+    local ok, state = pcall(known, addon)
+    return ok and state == "known"
+end
+
+-- Whether the client says it is in combat; an unreadable answer is not.
+function held.inCombat()
+    local lockdown = _G.InCombatLockdown
+    if type(lockdown) ~= "function" then return false end
+    local ok, answer = pcall(lockdown)
+    return ok and BBB.PlainValue(answer) == true
+end
+
+-- What disenchanting one of itemId brings at the Item value figure of its material, or nil:
+-- the yield FarmDocuments.lua states (absent off WoW Forever), at addon:ItemUnitValue's
+-- figure for the material. Then the figure's stamp, the material's quote and its basis. In
+-- combat the document is never decoded for the first time: the next walk out of it is.
+function held.disenchant(addon, itemId)
+    local docs = addon.FarmDocuments
+    if type(docs) ~= "table" or type(docs.disenchantYield) ~= "function" then return nil end
+    local ok, material, units = pcall(docs.disenchantYield, itemId, held.inCombat())
+    if not ok or type(material) ~= "number" or type(units) ~= "number" or units <= 0 then
+        return nil
+    end
+    local unit, figure, quote = addon:ItemUnitValue(material)
+    if type(unit) ~= "number" or unit <= 0 then return nil end
+    local copper = math.floor(units * unit + 1e-6)
+    if copper <= 0 then return nil end
+    return copper, figureStamp(addon, figure, quote), quote, figure
+end
+
+-- One bound copy, given what a vendor pays for it (0 where none buys it or the figure is
+-- unread): copper, basis ("vendor" or "disenchant"), the disenchant figure's stamp, quote
+-- and basis. The disenchant figure is kept for the walk in tally.yields (false for none).
+function held.bound(addon, tally, itemId, vendor, disenchants)
+    if disenchants == true then
+        local memo = tally.yields[itemId]
+        if memo == nil then
+            local copper, at, quote, figure = held.disenchant(addon, itemId)
+            memo = copper and { copper, at, quote, figure } or false
+            tally.yields[itemId] = memo
+        end
+        if memo and memo[1] > vendor then
+            return memo[1], "disenchant", memo[2], memo[3], memo[4]
+        end
+    end
+    return vendor, "vendor", nil, nil, nil
+end
+
 -- Whether the last split walk met a vendor value the client had not cached; Blizzard's
 -- next paint pass then walks again (`afterItemsPainted`).
 local walkMetUnread = false
 
 -- One stack of the split figure, an exact partition: at its AUCTION figure where it can
--- be listed, a source prices it and that is no less than a vendor pays; else at what a
--- VENDOR pays; else nowhere. A stack the client says no vendor buys, and an unread vendor
--- value, count as a vendor paying nothing. The oldest stamp is over the auction part only.
--- The vendor figure is the stack's own, so it is remembered by the slot's link. A WoW
--- Forever version priced at its item's figure (`fallback`) that a vendor outbids has no
--- price of its own here, and is counted with the stacks no source prices.
+-- be listed, a source prices it and that is no less than a vendor pays; else, for a stack
+-- that can never be listed, at its DISENCHANT value where `held.bound` takes it; else at
+-- what a VENDOR pays; else nowhere. A stack the client says no vendor buys, and an unread
+-- vendor value, count as a vendor paying nothing. The oldest stamp is over the auction and
+-- disenchant parts only. The vendor figure is the stack's own, so it is remembered by the
+-- slot's link. A WoW Forever version priced at its item's figure (`fallback`) that a vendor
+-- outbids has no price of its own here, and is counted with the stacks no source prices.
 local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
-                          unit, basis, quote, countKey, fallback)
+                          unit, basis, quote, countKey, fallback, disenchants)
     local split = tally.split
     local priced = type(unit) == "number" and unit > 0
     local listable = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
@@ -332,10 +405,19 @@ local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noVal
         split.auction = split.auction + unit * count
         local at = figureStamp(addon, basis, quote)
         if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
-    elseif vendor > 0 then
-        split.vendor = split.vendor + vendor * count
     else
-        counted = false
+        local copper, kind, at = vendor, "vendor", nil
+        if not listable then
+            copper, kind, at = held.bound(addon, tally, itemId, vendor, disenchants)
+        end
+        if kind == "disenchant" then
+            split.disenchant = split.disenchant + copper * count
+            if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
+        elseif copper > 0 then
+            split.vendor = split.vendor + copper * count
+        else
+            counted = false
+        end
     end
     if listable and (not priced or (fallback and unit < vendor)) then
         split.lacking[countKey] = true
@@ -364,8 +446,11 @@ end
 -- a total wrong about the bag. The unit is the distinct ITEM, never the row: six stacks of
 -- one unlisted item are one unpriced item, and a price variant valued by its own figure is
 -- an item of its own. An unpriced item is not carried when every stack is positively
--- never listable; a priced one always is.
-local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue, link)
+-- never listable; a priced one always is. Where the tally counts a bound copy as the bag
+-- line does (`boundRule`), a bound row counts at `held.bound`'s figure and never at its
+-- auction one; `disenchants` says the holder knows Disenchant.
+local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
+                        disenchants)
     local variant = stackPriceVariant(addon, itemId, link)
     local unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote, variant)
     if not quote then return false end
@@ -382,7 +467,21 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
     end
     if tally.split then
         return tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
-            unit, basis, quote, countKey, variant ~= nil and quote.variantExact ~= true)
+            unit, basis, quote, countKey, variant ~= nil and quote.variantExact ~= true,
+            disenchants)
+    end
+    if tally.boundRule and isBound == true then
+        local vendor = noValue ~= true and vendorUnit(addon, itemId, link) or 0
+        local copper, _, at = held.bound(addon, tally, itemId, vendor, disenchants)
+        if copper > 0 then
+            tally.total = tally.total + copper * count
+            if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
+            if not tally.carried[countKey] then
+                tally.carried[countKey] = true
+                tally.carriedItems = tally.carriedItems + 1
+            end
+        end
+        return true
     end
     -- A zero unit is no price either; counting it would add nothing yet take the item out
     -- of the unpriced count.
@@ -398,6 +497,10 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
         counts = true
     else
         counts = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
+        if counts and tally.boundRule and not tally.lacking[countKey] then
+            tally.lacking[countKey] = true
+            tally.lackingItems = tally.lackingItems + 1
+        end
     end
     if counts and not tally.carried[countKey] then
         tally.carried[countKey] = true
@@ -408,14 +511,16 @@ end
 
 -- The three answers every valuation gives: total copper, unpriced items, counted items;
 -- then the oldest priced figure's stamp, which only the bag line reads. A split figure
--- answers its parts as a fifth, `{ auction, vendor, vendorOnly }`: an item no source
--- prices is unpriced where it added nothing to either part, and one of `vendorOnly`
--- (carried at vendor price for want of an auction one) where it did.
+-- answers its parts as a fifth, `{ auction, vendor, disenchant, vendorOnly }`: an item no
+-- source prices is unpriced where it added nothing to any part, and one of `vendorOnly`
+-- (carried at vendor price for want of an auction one) where it did. Under `boundRule` an
+-- item is unpriced where an unbound copy of it no source prices could be listed.
 local function tallyResult(tally)
     local split = tally.split
     if not split then
-        return tally.total, tally.carriedItems - tally.pricedItems, tally.carriedItems,
-            tally.oldestAt
+        return tally.total,
+            tally.boundRule and tally.lackingItems or tally.carriedItems - tally.pricedItems,
+            tally.carriedItems, tally.oldestAt
     end
     local unpriced, vendorOnly = 0, 0
     for countKey in pairs(split.lacking) do
@@ -425,9 +530,10 @@ local function tallyResult(tally)
             unpriced = unpriced + 1
         end
     end
-    return split.auction + split.vendor, unpriced, split.addedItems + unpriced,
-        tally.oldestAt,
-        { auction = split.auction, vendor = split.vendor, vendorOnly = vendorOnly }
+    return split.auction + split.vendor + split.disenchant, unpriced,
+        split.addedItems + unpriced, tally.oldestAt,
+        { auction = split.auction, vendor = split.vendor, disenchant = split.disenchant,
+            vendorOnly = vendorOnly }
 end
 
 -- Can this client value anything? A missing or clobbered accessor costs the figure,
@@ -438,16 +544,18 @@ local function canValue(addon)
         and type(addon.FormatMoney) == "function"
 end
 
---- Value counted rows `{ itemId, count, isBound?, bag?, slot? }`: answers `total, unpriced,
---- counted` (copper, distinct items no open source priced, distinct items counted), or nil
---- when no source is open or one that was open at the first row has closed. A row may be a
---- total up to MAX_VALUED_COUNT; `bag` and `slot` only identify a conjured item. An
+--- Value counted rows `{ itemId, count, isBound?, disenchants?, bag?, slot? }`: answers
+--- `total, unpriced, counted` (copper, distinct items no open source priced, distinct items
+--- counted), or nil when no source is open or one that was open at the first row has
+--- closed. A row may be a total up to MAX_VALUED_COUNT; `bag` and `slot` only identify a
+--- conjured item. Where BBB:HeldCopyRule holds, a row with `isBound` true counts as
+--- BBB:HeldCopyValue values it (`disenchants` true: the holder knows Disenchant). An
 --- unreadable id or count is skipped. Total by construction (a raise answers nil), and the
 --- bag line's own computation, so a menu cannot disagree with it.
 function BBB:ValueItemCounts(counts)
     if type(counts) ~= "table" or not canValue(self) then return nil end
     local ok, total, unpriced, counted = pcall(function()
-        local tally = newTally()
+        local tally = newTally(nil, held.rule(self))
         for _, row in ipairs(counts) do
             if type(row) == "table" then
                 local itemId = valuedItemId(row.itemId)
@@ -456,7 +564,7 @@ function BBB:ValueItemCounts(counts)
                     count = math.floor(count)
                     if count >= 1 and count <= MAX_VALUED_COUNT then
                         if not tallyRow(self, tally, itemId, count, row.isBound,
-                            row.bag, row.slot) then
+                            row.bag, row.slot, nil, nil, row.disenchants == true) then
                             return nil
                         end
                     end
@@ -467,6 +575,31 @@ function BBB:ValueItemCounts(counts)
     end)
     if not ok or type(total) ~= "number" then return nil end
     return total, unpriced, counted
+end
+
+--- Whether a bound copy counts at vendor or disenchant value on this client (Retail and WoW
+--- Forever: where BagHighlight.lua loaded). Reads no price.
+function BBB:HeldCopyRule()
+    return held.rule(self)
+end
+
+--- What one held copy counts for. Where the rule is in force and isBound == true: the larger
+--- of what a vendor pays and its disenchant value: copper (0 where neither), basis "vendor"
+--- or "disenchant", the material's quote (nil for vendor), unread (true while the client has
+--- not cached the vendor figure, counted as 0), and the material's own basis. Every other
+--- copy: BBB:ItemUnitValue(itemId)'s three answers, untouched. nil for an unreadable id.
+function BBB:HeldCopyValue(itemId, isBound, disenchants)
+    local id = valuedItemId(itemId)
+    if id == nil then return nil end
+    if isBound ~= true or not held.rule(self) then return self:ItemUnitValue(id) end
+    local ok, copper, basis, quote, unread, figure = pcall(function()
+        local vendor = vendorUnit(self, id)
+        local value, kind, _, led, ledBasis = held.bound(self, { yields = {} }, id, vendor or 0,
+            disenchants)
+        return value, kind, led, vendor == nil, ledBasis
+    end)
+    if not ok then return nil end
+    return copper, basis, quote, unread, figure
 end
 
 -- The whole carried total, unpriced items and carried items, or nil when no source is
@@ -481,7 +614,8 @@ local function carriedValue(addon)
     if type(containers) ~= "table" then return nil end
     local numSlots, slotItem = containers.numSlots, containers.slotItem
     if type(numSlots) ~= "function" or type(slotItem) ~= "function" then return nil end
-    local tally = newTally(type(addon.BagHighlightVerdict) == "function")
+    local tally = newTally(held.rule(addon))
+    local disenchants = held.selfDisenchants(addon)
     walkMetUnread = false
     for _, bag in ipairs(bagsToScan()) do
         local slots = tonumber(BBB.PlainValue(numSlots(bag))) or 0
@@ -495,7 +629,7 @@ local function carriedValue(addon)
             local stack = itemId and stackOf(BBB.PlainValue(rawCount))
             if itemId and stack and not secretAnswer(isBound) and not secretAnswer(noValue) then
                 if not tallyRow(addon, tally, itemId, stack, isBound, bag, slot, noValue,
-                    type(link) == "string" and link or nil) then
+                    type(link) == "string" and link or nil, disenchants) then
                     return nil
                 end
             end
@@ -603,10 +737,10 @@ end
 -- short form; the row takes the first that fits (footerForm); a fourth the instant the
 -- oldest-price clause next reads differently; a fifth and sixth the oldest-price line the
 -- stacked forms end on and its broken twin (nil where there is none to break); a seventh,
--- beside a split figure only, its parts `{ auction, vendor, vendorOnly, oldest }`: the
--- first two sum to the figure, and `oldest` is the oldest-price words the line ends on,
--- nil where it names none. Total by construction: this runs from frame scripts with errors
--- hidden, so the pcall is what makes it safe anywhere.
+-- beside a split figure only, its parts `{ auction, vendor, disenchant, vendorOnly, oldest }`:
+-- the money parts sum to the figure, and `oldest` is the oldest-price words the line ends
+-- on, nil where it names none. Total by construction: this runs from frame scripts with
+-- errors hidden, so the pcall is what makes it safe anywhere.
 -- The only entry point this file publishes for a figure; the frame plumbing is file-local.
 function BBB:BagValueText()
     -- KILL SWITCH, read at call time; it grants nothing. Constants.lua loads first, so an
@@ -814,7 +948,16 @@ function foot.hideTip(owner)
     if type(tip.Hide) == "function" then pcall(tip.Hide, tip) end
 end
 
--- The row's hover: the two parts of the figure on screen, as the walk answered them.
+-- The hovers' third figure, where bound items counted at their disenchant value.
+function foot.disenchantLine(tip, parts)
+    if (tonumber(parts.disenchant) or 0) <= 0 then return end
+    local figure = BBB:FormatMoneyIcons(parts.disenchant)
+    if figure then
+        foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_DISENCHANT", "Disenchant"), figure)
+    end
+end
+
+-- The row's hover: the parts of the figure on screen, as the walk answered them.
 function foot.fillParts(owner)
     local parts = foot.parts
     if not parts or type(BBB.FormatMoneyIcons) ~= "function" then return end
@@ -826,6 +969,7 @@ function foot.fillParts(owner)
     foot.tipLine(tip, "title", BBB.LocaleLabel("BAG_HOVER_TITLE", "Bag value"))
     foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
     foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
+    foot.disenchantLine(tip, parts)
     if type(parts.oldest) == "string" then foot.tipLine(tip, "note", parts.oldest) end
     if parts.vendorOnly == 1 then
         foot.tipLine(tip, "note", BBB.FormatLabel("BAG_HOVER_VENDOR_ONLY_ONE",
@@ -1808,6 +1952,7 @@ function bank.value(addon)
     local bagsUnread = walkMetUnread
     walkMetUnread = false
     local tally = newTally(true)
+    local disenchants = held.selfDisenchants(addon)
     local ok, refused = pcall(function()
         for _, bag in ipairs(list()) do
             local sized, size = pcall(numSlots, bag)
@@ -1821,7 +1966,7 @@ function bank.value(addon)
                 link = BBB.PlainValue(link)
                 if itemId and stack and not secretAnswer(isBound) and not secretAnswer(noValue)
                     and not tallyRow(addon, tally, itemId, stack, isBound, bag, slot, noValue,
-                        type(link) == "string" and link or nil) then
+                        type(link) == "string" and link or nil, disenchants) then
                     return true
                 end
             end
@@ -1846,11 +1991,11 @@ function bank.ageWords(addon, oldestAt)
 end
 
 --- What the open bank holds, priced as the bag line prices the bags: the line, its parts
---- `{ auction, vendor, vendorOnly, oldest }` (the first two sum to the figure, `oldest` the
---- oldest auction figure's age in words, nil where no auction figure counted), and the
---- instant the line next reads differently. nil while the bank is shut, where the bag line's
---- switch or the kill switch is off, where no source is open or nothing there can be
---- valued, and on every client where the bag value is not split. Total by construction.
+--- `{ auction, vendor, disenchant, vendorOnly, oldest }` (the money parts sum to the figure,
+--- `oldest` the oldest auction or disenchant figure's age in words, nil where none counted),
+--- and the instant the line next reads differently. nil while the bank is shut, where the
+--- bag line's switch or the kill switch is off, where no source is open or nothing there can
+--- be valued, and on every client where the bag value is not split. Total by construction.
 function BBB:BankValueText()
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or not bank.open or not foot.split() then
         return nil
@@ -1933,8 +2078,8 @@ function bank.build()
     return frame
 end
 
--- The hover: the figure's two parts, the oldest auction figure's age and what a vendor
--- carried for want of an auction figure.
+-- The hover: the figure's parts, the oldest auction or disenchant figure's age and what a
+-- vendor carried for want of an auction figure.
 function bank.fillParts(owner)
     local parts = bank.parts
     if not parts or type(BBB.FormatMoneyIcons) ~= "function" then return end
@@ -1946,7 +2091,8 @@ function bank.fillParts(owner)
     foot.tipLine(tip, "title", BBB.LocaleLabel("BAG_BANK_HOVER_TITLE", "Bank value"))
     foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_AUCTION", "Auction house"), auction)
     foot.tipLine(tip, "pair", BBB.LocaleLabel("BAG_HOVER_VENDOR", "Vendor"), vendor)
-    if type(parts.oldest) == "string" and parts.auction > 0 then
+    foot.disenchantLine(tip, parts)
+    if type(parts.oldest) == "string" and (parts.auction > 0 or (parts.disenchant or 0) > 0) then
         foot.tipLine(tip, "note", parts.oldest)
     end
     if parts.vendorOnly == 1 then

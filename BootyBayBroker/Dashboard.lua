@@ -7,7 +7,7 @@
 -- It owns two re-creatable caches in `db.global.dashboard` (`rollup` and `items`, one
 -- packed string per character, so the account file pays one constant each): other
 -- characters' gold and ledger live in per-character files WoW loads for them alone.
--- Prices only at the quote tier (`BBB:ValueItemCounts`, `BBB:ItemUnitValue`), for held items.
+-- Prices only at the quote tier (`BBB:ValueItemCounts`, `BBB:HeldCopyValue`), for held items.
 
 local _, BBB = ...
 
@@ -145,9 +145,9 @@ end
 local function answer(name, ...)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
-    local ok, a, b, c, d = pcall(fn, BBB, ...)
+    local ok, a, b, c, d, e = pcall(fn, BBB, ...)
     if not ok then return nil end
-    return a, b, c, d
+    return a, b, c, d, e
 end
 
 local function serverNow()
@@ -321,17 +321,32 @@ local function claimSession()
         session.mail = stored.parts.mail
         session.mailGold = stored.parts.mailGold
         session.sales = stored.sales
+        session.disenchant = stored.disenchant
     end
     session.seeded = true
     return session
 end
 
+-- Whether a character knows Disenchant, by its own answer. The character playing: the
+-- spellbook's live answer, as the bag and bank lines read it; a "known" or "unlearned" one is
+-- also kept on the session, which its snapshot records (writeItems). Another character: its
+-- snapshot's.
+local function disenchants(c)
+    if not c.current then return c.items ~= nil and c.items.disenchant == "known" end
+    local state = answer("DisenchantKnownState")
+    if state == "known" or state == "unlearned" then
+        local s = claimSession()
+        if s ~= nil then s.disenchant = state end
+    end
+    return state == "known"
+end
+
 -- ── Reading the four places an item can be ──────────────────────────────────
 
--- Walk a list of containers into counted rows, one per item: `{ itemId, count,
--- bound }` where `bound` is true only when EVERY stack of the item is bound (the rule
--- the value read counts unpriced items by). Answers nil for a read that saw no slot at
--- all, which is the client not answering rather than an empty bag.
+-- Walk a list of containers into counted rows, one per item and bind state: `{ itemId,
+-- count, bound }`, `bound` true for the stacks the slot flags bound, so an item held both
+-- ways is two rows. Answers nil for a read that saw no slot at all, which is the client
+-- not answering rather than an empty bag.
 local function walkContainers(list)
     local containers = BBB.Containers
     if type(containers) ~= "table" or type(containers.numSlots) ~= "function"
@@ -350,17 +365,18 @@ local function walkContainers(list)
             local id = ok and itemIdOf(rawId) or nil
             local count = ok and countOf(rawCount, 10000) or nil
             if id and count then
-                local row = byId[id]
+                local bound = isBound == true
+                local key = id * 2 + (bound and 1 or 0)
+                local row = byId[key]
                 if row == nil then
                     if #order < MAX_PART_ROWS then
-                        row = { id, 0, true }
-                        byId[id] = row
+                        row = { id, 0, bound }
+                        byId[key] = row
                         order[#order + 1] = row
                     end
                 end
                 if row ~= nil then
                     row[2] = math.min(row[2] + count, MAX_COUNT)
-                    if isBound ~= true then row[3] = false end
                 end
             end
         end
@@ -621,6 +637,9 @@ local MARKET_LETTER = "D"
 -- SaleNotices.lua's own record and the sale gold on its way, packed by that file, last and
 -- only where it fits: "S:<payload>".
 local SALES_LETTER = "S"
+-- Whether the character knows Disenchant, where a bound copy counts at vendor or disenchant
+-- value: "E:1" known, "E:0" unlearned, absent where unknown.
+local DISENCHANT_LETTER = "E"
 
 local function packItems(parts, at)
     local cap = itemChars()
@@ -628,6 +647,12 @@ local function packItems(parts, at)
     local used = #out[1] + #out[2] + 1
     if type(parts.market) == "string" and parts.market ~= "" and #parts.market <= 160 then
         local field = MARKET_LETTER .. ":" .. (parts.market:gsub("[|;]", ""))
+        out[#out + 1] = field
+        used = used + #field + 1
+    end
+    local knows = parts.disenchant == "known" and "1" or parts.disenchant == "unlearned" and "0"
+    if knows then
+        local field = DISENCHANT_LETTER .. ":" .. knows
         out[#out + 1] = field
         used = used + #field + 1
     end
@@ -682,6 +707,12 @@ parseItems = function(packed)
             if payload ~= "" then out.market = payload end
         elseif head == SALES_LETTER then
             if payload ~= "" then out.sales = payload end
+        elseif head == DISENCHANT_LETTER then
+            if payload == "1" then
+                out.disenchant = "known"
+            elseif payload == "0" then
+                out.disenchant = "unlearned"
+            end
         else
             local part = head and PART_BY_LETTER[head:sub(1, 1)] or nil
             if part then out.parts[part] = unpackPart(part, head, payload) end
@@ -721,7 +752,9 @@ local itemsGeneration = 0
 
 -- The item value sampler's state: a sample armed by an item reading that moved, and prices
 -- that moved since the last one (its arm and its sample are set with the events below).
-local valueWatch = { armed = false, items = false, repriced = false }
+-- `unread` the ids whose vendor figure the last model met uncached, `told` those an item-data
+-- arrival repainted for this session, `listen` set by the event frame below.
+local valueWatch = { armed = false, items = false, repriced = false, unread = {}, told = {} }
 
 local function notifyItems()
     itemsGeneration = itemsGeneration + 1
@@ -752,6 +785,11 @@ local function writeItems()
     -- Which auction house these items are priced at, so another character's page
     -- values them only against that house's prices (itemsBlock).
     parts.market = marketKey()
+    -- An unreadable spellbook at logout keeps the session's last answer.
+    if answer("HeldCopyRule") == true then
+        disenchants({ current = true })
+        parts.disenchant = s.disenchant
+    end
     local map = storeMap("items", true)
     if map == nil then return false end
     map[s.key] = packItems(parts, serverNow())
@@ -2011,6 +2049,16 @@ local function characterParts(c)
             local takeBank = inventory.includesBank == true
                 and (parts.bank == nil or (bankAt or 0) > (parts.bank.at or 0))
             if takeBags or takeBank then
+                -- Where only one half is the row's, the bound copies the other half's own
+                -- reading holds of an item are taken off the row's.
+                local kept = nil
+                if takeBags ~= takeBank then
+                    kept = {}
+                    local held = takeBags and parts.bank or parts.bags
+                    for _, row in ipairs(held and held.rows or {}) do
+                        if row[3] == true then kept[row[1]] = (kept[row[1]] or 0) + row[2] end
+                    end
+                end
                 local bags, bank = {}, {}
                 for _, row in ipairs(inventory.items) do
                     if type(row) == "table" then
@@ -2019,11 +2067,28 @@ local function characterParts(c)
                         local unbound = tonumber(row[3]) or 0
                         if id and total then
                             local carried = total - bankCount
+                            -- The row records how many are unbound, not where: read whole, its
+                            -- bound copies go to the bags first and the rest to the bank.
+                            if unbound ~= unbound or unbound < 0 then unbound = 0 end
+                            local bound = total - math.min(math.floor(unbound), total)
+                            if kept ~= nil then bound = math.max(0, bound - (kept[id] or 0)) end
+                            local carriedBound = carried > 0 and math.min(bound, carried) or 0
+                            local bankBound = bankCount > 0
+                                and math.min(kept ~= nil and bound or bound - carriedBound, bankCount)
+                                or 0
                             if carried > 0 then
-                                bags[#bags + 1] = { id, carried, unbound <= 0 }
+                                if carriedBound > 0 then
+                                    bags[#bags + 1] = { id, carriedBound, true }
+                                end
+                                if carried > carriedBound then
+                                    bags[#bags + 1] = { id, carried - carriedBound, false }
+                                end
                             end
                             if bankCount > 0 then
-                                bank[#bank + 1] = { id, bankCount, unbound <= 0 }
+                                if bankBound > 0 then bank[#bank + 1] = { id, bankBound, true } end
+                                if bankCount > bankBound then
+                                    bank[#bank + 1] = { id, bankCount - bankBound, false }
+                                end
                             end
                         end
                     end
@@ -2135,15 +2200,53 @@ function BBB:DashboardHeldCounts()
     return counts, parts.bank ~= nil, away, parts.mail and parts.mail.at or nil
 end
 
--- The rows one part contributes to a value: `{ itemId, count, isBound }`.
-local function partCounts(part, reading, into)
+-- The rows one part contributes to a value: `{ itemId, count, isBound, disenchants, key }`,
+-- `knows` whether the holder knows Disenchant and `key` one per item, bind state and that.
+local function partCounts(part, reading, into, knows)
     for _, row in ipairs(reading.rows or {}) do
+        -- A listing or a mailed item is tradeable by construction.
+        local bound = (part == "bags" or part == "bank") and row[3] == true
         into[#into + 1] = {
-            itemId = row[1], count = row[2],
-            -- A listing or a mailed item is tradeable by construction.
-            isBound = (part == "bags" or part == "bank") and row[3] == true or nil,
+            itemId = row[1], count = row[2], isBound = bound or nil,
+            disenchants = bound and knows or nil,
+            key = row[1] * 4 + (bound and (knows and 2 or 1) or 0),
         }
     end
+end
+
+-- Rows merged across parts and characters: `entries`, one a key, each valued on its own,
+-- and `items`, one an item id, its count summed; `counts()` the entries as
+-- BBB:ValueItemCounts rows.
+local function mergeHeld()
+    local merge = { entries = {}, items = {}, byKey = {}, byId = {} }
+    function merge.add(rows)
+        for _, row in ipairs(rows) do
+            local entry = merge.byKey[row.key]
+            if entry == nil then
+                entry = { itemId = row.itemId, count = 0, isBound = row.isBound,
+                    disenchants = row.disenchants, key = row.key }
+                merge.byKey[row.key] = entry
+                merge.entries[#merge.entries + 1] = entry
+            end
+            entry.count = math.min(entry.count + row.count, MAX_COUNT)
+            local item = merge.byId[row.itemId]
+            if item == nil then
+                item = { itemId = row.itemId, count = 0 }
+                merge.byId[row.itemId] = item
+                merge.items[#merge.items + 1] = item
+            end
+            item.count = math.min(item.count + row.count, MAX_COUNT)
+        end
+    end
+    function merge.counts()
+        local out = {}
+        for i, entry in ipairs(merge.entries) do
+            out[i] = { itemId = entry.itemId, count = entry.count, isBound = entry.isBound,
+                disenchants = entry.disenchants }
+        end
+        return out
+    end
+    return merge
 end
 
 local function valueOf(counts)
@@ -2223,21 +2326,25 @@ local function oldestQuote(quotes)
 end
 
 --- The items block (`DashboardModel(...).items`): `{ state, total, unpriced, counted, quote,
---- spread, mixed, parts, top, byCharacter, perCharacter, elsewhere, pool }`; `state` is
+--- spread, mixed, parts, top, byCharacter, perCharacter, elsewhere, pool, rule }`; `state` is
 --- "off", "closed" (`pool` false where the realm has no source), "elsewhere", "empty" or
---- "ok".
+--- "ok"; `rule` true where a bound copy counts at vendor or disenchant value
+--- (BBB:HeldCopyRule).
 local function itemsBlock(chars)
     local block = { parts = {}, top = {}, byCharacter = {}, perCharacter = {},
         generation = itemsGeneration }
     local here, me = marketKey(), currentKey()
+    local rule = answer("HeldCopyRule") == true
+    block.rule = rule or nil
     -- Every part's rows, merged across the characters priced here, and each
     -- character's own.
-    local merged, byId = {}, {}
+    local merge = mergeHeld()
     local partRows = {}
     local charRows, charParts = {}, {}
     local anyReading, anyHere, elsewhere = false, false, 0
     for _, c in ipairs(chars) do
         local parts = characterParts(c)
+        local knows = rule and disenchants(c)
         local market = nil
         local mine, ages = {}, {}
         for _, part in ipairs(ITEM_PARTS) do
@@ -2262,9 +2369,9 @@ local function itemsBlock(chars)
                     end
                     if reading.partial then info.partial = true end
                     partRows[part] = partRows[part] or {}
-                    partCounts(part, reading, partRows[part])
+                    partCounts(part, reading, partRows[part], knows)
                     local own = {}
-                    partCounts(part, reading, own)
+                    partCounts(part, reading, own, knows)
                     for _, row in ipairs(own) do mine[#mine + 1] = row end
                     charParts[c.key] = charParts[c.key] or {}
                     charParts[c.key][part] = own
@@ -2277,19 +2384,10 @@ local function itemsBlock(chars)
         end
         if market == "here" then
             charRows[c.key] = mine
-            for _, row in ipairs(mine) do
-                local held = byId[row.itemId]
-                if held == nil then
-                    held = { itemId = row.itemId, count = 0, isBound = true }
-                    byId[row.itemId] = held
-                    merged[#merged + 1] = held
-                end
-                held.count = math.min(held.count + row.count, MAX_COUNT)
-                if row.isBound ~= true then held.isBound = false end
-            end
+            merge.add(mine)
         end
     end
-    block.items = #merged
+    block.items = #merge.items
     if elsewhere > 0 then block.elsewhere = elsewhere end
     if not anyReading then
         block.state = "empty"
@@ -2305,12 +2403,7 @@ local function itemsBlock(chars)
         block.state = "elsewhere"
         return block
     end
-    local counts = {}
-    for i, held in ipairs(merged) do
-        counts[i] = { itemId = held.itemId, count = held.count,
-            isBound = held.isBound and true or nil }
-    end
-    local total, unpriced, counted = valueOf(counts)
+    local total, unpriced, counted = valueOf(merge.counts())
     if type(total) ~= "number" then
         block.state = "closed"
         -- A realm with no price source at all (Classic Era in China) is a different
@@ -2324,48 +2417,74 @@ local function itemsBlock(chars)
     block.state = "ok"
     block.total, block.unpriced, block.counted = total, unpriced, counted
 
-    -- The breakdowns: each item's own value once, through the one value rule, then
-    -- multiplied out per part, per character and for the five largest holdings.
+    -- The breakdowns: each entry's own value once, through the one value rule
+    -- (BBB:HeldCopyValue), then multiplied out per part, per character and for the five
+    -- largest holdings; an item's value is its entries' sum, led by its largest.
     local unit, quotes, valued = {}, {}, {}
-    for _, held in ipairs(merged) do
-        local copper, basis, quote = answer("ItemUnitValue", held.itemId)
+    local unread = {}
+    valueWatch.unread = unread
+    for _, entry in ipairs(merge.entries) do
+        local copper, basis, quote, notRead, figure =
+            answer("HeldCopyValue", entry.itemId, entry.isBound, entry.disenchants)
+        entry.basis = basis
+        if notRead == true then unread[entry.itemId] = true end
         if type(copper) == "number" and copper > 0 then
-            quote = valuedQuote(quote, basis)
-            unit[held.itemId] = copper
-            quotes[held.itemId] = quote
-            valued[#valued + 1] = quote
-            held.value = copper * held.count
-            held.basis = basis
+            unit[entry.key] = copper
+            quote = quote ~= nil and valuedQuote(quote, figure or basis) or nil
+            quotes[entry.key] = quote
+            if quote ~= nil then valued[#valued + 1] = quote end
+            entry.value = copper * entry.count
+            local item = merge.byId[entry.itemId]
+            item.value = (item.value or 0) + entry.value
+            local lead = item.lead
+            if lead == nil or entry.value > lead.value
+                or (entry.value == lead.value and entry.key < lead.key) then
+                item.lead = entry
+            end
         end
     end
+    if next(unread) ~= nil and valueWatch.listen ~= nil then valueWatch.listen() end
     -- WHICH ITEMS THE VALUE LEAVES OUT, by the count's own rule (BBB:ValueItemCounts): an
-    -- item no price reaches, unless every stack of it is one no house would list.
-    local unpricedRows, bindMemo = {}, {}
-    for _, held in ipairs(merged) do
-        if unit[held.itemId] == nil
-            and answer("SlotNeverListable", nil, nil, held.itemId, held.isBound, bindMemo) ~= true then
-            unpricedRows[#unpricedRows + 1] = held
+    -- item no price reaches, unless every stack of it is one no house would list. A bound
+    -- copy valued at vendor or disenchant value is not left out.
+    local unpricedRows, bindMemo, lacking = {}, {}, {}
+    for _, entry in ipairs(merge.entries) do
+        if unit[entry.key] == nil and entry.basis ~= "vendor" and entry.basis ~= "disenchant" then
+            local miss = lacking[entry.itemId]
+            if miss == nil then
+                miss = { itemId = entry.itemId, count = 0, lacks = false }
+                lacking[entry.itemId] = miss
+                unpricedRows[#unpricedRows + 1] = miss
+            end
+            miss.count = math.min(miss.count + entry.count, MAX_COUNT)
+            if answer("SlotNeverListable", nil, nil, entry.itemId, entry.isBound, bindMemo) ~= true then
+                miss.lacks = true
+            end
         end
     end
-    table.sort(unpricedRows, function(a, b)
+    local listed = {}
+    for _, miss in ipairs(unpricedRows) do
+        if miss.lacks then listed[#listed + 1] = miss end
+    end
+    table.sort(listed, function(a, b)
         if a.count ~= b.count then return a.count > b.count end
         return a.itemId < b.itemId
     end)
     block.unpricedTop = {}
-    for i = 1, math.min(#unpricedRows, 5) do
-        block.unpricedTop[i] = { itemId = unpricedRows[i].itemId, count = unpricedRows[i].count }
+    for i = 1, math.min(#listed, 5) do
+        block.unpricedTop[i] = { itemId = listed[i].itemId, count = listed[i].count }
     end
     local function sum(rows)
         local s = 0
-        for _, row in ipairs(rows or {}) do s = s + (unit[row.itemId] or 0) * row.count end
+        for _, row in ipairs(rows or {}) do s = s + (unit[row.key] or 0) * row.count end
         return s
     end
     local function rowQuotes(rows)
         local out, seen = {}, {}
         for _, row in ipairs(rows or {}) do
-            local quote = quotes[row.itemId]
-            if quote ~= nil and not seen[row.itemId] then
-                seen[row.itemId] = true
+            local quote = quotes[row.key]
+            if quote ~= nil and not seen[row.key] then
+                seen[row.key] = true
                 out[#out + 1] = quote
             end
         end
@@ -2384,17 +2503,18 @@ local function itemsBlock(chars)
         end
     end
     local ranked = {}
-    for _, held in ipairs(merged) do
-        if held.value then ranked[#ranked + 1] = held end
+    for _, item in ipairs(merge.items) do
+        if item.value then ranked[#ranked + 1] = item end
     end
     table.sort(ranked, function(a, b)
         if a.value ~= b.value then return a.value > b.value end
         return a.itemId < b.itemId
     end)
     for i = 1, math.min(#ranked, 5) do
-        local held = ranked[i]
-        block.top[i] = { itemId = held.itemId, count = held.count, value = held.value,
-            unit = unit[held.itemId], basis = held.basis, quote = quotes[held.itemId] }
+        local item = ranked[i]
+        local lead = item.lead
+        block.top[i] = { itemId = item.itemId, count = item.count, value = item.value,
+            unit = unit[lead.key], basis = lead.basis, quote = quotes[lead.key] }
     end
     -- The figure's source and age are its oldest price's (`oldestQuote`).
     block.quote, block.spread, block.mixed = oldestQuote(valued)
@@ -2499,39 +2619,35 @@ local function ownValue()
     local entry = roster and roster[key]
     local parts = characterParts({ key = key, current = true,
         roster = type(entry) == "table" and entry or nil })
-    local merged, byId, any = {}, {}, false
+    local knows = answer("HeldCopyRule") == true and disenchants({ current = true })
+    local merge, any = mergeHeld(), false
     for _, part in ipairs(ITEM_PARTS) do
         if parts[part] ~= nil then
             any = true
             local rows = {}
-            partCounts(part, parts[part], rows)
-            for _, row in ipairs(rows) do
-                local held = byId[row.itemId]
-                if held == nil then
-                    held = { itemId = row.itemId, count = 0, isBound = true }
-                    byId[row.itemId] = held
-                    merged[#merged + 1] = held
-                end
-                held.count = math.min(held.count + row.count, MAX_COUNT)
-                if row.isBound ~= true then held.isBound = false end
-            end
+            partCounts(part, parts[part], rows, knows)
+            merge.add(rows)
         end
     end
     if not any then return nil end
-    for _, held in ipairs(merged) do held.isBound = held.isBound or nil end
+    local counts = merge.counts()
     local total, unpriced
-    if #merged == 0 then
+    if #counts == 0 then
         local _, _, open = answer("PriceSurfaceExpiresAt")
         if open ~= true then return nil end
         total, unpriced = 0, 0
     else
-        total, unpriced = valueOf(merged)
+        total, unpriced = valueOf(counts)
         if type(total) ~= "number" then return nil end
     end
+    -- Each entry's own figure, as the tile values it: a disenchant material Data prices
+    -- refuses the sample, a bound copy's unused auction figure does not.
     if answer("PackagedPricesOpen") == true then
-        for _, held in ipairs(merged) do
-            local copper, basis, quote = answer("ItemUnitValue", held.itemId)
-            local led = type(copper) == "number" and copper > 0 and valuedQuote(quote, basis) or nil
+        for _, held in ipairs(merge.entries) do
+            local copper, basis, quote, _, figure =
+                answer("HeldCopyValue", held.itemId, held.isBound, held.disenchants)
+            local led = type(copper) == "number" and copper > 0 and quote ~= nil
+                and valuedQuote(quote, figure or basis) or nil
             if type(led) == "table" and led.packaged == true and not led.fromScan then return nil end
         end
     end
@@ -2903,6 +3019,17 @@ end
 
 handlers.BANKFRAME_CLOSED = function() bankOpen = false end
 
+-- A bound copy's vendor figure the model met unread has arrived: one repaint for the
+-- arrivals of two seconds, and one re-read an item a session.
+handlers.GET_ITEM_INFO_RECEIVED = function(itemId, success)
+    local id = tonumber(itemId)
+    if id == nil or not valueWatch.unread[id] then return end
+    valueWatch.unread[id] = nil
+    if success == false or valueWatch.told[id] then return end
+    valueWatch.told[id] = true
+    later("itemdata", 2, notifyItems)
+end
+
 -- Partial readings refused over a held one since the house opened or a whole reading
 -- landed.
 local ownedRefusals = 0
@@ -3059,6 +3186,11 @@ do
         local ok, frame = pcall(create, "Frame")
         if ok and type(frame) == "table" and type(frame.RegisterEvent) == "function" then
             for _, event in ipairs(EVENTS) do pcall(frame.RegisterEvent, frame, event) end
+            -- The item-data event only once the model meets a vendor figure unread.
+            valueWatch.listen = function()
+                valueWatch.listen = nil
+                pcall(frame.RegisterEvent, frame, "GET_ITEM_INFO_RECEIVED")
+            end
             if type(frame.SetScript) == "function" then
                 pcall(frame.SetScript, frame, "OnEvent", function(_, event, ...)
                     onEvent(event, ...)

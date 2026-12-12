@@ -2247,6 +2247,16 @@ L["PREF_CHAT_VENDOR_HINT"] = "Only while the panel beside the vendor is not on s
 L["PREF_TOOLTIP_LABEL"] = "Prices"
 L["PREF_TOOLTIP"] = "Show prices on item tooltips"
 L["PREF_TOOLTIP_HINT"] = "Each figure says where it came from and how old it is."
+-- The choice under Prices of when the price lines show (Retail and WoW Forever): always, or
+-- only while one key is held. _LABEL stands in the tab's label column, which is as wide as
+-- its widest label: keep it no longer than the tab's other labels. Name each key as the
+-- client's own key bindings do, and keep the four choices on one line, as short as the
+-- English.
+L["PREF_TOOLTIP_KEY_LABEL"] = "Show"
+L["PREF_TOOLTIP_KEY_ALWAYS"] = "Always"
+L["PREF_TOOLTIP_KEY_SHIFT"] = "With Shift"
+L["PREF_TOOLTIP_KEY_CTRL"] = "With Ctrl"
+L["PREF_TOOLTIP_KEY_ALT"] = "With Alt"
 -- The min buyout row's switch (Retail and WoW Forever). The market value switch's text
 -- (PREF_TOOLTIP_MARKET_SHOW) is drawn on the same row after it: keep both as short as the
 -- English.
@@ -6998,7 +7008,8 @@ L["WAYLAID_WRIT_LEAD"] = "BootyBayBroker · ordered item"
 L["WAYLAID_PER_REP_WITH"] = "per reputation (%d), with the writ"
 -- The same where the writ itself has no price: the item alone.
 L["WAYLAID_PER_REP_ITEM"] = "per reputation (%d), item only"
--- Settings, In game tab, tooltip group: the switch for the crate and writ rows.
+-- Settings, In game tab, Item tooltips group: the switch for the crate and writ rows, a row of
+-- its own.
 L["PREF_TOOLTIP_CRATES_LABEL"] = "Crates"
 L["PREF_TOOLTIP_CRATES"] = "Crates and writs"
 L["PREF_TOOLTIP_CRATES_HINT"] = "On a Waylaid Crate: what each bundle that fills it costs, the cheapest marked, and the cost per Merchant's Favor. On a Craftsman's Writ: the ordered item and the cost per reputation point."
@@ -7019,9 +7030,8 @@ L["TOOLTIP_RECIPE_PROFIT"] = "profit per craft"
 L["TOOLTIP_RECIPE_LOSS"] = "loss per craft"
 L["TOOLTIP_RECIPE_PAYBACK_ONE"] = "pays for itself on the first craft"
 L["TOOLTIP_RECIPE_PAYBACK"] = "pays for itself in %s crafts"
--- Settings, In game tab, Professions group: the switch for those tooltip rows, drawn on the
--- Recipe list line after PREF_CRAFT_ROWS (its words follow that switch's on the line); the
--- label stands in the label column where the line has no room. Keep both short.
+-- Settings, In game tab, Item tooltips group: the switch for those tooltip rows, a row of its
+-- own, its label in the tab's label column. Keep both short.
 L["PREF_TOOLTIP_RECIPE_LABEL"] = "Recipe items"
 L["PREF_TOOLTIP_RECIPE"] = "On recipe items"
 L["PREF_TOOLTIP_RECIPE_HINT"] = "A recipe's tooltip shows the profit of the craft it teaches and the crafts that pay for it."
@@ -7824,10 +7834,14 @@ L["FARMS_COL_GOLD_TIP"] = "Estimates at your prices; a route's assumes no one el
 -- A farm's name: the zone, then its leading drop or "Coin, vendor goods"; a mining or herbalism
 -- zone's the zone alone, its profession added where two shown rows would share the name; a level
 -- band in brackets where two farms of one zone share a name, and where two shown rows would
--- still share one, FARMS_NAME_COORDS adds the farm's centre in whole map percent.
+-- still share one, FARMS_NAME_COORDS adds the farm's centre in whole map percent. A dungeon
+-- farm's name is its dungeon's alone; where its kill farm and its pickpocket farm are both
+-- shown, each adds after the dot how it is farmed: FARMS_KIND_KILLS, or FARMS_NAME_PICK (one or
+-- two words, beside the kill farm's "Kills").
 L["FARMS_NAME"] = "%s · %s"
 L["FARMS_NAME_BAND"] = "%s (%s)"
 L["FARMS_NAME_COORDS"] = "%s · %d, %d"
+L["FARMS_NAME_PICK"] = "Pickpocketing"
 L["FARMS_BAND"] = "%d–%d"
 -- Beside the selected kill area's name: its creatures' level band (%s).
 L["FARMS_LEVELS"] = "Levels %s"
@@ -7837,10 +7851,12 @@ L["FARMS_ITEM_UNREAD"] = "Item %d"
 -- An estimate: a figure rounded to the nearest at two significant figures (%s the money).
 L["FARMS_ABOUT"] = "About %s"
 -- A row's hover under its name: up to three drops, each its name (%s) and how many an active
--- hour (%s), then what the row's figure is, then the clause of each mark it wears: the glyph
--- tinted over elite creatures, and after the figure "?" (FARMS_MARK_UNPRICED_TIP) or "~"
--- (FARMS_THIN_LOWERED).
+-- hour (%s), on a dungeon row how many an hour with its resets (FARMS_DROP_LINE_RUNS, in
+-- FARMS_HERO_HOUR_RUNS's words), then what the row's figure is, then the clause of each mark it
+-- wears: the glyph tinted over elite creatures, and after the figure "?"
+-- (FARMS_MARK_UNPRICED_TIP) or "~" (FARMS_THIN_LOWERED).
 L["FARMS_DROP_LINE"] = "%s · %s an active hour"
+L["FARMS_DROP_LINE_RUNS"] = "%s · %s an hour, resets included"
 L["FARMS_KIND_FARM_TIP"] = "Players' pace here, at your prices."
 L["FARMS_DUNGEON_TIP"] = "Measured from players who farm it alone. Class not measured."
 L["FARMS_DUNGEON_PICK_TIP"] = "Measured from players who farm it alone."
@@ -7924,13 +7940,17 @@ L["FARMS_KPI_LOOTED"] = "Looted %s · %d min"
 L["FARMS_KPI_YOURS"] = "Yours %s an active hour"
 L["FARMS_YOURS_TIP"] = "Your loot here this session at your prices; waits over 15 minutes left out."
 L["FARMS_YOURS_TIP_KILL"] = "Your loot here this session at your prices; waits over 5 minutes left out."
--- The figure's breakdown: each item's count an active hour, what one brings and their product,
--- with where each figure came from ("vendor" where only what a vendor pays prices it, beside
--- the other rows' age words, which open in lower case too; the other figure's name first where
--- the basis chosen had none). A kill area's coin and vendor goods close it; FARMS_ROW_OTHER holds
--- the drops past the table's rows (%d of them).
+-- The figure's breakdown: each item's count an active hour (on a dungeon row an hour with its
+-- resets, FARMS_COL_COUNT_TIP_RUNS, in FARMS_HERO_HOUR_RUNS's words), what one brings and their
+-- product, with where each figure came from ("vendor" where only what a vendor pays prices it,
+-- beside the other rows' age words, which open in lower case too; the other figure's name first
+-- where the basis chosen had none; a bound drop counted disenchanted names its material,
+-- FARMS_SOURCE_DISENCHANT, on the row's hover, its cell keeping the age alone). A kill area's
+-- coin and vendor goods close it; FARMS_ROW_OTHER holds the drops past the table's rows (%d of
+-- them).
 L["FARMS_COL_COUNT"] = "Count"
 L["FARMS_COL_COUNT_TIP"] = "How many an active hour."
+L["FARMS_COL_COUNT_TIP_RUNS"] = "How many an hour, resets included."
 L["FARMS_COL_ITEM_GOLD"] = "Gold"
 L["FARMS_COL_ITEM_GOLD_TIP"] = "Count times each."
 L["FARMS_SOURCE_VENDOR"] = "vendor"
@@ -7977,8 +7997,9 @@ L["PREF_CHESTS_LOCKED"] = "Show them too"
 L["TOOLTIP_KEEP_ROUTE"] = "%s route needs %s"
 -- The same where routes of more than one profession need the item (%s the units).
 L["TOOLTIP_KEEP_ROUTES"] = "Leveling routes need %s"
--- Settings, In game tab, on the Vendor panel's line: the switch that keeps what the routes need
--- off every list that sells. Its label, shown only where it takes a row of its own.
+-- Settings, on the Vendor panel's line (the Sections tab on Retail and WoW Forever): the switch
+-- that keeps what the routes need off every list that sells. Its label, shown only where it
+-- takes a row of its own.
 L["PREF_LEVELING_KEEP_LABEL"] = "Leveling"
 L["PREF_LEVELING_KEEP"] = "Keep route items"
 -- Its hover.
@@ -8015,7 +8036,8 @@ L["ERRORS_KIND_FORBIDDEN"] = "Forbidden"
 
 -- ── Sections, list columns and what's new (UI/Window.lua, UI/List.lua, Core.lua) ─────────
 -- Retail and WoW Forever.
--- Settings: the tab that hides sidebar sections and picks the one the window opens on.
+-- Settings: the tab that hides sidebar sections and picks the one the window opens on; it also
+-- holds the panels beside the game's windows, the vendor's minimum profit and the alerts.
 -- "Section" is a row of the window's sidebar (Dashboard, Market, Mail ...).
 L["UI_SETTINGS_TAB_SECTIONS"] = "Sections"
 -- The label of the choice of the section the window opens on.
@@ -8354,6 +8376,13 @@ L["UI_DASH_VALUE_REPRICED"] = "New prices arrived"
 -- Why the chart keeps nothing while BootyBayBroker Data (WoW Forever's optional price addon)
 -- prices the items: its prices are never saved, so no total priced from them is either.
 L["UI_DASH_VALUE_NOT_KEPT"] = "Prices from BootyBayBroker Data are not saved, so no item value is kept while they price your items."
+-- The Item value hover's last line on Retail and WoW Forever (bound: soulbound or account-bound):
+-- such an item counts at what a vendor pays, or at what disenchanting it brings where that is
+-- known and more.
+L["UI_DASH_VALUE_BOUND"] = "Bound items count at vendor price, or at their disenchant value where that is known and higher."
+-- The bag and bank value hover's third figure, beside BAG_HOVER_AUCTION and BAG_HOVER_VENDOR:
+-- what the bound items counted disenchanted bring.
+L["BAG_HOVER_DISENCHANT"] = "Disenchant"
 -- Shopping's editor, beside a deals line's max price: the Market's Shop these wrote it, from the
 -- market value after the house's cut less the player's minimum profit.
 L["SHOP_CAP_BASIS_DEAL"] = "from a deal"

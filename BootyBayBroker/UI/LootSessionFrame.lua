@@ -633,7 +633,7 @@ end
 
 if F.callable(BBB.RegisterPreference) then
     BBB:RegisterPreference({
-        -- On the bag space switch's line: the In game tab has no row to spare.
+        -- On the bag space switch's line.
         id = "loot.session", page = "game", group = "bags", kind = "toggle", default = false,
         beside = "bags.space", command = "/bbb loot",
         offered = function() return BBB.LOOT_SESSION_ENABLED ~= false end,

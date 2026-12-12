@@ -751,6 +751,41 @@ local function tooltipSwitches(addon)
         preference.soldRange == true, preference.sell ~= false, preference.seen ~= false
 end
 
+-- ── Only while a key is held (Retail and WoW Forever) ───────────────────────
+--
+-- The player can keep the block off item tooltips until Shift, Ctrl or Alt is held (the
+-- cell `key`, unset for always). It only hides, read after the Prices switch; the item
+-- lock's line and the name index are no prices and never wait for it.
+local KEY_READERS = { shift = "IsShiftKeyDown", ctrl = "IsControlKeyDown", alt = "IsAltKeyDown" }
+
+--- Whether this client offers the choice of a key: Retail and WoW Forever.
+function BBB:TooltipKeyOffered()
+    return retailOrForever(self)
+end
+
+-- The key the player chose, or nil for always. Asked only where the choice is offered, so a
+-- profile carried to a Classic manifest draws the block as before.
+local function chosenKey(addon)
+    if not retailOrForever(addon) then return nil end
+    local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
+    local key = type(preference) == "table" and preference.key or nil
+    if type(key) ~= "string" or KEY_READERS[key] == nil then return nil end
+    return key
+end
+
+--- Whether the block may draw as far as the player's key goes: always where none is chosen,
+--- else while that key is held. A reader the client lacks, one that raises, a secret answer
+--- and a preference that cannot be read all keep it shut.
+function BBB:TooltipKeyHeld()
+    local ok, key = pcall(chosenKey, self)
+    if not ok then return false end
+    if key == nil then return true end
+    local read = rawget(_G, KEY_READERS[key])
+    if type(read) ~= "function" then return false end
+    local okDown, down = pcall(read)
+    return okDown and plainValue(down) and true or false
+end
+
 -- ── The stack the tooltip is showing ────────────────────────────────────────
 --
 -- Every figure row is PER UNIT; directly under the leading figure a muted row states it
@@ -1207,6 +1242,10 @@ end
 BBB.TOOLTIP_VARIANT_ROWS = BBB.TOOLTIP_VARIANT_ROWS or 10
 BBB.TOOLTIP_VARIANT_MIN_HIDDEN = BBB.TOOLTIP_VARIANT_MIN_HIDDEN or 3
 
+-- The hovers whose last draw listed variants a held Shift shows whole and a released one
+-- folds: drawn again as Shift goes down and up.
+local shiftShaped = {}
+
 --- Whether this client draws the list of variants and offers its switch: WoW Forever,
 --- where the shipped suffix names load.
 function BBB:TooltipVariantsOffered()
@@ -1300,11 +1339,13 @@ local function addVariantRows(tooltip, itemId, priceVariant, leadStamp, showBuyo
     local shown = rows
     local shift = rawget(_G, "IsShiftKeyDown")
     local whole = tooltip == rawget(_G, "ItemRefTooltip")
+    local foldable = rows - BBB.TOOLTIP_VARIANT_ROWS >= BBB.TOOLTIP_VARIANT_MIN_HIDDEN
+    if not whole and foldable then shiftShaped[tooltip] = true end
     if not whole and type(shift) == "function" then
         local okShift, down = pcall(shift)
         whole = okShift and plainValue(down) and true or false
     end
-    if not whole and rows - BBB.TOOLTIP_VARIANT_ROWS >= BBB.TOOLTIP_VARIANT_MIN_HIDDEN then
+    if not whole and foldable then
         shown = BBB.TOOLTIP_VARIANT_ROWS
     end
     -- The shown rows' ages, whether one row can date them all, and whether the leading
@@ -1600,6 +1641,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
     wordsChangeAt = nil
     countDrawn = false
     countShown[tooltip] = nil
+    shiftShaped[tooltip] = nil
     -- The item lock's line is no price: it stands above the price rows and before every
     -- gate on them.
     local held = heldLine(tooltip, slotOf)
@@ -1617,6 +1659,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
         showBuyout, showSold, soldLow, soldMedium, soldHigh, soldRange, showSell, showSeen =
         pcall(tooltipSwitches, BBB)
     if not (readable and enabled) then return end
+    -- The player's key, where one is chosen: the block waits for it.
+    if not BBB:TooltipKeyHeld() then return end
     -- The house's reading is a min buyout, so it hides with that row.
     showSeen = showSeen and showBuyout
     -- The hovered link, and the WoW Forever price variant it names for this item.
@@ -1925,7 +1969,7 @@ local function addHookedRows(tooltip, itemId, drew)
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
     if tooltip ~= GameTooltip or bareOwner(tooltip) then return end
     local readable, enabled = pcall(tooltipSwitches, BBB)
-    if not (readable and enabled) then return end
+    if not (readable and enabled) or not BBB:TooltipKeyHeld() then return end
     local lead, wrote = not drew, false
     for i = 1, #rowHooks do
         if runRowHook(rowHooks[i], tooltip, itemId) and hookRows.n > 0 then
@@ -1990,7 +2034,7 @@ local function addListRow(tooltip, itemId, drew)
     local lines = listLines(itemId)
     if lines == nil or bareOwner(tooltip) then return false end
     local readable, enabled = pcall(tooltipSwitches, BBB)
-    if not (readable and enabled) then return false end
+    if not (readable and enabled) or not BBB:TooltipKeyHeld() then return false end
     local line = listLineFor(lines, itemId, priceVariantOf(shownLink(tooltip), itemId))
     if line == nil then return false end
     local cap = wholeNumber(line.capCopper)
@@ -2059,6 +2103,7 @@ local function onTooltipCleared(self)
     stopRefRetraction(self)
     stopRefWords(self)
     countShown[self] = nil
+    shiftShaped[self] = nil
     self.bbbPricedItem = nil
 end
 
@@ -2067,6 +2112,7 @@ local function onTooltipHidden(self)
     stopRefRetraction(self)
     stopRefWords(self)
     countShown[self] = nil
+    shiftShaped[self] = nil
 end
 
 -- One script hooked on a frame that takes it, contained: another addon can replace any of
@@ -2088,6 +2134,142 @@ local function onTooltipName_Legacy(self)
     noteItemName(tooltipItemId(self))
 end
 
+-- THE KEY'S REFILL. As the chosen key goes down or up (MODIFIER_STATE_CHANGED names the
+-- left or right one), a hover showing an item is built again from the info it was filled
+-- from, as the client builds it again when an item's data arrives, so the block comes and
+-- goes with the pointer still; the pinned window refills from its link where its item has a
+-- price. Shift does the same for a hover whose list of variants it shows whole. Never an item
+-- finder's row. The client's rebuild clears every line and builds again from the info alone,
+-- so only a tooltip whose every line came from its info is built again: a line its owner wrote
+-- after the fill (the mailbox's COD amount, another addon's rows) would go. A hover the client
+-- refills itself is left to it; any other waits for its next build with the key held.
+local KEY_EVENTS = { LSHIFT = "shift", RSHIFT = "shift", LCTRL = "ctrl", RCTRL = "ctrl",
+    LALT = "alt", RALT = "alt" }
+
+-- The line count GameTooltip and the pinned window held as the client finished each build
+-- from its info (a post-hook on ProcessInfo, which the Set* calls and the rebuild both go
+-- through), or false where it vouches for none (an info that is not now the tooltip's primary
+-- one built nothing or was appended), and the owner whose fill it was: the client keeps the
+-- info until the tooltip hides, so a frame that takes it and writes text leaves the old item
+-- named. A clear or a SetOwner forgets both. The addon's own weak tables: nothing is written
+-- onto the frame.
+local builtLines = setmetatable({}, { __mode = "k" })
+local builtOwner = setmetatable({}, { __mode = "k" })
+
+local function lineCount(tooltip)
+    return readableNumber(answerOf(methodOf(tooltip, "NumLines"), tooltip))
+end
+
+local function ownerOf(tooltip)
+    return plainValue(answerOf(methodOf(tooltip, "GetOwner"), tooltip))
+end
+
+-- Whether a processed info stood first. An appended one (AppendInfo) can follow lines the
+-- owner wrote between the two, which a rebuild of both would drop and no count can see.
+local function infoStandsFirst(info)
+    if type(info) ~= "table" then return false end
+    local ok, append = pcall(fieldOf, info, "append")
+    if not ok then return false end
+    if type(append) == "nil" then return true end
+    return plainValue(append) == false
+end
+
+local function noteBuilt(tooltip, info)
+    local primary = plainValue(answerOf(methodOf(tooltip, "GetPrimaryTooltipInfo"), tooltip))
+    local count = infoStandsFirst(info) and rawequal(primary, plainValue(info))
+        and lineCount(tooltip) or nil
+    builtLines[tooltip] = count or false
+    builtOwner[tooltip] = count and ownerOf(tooltip) or nil
+end
+
+local function onProcessInfo(tooltip, info) pcall(noteBuilt, tooltip, info) end
+
+local function forgetBuilt(tooltip)
+    builtLines[tooltip] = nil
+    builtOwner[tooltip] = nil
+end
+
+local function recordBuilds(tooltip)
+    local hook = rawget(_G, "hooksecurefunc")
+    if type(hook) ~= "function" or not methodOf(tooltip, "ProcessInfo") then return end
+    if pcall(hook, tooltip, "ProcessInfo", onProcessInfo) then
+        hookScript(tooltip, "OnTooltipCleared", forgetBuilt)
+        if methodOf(tooltip, "SetOwner") then pcall(hook, tooltip, "SetOwner", forgetBuilt) end
+    end
+end
+
+-- Whether the client refills the hover itself: GameTooltip_OnUpdate calls the owner's
+-- UpdateTooltip, else the tooltip's, every 0.2 s, and that fill runs the owner's lines too.
+local function refilledByClient(tooltip, owner)
+    if methodOf(tooltip, "UpdateTooltip") then return true end
+    return type(owner) == "table" and methodOf(owner, "UpdateTooltip") ~= nil
+end
+
+-- Whether every line `tooltip` holds came from its last build: that build's count, for its owner.
+local function holdsItsBuildAlone(tooltip, owner)
+    local built = builtLines[tooltip]
+    return built and owner == builtOwner[tooltip] and lineCount(tooltip) == built
+end
+
+local function refillHover(tooltip)
+    local rebuild, shown = methodOf(tooltip, "RebuildFromTooltipInfo"), methodOf(tooltip, "IsShown")
+    if not (rebuild and shown) then return end
+    local okShown, isShown = pcall(shown, tooltip)
+    if not (okShown and plainValue(isShown)) or displayedItemId(tooltip) == nil
+        or bareOwner(tooltip) then
+        return
+    end
+    local owner = ownerOf(tooltip)
+    if refilledByClient(tooltip, owner) or not holdsItsBuildAlone(tooltip, owner) then return end
+    pcall(rebuild, tooltip)
+end
+
+-- The pinned window on a key move, under the hover's rule: refilled from its link only where
+-- every line it holds came from its last build and the sources price its item. A source
+-- change, a setting and the price close refill it through their own paths.
+local pinnedQuote = {}
+
+local function refillPinnedForKey()
+    local tooltip = rawget(_G, "ItemRefTooltip")
+    local shown = methodOf(tooltip, "IsShown")
+    if not shown then return end
+    local okShown, isShown = pcall(shown, tooltip)
+    if not (okShown and plainValue(isShown)) then return end
+    local itemId = displayedItemId(tooltip)
+    if itemId == nil or not holdsItsBuildAlone(tooltip, ownerOf(tooltip)) then return end
+    local ok, quote = pcall(BBB.ItemPriceQuote, BBB, itemId, pinnedQuote,
+        priceVariantOf(shownLink(tooltip), itemId))
+    if ok and type(quote) == "table" and (quote.buyout or quote.market) then
+        BBB:RefreshPinnedItemWindow()
+    end
+end
+
+-- The key only hides, so with the kill switch or the Prices switch off it brings nothing.
+local function onModifierChanged(_, _, key)
+    key = plainValue(key)
+    local which = type(key) == "string" and KEY_EVENTS[key] or nil
+    if which == nil or not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
+    local readable, enabled = pcall(tooltipSwitches, BBB)
+    if not (readable and enabled) then return end
+    local ok, chosen = pcall(chosenKey, BBB)
+    if not ok then chosen = nil end
+    local tooltip = rawget(_G, "GameTooltip")
+    if which == chosen or (which == "shift" and shiftShaped[tooltip]) then
+        refillHover(tooltip)
+    end
+    if which == chosen then refillPinnedForKey() end
+end
+
+local function listenForKeys()
+    local create = rawget(_G, "CreateFrame")
+    if type(create) ~= "function" then return end
+    local ok, frame = pcall(create, "Frame")
+    local setScript, register = methodOf(frame, "SetScript"), methodOf(frame, "RegisterEvent")
+    if not ok or not (setScript and register) then return end
+    pcall(setScript, frame, "OnEvent", function(...) pcall(onModifierChanged, ...) end)
+    pcall(register, frame, "MODIFIER_STATE_CHANGED")
+end
+
 function BBB:InitTooltip()
     -- OnEnable can run again across a disable/enable; a second registration would double
     -- every line.
@@ -2102,6 +2284,9 @@ function BBB:InitTooltip()
             and type(types) == "table" then
             pcall(processor.AddTooltipPostCall, types.Item, onTooltipItem_Modern)
         end
+        recordBuilds(GameTooltip)
+        recordBuilds(ItemRefTooltip)
+        listenForKeys()
     else
         hookScript(GameTooltip, "OnTooltipSetItem", onTooltipItem_Legacy)
         -- The slot-fill record behind legacy rule 3 (see legacySlot). GameTooltip

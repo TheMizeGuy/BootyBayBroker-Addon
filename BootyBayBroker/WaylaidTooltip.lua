@@ -454,11 +454,12 @@ end
 -- ── The hook ────────────────────────────────────────────────────────────────
 
 -- The player's tooltip switches as this block reads them: the price line's, then its own,
--- on until switched off. Read inside a containment: AceDB's section read can raise.
+-- on until switched off, then the key the price lines wait for (Tooltip.lua). Read inside a
+-- containment: AceDB's section read can raise.
 local function switchedOn(addon)
     local preference = callable(addon.ProfileTable) and addon:ProfileTable("tooltip") or nil
     return type(preference) == "table" and preference.enabled and preference.crates ~= false
-        and true or false
+        and (not callable(addon.TooltipKeyHeld) or addon:TooltipKeyHeld()) and true or false
 end
 
 local function onItem(tooltip, data)

@@ -2752,13 +2752,15 @@ function M.money(copper)
     return nil
 end
 
--- Tooltip.lua's own predicate: with the player's tooltip line on, the item tooltip the
--- row shows carries the figures and the last-seen line the player's row switches show,
--- with their ages. Unreadable answers false, as there.
+-- Tooltip.lua's own predicate: with the player's tooltip line on, and the key the player
+-- chose for it held (TooltipKeyHeld, always where none is chosen), the item tooltip the row
+-- shows carries the figures and the last-seen line the player's row switches show, with
+-- their ages. Unreadable answers false, as there.
 M.tooltipOn = function(addon)
     local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
-    if not preference then return false end
-    return preference.enabled and true or false
+    if not preference or not preference.enabled then return false end
+    local held = addon.TooltipKeyHeld
+    return type(held) ~= "function" or held(addon) == true
 end
 
 function M.tooltipDraws()

@@ -165,6 +165,12 @@ W.KIND_TIP = {
     route = function() return label("FARM_ROUTE_GOLD_TIP", "If no one else mines it, at your prices.") end,
 }
 
+-- A dungeon farm's method in the words its name gains beside the other farm of its instance.
+function W.method(method)
+    if method == 2 then return label("FARMS_NAME_PICK", "Pickpocketing") end
+    return W.KIND.k()
+end
+
 function W.dungeonTip(method)
     if method == 2 then
         return label("FARMS_DUNGEON_PICK_TIP", "Measured from players who farm it alone.")
@@ -276,8 +282,9 @@ end
 
 -- A row's name: "zone · lead item" or "zone · Coin, vendor goods", the band added where two kill
 -- areas of one zone share a lead and the centre where they share the band too; a mining or
--- herbalism zone's the zone alone (V.names adds its kind where two shown rows would share it); a
--- route's "zone · 9-min route".
+-- herbalism zone's the zone alone (V.names adds its kind where two shown rows would share it), and
+-- a dungeon's its instance alone (V.names adds its method where two shown rows share the
+-- instance); a route's "zone · 9-min route".
 function W.name(row, onArrive)
     local name = row.name or {}
     local zone = W.zone(name.zone)
@@ -523,8 +530,8 @@ function V.makeProvider()
 end
 
 -- A row's hover under its whole name: up to three of its drops by gold with how many an
--- active hour, what kind of figure it is, and the clause of each mark it wears. Read when
--- the pointer comes, from the last paint's model.
+-- active hour (a dungeon's an hour with its resets), what kind of figure it is, and the clause
+-- of each mark it wears. Read when the pointer comes, from the last paint's model.
 function V.rowHover(row)
     local lines = {}
     local vm = V.vm
@@ -541,8 +548,10 @@ function V.rowHover(row)
         return a.id < b.id
     end)
     for i = 1, math.min(M.DROPS, #drops) do
-        lines[#lines + 1] = BBB.FormatLabel("FARMS_DROP_LINE", "%s · %s an active hour",
-            W.entryName(drops[i]), W.count(drops[i].count))
+        local name, count = W.entryName(drops[i]), W.count(drops[i].count)
+        lines[#lines + 1] = row.kind == "d"
+            and BBB.FormatLabel("FARMS_DROP_LINE_RUNS", "%s · %s an hour, resets included", name, count)
+            or BBB.FormatLabel("FARMS_DROP_LINE", "%s · %s an active hour", name, count)
     end
     if row.kind == "r" then
         lines[#lines + 1] = W.KIND_TIP.route()
@@ -565,11 +574,12 @@ function V.rowHover(row)
 end
 
 -- What two visible rows of one name share, read off ids, never words, since item names
--- arrive late: a route's zone and minutes; a mining or herbalism zone's zone; a kill area's
--- zone, lead and band.
+-- arrive late: a route's zone and minutes; a mining or herbalism zone's zone; a dungeon's
+-- instance; a kill area's zone, lead and band.
 function V.clashKey(row)
     if row.kind == "r" then return ("r:%s:%s"):format(tostring(row.map), tostring(W.minutes(row))) end
     if row.kind == "m" or row.kind == "h" then return "z:" .. tostring(row.map) end
+    if row.kind == "d" then return "d:" .. tostring(row.map) end
     if row.kind ~= "k" then return row.id end
     local name = row.name or {}
     local band = type(name.band) == "table" and (tostring(name.band.min) .. "-" .. tostring(name.band.max)) or ""
@@ -578,7 +588,8 @@ end
 
 -- What tells the visible rows' names apart where two would read alike, read off ids alone: two
 -- routes of one zone and length by their spot counts, a mining and a herbalism zone by their
--- kind, and what still clashes (two kill areas) by its centre.
+-- kind, the two dungeon farms of one instance by their method, and what still clashes (two kill
+-- areas) by its centre.
 function V.clashes(rows)
     local keys, count, again, placed, how = {}, {}, {}, {}, {}
     for i, row in ipairs(rows) do
@@ -593,6 +604,8 @@ function V.clashes(rows)
                 again[keys[i]] = (again[keys[i]] or 0) + 1
             elseif row.kind == "m" or row.kind == "h" then
                 how[i] = "kind"
+            elseif row.kind == "d" then
+                how[i] = "method"
             elseif not (type(row.name) == "table" and row.name.where ~= nil) then
                 placed[i] = true
             end
@@ -610,6 +623,8 @@ function V.nameAt(rows, clash, i, onArrive)
             BBB.FormatLabel("FARM_ROUTE_SPOTS", "%d spots", row.spots))
     elseif clash.how[i] == "kind" then
         name = BBB.FormatLabel("FARMS_NAME", "%s · %s", name, W.KIND[row.kind]())
+    elseif clash.how[i] == "method" then
+        name = BBB.FormatLabel("FARMS_NAME", "%s · %s", name, W.method(row.method))
     end
     local where = row.where
     if (clash.placed[i] or (clash.again[clash.keys[i]] or 0) > 1) and type(where) == "table" and where.x ~= nil then
@@ -802,8 +817,9 @@ end
 
 -- ── The pane ────────────────────────────────────────────────────────────────
 
--- The breakdown's columns: how many an active hour, what one is worth, their product and that
--- figure's own source and age. The age gives way first, its hover keeping it, then each.
+-- The breakdown's columns: how many an active hour (a dungeon's an hour with its resets), what
+-- one is worth, their product and that figure's own source and age. The age gives way first,
+-- its hover keeping it, then each.
 -- `each` and `gold` are the largest figures the rows draw, `ages` the age words they hold,
 -- which size the age column.
 function V.itemColumnsFor(each, gold, ages)
@@ -816,7 +832,12 @@ function V.itemColumnsFor(each, gold, ages)
         { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 160, sortable = false },
         { key = "count", titleKey = "FARMS_COL_COUNT", titleFallback = "Count", cell = "text",
             justify = "RIGHT", sample = "9999", sortable = false,
-            hint = function() return label("FARMS_COL_COUNT_TIP", "How many an active hour.") end },
+            hint = function()
+                if V.heroDungeon then
+                    return label("FARMS_COL_COUNT_TIP_RUNS", "How many an hour, resets included.")
+                end
+                return label("FARMS_COL_COUNT_TIP", "How many an active hour.")
+            end },
         { key = "each", titleKey = "CRAFT_COL_UNIT", titleFallback = "Each", cell = "money",
             figures = function() return each end, dropOrder = 2, sortable = false },
         { key = "gold", titleKey = "FARMS_COL_ITEM_GOLD", titleFallback = "Gold", cell = "money",
@@ -933,33 +954,23 @@ local function disenchantFallbackName()
         or label("MARKET_COL_BUYOUT", "Min buyout")
 end
 
--- Short auction age for an aggregate "more drops" row: a disenchanted drop reports its
--- material's auction age instead of labelling every mixed drop with one disenchant material.
-function W.otherAge(item)
-    if item.basis ~= "disenchant" then return W.age(item, true) end
-    local words = item.short or item.age
-    if type(words) ~= "string" or words == "" then return nil end
-    if item.other then
-        return BBB.FormatLabel("FARMS_SOURCE_OTHER", "%s · %s", disenchantFallbackName(), words)
-    end
-    return words
-end
-
 -- One item's source and age: an auction figure's own words, a merchant's word for a vendor
--- figure, and the other figure's name where the basis asked for had none.
+-- figure, and the other figure's name where the basis asked for had none. A disenchanted drop's
+-- figure is its material's, named before its words except in `short` (a cell's), which leaves
+-- the name to the hover so the cell is no wider than an auction figure's.
 function W.age(item, short)
     if item.basis == "vendor" then return label("FARMS_SOURCE_VENDOR", "vendor") end
     if item.basis == "disenchant" then
         if item.material == nil then return nil end
         local dated = short and (item.short or item.age) or item.age
         if type(dated) ~= "string" or dated == "" then return nil end
-        local matName = callable(UI.ItemName) and UI.ItemName(item.material, V.scheduleNames) or nil
-        matName = matName or BBB.FormatLabel("FARMS_ITEM_UNREAD", "Item %d", item.material)
-        local de = BBB.FormatLabel("FARMS_SOURCE_DISENCHANT", "disenchanted: %s", matName)
-        if short then return de end
         if item.other then
             dated = BBB.FormatLabel("FARMS_SOURCE_OTHER", "%s · %s", disenchantFallbackName(), dated)
         end
+        if short then return dated end
+        local matName = callable(UI.ItemName) and UI.ItemName(item.material, V.scheduleNames) or nil
+        matName = matName or BBB.FormatLabel("FARMS_ITEM_UNREAD", "Item %d", item.material)
+        local de = BBB.FormatLabel("FARMS_SOURCE_DISENCHANT", "disenchanted: %s", matName)
         return BBB.FormatLabel("FARMS_SOURCE_OTHER", "%s · %s", de, dated)
     end
     local words = short and item.short or item.age
@@ -1036,7 +1047,7 @@ function V.fillItems(provider, detail)
                 end
             end
             provider.full[id], provider.names[id] = table.concat(names, "\n"), true
-            local short = oldest and W.otherAge(oldest) or (vendor and label("FARMS_SOURCE_VENDOR", "vendor")) or ""
+            local short = oldest and W.age(oldest, true) or (vendor and label("FARMS_SOURCE_VENDOR", "vendor")) or ""
             provider.cache:Set(id, "age", short)
             provider.auction[id] = oldest ~= nil or nil
         end
@@ -2786,7 +2797,8 @@ function V.paintHead(band, detail)
     local named = {}
     for k, v in pairs(detail) do named[k] = v end
     named.name = { zone = detail.name and detail.name.zone, lead = detail.name and detail.name.lead }
-    local listed = (detail.kind == "m" or detail.kind == "h") and V.rowNames and V.rowNames[detail.id] or nil
+    local listed = (detail.kind == "m" or detail.kind == "h" or detail.kind == "d") and V.rowNames
+        and V.rowNames[detail.id] or nil
     V.titleText = listed or W.name(named, V.scheduleNames)
     band.title:SetUntrusted(V.titleText)
     local figures = detail.prices ~= "off" and detail.prices ~= "closed"

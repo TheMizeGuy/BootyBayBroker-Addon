@@ -654,8 +654,7 @@ end
 
 -- The toast's display switch, on until switched off: it only hides. Kept in the profile's
 -- own `alerts` section, made on the first write; an unset switch reads on. It stands under its
--- own heading on the Sections tab, the one tab with a row to spare at the shipped window: a
--- row on General scrolls that tab, and one on In game yields that tab's spacing.
+-- own heading on the Sections tab.
 if A.callable(BBB.RegisterPreference) then
     BBB:RegisterPreference({
         id = "alerts", page = "sections", group = "alerts", kind = "toggle", default = true,

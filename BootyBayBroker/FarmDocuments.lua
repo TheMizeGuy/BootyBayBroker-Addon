@@ -1313,6 +1313,35 @@ function D.instancesInUse()
     return doc, st.word
 end
 
+--- The disenchant yield the dungeon farms document in use states for a bound drop: its
+--- material's item id and how many of it one disenchant brings; nil where no document is in
+--- use, none lists the item with a material, or two listings disagree. Reads no price. Before
+--- the farm window has closed (PLAYER_LOGIN) it answers nil and settles nothing; with
+--- `noDecode`, so does it while the document has not been read yet.
+function D.disenchantYield(itemId, noDecode)
+    if not bridge.closed or (noDecode and not S.instancesRead) then return nil end
+    local doc = D.instancesInUse()
+    if doc ~= S.deDoc then
+        local index = {}
+        for _, farm in ipairs(doc and doc.farms or {}) do
+            for _, drop in ipairs(farm.bound or {}) do
+                if drop.material ~= nil and drop.materialUnits > 0 then
+                    local had = index[drop.item]
+                    if had == nil then
+                        index[drop.item] = { drop.material, drop.materialUnits }
+                    elseif had and (had[1] ~= drop.material or had[2] ~= drop.materialUnits) then
+                        index[drop.item] = false
+                    end
+                end
+            end
+        end
+        S.deDoc, S.deIndex = doc, index
+    end
+    local entry = S.deIndex and S.deIndex[itemId]
+    if not entry then return nil end
+    return entry[1], entry[2]
+end
+
 -- Whether a data file's table holds a route, or a place; a table that cannot be read so (a
 -- client's secret in it) holds nothing here, and its own reader judges it.
 local function holdsAny(data, inner)

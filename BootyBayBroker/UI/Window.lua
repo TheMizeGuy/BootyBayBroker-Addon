@@ -3703,16 +3703,26 @@ end
 -- is a UI.ChipGroup, a switch a check row. Every position is MEASURED.
 
 -- The tabs in order, each with the registry page it holds (Help holds none) and its
--- groups in order; a group is `section[name]`.
+-- groups in order; a group is `section[name]`. The panels beside the game's windows and the
+-- vendor's minimum profit stand on the page Preferences.lua declares the panels on: Sections on
+-- Retail and WoW Forever, where In game holds every tooltip switch, else In game.
+grid.PANELS_PAGE = (function()
+    local info = type(BBB.PreferenceInfo) == "function" and BBB:PreferenceInfo("panel.merchant") or nil
+    return type(info) == "table" and info.page == "sections" and "sections" or "game"
+end)()
+
 grid.SETTINGS_TABS = {
     { id = "general", page = "general",
       groups = { "window", "display", "sound", "chat", "farming" } },
     { id = "game", page = "game",
-      groups = { "tooltip", "bags", "professions", "panels", "vendor" } },
+      groups = grid.PANELS_PAGE == "game" and { "tooltip", "bags", "professions", "panels", "vendor" }
+          or { "tooltip", "bags", "professions" } },
     { id = "auction", page = "auction",
       groups = { "scan", "share", "house", "sell", "auctioning", "highlight", "deals" } },
     { id = "locks", page = "locks", groups = { "locks" } },
-    { id = "sections", page = "sections", groups = { "sections", "alerts" } },
+    { id = "sections", page = "sections",
+      groups = grid.PANELS_PAGE == "sections" and { "sections", "panels", "vendor", "alerts" }
+          or { "sections", "alerts" } },
     { id = "help", groups = { "help", "news" } },
 }
 
@@ -6721,7 +6731,7 @@ function grid.prefs.tabRoom(section)
     return width
 end
 
--- The bar's tabs in order, the Locked items and Sections tabs only where their groups were built.
+-- The bar's tabs in order, the Locked items and Sections tabs only where a group of theirs was built.
 function grid.prefs.tabSpecs(section)
     local tabs = {
         { id = "general", key = "UI_SETTINGS_TAB_GENERAL", fallback = "General" },
@@ -6731,7 +6741,11 @@ function grid.prefs.tabSpecs(section)
     if section.locks ~= nil then
         tabs[#tabs + 1] = { id = "locks", key = "UI_SETTINGS_ITEM_LOCK", fallback = "Locked items" }
     end
-    if section.sections ~= nil or section.alerts ~= nil then
+    local sections = false
+    for _, name in ipairs(grid.prefs.tabOf("sections").groups) do
+        sections = sections or section[name] ~= nil
+    end
+    if sections then
         tabs[#tabs + 1] = { id = "sections", key = "UI_SETTINGS_TAB_SECTIONS", fallback = "Sections" }
     end
     tabs[#tabs + 1] = { id = "help", key = "UI_SETTINGS_TAB_HELP", fallback = "Help" }
@@ -6901,7 +6915,7 @@ function grid.prefs.register()
         write = function(_, id) grid.prefs.dock(window, id) return true end,
     })
     BBB:RegisterPreference({
-        id = "vendor.gain", page = "game", group = "vendor", kind = "money",
+        id = "vendor.gain", page = grid.PANELS_PAGE, group = "vendor", kind = "money",
         label = TEXT.vendorGain,
         offered = function()
             return vendorGain.offered() and type(BBB.VendorWarnMinGainDefault) == "function"
@@ -7184,7 +7198,7 @@ local function buildSettings(win, host)
     local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor) or nil
     if vendor then
         vendor.gainLabel = rowLabel(vendor, TEXT.vendorGain)
-        grid.prefs.addLabel(section, "game", vendor.gainLabel)
+        grid.prefs.addLabel(section, grid.PANELS_PAGE, vendor.gainLabel)
         vendor.gain = UI.MoneyInput(vendor, {
             width = grid.FORM_CONTROL, height = grid.controlHeight(),
             onMode = grid.moneyMode,

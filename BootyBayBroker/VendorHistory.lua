@@ -2884,8 +2884,9 @@ local TEXT = {
         return BBB.FormatLabel("VENDOR_DOCK_TAB_WORTH_COUNT", "Worth more (%d)", count)
     end,
     settingsTip = function()
-        return BBB.FormatLabel("VENDOR_DOCK_SETTINGS_TIP", "Opens Settings: %s",
-            label("UI_SETTINGS_TAB_GAME", "In game"))
+        local tab = sell.settingsTab() == "sections" and label("UI_SETTINGS_TAB_SECTIONS", "Sections")
+            or label("UI_SETTINGS_TAB_GAME", "In game")
+        return BBB.FormatLabel("VENDOR_DOCK_SETTINGS_TIP", "Opens Settings: %s", tab)
     end,
     sellPress = function() return label("VENDOR_DOCK_SELL_PRESS", "Sell") end,
     -- The bar's whole line while no row is selected: the title alone, no sentence.
@@ -5508,6 +5509,12 @@ function saleBar.switchedOff(owner)
             or "VENDOR_REFUSAL_SALE_UNSUPPORTED"
 end
 
+-- The Settings tab this panel's switches stand on (Preferences.lua's `panel.merchant`).
+function sell.settingsTab()
+    local info = callable(BBB.PreferenceInfo) and BBB:PreferenceInfo("panel.merchant") or nil
+    return type(info) == "table" and info.page or "game"
+end
+
 -- The dock's first row on Retail and WoW Forever: a tab for each list and, at its end, the
 -- press that opens this panel's settings. A tab chosen is this showing's view only; the
 -- stored choice (BBB:VendorDockListsWorthMore) is the tab the dock opens on.
@@ -5521,7 +5528,7 @@ function sell.buildTabs(container, stack, height)
             glyph = "navSettings", size = height, glyphSize = 14,
             point = { "TOPRIGHT", row, "TOPRIGHT", 0, 0 },
             tooltipFn = TEXT.settingsTip,
-            onClick = function() UI.ShowSettings("game") end,
+            onClick = function() UI.ShowSettings(sell.settingsTab(), "panels") end,
         })
     end
     container.tabs = UI.TabBar(row, {

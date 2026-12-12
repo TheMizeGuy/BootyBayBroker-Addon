@@ -883,11 +883,13 @@ end
 -- ── The switch, the command and the page's menu entry ───────────────────────
 
 if F.callable(BBB.RegisterPreference) then
+    local bank = F.callable(BBB.PreferenceInfo) and BBB:PreferenceInfo("panel.bank") or nil
     BBB:RegisterPreference({
-        -- On the bank panel's line, offered with it: the In game tab has no row to spare, the
-        -- loot frame's line no room for a third switch at the shipped window, and a line whose
-        -- words run past the tab's second column would move every switch standing in it.
-        id = F.PREF, page = "game", group = "panels", kind = "toggle", default = false,
+        -- On the bank panel's line and page, offered with it: the loot frame's line has no room
+        -- for a third switch at the shipped window, and a line whose words run past the tab's
+        -- second column would move every switch standing in it.
+        id = F.PREF, page = type(bank) == "table" and bank.page or "game", group = "panels",
+        kind = "toggle", default = false,
         beside = "panel.bank", command = "/bbb step",
         offered = function(self) return self:PreferenceOffered("panel.bank") end,
         read = function() return F.isOpen() end,

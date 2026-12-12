@@ -203,6 +203,10 @@ local TEXT = {
             "Prices from BootyBayBroker Data are not saved, so no item value is kept while they"
             .. " price your items.")
     end,
+    valueBound = function()
+        return label("UI_DASH_VALUE_BOUND",
+            "Bound items count at vendor price, or at their disenchant value where that is known and higher.")
+    end,
     flowTitle = function() return label("UI_DASH_FLOW_TITLE", "Sales and purchases") end,
     sold = function() return label("UI_DASH_SOLD", "Sales") end,
     spent = function() return label("UI_DASH_SPENT", "Purchases") end,
@@ -4956,9 +4960,10 @@ local function valueTooltip(tip)
     end
     local age = valueAgeText(items)
     local notHere = tonumber(items.elsewhere) or 0
-    if age or notHere > 0 then tips.gap(tip) end
+    if age or notHere > 0 or items.rule then tips.gap(tip) end
     if age then tips.note(tip, age) end
     if notHere > 0 then tips.note(tip, notHereText(notHere)) end
+    if items.rule then tips.note(tip, TEXT.valueBound()) end
     return true
 end
 
@@ -5375,15 +5380,16 @@ end
 -- live balance (its series notice trails the money event), the price window, the scan and
 -- policy words, the task list, the kill switches, the local day, the listings past their
 -- end of life, a post not yet read, the roster row the mailbox and the balance are filed
--- on, and whether the account's summaries hold the character playing yet. Every other
--- input sends its own notice, and a delivery or a scan landing marks the page through its
--- listeners (`lay.sourcesMoved`). test_dashboard_view.lua's input guard holds the list
--- against what the model reads.
+-- on, whether the account's summaries hold the character playing yet, and whether it knows
+-- Disenchant. Every other input sends its own notice, and a delivery or a scan landing marks
+-- the page through its listeners (`lay.sourcesMoved`). test_dashboard_view.lua's input guard
+-- holds the list against what the model reads.
 lay.MARKED = { "ledger", "gold", "deadline", "openEnded", "scanAt", "autoscan", "sweeps",
     "unwritten", "standalone", "delivered", "generation", "app", "planStatus",
     "planSequence", "planExpires", "planTasks", "taskSync", "pricesOn", "ledgerOn", "clock",
     "day", "ended", "posted", "roster", "row", "rowGold", "rowGoldAt", "mailGold",
-    "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems", "identity", "coming" }
+    "mailGoldAt", "mailCut", "mail", "ownSummary", "ownItems", "identity", "coming",
+    "disenchant" }
 
 -- The roster row's fields the model reads with no notice of their own, by reading key.
 lay.ROW = { rowGold = "gold", rowGoldAt = "goldAt", mailGold = "mailGold",
@@ -5451,6 +5457,8 @@ function lay.reading(model, out)
     local coming = ask("SaleNoticesComing")
     out.coming = type(coming) == "table" and (tostring(coming.count) .. ":" .. tostring(coming.copper)
         .. ":" .. tostring(coming.nextDue)) or nil
+    -- Learning or dropping Disenchant moves a bound copy's value and sends no notice.
+    out.disenchant = ask("DisenchantKnownState")
     lay.own(out)
     return out
 end

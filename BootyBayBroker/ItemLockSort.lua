@@ -214,9 +214,11 @@ function L.planOne(r, stack, snap, standing, homes, ctx)
     local free = (open(fit) and fit) or (open(plain) and plain) or fit or plain
     -- A held occupant of another item, out of its own home, swaps with the stack whose home it
     -- fills where the swap puts both home, and in full bags wherever it lands: that merges
-    -- nothing and puts one more lock home.
+    -- nothing and puts one more lock home. One of the same item swaps where the swap puts both
+    -- home and the occupant is full, since a drop on a full stack can only swap.
     local mutual = held and held.homeBag == stack.bag and held.homeSlot == stack.slot
-    if (plain == nil or mutual) and held and differs and fromBag and S.takes(fromBag, occupant) then
+    local swaps = differs and (plain == nil or mutual) or mutual and S.full(occupant)
+    if swaps and held and fromBag and S.takes(fromBag, occupant) then
         return { from = from, to = L.pos(occupant), tried = r.guid }
     end
     if free == nil then
@@ -577,8 +579,8 @@ function S.dialogUp()
     return false
 end
 
--- The slot still holds what the plan read, by GUID, and is not in use. An empty target that
--- cannot be read, or that the client says an item stands in, answers false, true.
+-- The slot still holds what the plan read, by GUID and count, and is not in use. An empty target
+-- that cannot be read, or that the client says an item stands in, answers false, true.
 function S.still(position)
     local api = Containers.readApi()
     if api == nil then return false end
@@ -589,6 +591,7 @@ function S.still(position)
         return true
     end
     if record == nil or record.locked then return false end
+    if position.count ~= nil and record.count ~= position.count then return false end
     return L.guidAt(position.bag, position.slot) == position.guid
 end
 
