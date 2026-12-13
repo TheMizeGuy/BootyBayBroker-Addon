@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: Meipath LLC
-## Version: 0.92.0
+## Version: 0.93.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -83,6 +83,8 @@ Actions.lua
 Tooltip.lua
 # Ahead of Bags.lua (test_craft_schematics.lua pins the order).
 CraftSchematics.lua
+DisenchantData_Camelot.lua [AllowLoadGameType camelot]
+Disenchant.lua [AllowLoadGameType camelot]
 Bags.lua
 # Retail and WoW Forever only: other addons' bag windows, the one file that names them, before
 # the files that draw in them.

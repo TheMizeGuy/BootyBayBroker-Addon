@@ -91,9 +91,9 @@ end
 -- absent isBound is unknown, and unknown fails toward BOUND: read as unbound it would
 -- credit soulbound stock as auctionable.
 local function slotFacts(bag, slot)
-    local itemId, count, isBound = BBB.Containers.slotItem(bag, slot)
+    local itemId, count, isBound, noValue, link = BBB.Containers.slotItem(bag, slot)
     if isBound == nil then isBound = true end
-    return itemId, count, isBound
+    return itemId, count, isBound, noValue, link
 end
 
 -- A held-back narrow read is read again once its separation has passed, at most once per
@@ -119,16 +119,22 @@ end
 -- not the containers still answer there.
 local function scanBankIntoCache(self, atClose)
     local items, order = {}, {}
+    local localRows, countSlot
+    if type(self.DashboardBankCounter) == "function" and type(self.CharacterCollectionAllowed) == "function"
+        and self:CharacterCollectionAllowed() then
+        localRows, countSlot = self:DashboardBankCounter()
+    end
     local slotsSeen, kept, scrubbed = 0, 0, 0
     for _, bag in ipairs(BBB.Containers.bankContainersToScan()) do
         local slots = BBB.Containers.numSlots(bag)
         slotsSeen = slotsSeen + slots
         for slot = 1, slots do
-            local rawId, rawCount, bound = slotFacts(bag, slot)
+            local rawId, rawCount, bound, noValue, link = slotFacts(bag, slot)
             local itemId = tonumber(rawId)
             local count = tonumber(rawCount)
             if itemId and count and itemId > 0 and count > 0 then
                 kept = kept + 1
+                if countSlot then countSlot(itemId, count, bound, noValue, link) end
                 local b = items[itemId]
                 if not b then
                     b = { count = 0, unbound = 0 }
@@ -174,6 +180,11 @@ local function scanBankIntoCache(self, atClose)
     -- clockless client; `slots` rides with the rows so the floor can be rebuilt from them.
     state.bankCache = { items = items, order = order, partial = partial,
         slots = slotsSeen, at = self:ServerNow() }
+    -- A close flush can be the last read before the Dashboard's logout snapshot.
+    -- Keep copy identity here, but repaint only when the collector files its counts.
+    if not partial and localRows and type(self.DashboardStoreBank) == "function" then
+        if self:DashboardStoreBank(localRows, state.bankCache.at) then state.bankCopiesChanged = true end
+    end
     -- An installed sweep answers an owed rescan. Cleared only here, below the bails, so a
     -- sweep that read nothing leaves the arm for the deferred timer and the close flush.
     state.bankRescanArmed = false
@@ -523,7 +534,12 @@ function BBB:CaptureInventory()
     -- Under the characters grant the open Dashboard reads this record and stands its own
     -- bag reads down while the bank is open, so the store is what tells it; a capture that
     -- stored the same rows tells it nothing, so an idle page never repaints on the clock.
-    if not sameInventoryRows(previous, entry.inventory)
+    local copiesChanged = state.bankCopiesChanged
+    state.bankCopiesChanged = nil
+    if copiesChanged and type(self.NotifyLedgerHoldings) == "function" then
+        pcall(self.NotifyLedgerHoldings, self)
+    end
+    if (copiesChanged or not sameInventoryRows(previous, entry.inventory))
         and type(self.NotifyDashboardItems) == "function" then
         pcall(self.NotifyDashboardItems, self)
     end

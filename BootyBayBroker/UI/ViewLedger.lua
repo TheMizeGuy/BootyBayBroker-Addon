@@ -1534,7 +1534,14 @@ function view.makeHoldProvider()
             if ok and shown == false then money(pair[2], record[pair[1]]) end
         end
         if record.now ~= nil then
-            if money(TEXT.colNowText, record.now.copper) then write:Age(record.now.age) end
+            if money(TEXT.colNowText, record.now.copper) then
+                if record.now.basis == "vendor" then
+                    write:Text(label("BAG_HOVER_VENDOR", "Vendor"))
+                elseif record.now.basis == "disenchant" then
+                    write:Text(label("BAG_HOVER_DISENCHANT", "Disenchant"))
+                end
+                if record.now.age then write:Age(record.now.age) end
+            end
         elseif record.why == "versions" then
             write:Text(TEXT.holdVersionsText())
         end
@@ -1956,9 +1963,8 @@ function view.paintHoldStrip()
                     sub = TEXT.holdUncostedText(model.uncosted)
                 end
             elseif model ~= nil and key == "worth" then
-                if model.oldest ~= nil then
-                    copper, sub = model.worth, TEXT.holdOldestText(model.oldest)
-                end
+                if model.counted > 0 then copper = model.worth end
+                if model.oldest ~= nil then sub = TEXT.holdOldestText(model.oldest) end
             elseif model ~= nil and model.sales > 0 then
                 -- No sale booked against a purchase on record: the dash, never a zero.
                 copper, sub = model.realised, SUB_TEXT.sales(model.sales)
@@ -3321,6 +3327,15 @@ layoutSection = function()
         pane:Layout()
         return true
     end
+    local list = view.holdShown and view.holdList or view.list
+    local held = view.compactWell
+    if held then
+        local _, full = call(stack, "Width")
+        if held.list ~= list or held.width ~= full or held.height ~= measuredHeight(view.container) then
+            view.compactWell = nil
+            call(held.list, "HoldMoneyTight", false)
+        end
+    end
     -- TWICE AT MOST. The bands are laid out at the width beside the band in hand, and
     -- the reflow is what takes the band or gives it back (`scrollBand = "auto"`): a
     -- pass whose reflow moved it lays the header and every band out again at the new
@@ -3355,13 +3370,18 @@ layoutSection = function()
     if view.holdList ~= nil and slotH ~= nil then
         pcall(view.holdList.SetListSize, view.holdList, width, slotH)
     end
-    -- The bands were fitted to their figures in the form the list drew before this
-    -- pass: where it took its other form and they were written again, they are fitted
-    -- again, once.
-    if view.followNetForm() and not view.refitting then
-        view.refitting = true
+    -- A second form change means the scrollbar and the tile height disagree.
+    -- Hold the whole pane compact at this size and fit it once in that form.
+    local pass = view.refitting or 0
+    if pass == 1 and view.figuresTight ~= nil and view.figuresTight ~= view.listTight() then
+        local _, full = call(stack, "Width")
+        view.compactWell = { list = list, width = full, height = measuredHeight(view.container) }
+        call(list, "HoldMoneyTight", true)
+    end
+    if view.followNetForm() and pass < 2 then
+        view.refitting = pass + 1
         local ok, err = pcall(layoutSection)
-        view.refitting = nil
+        view.refitting = pass > 0 and pass or nil
         if not ok then error(err, 0) end
     end
     return true

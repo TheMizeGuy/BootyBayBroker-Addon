@@ -273,13 +273,12 @@ local function newTally(split, boundRule)
         -- the first one asked (`held.bound`).
         yields = nil,
         total = 0,
-        -- Item id -> true, for every carried item and every priced one.
-        carried = {}, priced = {},
+        -- One entry per id, 1 carried and 2 priced.
+        carried = not split and {} or nil,
         carriedItems = 0, pricedItems = 0,
         -- Item id -> the item-level half of neverListable, asked once per item.
         bindMemo = {},
-        -- Which sources were open at the FIRST valued row; nil until then.
-        openSources = nil,
+        deliveredOpen = nil, scanOpen = nil, peerOpen = nil,
         -- The oldest stamp among the priced figures, or nil.
         oldestAt = nil,
         -- The one quote every row is read into (ItemUnitValue's `into`): no row's quote
@@ -314,8 +313,7 @@ end
 --
 -- On Retail and WoW Forever a copy the slot flags bound counts at what a vendor pays for
 -- it, never at an auction figure, or at what disenchanting it brings where the character
--- holding it knows Disenchant, the dungeon farms document names its material and that is
--- strictly more.
+-- holding it knows Disenchant and the materials are worth strictly more.
 local held = {}
 
 -- Whether a bound copy counts at vendor or disenchant value: where the bag line splits.
@@ -337,29 +335,70 @@ function held.inCombat()
     return ok and BBB.PlainValue(answer) == true
 end
 
--- What disenchanting one of itemId brings at the Item value figure of its material, or nil:
--- the yield FarmDocuments.lua states (absent off WoW Forever), at addon:ItemUnitValue's
--- figure for the material. Then the figure's stamp, the material's quote and its basis. In
--- combat the document is never decoded for the first time: the next walk out of it is.
-function held.disenchant(addon, itemId)
+-- A closed source invalidates the entire walk, even mid-bracket.
+function held.accept(tally, quote)
+    if not quote then return false end
+    if tally.deliveredOpen == nil then
+        tally.deliveredOpen = quote.deliveredOpen == true
+        tally.scanOpen = quote.scanOpen
+        tally.peerOpen = quote.peerOpen
+    end
+    return not ((tally.deliveredOpen and not quote.deliveredOpen)
+        or (tally.scanOpen and not quote.scanOpen) or (tally.peerOpen and not quote.peerOpen))
+end
+
+-- The detailed reader keeps the contributing quotes. A tally reuses its one scratch quote.
+function held.materials(addon, tally, row)
+    local sum, oldest, lead, basis = 0, nil, nil, nil
+    local figures = not tally and {} or nil
+    for i = 3, #row, 2 do
+        local unit, figure, quote = addon:ItemUnitValue(row[i], tally and tally.quote)
+        if tally and not held.accept(tally, quote) then
+            tally.closed = true
+            return nil
+        end
+        if type(unit) == "number" and unit > 0 then
+            sum = sum + unit * row[i + 1]
+            local at = figureStamp(addon, figure, quote)
+            if oldest == nil or (at and at < oldest) then
+                oldest, lead, basis = at, quote, figure
+            end
+            if figures then figures[#figures + 1] = { quote, figure } end
+        elseif figures then
+            figures.partial = true
+        end
+    end
+    return math.floor((sum + 500) / 1000), oldest, lead, basis, figures
+end
+
+-- Keep the measured dungeon yield when the copy's facts are absent.
+function held.measured(addon, tally, itemId)
     local docs = addon.FarmDocuments
     if type(docs) ~= "table" or type(docs.disenchantYield) ~= "function" then return nil end
     local ok, material, units = pcall(docs.disenchantYield, itemId, held.inCombat())
     if not ok or type(material) ~= "number" or type(units) ~= "number" or units <= 0 then
         return nil
     end
-    local unit, figure, quote = addon:ItemUnitValue(material)
+    local unit, figure, quote = addon:ItemUnitValue(material, tally and tally.quote)
+    if tally and not held.accept(tally, quote) then tally.closed = true end
     if type(unit) ~= "number" or unit <= 0 then return nil end
-    local copper = math.floor(units * unit + 1e-6)
-    if copper <= 0 then return nil end
-    return copper, figureStamp(addon, figure, quote), quote, figure
+    return math.floor(units * unit + 1e-6), figureStamp(addon, figure, quote), quote, figure
 end
 
--- One bound copy, given what a vendor pays for it (0 where none buys it or the figure is
--- unread): copper, basis ("vendor" or "disenchant"), the disenchant figure's stamp, quote
--- and basis. The disenchant figure is kept for the walk in tally.yields (false for none).
-function held.bound(addon, tally, itemId, vendor, disenchants)
-    if disenchants == true then
+function held.bound(addon, tally, itemId, vendor, disenchants, link)
+    if disenchants ~= true then return vendor, "vendor" end
+    local row, pending
+    if type(addon.DisenchantBracket) == "function" then
+        row, pending = addon:DisenchantBracket(itemId, link)
+    end
+    if pending and tally then tally.pending = true end
+    if row == false then
+        return vendor, "vendor", nil, nil, nil, nil, pending
+    end
+    local copper, at, quote, basis, figures
+    if row then
+        copper, at, quote, basis, figures = held.materials(addon, tally, row)
+    elseif tally then
         local yields = tally.yields
         if yields == nil then
             yields = {}
@@ -367,15 +406,18 @@ function held.bound(addon, tally, itemId, vendor, disenchants)
         end
         local memo = yields[itemId]
         if memo == nil then
-            local copper, at, quote, figure = held.disenchant(addon, itemId)
-            memo = copper and { copper, at, quote, figure } or false
-            yields[itemId] = memo
+            copper, at = held.measured(addon, tally, itemId)
+            yields[itemId] = copper and { copper, at } or false
+        elseif memo then
+            copper, at = memo[1], memo[2]
         end
-        if memo and memo[1] > vendor then
-            return memo[1], "disenchant", memo[2], memo[3], memo[4]
-        end
+    else
+        copper, at, quote, basis = held.measured(addon, nil, itemId)
     end
-    return vendor, "vendor", nil, nil, nil
+    if copper and copper > vendor then
+        return copper, "disenchant", at, quote, basis, figures, pending
+    end
+    return vendor, "vendor", nil, nil, nil, nil, pending
 end
 
 -- Whether the last split walk met a vendor value the client had not cached; Blizzard's
@@ -413,8 +455,10 @@ local function tallySplit(addon, tally, itemId, count, isBound, bag, slot, noVal
         if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
     else
         local copper, kind, at = vendor, "vendor", nil
-        if not listable then
-            copper, kind, at = held.bound(addon, tally, itemId, vendor, disenchants)
+        if not listable and isBound == true then
+            copper, kind, at = held.bound(addon, tally, itemId, vendor, disenchants, link)
+            if tally.pending then walkMetUnread = true end
+            if tally.closed then return false end
         end
         if kind == "disenchant" then
             split.disenchant = split.disenchant + copper * count
@@ -459,18 +503,8 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
                         disenchants)
     local variant = stackPriceVariant(addon, itemId, link)
     local unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote, variant)
-    if not quote then return false end
+    if not held.accept(tally, quote) then return false end
     local countKey = quote.variantExact and itemId * 100000 + variant or itemId
-    local open = tally.openSources
-    if open == nil then
-        tally.openSources = { delivered = quote.deliveredOpen, scanned = quote.scanOpen,
-            peer = quote.peerOpen }
-    elseif (open.delivered and not quote.deliveredOpen)
-        or (open.scanned and not quote.scanOpen)
-        or (open.peer and not quote.peerOpen)
-    then
-        return false
-    end
     if tally.split then
         return tallySplit(addon, tally, itemId, count, isBound, bag, slot, noValue, link,
             unit, basis, quote, countKey, variant ~= nil and quote.variantExact ~= true,
@@ -478,12 +512,13 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
     end
     if tally.boundRule and isBound == true then
         local vendor = noValue ~= true and vendorUnit(addon, itemId, link) or 0
-        local copper, _, at = held.bound(addon, tally, itemId, vendor, disenchants)
+        local copper, _, at = held.bound(addon, tally, itemId, vendor, disenchants, link)
+        if tally.closed then return false end
         if copper > 0 then
             tally.total = tally.total + copper * count
             if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
             if not tally.carried[countKey] then
-                tally.carried[countKey] = true
+                tally.carried[countKey] = 1
                 tally.carriedItems = tally.carriedItems + 1
             end
         end
@@ -494,13 +529,14 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
     local counts
     if type(unit) == "number" and unit > 0 then
         tally.total = tally.total + unit * count
-        if not tally.priced[countKey] then
-            tally.priced[countKey] = true
+        if tally.carried[countKey] ~= 2 then
+            if not tally.carried[countKey] then tally.carriedItems = tally.carriedItems + 1 end
+            tally.carried[countKey] = 2
             tally.pricedItems = tally.pricedItems + 1
         end
         local at = figureStamp(addon, basis, quote)
         if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
-        counts = true
+        return true
     else
         counts = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
         if counts and tally.boundRule and not tally.lacking[countKey] then
@@ -509,7 +545,7 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot, noValue
         end
     end
     if counts and not tally.carried[countKey] then
-        tally.carried[countKey] = true
+        tally.carried[countKey] = 1
         tally.carriedItems = tally.carriedItems + 1
     end
     return true
@@ -550,7 +586,7 @@ local function canValue(addon)
         and type(addon.FormatMoney) == "function"
 end
 
---- Value counted rows `{ itemId, count, isBound?, disenchants?, bag?, slot? }`: answers
+--- Value rows `{ itemId, count, isBound?, disenchants?, bag?, slot?, link?, noValue? }`: answers
 --- `total, unpriced, counted` (copper, distinct items no open source priced, distinct items
 --- counted), or nil when no source is open or one that was open at the first row has
 --- closed. A row may be a total up to MAX_VALUED_COUNT; `bag` and `slot` only identify a
@@ -570,7 +606,8 @@ function BBB:ValueItemCounts(counts)
                     count = math.floor(count)
                     if count >= 1 and count <= MAX_VALUED_COUNT then
                         if not tallyRow(self, tally, itemId, count, row.isBound,
-                            row.bag, row.slot, nil, nil, row.disenchants == true) then
+                            row.bag, row.slot, row.noValue, row.isBound and row.link or nil,
+                            row.disenchants == true) then
                             return nil
                         end
                     end
@@ -591,20 +628,18 @@ end
 
 --- What one held copy counts for. Where the rule is in force and isBound == true: the larger
 --- of what a vendor pays and its disenchant value: copper (0 where neither), basis "vendor"
---- or "disenchant", the material's quote (nil for vendor), unread (true while the client has
---- not cached the vendor figure, counted as 0), and the material's own basis. Every other
---- copy: BBB:ItemUnitValue(itemId)'s three answers, untouched. nil for an unreadable id.
-function BBB:HeldCopyValue(itemId, isBound, disenchants)
+--- or "disenchant", oldest quote, pending item data, quote basis and contributing figures.
+--- An unbound copy keeps BBB:ItemUnitValue(itemId)'s answers.
+function BBB:HeldCopyValue(itemId, isBound, disenchants, link, noValue)
     local id = valuedItemId(itemId)
     if id == nil then return nil end
     if isBound ~= true or not held.rule(self) then return self:ItemUnitValue(id) end
-    local ok, copper, basis, quote, unread, figure = pcall(function()
-        local vendor = vendorUnit(self, id)
-        local value, kind, _, led, ledBasis = held.bound(self, {}, id, vendor or 0, disenchants)
-        return value, kind, led, vendor == nil, ledBasis
-    end)
+    local vendor
+    if noValue == true then vendor = 0 else vendor = vendorUnit(self, id, BBB.PlainValue(link)) end
+    local ok, copper, basis, _, quote, figure, figures, pending =
+        pcall(held.bound, self, nil, id, vendor or 0, disenchants, link)
     if not ok then return nil end
-    return copper, basis, quote, unread, figure
+    return copper, basis, quote, vendor == nil or pending == true, figure, figures
 end
 
 -- The whole carried total, unpriced items and carried items, or nil when no source is

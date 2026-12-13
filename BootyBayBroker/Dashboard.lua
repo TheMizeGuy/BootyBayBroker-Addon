@@ -145,9 +145,9 @@ end
 local function answer(name, ...)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
-    local ok, a, b, c, d, e = pcall(fn, BBB, ...)
+    local ok, a, b, c, d, e, f = pcall(fn, BBB, ...)
     if not ok then return nil end
-    return a, b, c, d, e
+    return a, b, c, d, e, f
 end
 
 local function serverNow()
@@ -343,10 +343,59 @@ end
 
 -- ── Reading the four places an item can be ──────────────────────────────────
 
--- Walk a list of containers into counted rows, one per item and bind state: `{ itemId,
--- count, bound }`, `bound` true for the stacks the slot flags bound, so an item held both
--- ways is two rows. Answers nil for a read that saw no slot at all, which is the client
--- not answering rather than an empty bag.
+-- Keep only the numeric item string. A display name or a snapshot delimiter must not travel.
+local function copyLink(id, link)
+    if type(link) ~= "string" or #link > 1024 then return nil end
+    local item = link:match("item:([^|]+)")
+    if item and #item <= 256 and item:match("^[%d:%-]+$") and tonumber(item:match("^%d+")) == id then
+        return "item:" .. item
+    end
+end
+
+-- Inventory feeds this same counter while it owns the bank walk. Only the local
+-- snapshot keeps copy details, never the roster's four-cell upload rows.
+local function countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink)
+    local id = itemIdOf(BBB.PlainValue(rawId))
+    local count = countOf(BBB.PlainValue(rawCount), 10000)
+    if not id or not count then return end
+    if (not rawequal(isBound, nil) and BBB.PlainValue(isBound) == nil)
+        or (not rawequal(noValue, nil) and BBB.PlainValue(noValue) == nil) then return end
+    local bound = isBound == true
+    local keep = bound and type(BBB.HeldCopyRule) == "function" and BBB:HeldCopyRule()
+    local link = keep and copyLink(id, rawLink) or nil
+    local unsold = keep and noValue == true or nil
+    local key = id * 2 + (bound and 1 or 0)
+    if link or unsold then key = key .. (unsold and "!" or ":") .. (link or "") end
+    local row = byId[key]
+    if row == nil then
+        if #order >= MAX_PART_ROWS then return end
+        row = { id, 0, bound, link, unsold }
+        byId[key] = row
+        order[#order + 1] = row
+    end
+    row[2] = math.min(row[2] + count, MAX_COUNT)
+end
+
+function BBB:DashboardBankCounter()
+    if type(self.HeldCopyRule) ~= "function" or not self:HeldCopyRule() then return nil end
+    local rows, byId = {}, {}
+    return rows, function(...) countSlot(byId, rows, ...) end
+end
+
+function BBB:DashboardStoreBank(rows, at)
+    local s = claimSession()
+    if not s then return false end
+    local previous = s.bank and s.bank.rows
+    s.bank = { rows = rows, at = at }
+    if not previous or #previous ~= #rows then return true end
+    for i, row in ipairs(rows) do
+        for j = 1, 5 do
+            if previous[i][j] ~= row[j] then return true end
+        end
+    end
+    return false
+end
+
 local function walkContainers(list)
     local containers = BBB.Containers
     if type(containers) ~= "table" or type(containers.numSlots) ~= "function"
@@ -361,24 +410,8 @@ local function walkContainers(list)
         if slots > 400 then slots = 400 end
         seen = seen + slots
         for slot = 1, math.floor(slots) do
-            local ok, rawId, rawCount, isBound = pcall(containers.slotItem, bag, slot)
-            local id = ok and itemIdOf(rawId) or nil
-            local count = ok and countOf(rawCount, 10000) or nil
-            if id and count then
-                local bound = isBound == true
-                local key = id * 2 + (bound and 1 or 0)
-                local row = byId[key]
-                if row == nil then
-                    if #order < MAX_PART_ROWS then
-                        row = { id, 0, bound }
-                        byId[key] = row
-                        order[#order + 1] = row
-                    end
-                end
-                if row ~= nil then
-                    row[2] = math.min(row[2] + count, MAX_COUNT)
-                end
-            end
+            local ok, rawId, rawCount, isBound, noValue, rawLink = pcall(containers.slotItem, bag, slot)
+            if ok then countSlot(byId, order, rawId, rawCount, isBound, noValue, rawLink) end
         end
     end
     if seen == 0 then return nil end
@@ -609,7 +642,11 @@ local function packRow(part, row)
     elseif part == "mail" then
         return enc(row[1]) .. "," .. enc(row[2])
     end
-    return enc(row[1]) .. "," .. enc(row[2]) .. (row[3] and ",1" or "")
+    local cell = enc(row[1]) .. "," .. enc(row[2]) .. (row[3] and ",1" or "")
+    if row[3] and (row[4] or row[5]) then
+        return cell .. "," .. (copyLink(row[1], row[4]) or "") .. (row[5] and ",1" or "")
+    end
+    return cell
 end
 
 local function packPart(part, reading, budget)
@@ -688,7 +725,9 @@ local function unpackPart(part, head, payload)
                 elseif part == "mail" then
                     rows[#rows + 1] = { id, count }
                 else
-                    rows[#rows + 1] = { id, count, f[3] == "1" }
+                    local bound = f[3] == "1"
+                    rows[#rows + 1] = { id, count, bound, bound and copyLink(id, f[4]) or nil,
+                        bound and f[5] == "1" or nil }
                 end
             end
         end
@@ -2186,7 +2225,7 @@ function BBB:DashboardHeldCounts()
     local parts = characterParts({ key = key, current = true,
         roster = type(entry) == "table" and entry or nil })
     if parts.bags == nil and parts.bank == nil then return nil end
-    local counts, away = {}, {}
+    local counts, away, bound = {}, {}, {}
     for _, pair in ipairs({ { counts, parts.bags }, { counts, parts.bank },
         { away, parts.auctions }, { away, parts.mail } }) do
         local into = pair[1]
@@ -2194,10 +2233,15 @@ function BBB:DashboardHeldCounts()
             local id, n = row[1], row[2]
             if id ~= nil and type(n) == "number" then
                 into[id] = math.min((into[id] or 0) + n, MAX_COUNT)
+                if into == counts and row[3] == true then
+                    local copies = bound[id] or {}
+                    copies[#copies + 1] = row
+                    bound[id] = copies
+                end
             end
         end
     end
-    return counts, parts.bank ~= nil, away, parts.mail and parts.mail.at or nil
+    return counts, parts.bank ~= nil, away, parts.mail and parts.mail.at or nil, bound
 end
 
 -- The rows one part contributes to a value: `{ itemId, count, isBound, disenchants, key }`,
@@ -2206,17 +2250,19 @@ local function partCounts(part, reading, into, knows)
     for _, row in ipairs(reading.rows or {}) do
         -- A listing or a mailed item is tradeable by construction.
         local bound = (part == "bags" or part == "bank") and row[3] == true
+        local key = row[1] * 4 + (bound and (knows and 2 or 1) or 0)
+        if bound and (row[4] or row[5]) then
+            key = key .. (row[5] and "!" or ":") .. (row[4] or "")
+        end
         into[#into + 1] = {
             itemId = row[1], count = row[2], isBound = bound or nil,
-            disenchants = bound and knows or nil,
-            key = row[1] * 4 + (bound and (knows and 2 or 1) or 0),
+            disenchants = bound and knows or nil, key = key,
+            link = bound and row[4] or nil, noValue = bound and row[5] or nil,
         }
     end
 end
 
--- Rows merged across parts and characters: `entries`, one a key, each valued on its own,
--- and `items`, one an item id, its count summed; `counts()` the entries as
--- BBB:ValueItemCounts rows.
+-- The entries are ValueItemCounts rows. Only the ranking sums by item id.
 local function mergeHeld()
     local merge = { entries = {}, items = {}, byKey = {}, byId = {} }
     function merge.add(rows)
@@ -2224,7 +2270,7 @@ local function mergeHeld()
             local entry = merge.byKey[row.key]
             if entry == nil then
                 entry = { itemId = row.itemId, count = 0, isBound = row.isBound,
-                    disenchants = row.disenchants, key = row.key }
+                    disenchants = row.disenchants, key = row.key, link = row.link, noValue = row.noValue }
                 merge.byKey[row.key] = entry
                 merge.entries[#merge.entries + 1] = entry
             end
@@ -2237,14 +2283,6 @@ local function mergeHeld()
             end
             item.count = math.min(item.count + row.count, MAX_COUNT)
         end
-    end
-    function merge.counts()
-        local out = {}
-        for i, entry in ipairs(merge.entries) do
-            out[i] = { itemId = entry.itemId, count = entry.count, isBound = entry.isBound,
-                disenchants = entry.disenchants }
-        end
-        return out
     end
     return merge
 end
@@ -2368,11 +2406,13 @@ local function itemsBlock(chars)
                         end
                     end
                     if reading.partial then info.partial = true end
-                    partRows[part] = partRows[part] or {}
-                    partCounts(part, reading, partRows[part], knows)
-                    local own = {}
+                    local shared, own = partRows[part] or {}, {}
+                    partRows[part] = shared
                     partCounts(part, reading, own, knows)
-                    for _, row in ipairs(own) do mine[#mine + 1] = row end
+                    for _, row in ipairs(own) do
+                        mine[#mine + 1] = row
+                        shared[#shared + 1] = row
+                    end
                     charParts[c.key] = charParts[c.key] or {}
                     charParts[c.key][part] = own
                 end
@@ -2403,7 +2443,7 @@ local function itemsBlock(chars)
         block.state = "elsewhere"
         return block
     end
-    local total, unpriced, counted = valueOf(merge.counts())
+    local total, unpriced, counted = valueOf(merge.entries)
     if type(total) ~= "number" then
         block.state = "closed"
         -- A realm with no price source at all (Classic Era in China) is a different
@@ -2424,21 +2464,31 @@ local function itemsBlock(chars)
     local unread = {}
     valueWatch.unread = unread
     for _, entry in ipairs(merge.entries) do
-        local copper, basis, quote, notRead, figure =
-            answer("HeldCopyValue", entry.itemId, entry.isBound, entry.disenchants)
+        local copper, basis, quote, notRead, figure, materials =
+            answer("HeldCopyValue", entry.itemId, entry.isBound, entry.disenchants, entry.link, entry.noValue)
         entry.basis = basis
         if notRead == true then unread[entry.itemId] = true end
         if type(copper) == "number" and copper > 0 then
             unit[entry.key] = copper
             quote = quote ~= nil and valuedQuote(quote, figure or basis) or nil
             quotes[entry.key] = quote
-            if quote ~= nil then valued[#valued + 1] = quote end
+            if materials then
+                entry.materials = {}
+                for _, pair in ipairs(materials) do
+                    local used = valuedQuote(pair[1], pair[2])
+                    valued[#valued + 1] = used
+                    entry.materials[#entry.materials + 1] = used
+                end
+                if materials.partial then block.partialMaterials = true end
+            elseif quote ~= nil then
+                valued[#valued + 1] = quote
+            end
             entry.value = copper * entry.count
             local item = merge.byId[entry.itemId]
             item.value = (item.value or 0) + entry.value
             local lead = item.lead
             if lead == nil or entry.value > lead.value
-                or (entry.value == lead.value and entry.key < lead.key) then
+                or (entry.value == lead.value and tostring(entry.key) < tostring(lead.key)) then
                 item.lead = entry
             end
         end
@@ -2485,7 +2535,12 @@ local function itemsBlock(chars)
             local quote = quotes[row.key]
             if quote ~= nil and not seen[row.key] then
                 seen[row.key] = true
-                out[#out + 1] = quote
+                local materials = merge.byKey[row.key].materials
+                if materials then
+                    for _, used in ipairs(materials) do out[#out + 1] = used end
+                else
+                    out[#out + 1] = quote
+                end
             end
         end
         return out
@@ -2630,7 +2685,7 @@ local function ownValue()
         end
     end
     if not any then return nil end
-    local counts = merge.counts()
+    local counts = merge.entries
     local total, unpriced
     if #counts == 0 then
         local _, _, open = answer("PriceSurfaceExpiresAt")
@@ -2644,8 +2699,14 @@ local function ownValue()
     -- refuses the sample, a bound copy's unused auction figure does not.
     if answer("PackagedPricesOpen") == true then
         for _, held in ipairs(merge.entries) do
-            local copper, basis, quote, _, figure =
-                answer("HeldCopyValue", held.itemId, held.isBound, held.disenchants)
+            local copper, basis, quote, _, figure, materials =
+                answer("HeldCopyValue", held.itemId, held.isBound, held.disenchants, held.link, held.noValue)
+            if materials then
+                for _, pair in ipairs(materials) do
+                    local used = valuedQuote(pair[1], pair[2])
+                    if used.packaged and not used.fromScan then return nil end
+                end
+            end
             local led = type(copper) == "number" and copper > 0 and quote ~= nil
                 and valuedQuote(quote, figure or basis) or nil
             if type(led) == "table" and led.packaged == true and not led.fromScan then return nil end

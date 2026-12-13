@@ -1,11 +1,11 @@
 -- LedgerHoldings.lua — the Ledger's Holdings view on Retail and WoW Forever: each item this
 -- character bought at the auction house and still carries or banks, what the units on record
--- cost on average (Ledger.lua's BBB:LedgerCostBasis), what one brings at auction now after the
--- house's cut, and the gain between the two. `_Mainline.toc` alone lists this file.
+-- cost on average (Ledger.lua's BBB:LedgerCostBasis), what one brings now and the gain
+-- between the two. `_Mainline.toc` alone lists this file.
 --
 -- It moves nothing, saves nothing and decides nothing: the Ledger's view draws what it answers
--- and nothing else reads it. It reads prices only through BBB:StackSaleFigures, on the player's
--- own sources, and asks none with the price lane switched off. The held counts are the
+-- and nothing else reads it. It reads prices through StackSaleFigures and HeldCopyValue
+-- and asks none with the price lane switched off. The held counts are the
 -- Dashboard's (BBB:DashboardHeldCounts): the carried bags and the last bank reading.
 
 local _, BBB = ...
@@ -20,9 +20,9 @@ function H.callable(value) return type(value) == "function" end
 function H.read(name, ...)
     local fn = BBB[name]
     if not H.callable(fn) then return nil end
-    local ok, a, b, c, d = pcall(fn, BBB, ...)
+    local ok, a, b, c, d, e = pcall(fn, BBB, ...)
     if not ok then return nil end
-    return a, b, c, d
+    return a, b, c, d, e
 end
 
 -- What one unit brings at auction after the cut, with its source and age, or nil and why: the
@@ -52,6 +52,37 @@ function H.figure(itemId, memo)
     return figure, why
 end
 
+-- Cost records name no individual copies. Use the held mix for the costed share,
+-- rounding the share only once even when the displayed mean needs rounding too.
+function H.heldFigure(id, held, copies, memo)
+    if not copies then return H.figure(id, memo) end
+    local left, total, basis, at, age = held, 0, nil, nil, nil
+    for _, row in ipairs(copies) do
+        local unit, kind, quote, unread, figure =
+            H.read("HeldCopyValue", id, true, memo.knows, row[4], row[5])
+        if unread then
+            H.pending[id] = true
+            return nil
+        end
+        if type(unit) ~= "number" then return nil end
+        total, left = total + unit * row[2], left - row[2]
+        if basis == nil then basis = kind elseif basis ~= kind then basis = "mixed" end
+        if kind == "disenchant" then
+            local stamp = H.read("QuoteFigureStamp", quote, figure)
+            if at == nil or (stamp and stamp < at) then
+                at, age = stamp, H.read("PriceAgeText", quote, figure, true, true)
+            end
+        end
+    end
+    if left > 0 then
+        local auction, why = H.figure(id, memo)
+        if not auction then return nil, why end
+        total, basis = total + left * auction.copper, "mixed"
+        if at == nil or (auction.at and auction.at < at) then at, age = auction.at, auction.age end
+    end
+    return { copper = math.floor(total / held + 0.5), total = total, basis = basis, at = at, age = age }
+end
+
 --- The Holdings view: `{ rows = { row }, invested, worth, counted, leftOut, leftOutGain,
 --- realised, sales, unmatched, uncosted, oldest, bankRead, pricesOff }`, or nil where the Ledger
 --- cannot be read. A row is `{ itemId, itemName, held, costed, uncosted, average, invested,
@@ -70,7 +101,8 @@ end
 --- them.
 function BBB:LedgerHoldings()
     if BBB.LEDGER_HOLDINGS_ENABLED == false then return nil end
-    local counts, bankRead, away, mailAt = H.read("DashboardHeldCounts")
+    H.pending = {}
+    local counts, bankRead, away, mailAt, bound = H.read("DashboardHeldCounts")
     local basis = H.read("LedgerCostBasis", tonumber(mailAt) or 0)
     if type(basis) ~= "table" or type(basis.items) ~= "table" then return nil end
     if type(away) ~= "table" then away = {} end
@@ -81,6 +113,9 @@ function BBB:LedgerHoldings()
         unmatched = basis.unmatched or 0, uncosted = 0, bankRead = bankRead == true,
         pricesOff = pricesOff }
     local memo, oldest = { figures = {}, why = {} }, nil
+    if not pricesOff and bound and next(bound) then
+        memo.knows = H.read("DisenchantKnownState") == "known"
+    end
     for id, item in pairs(basis.items) do
         local held = type(counts) == "table" and tonumber(counts[id]) or 0
         if item.auction and held > 0 then
@@ -100,12 +135,18 @@ function BBB:LedgerHoldings()
                 row.unrecorded = gap - explained
                 row.withheld = row.unrecorded * 3 > item.units
             end
-            if not pricesOff then row.now, row.why = H.figure(id, memo) end
+            if not pricesOff then row.now, row.why = H.heldFigure(id, held, bound and bound[id], memo) end
             local now = row.now
             if now ~= nil and row.invested ~= nil and not row.withheld then
-                row.gain = now.copper * costed - row.invested
+                local worth = now.copper * costed
+                if now.total then
+                    local remainder = now.total % held
+                    worth = math.floor(now.total / held) * costed
+                        + math.floor((remainder * costed + math.floor(held / 2)) / held)
+                end
+                row.gain = worth - row.invested
                 model.invested = model.invested + row.invested
-                model.worth = model.worth + now.copper * costed
+                model.worth = model.worth + worth
                 model.counted = model.counted + 1
                 local older = now.at ~= nil and (oldest == nil or oldest.at == nil
                     or now.at < oldest.at)
@@ -129,7 +170,8 @@ end
 
 -- A private frame: a Holdings view on screen is drawn again when the bags or the bank move
 -- (BBB:NotifyLedgerHoldings, which does nothing while another view shows).
-H.EVENTS = { "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED" }
+H.EVENTS = { "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "PLAYERBANKSLOTS_CHANGED",
+    "GET_ITEM_INFO_RECEIVED" }
 
 function H.start()
     local create = rawget(_G, "CreateFrame")
@@ -138,7 +180,15 @@ function H.start()
     if not ok or type(frame) ~= "table" or not H.callable(frame.RegisterEvent) then return end
     for _, event in ipairs(H.EVENTS) do pcall(frame.RegisterEvent, frame, event) end
     if H.callable(frame.SetScript) then
-        pcall(frame.SetScript, frame, "OnEvent", function() H.read("NotifyLedgerHoldings") end)
+        pcall(frame.SetScript, frame, "OnEvent", function(_, event, itemId, success)
+            if event == "GET_ITEM_INFO_RECEIVED" then
+                local id = BBB.PlainValue(itemId)
+                if not H.pending or not id or not H.pending[id] then return end
+                H.pending[id] = nil
+                if BBB.PlainValue(success) ~= true then return end
+            end
+            H.read("NotifyLedgerHoldings")
+        end)
     end
 end
 
