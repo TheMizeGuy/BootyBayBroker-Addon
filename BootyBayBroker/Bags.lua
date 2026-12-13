@@ -268,9 +268,10 @@ local function newTally(split, boundRule)
         -- Where one total counts a bound copy as the bag line does (`held`): the items an
         -- unbound copy of which no source prices and could be listed.
         boundRule = boundRule or nil,
-        lacking = {}, lackingItems = 0,
-        -- Item id -> a bound copy's disenchant figure for the walk (false for none).
-        yields = {},
+        lacking = boundRule and {} or nil, lackingItems = 0,
+        -- Item id -> a bound copy's disenchant figure for the walk (false for none), made at
+        -- the first one asked (`held.bound`).
+        yields = nil,
         total = 0,
         -- Item id -> true, for every carried item and every priced one.
         carried = {}, priced = {},
@@ -359,11 +360,16 @@ end
 -- and basis. The disenchant figure is kept for the walk in tally.yields (false for none).
 function held.bound(addon, tally, itemId, vendor, disenchants)
     if disenchants == true then
-        local memo = tally.yields[itemId]
+        local yields = tally.yields
+        if yields == nil then
+            yields = {}
+            tally.yields = yields
+        end
+        local memo = yields[itemId]
         if memo == nil then
             local copper, at, quote, figure = held.disenchant(addon, itemId)
             memo = copper and { copper, at, quote, figure } or false
-            tally.yields[itemId] = memo
+            yields[itemId] = memo
         end
         if memo and memo[1] > vendor then
             return memo[1], "disenchant", memo[2], memo[3], memo[4]
@@ -594,8 +600,7 @@ function BBB:HeldCopyValue(itemId, isBound, disenchants)
     if isBound ~= true or not held.rule(self) then return self:ItemUnitValue(id) end
     local ok, copper, basis, quote, unread, figure = pcall(function()
         local vendor = vendorUnit(self, id)
-        local value, kind, _, led, ledBasis = held.bound(self, { yields = {} }, id, vendor or 0,
-            disenchants)
+        local value, kind, _, led, ledBasis = held.bound(self, {}, id, vendor or 0, disenchants)
         return value, kind, led, vendor == nil, ledBasis
     end)
     if not ok then return nil end
@@ -614,8 +619,9 @@ local function carriedValue(addon)
     if type(containers) ~= "table" then return nil end
     local numSlots, slotItem = containers.numSlots, containers.slotItem
     if type(numSlots) ~= "function" or type(slotItem) ~= "function" then return nil end
-    local tally = newTally(held.rule(addon))
-    local disenchants = held.selfDisenchants(addon)
+    local rule = held.rule(addon)
+    local tally = newTally(rule)
+    local disenchants = rule and held.selfDisenchants(addon)
     walkMetUnread = false
     for _, bag in ipairs(bagsToScan()) do
         local slots = tonumber(BBB.PlainValue(numSlots(bag))) or 0

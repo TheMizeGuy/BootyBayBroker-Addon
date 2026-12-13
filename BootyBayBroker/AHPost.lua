@@ -5234,12 +5234,22 @@ function steps.skipOffer(self, action, snap)
     return nil
 end
 
+-- How old the min buyout under a waiting bag row may be (steps.heldUnderMin): BootyBayBroker
+-- Data's own figure, which the player's sweep does not lead, its daily file's cycle; any
+-- other the held verdict's bound. The lane's quote already leaves another player's scan out.
+function steps.heldMaxAge(quote)
+    if quote.packaged == true and quote.fromScan ~= true then
+        return tonumber(BBB.HELD_VERDICT_DATA_MAX_AGE_SECONDS)
+    end
+    return tonumber(BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+end
+
 -- A bag row waiting for its search whose quoted min buyout, undercut, would price under
 -- its min price: `{ lowestCopper, minCopper, vendorCopper, vendorSilver, quote }` (the
 -- vendor's two as steps.vendorOver and steps.vendorSilver answer them), for display only,
--- and only while that figure is within HELD_VERDICT_MAX_AGE_SECONDS. Never where this
--- visit's owned read is missing or shows the item listed: the delivered min buyout may be
--- the player's own listing, which the live reading leaves out.
+-- and only while that figure is no older than its source allows (steps.heldMaxAge). Never
+-- where this visit's owned read is missing or shows the item listed: the delivered min
+-- buyout may be the player's own listing, which the live reading leaves out.
 function steps.heldUnderMin(self, row)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or not isLocalUid(row.taskUid) or not steps.retailOrForever(self)
@@ -5251,7 +5261,7 @@ function steps.heldUnderMin(self, row)
     if lowest == nil then return nil end
     local at = callable(self.QuoteFigureStamp) and self:QuoteFigureStamp(quote) or nil
     local now = callable(self.ServerNow) and self:ServerNow() or nil
-    local maxAge = tonumber(BBB.HELD_VERDICT_MAX_AGE_SECONDS)
+    local maxAge = steps.heldMaxAge(quote)
     if type(at) ~= "number" or type(now) ~= "number" or not maxAge or now - at > maxAge then
         return nil
     end
