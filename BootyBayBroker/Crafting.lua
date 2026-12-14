@@ -2243,15 +2243,17 @@ function PANE.layNames(rows, stepper, lineWidth)
     if width > PANE.NAME_MAX then width = PANE.NAME_MAX end
     -- The money column as wide as the widest figure it holds now, never over the worst
     -- case it reserves: the sources after it keep the rest. With no figure, the 120 it had.
-    local valueWidth, most = 0, 0
+    local valueWidth, most, editable = 0, 0, false
     for _, row in ipairs(rows) do
         local value = row.value
+        if row.type and call(row.type, "IsShown") then editable = true end
         if not row.spans and value ~= nil and callable(UI.TextWidth) then
             local need = math.ceil(UI.TextWidth(value, 0)) + PANE.COLUMN_GAP
             if need > most then most = need end
         end
     end
     if most <= PANE.COLUMN_GAP then most = 120 end
+    if editable then most = math.max(most, view.hitFloor()) end
     width = PANE.keepSources(rows, width, most, lineWidth)
     for _, row in ipairs(rows) do
         local line = row.line
@@ -4856,7 +4858,10 @@ local function queueQtyMax()
 end
 
 function view.setBomSelected(self, key)
-    if bomSelection.key ~= key then bomCraft.qty = 1 end
+    if bomSelection.key ~= key then
+        view.finishRecipeQuantity(true)
+        bomCraft.qty = 1
+    end
     bomSelection.key = key
     return true
 end
@@ -4882,6 +4887,36 @@ function BBB:SetCraftBomQty(value)
     if wanted > ceiling then wanted = ceiling end
     bomCraft.qty = wanted
     return bomCraft.qty
+end
+
+function view.recipeEditReason()
+    if view.bomDraft == false then return BBB:CraftQueueRefusalText("qty_invalid") end
+    return label("SHOP_BUY_DRAFT", "Press Enter to save your changes first.")
+end
+
+function view.finishRecipeQuantity(discard)
+    local stepper = view.bomStepper
+    local box = stepper and stepper.box
+    if not call(box, "HasFocus") then return true end
+    if discard then
+        view.bomDraft = nil
+        stepper:SetValue(bomCraft.qty, true)
+    elseif view.bomDraft == false then
+        return false
+    end
+    call(box, "ClearFocus")
+    return true
+end
+
+function view.recipeTyped(box, userInput)
+    if userInput == false or not call(box, "HasFocus") or not bomSelection.key then return end
+    local n = tonumber(box:GetContents())
+    if not n or n ~= math.floor(n) or n < 1 or n > queueQtyMax() then n = false end
+    if n == bomCraft.qty then n = nil end
+    if n == view.bomDraft then return end
+    view.bomDraft = n
+    if n ~= nil then standDownLane(BBB, "recipes", "guided", view.recipeEditReason) end
+    scheduleRefresh()
 end
 
 -- How many ONE Craft press makes for `row` at quantity `qty`: the quantity, bounded
@@ -5012,7 +5047,7 @@ function BBB:CraftBomShopArmable(rows)
     local row = bomSelectedRow(self, rows)
     if row == nil or not row.readable then return false end
     if not callable(self.CraftShopShortfall) then return false end
-    return #rowShortfall(self, row, bomCraft.qty) > 0
+    return #rowShortfall(self, row, view.bomDraft or bomCraft.qty) > 0
 end
 
 -- Open the Shopping section on the list the crafting menu just wrote, selecting the
@@ -5081,6 +5116,7 @@ end
 --- writes the player's own list and nothing else: no auction-house query, no task,
 --- no receipt, no hardware event. Answers whether it added or already had it.
 function BBB:CraftBomShopThis()
+    if not view.finishRecipeQuantity() then return false end
     -- Priced as the pane is, so a material its cost made is shopped as its maker's.
     local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis) or nil
     local rows = self:CraftBomRows(nil, memo)
@@ -5107,6 +5143,7 @@ end
 --- happens, so there is nothing to confirm. Answers the row's new quantity, or nil
 --- and the refusal's sentence, which the tab shows.
 function BBB:CraftBomQueueThis()
+    if not view.finishRecipeQuantity() then return nil end
     local rows = self:CraftBomRows()
     local row = bomSelectedRow(self, rows)
     if row == nil or not callable(self.CraftQueueAdd) then return nil end
@@ -6158,9 +6195,6 @@ local function clearBomRegions(panel)
     view.hideTypes(panel)
     greyRecipePresses()
     view.recipesCast = nil
-    -- As the queue pane's: the quantity box empties with the detail it serves.
-    local stepper = view.bomStepper
-    if stepper ~= nil and stepper.box ~= nil then stepper.box:SetContents("") end
     if panel.said then panel.said:SetUntrusted(nil) end
 end
 
@@ -6169,6 +6203,9 @@ local function clearBomDetail()
     local panel = view.bomDetail
     if panel == nil then return end
     clearBomRegions(panel)
+    view.finishRecipeQuantity(true)
+    view.bomDraft = nil
+    if view.bomStepper and view.bomStepper.box then view.bomStepper.box:SetContents("") end
     -- The affordance loses its context (a button over a cleared pane could commit a row
     -- the player cannot see) and its line says what the greyed presses say. A press in
     -- flight is left alone.
@@ -7322,7 +7359,7 @@ local function paintBomDetail(self, rows)
         PANE.prompt(panel.title, false)
         PANE.headItem(panel, row.outputItemId)
     end
-    local crafts = row.learnRow and 1 or bomCraft.qty
+    local crafts = row.learnRow and 1 or view.bomDraft or bomCraft.qty
     local slot = paintFigures(self, panel.figures, row, crafts)
     if row.learnRow then slot = view.paintLearnLine(self, panel.figures, row, slot) end
     slot = view.paintWhere(self, panel, row, slot)
@@ -7373,6 +7410,10 @@ local function paintBomDetail(self, rows)
     if view.bomShop ~= nil and self:CraftBomShopArmable(rows) then
         view.bomShop:SetReason(nil)
     end
+    if view.bomDraft == false then
+        call(view.bomQueue, "SetReason", "CRAFT_QUEUE_REFUSE_QTY", view.recipeEditReason)
+        call(view.bomShop, "SetReason", "CRAFT_QUEUE_REFUSE_QTY", view.recipeEditReason)
+    end
     -- The sentence under the stepper: what the last press did, else what qualifies the
     -- figures (a made count the game did not give, a cheaper quality tier). Never why no
     -- figure is shown: the banner above already says that, and the pane said it twice.
@@ -7402,7 +7443,13 @@ function view.paintBomBar(self, row)
         if not elsewhere then presses[2] = view.bomStepper end
         pcall(bar.SetTertiary, bar, presses)
     end
-    if view.bomStepper ~= nil then view.bomStepper:SetValue(bomCraft.qty, true) end
+    if view.bomStepper and not call(view.bomStepper.box, "HasFocus") then
+        view.bomStepper:SetValue(bomCraft.qty, true)
+    end
+    if view.bomDraft ~= nil then
+        standDownLane(self, "recipes", "guided", view.recipeEditReason)
+        return
+    end
     if not elsewhere then view.recipesCast = self:CraftBomCastText(row, bomCraft.qty) end
     local request = self:CraftBomLocalRequest(row, bomCraft.qty)
     if elsewhere then
@@ -8563,7 +8610,7 @@ local function laneNote(lane)
     if bar == nil then return nil end
     -- A Clear queue press that asked: its question stands beside the press that answers.
     if lane == "queueLocal" and view.clearArmed ~= nil then
-        return BBB:CraftQueueCaption("CLEAR_CONFIRM", view.clearArmed)
+        return BBB:CraftQueueCaption("CLEAR_CONFIRM", #view.clearArmed)
     end
     local spec = LANE_PRESS[lane]
     local batch = nil
@@ -9079,13 +9126,8 @@ local function mirrorSelection(list, provider, key, lane)
         pcall(list.SetSelection, list, ordinal ~= nil and { ordinal } or {})
         view.mirroring = nil
     end
-    if reveal and ordinal ~= nil and callable(list.VisibleRange)
-        and callable(list.ScrollToId) then
-        local index = provider:indexOfId(ordinal)
-        local first, last = list:VisibleRange()
-        if index ~= nil and (index < (first or 0) or index > (last or 0)) then
-            pcall(list.ScrollToId, list, ordinal)
-        end
+    if reveal and ordinal ~= nil and callable(list.RevealId) then
+        pcall(list.RevealId, list, ordinal, lane == "queue" or lane == "gather")
     end
 end
 
@@ -10630,7 +10672,8 @@ function BBB:RefreshCraftingSection()
     end
     -- A Clear queue press that asked is dropped by any change to the player's queue
     -- (every other action on the tab drops it where it happens).
-    if view.clearArmed ~= nil and (view.tab ~= "queue" or view.clearArmed ~= localCount) then
+    if view.clearArmed and (view.tab ~= "queue" or #view.clearArmed ~= localCount
+        or not view.sameQueue(self:CraftQueueLocalRows())) then
         view.clearArmed = nil
     end
     if view.banner then view.banner:SetUntrusted(text) end
@@ -10777,6 +10820,22 @@ function view.queueRemoveShown(self)
     return ok == true
 end
 
+function view.sameQueue(rows)
+    local armed = view.clearArmed
+    if not armed or #armed ~= #rows then return false end
+    for i, row in ipairs(rows) do
+        local old = armed[i]
+        if old.key ~= row.key or old.qty ~= row.qty or old.line ~= row.line then return false end
+    end
+    return true
+end
+
+function view.disarmClear()
+    if not view.clearArmed then return end
+    view.clearArmed = nil
+    BBB:RefreshCraftingSection()
+end
+
 --- "Clear queue": take every row of the player's own off the queue (the plan's tasks
 --- stay). Two presses: the first asks and removes nothing, the second clears; anything
 --- else on the tab drops the question, and the second counts only after it has stood a
@@ -10784,13 +10843,9 @@ end
 function view.queueClearShown(self)
     if not callable(self.CraftQueueClear) then return 0 end
     -- Seconds; VendorHistory.lua's CLEAR_CONFIRM_MIN_SECONDS.
-    local confirmMinSeconds = 0.4
-    local count = 0
-    if callable(self.CraftQueueLocalRows) then
-        local ok, rows = pcall(self.CraftQueueLocalRows, self)
-        if ok and type(rows) == "table" then count = #rows end
-    end
-    if count == 0 then
+    local confirmMinSeconds, confirmMaxSeconds = 0.4, 10
+    local okRows, rows = pcall(self.CraftQueueLocalRows, self)
+    if not okRows or type(rows) ~= "table" or #rows == 0 then
         view.clearArmed = nil
         return 0
     end
@@ -10799,15 +10854,15 @@ function view.queueClearShown(self)
         local ok, value = pcall(_G.GetTime)
         if ok and type(value) == "number" and value == value then now = value end
     end
-    if view.clearArmed ~= count then
-        view.clearArmed, view.clearArmedAt = count, now
+    local armedAt = view.clearArmed and view.clearArmed.at
+    local age = now and armedAt and now - armedAt
+    if not view.sameQueue(rows) or (age and (age < 0 or age > confirmMaxSeconds)) then
+        view.clearArmed, rows.at = rows, now
+        UI.ExpireConfirmation(view, confirmMaxSeconds, view.disarmClear)
         self:RefreshCraftingSection()
         return 0
     end
-    local armedAt = view.clearArmedAt
-    if now ~= nil and armedAt ~= nil and now - armedAt < confirmMinSeconds then
-        return 0
-    end
+    if age and age < confirmMinSeconds then return 0 end
     view.clearArmed = nil
     local removed = self:CraftQueueClear()
     local selected = self:CraftSelected(self:CraftPlanSequence())
@@ -11211,10 +11266,20 @@ local function buildSection(self, container, win)
                 min = 1, max = queueQtyMax(), value = 1, width = 96,
                 height = callable(bar.PressHeight) and bar:PressHeight() or themeRow("bar", 24),
                 onChange = function(value)
+                    view.bomDraft = nil
                     BBB:SetCraftBomQty(value)
                     BBB:RefreshCraftingSection()
                 end,
             })
+            if stepper and stepper.box then
+                call(stepper.box, "HookScript", "OnTextChanged", view.recipeTyped)
+                call(stepper.box, "HookScript", "OnEditFocusLost", function()
+                    if view.bomDraft ~= nil then
+                        view.bomDraft = nil
+                        scheduleRefresh()
+                    end
+                end)
+            end
             recipesPane.queue, view.bomQueue = queue, queue
             recipesPane.shop, view.bomShop = shop, shop
             recipesPane.stepper, view.bomStepper = stepper, stepper

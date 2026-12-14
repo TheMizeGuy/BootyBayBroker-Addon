@@ -1067,7 +1067,7 @@ function F.buildBand(view, root)
     band.primary = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
         onClick = function() F.onPrimary(view) end })
     band.auctioning = UI.Button(band, { kind = "secondary", fit = true, height = F.control(),
-        onClick = function() F.goTo("auctioning") end })
+        onClick = function() F.showInAuctioning(view.selectedId) end })
     if band.auctioning then band.auctioning:SetWords(TEXT.showAuctioning) end
     band.presses = { band.primary, band.auctioning }
     -- A source that does not fit after its figure folds under it. The
@@ -1454,10 +1454,15 @@ function F.placeList(list, root, x, y, width, height)
     F.call(list, "SetListSize", width, height)
 end
 
+function F.activeList(view)
+    if view.mode == "deals" then return view.dp, view.dealList end
+    return view.p, view.list
+end
+
 -- The table's header and the row pitch it draws (its density, its subline and the pixel
 -- grid move the pitch), else the theme's.
 function F.listPitch(view)
-    local list = view.list
+    local _, list = F.activeList(view)
     local header = tonumber(list and list._headerHeight) or 22
     local pitch = tonumber(list and list._rowHeight)
     if pitch == nil or pitch <= 0 then
@@ -1757,8 +1762,7 @@ end
 
 -- The rows the table shows now (its filter applied).
 function F.shownRows(view)
-    local p = view.p
-    if view.mode == "deals" and view.dp ~= nil then p = view.dp end
+    local p = F.activeList(view)
     if p == nil or type(p.count) ~= "function" then return 0 end
     local ok, n = pcall(p.count, p)
     return ok and tonumber(n) or 0
@@ -1767,7 +1771,7 @@ end
 -- Whether the table stands the Market's no-match state (a filter set it; it shows once
 -- no row is left).
 function F.noMatchShown(view)
-    local list = view.list
+    local _, list = F.activeList(view)
     if type(list) ~= "table" or type(list.HostState) ~= "function" then return false end
     local ok, _, model = pcall(list.HostState, list)
     return ok and model ~= nil and model == view.noMatch
@@ -1799,7 +1803,7 @@ function F.placeTable(view, kind, width, height, top, paneW)
     F.placePane(view, paneW, top, listH)
     F.shown(view.band, bandShown)
     if bandShown then
-        local list = view.list
+        local _, list = F.activeList(view)
         local tight
         if type(list) == "table" and type(list.MoneyTight) == "function" then
             tight = list:MoneyTight()
@@ -1968,13 +1972,8 @@ end
 
 -- The selected row back on screen where the band opening took the rows it stood on.
 function F.revealSelected(view)
-    local p, id = view.p, view.selectedId
-    if p == nil or id == nil then return end
-    local at = p:indexOfId(id)
-    if at == nil then return end
-    local first = (tonumber(F.call(view.list, "Offset")) or 0) + 1
-    local rows = math.max(1, tonumber(F.call(view.list, "VisibleRows")) or 1)
-    if at >= first + rows then F.call(view.list, "ScrollTo", math.max(1, at - rows + 1)) end
+    local _, list = F.activeList(view)
+    F.call(list, "RevealId", view.selectedId)
 end
 
 -- The band's height: what its grids measure (placed first, so a folded source is
@@ -3128,9 +3127,9 @@ end
 -- is neither opened nor has a line picked in it.
 function F.showInShopping(view, held)
     if not F.canGo("shopping") then return end
-    if held ~= nil and held.key ~= nil then
+    if held ~= nil and held.listId ~= nil then
         F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
-        F.ask("ShoppingSelect", held.key)
+        if held.key ~= nil then F.ask("ShoppingSelect", held.key) end
     end
     F.goTo("shopping")
 end
@@ -3163,6 +3162,12 @@ end
 function F.canGo(id)
     return type(UI.Section) == "function" and UI.Section(id) ~= nil
         and not (type(UI.SectionHidden) == "function" and UI.SectionHidden(id))
+end
+
+function F.showInAuctioning(id)
+    if not F.canGo("auctioning") then return end
+    F.goTo("auctioning")
+    F.ask("AuctioningShowItem", id)
 end
 
 -- Where the auction house's dock holds the section, straight to its tab (UI.ShowSection).
@@ -3214,9 +3219,13 @@ function F.onQuery(view, query, link)
     elseif view.linkedRaw ~= raw then
         view.linked, view.linkedRaw = nil, nil
     end
-    if query ~= view.query then view.selectedAt = nil end
+    local changed = query ~= view.query
+    if changed then view.selectedAt = nil end
     -- New words: a pick owed to the slash's Enter is for the old ones.
-    if query ~= view.query or raw ~= view.raw then view.enterOwed = nil end
+    if query ~= view.query or raw ~= view.raw or link ~= nil then
+        view.enterOwed = nil
+        if view.page ~= nil then F.closePage(view, true) end
+    end
     view.query, view.raw = query, raw
     local id, name = F.linkParts(view.linked or raw)
     local wanted = id or false
@@ -3226,7 +3235,10 @@ function F.onQuery(view, query, link)
         market.setLinkFilter(view.p, id, name)
     end
     F.call(view.list, "SetFilter", query)
-    if view.dp ~= nil then F.call(view.dealList, "SetFilter", query) end
+    if view.dp ~= nil then
+        F.call(view.dealList, "SetFilter", query)
+        if changed and query ~= "" then F.filterPicks(view) end
+    end
     F.paint(view)
 end
 
@@ -3239,32 +3251,31 @@ end
 
 -- Enter: the only match is selected.
 function F.onEnter(view)
-    local p = view.p
+    local p, list = F.activeList(view)
     if p == nil or p:count() ~= 1 then return end
-    local id = market.idAt(p, 1)
+    local id = p:idFor(1)
     if id ~= nil then
         view.selectedAt = 1
-        F.call(view.list, "SetSelection", { id })
+        F.call(list, "SetSelection", { id })
     end
 end
 
 -- Up and Down in the search box move the selection through the shown rows. The place of
 -- the selection is kept and checked by its id, so a held key never walks the view.
 function F.step(view, delta)
-    local p = view.p
-    if p == nil or view.mode == "deals" or view.page ~= nil then return end
+    local p, list = F.activeList(view)
+    if p == nil or view.page ~= nil then return end
     local n = p:count()
     if n <= 0 then return end
     local at = 0
     local selected = view.selectedId
     if selected ~= nil then
         at = view.selectedAt
-        if at == nil or market.idAt(p, at) ~= selected then at = p:indexOfId(selected) or 0 end
+        if at == nil or p:idFor(at) ~= selected then at = p:indexOfId(selected) or 0 end
     end
     local nextAt = math.max(1, math.min(n, at + delta))
-    local id = market.idAt(p, nextAt)
+    local id = p:idFor(nextAt)
     if id == nil then return end
-    local list = view.list
     F.call(list, "SetSelection", { id })
     view.selectedAt = nextAt
     local ok, first, last = pcall(list.VisibleRange, list)
@@ -3305,6 +3316,7 @@ function F.keepSlot(view, slot)
 end
 
 function F.onSelect(view, announced)
+    if view.mode == "deals" then return end
     local selection = F.call(announced or view.list, "Selection")
     local id = type(selection) == "table" and selection[1] or nil
     if id ~= view.selectedId then view.addedAt = nil end
@@ -3330,7 +3342,8 @@ end
 
 -- Every filter off: the search, the category and the client's filters.
 function F.showAll(view)
-    F.call(view.search, "SetContents", "")
+    F.call(view.search, "SetQuery", "", true)
+    F.call(view.search, "ClearFocus")
     view.query, view.raw, view.selectedAt = "", "", nil
     if view.p ~= nil and view.linkId then market.setLinkFilter(view.p, nil) end
     if F.filtersOn(view) then
@@ -3342,6 +3355,7 @@ function F.showAll(view)
     view.linkId = false
     view.linked, view.linkedRaw, view.enterOwed = nil, nil, nil
     F.call(view.list, "SetFilter", "")
+    F.call(view.dealList, "SetFilter", "")
     F.fillCategories(view)
     F.paint(view)
 end
@@ -3518,7 +3532,7 @@ function F.choose(view, key)
     end
     F.applyNode(view, node)
     if node ~= nil and (view.linkId or view.linked ~= nil) then
-        F.call(view.search, "SetContents", "")
+        F.call(view.search, "SetQuery", "", true)
         F.onQuery(view, "")
     end
     F.fillCategories(view)
@@ -4336,12 +4350,13 @@ function F.menuPress(view, what)
     if what == "add" then
         F.addToList(view, id)
     elseif what == "star" then
-        F.setStar(id, not F.isStarred(id))
+        local ok, why = F.setStar(id, not F.isStarred(id))
+        view.refusal = not ok and type(why) == "string" and { id = id, text = why, code = "star" } or nil
         F.onAlerts(view)
     elseif what == "shopping" then
         F.showInShopping(view, F.listsHolding(id))
     else
-        F.goTo("auctioning")
+        F.showInAuctioning(id)
     end
 end
 
@@ -4565,7 +4580,8 @@ function F.paintState(view)
         model = type(UI.StateModel) == "function" and UI.StateModel("error", SECTION_ID) or nil
     elseif state == "open" then
         local rows, shown = market.counts(view.p)
-        if view.mode == "starred" and shown == 0 and view.query == "" and view.starredNone then
+        if view.mode == "starred" and shown == 0 and view.query == "" and view.starredNone
+            and not next(view.p.idSet or {}) then
             variant, model = "empty", view.starredNone
         elseif rows > 0 and F.filtering(view) then
             local blame = F.blame(view)
@@ -4867,7 +4883,7 @@ F.onModel = function(reason, provider, id)
     if F.RESET_REASONS[reason] then F.TREE.gen = F.TREE.gen + 1 end
     for _, view in ipairs(views) do
         if reason == "gone" then
-            if provider == view.p then
+            if provider == view.p and view.mode ~= "deals" then
                 if view.menuFor == id then F.closeMenu(view) end
                 view.goneId, view.goneFresh, view.selectedId = id, true, nil
                 view.selectedAt, view.refusal = nil, nil
@@ -5153,7 +5169,15 @@ function F.dealList(view)
     local root = view.root
     local deals = UI.List(root, {
         selectionMode = "multi", stateFill = true, columnsId = "marketDeals", subline = true,
-        noMatchState = true, height = 240, width = 600, follow = false,
+        height = 240, width = 600, follow = false,
+        noMatchState = {
+            titleResolver = UI.ListNoMatchTitle, becauseResolver = UI.ListNoMatchText,
+            nextResolver = UI.ListNoMatchNext,
+            action = { captionResolver = UI.ListClearSearchCaption, onClick = function()
+                F.call(view.search, "SetQuery", "")
+                F.call(view.search, "ClearFocus")
+            end },
+        },
         emptyState = view.dealsNone,
         onSelectionChanged = function(list) F.onDealSelect(view, list) end,
         onContext = function(id) F.onContext(view, id) end,
@@ -5432,6 +5456,7 @@ function F.setMode(view, id)
     if view.chips ~= nil and view.chips:Selected() ~= id then view.chips:Select(id, true) end
     if was == id then return F.paint(view) end
     view.mode, view.refusal = id, nil
+    view.enterOwed, view.selectedAt = nil, nil
     F.closeMenu(view)
     local selection
     if id == "deals" then
@@ -5451,6 +5476,20 @@ function F.setMode(view, id)
     F.paint(view)
 end
 
+-- An explicit new search narrows the batch. A passive refresh must keep missing
+-- picks so Shop these can explain what changed.
+function F.filterPicks(view)
+    local list, p = view.dealList, view.dp
+    local picked = F.call(list, "Selection")
+    if type(picked) ~= "table" or #picked == 0 then return end
+    local visible, keep = {}, {}
+    for i = 1, p:count() do visible[p:idFor(i)] = true end
+    for _, id in ipairs(picked) do
+        if visible[id] then keep[#keep + 1] = id end
+    end
+    if #picked ~= #keep then F.call(list, "SetSelection", keep) end
+end
+
 function F.onDealSelect(view, list)
     if view.mode ~= "deals" then return end
     local picked = F.call(list or view.dealList, "Selection")
@@ -5460,12 +5499,14 @@ function F.onDealSelect(view, list)
     view.selectedId = id
     if id ~= nil then view.goneId, view.goneFresh = nil, false end
     if view.refusal ~= nil and view.refusal.id ~= id then view.refusal = nil end
+    local folded = F.bandFolded(view)
     view.byDayMayBuild = true
     local ok, err = pcall(F.paintBand, view)
     view.byDayMayBuild = false
     F.paintPresses(view)
     F.relayout(view)
     if not ok then error(err, 0) end
+    if folded and not F.bandFolded(view) then F.revealSelected(view) end
 end
 
 -- Whether the player's deals list already holds an unconfirmed vendor deal not yet bought:
@@ -5503,10 +5544,17 @@ function F.shopThese(view)
     local want, ids = {}, {}
     for _, id in ipairs(picked) do want[id] = true end
     for _, row in ipairs(p.rows) do
-        if want[row.itemId] then ids[#ids + 1] = row.itemId end
+        if want[row.itemId] then
+            ids[#ids + 1] = row.itemId
+            want[row.itemId] = nil
+        end
     end
     local rows, gone = {}, ids
     if type(market.dealsJudge) == "function" then rows, gone = market.dealsJudge(ids) end
+    -- A refresh may have removed some picks before this press could recheck them.
+    for _, id in ipairs(picked) do
+        if want[id] then gone[#gone + 1] = id end
+    end
     if #rows == 0 then
         view.refusal = { id = view.selectedId, text = TEXT.shopGone(), code = "gone" }
         F.paint(view)
@@ -5597,8 +5645,8 @@ end
 function F.setStar(id, on)
     local key = F.starKey(id)
     if key == nil then return false end
-    local ok = pcall(BBB.SetStarred, BBB, key, on == true)
-    return ok
+    local ok, saved, why = pcall(BBB.SetStarred, BBB, key, on == true)
+    return ok and saved == true, why
 end
 
 function F.onAlerts(view)
@@ -5753,11 +5801,12 @@ function UI.MarketShow(query)
         if query ~= "" and view.search ~= nil then
             -- The words search the whole market: a category left from earlier browsing
             -- would answer "no match" for an item that has a price.
+            if view.page ~= nil or view.mode ~= "all" then F.setMode(view, "all") end
             F.dropFilters(view)
             -- An item link anywhere in the words shows its name in the box and finds its
             -- item by id.
             local id, name, link = F.linkParts(query)
-            F.call(view.search, "SetContents", id and name or F.plainWords(query))
+            F.call(view.search, "SetQuery", id and name or F.plainWords(query), true)
             local reduced = F.call(view.search, "Query")
             F.onQuery(view, type(reduced) == "string" and reduced or query, id and link or nil)
             -- Enter's rule, as a shift-clicked link has it: a sole match is picked, once

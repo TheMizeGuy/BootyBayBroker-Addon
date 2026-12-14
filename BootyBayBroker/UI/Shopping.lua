@@ -1395,7 +1395,7 @@ end
 
 --- Select a task. Selecting anything — including nothing — drops the snapshot: a
 --- listing table read for one task says nothing about another.
-function BBB:ShoppingSelect(taskUid)
+function BBB:ShoppingSelect(taskUid, reveal)
     if taskUid ~= nil and type(taskUid) ~= "string" then return false end
     if taskUid ~= nil and taskByUid(taskUid) == nil then return false end
     if selected ~= taskUid then
@@ -1454,9 +1454,13 @@ function BBB:ShoppingSelect(taskUid)
         -- A delete question asked about one list does not stand over a row of another:
         -- under "All lists" the header's presses act on the selected row's list, so
         -- the question would name one list while Delete acted on the next.
-        if own.confirmDelete ~= nil and own.contextListId() ~= own.confirmDelete then
+        if own.confirmDelete and own.contextListId() ~= own.confirmDelete.list.id then
             own.confirmDelete = nil
         end
+    end
+    local task = reveal and taskByUid(taskUid)
+    if task and task.scope ~= "watch" and own.filter ~= "all" and own.filter ~= task.listKey then
+        return self:ShoppingPickList(task.listKey)
     end
     BBB:ShoppingRefresh()
     return true
@@ -1568,9 +1572,7 @@ function own.settle()
     -- A draft whose line is gone has nothing left to be saved onto.
     if own.capDraftKey ~= nil and taskByUid(own.capDraftKey) == nil then own.dropDrafts() end
     if own.qtyDraftKey ~= nil and taskByUid(own.qtyDraftKey) == nil then own.dropDrafts() end
-    if own.confirmDelete ~= nil and own.listById(own.confirmDelete) == nil then
-        own.confirmDelete = nil
-    end
+    if own.confirmDelete then own.checkDelete(true) end
     -- A purchase standing for a line that no longer stands selected, or no longer stands at
     -- all, is handed back here, inside the call that moved the lines or the selection, before
     -- any frame its press could be clicked in: no press over another line can finish it.
@@ -1969,6 +1971,51 @@ end
 function TEXT.listHeld()
     return label("SHOP_LIST_HELD", "A purchase on this list is not confirmed yet; check your"
         .. " bags and mail first.")
+end
+
+-- The list handed out by own.lists stays the same table until the next write.
+own.DELETE_SECONDS = 10
+
+function own.checkDelete(repainting)
+    local question = own.confirmDelete
+    if not question then return nil end
+    local now, old = frameNow(), question.list
+    local list = own.listById(own.contextListId())
+    if not list or list.id ~= old.id or now < question.at or now - question.at >= own.DELETE_SECONDS then
+        own.confirmDelete = nil
+        return nil
+    end
+    if list ~= old then
+        -- Only a repaint can ask about a new count. A click still sees the old question.
+        if not repainting or list.name ~= old.name or #list.lines == #old.lines then
+            own.confirmDelete = nil
+            return nil
+        end
+        question.list, question.changedAt = list, now
+    end
+    return question
+end
+
+function own.deletePress(view, confirm)
+    if confirm then
+        local question = own.checkDelete()
+        if question and question.view == view then
+            if question.changedAt and frameNow() - question.changedAt < (UI.CONFIRM_SETTLE_SECONDS or 0.4) then
+                return
+            end
+            return BBB:ShoppingDeleteList(question.list.id)
+        end
+    else
+        local list = own.listById(own.contextListId())
+        if not list then return end
+        own.confirmDelete, own.editing = { list = list, view = view, at = frameNow() }, nil
+        UI.ExpireConfirmation(own, own.DELETE_SECONDS, function()
+            if not own.confirmDelete then return end
+            own.confirmDelete = nil
+            BBB:ShoppingRefresh()
+        end)
+    end
+    BBB:ShoppingRefresh()
 end
 
 function BBB:ShoppingDeleteList(listId)
@@ -3469,6 +3516,7 @@ function BBB:ShoppingRunState()
     end
     return {
         running = run.running == true,
+        otherList = run.filter ~= own.filter,
         searched = searchedCount,
         total = run.total,
         seconds = seconds,
@@ -3693,6 +3741,7 @@ function BBB:ShoppingRunStart()
     run = {
         token = "shop:" .. tostring(frameNow()) .. ":" .. tostring(#queue),
         queue = queue,
+        filter = own.filter,
         -- Each line's place in the list, so the hand-over is the list's first line with a buy.
         place = place,
         index = 0,
@@ -4220,26 +4269,30 @@ UI.SHOPPING_TITLE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 -- `link`: the exact listing's own link, where the surface holds one (a hit's row).
 -- `subline`: a list row's second line, where the list draws one: a variant's suffix stands
 -- there whole and the cell names the item.
-local function bindItem(cell, itemId, title, suffix, link, subline)
+local function bindItem(cell, itemId, title, suffix, link, subline, split)
     if cell == nil or type(cell.SetItem) ~= "function" then return end
     local titled = itemId == nil and type(title) == "string" and title ~= ""
     local name, tail
-    if itemId ~= nil and tonumber(suffix) ~= nil and suffix > 0
+    if itemId ~= nil and (tonumber(suffix) or 0) > 0
         and type(cell.BindItem) == "function" then
         local got, _, cut = ask("ItemVersionName", itemId, suffix)
-        if type(got) == "string" and got ~= "" then name, tail = got, cut end
+        if type(got) == "string" and got ~= "" then
+            name, tail = got, cut
+            link = link or ask("ItemVersionString", itemId, suffix)
+        end
     end
     if subline ~= nil then
         local below = nil
         if name ~= nil and tail ~= nil then
             below = tail:match("^%s*(.-)$")
             name, tail = name:sub(1, #name - #tail), nil
+        elseif split and (tonumber(suffix) or 0) == 0 and type(cell.BindItem) == "function" then
+            name, below = split.head, split.below
         end
         call(subline, "SetUntrusted", below or "")
     end
     if name ~= nil then
-        cell:BindItem(itemId, name, own.itemQuality(itemId),
-            link or ask("ItemVersionString", itemId, suffix), tail)
+        cell:BindItem(itemId, name, own.itemQuality(itemId), link, tail)
     elseif itemId ~= nil then
         cell:SetItem(itemId)
     else
@@ -4267,7 +4320,9 @@ function own.PROVIDER:bind(row, index)
     if type(cells) ~= "table" then return end
     local task = self.rows[index]
     if task == nil then return end
-    bindItem(cells.item, self.itemIds[index], task.title, task.suffix, nil, row.subline)
+    local itemId = self.itemIds[index]
+    bindItem(cells.item, itemId, task.title, task.suffix, nil, row.subline,
+        self.nameFolds and self.nameFolds[itemId])
     -- THROUGH THE WIDGET'S OWN UNTRUSTED SETTER, never a raw `SetText`: `addon/UI/`
     -- carries exactly ONE text sink, and the setter LATCHES on the value, so a row
     -- rebound to the same memoized string costs one comparison.
@@ -6268,11 +6323,13 @@ function own.paintEditor(detail, task)
     setShown(editRow, true)
     setShown(detail.capSourceRow, true)
     call(editRow.capSource, "Show")
-    -- The quantity box keeps what the player is typing into it, and on Retail and WoW
-    -- Forever is never written while it holds the keyboard.
-    if editRow.qty ~= nil and own.qtyDraftBox ~= editRow.qty
-        and not (own.updatedClient() and own.watchFocused(editRow.qty.box)) then
-        editRow.qty:SetValue(tonumber(task.requestedQty) or 1, true)
+    -- The keyboard can stay in Quantity as the list advances to a different line.
+    local qty = editRow.qty
+    if qty and own.qtyDraftBox ~= qty then
+        local wanted = tonumber(task.requestedQty) or 1
+        if qty:GetValue() ~= wanted or call(qty.box, "GetContents") ~= tostring(wanted) then
+            qty:SetValue(wanted, true)
+        end
     end
     local box = editRow.cap
     local drafting = false
@@ -6425,8 +6482,9 @@ function own.paintHeader(view)
     end
     call(header.newList, "Refresh")
     -- One New list on screen: the empty list's own press stands for it then.
-    if own.emptyOffersNewList() then call(header.newList, "Hide") end
-    for _, name in ipairs({ "nameLabel", "nameBox", "save", "cancel", "rename", "delete",
+    if own.emptyOffersNewList() or own.editing then call(header.newList, "Hide") end
+    if not own.editing then call(header.nameBox, "Hide") end
+    for _, name in ipairs({ "nameLabel", "save", "cancel", "rename", "delete",
         "deleteConfirm", "moveUp", "moveDown", "fillCaps", "copy", "confirm", "message" }) do
         call(header[name], "Hide")
     end
@@ -6437,10 +6495,12 @@ function own.paintHeader(view)
     local editing = own.editing
     local contextId = own.contextListId()
     if editing ~= nil then
-        if not editing.filled and header.nameBox ~= nil then
-            editing.filled = true
+        if editing.text == nil then
             local list = editing.listId and own.listById(editing.listId) or nil
-            header.nameBox:SetContents(list and list.name or "")
+            editing.text = list and list.name or ""
+        end
+        if header.nameBox and header.nameBox:GetContents() ~= editing.text then
+            header.nameBox:SetContents(editing.text)
         end
         call(header.nameLabel, "Show")
         call(header.nameBox, "Show")
@@ -6448,16 +6508,14 @@ function own.paintHeader(view)
         call(header.save, "Show")
         call(header.cancel, "Refresh")
         call(header.cancel, "Show")
-    elseif own.confirmDelete ~= nil then
-        local list = own.listById(own.confirmDelete)
-        if list ~= nil then
-            header.confirm:SetUntrusted(TEXT.deleteConfirm(list.name, #(list.lines or {})))
-            call(header.confirm, "Show")
-            call(header.deleteConfirm, "Refresh")
-            call(header.deleteConfirm, "Show")
-            call(header.cancel, "Refresh")
-            call(header.cancel, "Show")
-        end
+    elseif own.confirmDelete and own.confirmDelete.view == view then
+        local list = own.confirmDelete.list
+        header.confirm:SetUntrusted(TEXT.deleteConfirm(list.name, #(list.lines or {})))
+        call(header.confirm, "Show")
+        call(header.deleteConfirm, "Refresh")
+        call(header.deleteConfirm, "Show")
+        call(header.cancel, "Refresh")
+        call(header.cancel, "Show")
     elseif contextId ~= nil then
         local _, index = own.listById(contextId)
         local count = #own.lists()
@@ -7476,8 +7534,6 @@ end
 function own.paintBody(view)
     local detail = view.detail
     paintCount = paintCount + 1
-    clearDetail(detail)
-    own.paintDealBlock(detail, nil)
     view.marketShown = false
     detail._watchIdle = false
     local bar = detail.bar
@@ -7492,7 +7548,9 @@ function own.paintBody(view)
     local rows = view.provider.rows
     -- The editor's row, shown or hidden ONCE per paint (clearDetail leaves it be): a
     -- local line in states (b) and (c) has it, every other state does not.
-    local editing = task ~= nil and isLocal(task) and state ~= "idle" and state ~= "unconfirmed"
+    local editing = task ~= nil and not task.deal and isLocal(task) and state ~= "idle" and state ~= "unconfirmed"
+    clearDetail(detail, editing)
+    own.paintDealBlock(detail, nil)
     if not editing then
         own.editorKey = nil
         setShown(detail.editRow, false)

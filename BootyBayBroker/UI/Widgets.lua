@@ -4363,6 +4363,15 @@ function UI.SearchBox(parent, opts)
         if type(opts.onChange) == "function" then pcall(opts.onChange, query) end
     end
 
+    -- SetText may synchronously announce a change. A caller that already produced
+    -- the results must not have that same query reset the highlight on Enter.
+    function box:SetQuery(text, quiet)
+        if quiet then self._delivered = reduceItemLink(text) end
+        local _, current = call(self, "GetText")
+        if ctl.secret(current) or current ~= text then self:SetContents(text) end
+        if quiet then self._delivered = self:Query() else deliver() end
+    end
+
     -- The keystroke's frame delivers; a second keystroke in that frame waits one timer
     -- for the next. A client with no C_Timer delivers every keystroke: a filter that
     -- never fires is worse than one that fires twice in a frame.
@@ -4392,7 +4401,10 @@ function UI.SearchBox(parent, opts)
     -- search box does: a movement key pressed next must not type into the filter.
     call(box, "SetScript", "OnEnterPressed", function(self)
         deliver()
-        if type(opts.onEnter) == "function" then pcall(opts.onEnter, self:Query()) end
+        if type(opts.onEnter) == "function" then
+            local ok, action = pcall(opts.onEnter, self:Query())
+            if ok and action == "keepFocus" then return end
+        end
         call(self, "ClearFocus")
     end)
 
@@ -4456,6 +4468,21 @@ function ctl.frameTime()
     local ok, now = pcall(clock)
     if not ok or type(now) ~= "number" then return nil end
     return now
+end
+
+-- The click handler still enforces its own deadline if the timer runs late.
+function UI.ExpireConfirmation(owner, seconds, disarm)
+    local timer = rawget(_G, "C_Timer")
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return end
+    local token, start = {}, ctl.frameTime()
+    owner._confirmation = token
+    pcall(timer.After, seconds, function()
+        if owner._confirmation ~= token then return end
+        owner._confirmation = nil
+        local now = ctl.frameTime()
+        if start and now and now - start < seconds then return end
+        disarm()
+    end)
 end
 
 -- The magnifier lit and the clear press shown while the box holds the keyboard or a
@@ -10551,7 +10578,7 @@ end
 --
 -- opts: width, height, point, copper (the starting amount), onChange(copper, valid),
 -- onEnter(copper, valid), echoWidth, goldDigits and onMode(box, coins, late) (the coin boxes,
--- below).
+-- below). inlineEcho puts a short amount or error in the row beside the field.
 local MONEY_EXAMPLE_COPPER = 124005
 
 local function moneyExample()
@@ -10568,10 +10595,19 @@ function UI.MoneyInput(parent, opts)
     })
     if not box then return nil end
     if box.placeholder then box.placeholder:SetResolver(moneyExample) end
-    box.echo = UI.Label(box, {
+    box.echo = UI.Label(opts.inlineEcho and parent or box, {
         font = "body", color = "text.mid", width = opts.echoWidth,
         point = { "LEFT", box, "RIGHT", themeSpace("sm", 4), 0 },
     })
+    if opts.inlineEcho then
+        ctl.hookScript(box, "OnHide", function() call(box.echo, "Hide") end)
+        ctl.hookScript(box, "OnShow", function() call(box.echo, "Show") end)
+    end
+
+    function box:InvalidReason()
+        return BBB.FormatLabel("UI_MONEY_INPUT_INVALID",
+            "That is not an amount this box can read. Type it like %s.", moneyExample())
+    end
 
     -- Parse and echo, latched on the text so an unchanged box formats nothing.
     function box:Reparse()
@@ -10592,9 +10628,8 @@ function UI.MoneyInput(parent, opts)
                 local ok, icons = pcall(BBB.FormatMoneyIcons, BBB, copper)
                 applyText(self.echo, ok and icons or nil)
             elseif not valid then
-                applyText(self.echo, BBB.FormatLabel("UI_MONEY_INPUT_INVALID",
-                    "That is not an amount this box can read. Type it like %s.",
-                    moneyExample()))
+                applyText(self.echo, opts.inlineEcho and label("AUC_EDIT_PRICE_UNREADABLE", "Can't read this")
+                    or self:InvalidReason())
             else
                 applyText(self.echo, nil)
             end

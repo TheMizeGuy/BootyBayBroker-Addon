@@ -63,17 +63,20 @@ function V.timeLeftText(band, elapsed)
     local word = V.TIME_LEFT[band]
     if word == nil then return "—" end
     if elapsed == nil or elapsed < 60 then return word() end
-    local span = BBB.AgeSpanText(V.bandEnd(band) - elapsed, { units = 2 })
+    local left = V.bandEnd(band) - elapsed
+    if left <= 0 then return "—" end
+    local unit = left > 86400 and 3600 or 60
+    local span = BBB.AgeSpanText(math.ceil(left / unit) * unit, { units = 2 })
     if span == nil then return "—" end
     return BBB.FormatLabel("MYAUC_TIME_UP_TO", "up to %s", span)
 end
 
--- The longest of the words the column draws, by characters: the bands', and the most left
+-- The widest of the words the column draws: the bands', and the most left
 -- in its longest spelling (two units of hours and minutes, or of days and hours).
-local function widestTimeWord()
+local function widestTimeWord(measure)
     local best, widest = nil, -1
     local words = {}
-    for _, seconds in ipairs({ 11 * 3600 + 59 * 60, 47 * 3600 + 59 * 60 }) do
+    for _, seconds in ipairs({ 23 * 3600 + 59 * 60, 47 * 3600 + 59 * 60 }) do
         local span = BBB.AgeSpanText(seconds, { units = 2 })
         if span ~= nil then words[#words + 1] = BBB.FormatLabel("MYAUC_TIME_UP_TO", "up to %s", span) end
     end
@@ -82,8 +85,8 @@ local function widestTimeWord()
         if ok and type(text) == "string" then words[#words + 1] = text end
     end
     for _, text in ipairs(words) do
-        local _, chars = text:gsub("[^\128-\191]", "")
-        if chars > widest then best, widest = text, chars end
+        local width = measure(text)
+        if width > widest then best, widest = text, width end
     end
     return best
 end
@@ -126,11 +129,14 @@ end
 -- The rows in the reading's own order, ending soonest first, then by name.
 local function rowsOf(reading)
     local rows = {}
+    V.bands = {}
     for _, row in ipairs(reading and reading.rows or {}) do
         local id, qty, total = tonumber(row[1]), tonumber(row[2]), tonumber(row[3])
         if id and qty and qty > 0 then
+            local band = tonumber(row[4]) or 0
+            V.bands[band] = true
             rows[#rows + 1] = { itemId = id, qty = qty, total = total or 0,
-                each = total and math.floor(total / qty) or 0, band = tonumber(row[4]) or 0,
+                each = total and math.floor(total / qty) or 0, band = band,
                 name = UI.ItemName(id) }
         end
     end
@@ -193,13 +199,58 @@ end
 
 -- The line under the title while sale gold is on its way: the minimap button's own words.
 local function comingText()
-    if not (callable(BBB.SaleNoticesComing) and callable(BBB.FormatMoneyIcons)) then return nil end
-    local coming = BBB:SaleNoticesComing()
-    if type(coming) ~= "table" then return nil end
+    local coming = V.coming
+    if type(coming) ~= "table" or not callable(BBB.FormatMoneyIcons) then return nil end
     local money = BBB:FormatMoneyIcons(coming.copper)
     local due = BBB:SaleNoticesDueText(coming)
     if money == nil or due == nil then return nil end
     return BBB.FormatLabel("UI_LAUNCHER_COMING", "Gold on the way: %s, next %s", money, due)
+end
+
+local function listingEnded(now)
+    if not V.reading or not callable(BBB.OwnedAuctionEnded) then return false end
+    for band in pairs(V.bands) do
+        if BBB.OwnedAuctionEnded(band, V.reading.at, now) then return true end
+    end
+    return false
+end
+
+-- The read's age, the upper bounds and the next delivery can all change without
+-- a game event. Reuse the rows until a listing has certainly ended.
+local function paintClock(now)
+    V.elapsed = (V.reading and V.reading.at and now) and math.max(0, now - V.reading.at) or nil
+    V.coming = call(BBB, "SaleNoticesComing")
+    local header = V.header
+    if header ~= nil then
+        if header.meta then header.meta:SetResolver(metaText) end
+        if header.hint then header.hint:SetResolver(comingText) end
+        call(header, "Layout")
+    end
+    if not now or not V.active then return end
+    local delay = V.elapsed and (60 - V.elapsed % 60) or nil
+    local left = V.coming and V.coming.nextDue and V.coming.nextDue - now
+    if left and left > 0 then delay = math.min(delay or 60, left, left % 60 + 1) end
+    if not delay then return end
+    -- The last second of a time band is inclusive.
+    if listingEnded(now + 1) then delay = 1 end
+    local due = now + delay
+    if V.tickAt and V.tickAt <= due and V.tickAt > now then return end
+    V.tickAt = due
+    if not BBB.ClientAfter(delay, function()
+        if V.tickAt ~= due then return end
+        V.tickAt = nil
+        if not V.active or not call(V.container, "IsVisible") then return end
+        local current = call(BBB, "ServerNow")
+        if not current or current <= now then return end
+        V.tick(current)
+    end) then V.tickAt = nil end
+end
+
+function V.tick(now)
+    if listingEnded(now) then return V.paint() end
+    paintClock(now)
+    if #V.rows > 0 then call(V.list, "Refresh") end
+    call(V.stack, "Reflow")
 end
 
 function V.paint()
@@ -208,14 +259,7 @@ function V.paint()
     if callable(BBB.DashboardOwnListings) then ok, reading = pcall(BBB.DashboardOwnListings, BBB) end
     V.reading = ok and type(reading) == "table" and reading or nil
     V.rows = rowsOf(V.reading)
-    local now = callable(BBB.ServerNow) and BBB:ServerNow() or nil
-    V.elapsed = (V.reading and V.reading.at and now) and math.max(0, now - V.reading.at) or nil
-    local header = V.header
-    if header ~= nil then
-        if header.meta then header.meta:SetResolver(metaText) end
-        if header.hint then header.hint:SetResolver(comingText) end
-        call(header, "Layout")
-    end
+    paintClock(call(BBB, "ServerNow"))
     if V.list ~= nil and V.provider ~= nil then
         V.provider:Fill(V.rows)
         pcall(V.list.SetProvider, V.list, V.provider)

@@ -1258,7 +1258,9 @@ local function layNote(block, slot, line, y)
     paintTone(slot.note, line.tone)
     put(slot.note, block.frame, 0, y, block.width)
     for _, key in ipairs({ "label", "value", "source" }) do call(slot[key], "Hide") end
-    return math.max(textHeight(slot.note, BLOCK.LINE), BLOCK.LINE)
+    local height = textHeight(slot.note, BLOCK.LINE)
+    -- Wrapped GameFont text can draw a pixel below its reported height.
+    return height > BLOCK.LINE and height + 1 or BLOCK.LINE
 end
 
 local function syncBasis(control, basis)

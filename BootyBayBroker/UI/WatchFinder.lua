@@ -1170,11 +1170,7 @@ function F.highlight(finder, index, still)
     call(list, "SetSelection", index and { finder._rows.id[index] } or {})
     finder._mirror = false
     if index == nil or still then return end
-    local ok, first, last = call(list, "VisibleRange")
-    if ok and type(first) == "number" and type(last) == "number"
-        and (index < first or index > last) then
-        call(list, "ScrollTo", index)
-    end
+    call(list, "RevealId", finder._rows.id[index])
 end
 
 function F.step(finder, delta)
@@ -1199,7 +1195,7 @@ function F.pin(finder, id)
     local name = X.name[id]
     if name ~= nil then
         finder._pinText = name
-        if finder.box:GetContents() ~= name then finder.box:SetContents(name) end
+        finder.box:SetQuery(name, true)
     end
     finder._highlight = nil
     F.run(finder)
@@ -1246,7 +1242,11 @@ function F.onEnter(finder)
     local at = finder._highlight
     if at == nil or finder._state == "idle" then return end
     local key = finder._rows.id[at]
-    if key ~= nil then F.pick(finder, key) end
+    if key ~= nil then
+        local _, _, group = F.parseKey(key)
+        F.pick(finder, key)
+        if group and finder._pinned then return "keepFocus" end
+    end
 end
 
 local function linkName(link)
@@ -1412,7 +1412,7 @@ end
 
 function METHODS:Clear()
     self._pinned, self._pinText = nil, nil
-    self.box:SetContents("")
+    self.box:SetQuery("", true)
     call(self.box, "ClearFocus")
     self._idQuery, self._lastQuery, self._matches = nil, nil, nil
     F.show(self, "idle", 0)
@@ -1475,7 +1475,7 @@ function UI.WatchFinder(parent, opts)
         placeholderKey = "SHOP_WATCH_FIND_PLACEHOLDER",
         placeholderFallback = "Find an item to watch",
         onChange = function() F.onQuery(finder) end,
-        onEnter = function() F.onEnter(finder) end,
+        onEnter = function() return F.onEnter(finder) end,
         onLink = function(id, link, name) F.onLink(finder, id, link, name) end,
     })
     if finder.box == nil then return nil end

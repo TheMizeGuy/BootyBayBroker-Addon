@@ -1671,7 +1671,11 @@ local function refusedText(count)
 end
 
 -- An item's name from the client's cache, or nil while it is not cached.
-local function itemName(itemId)
+local function itemName(itemId, onArrive)
+    if callable(UI.ItemName) then
+        local ok, name = pcall(UI.ItemName, itemId, onArrive)
+        return ok and readable(name) or nil
+    end
     local ns = rawget(_G, "C_Item")
     local getter = (type(ns) == "table" and callable(ns.GetItemInfo)) and ns.GetItemInfo
         or rawget(_G, "GetItemInfo")
@@ -1680,8 +1684,8 @@ local function itemName(itemId)
     return ok and readable(name) or nil
 end
 
-local function itemWords(itemId, count)
-    local name = itemName(itemId) or BBB.FormatLabel("MAIL_HISTORY_ITEM_FALLBACK", "Item %d", itemId)
+local function itemWords(itemId, count, name)
+    name = name or BBB.FormatLabel("MAIL_HISTORY_ITEM_FALLBACK", "Item %d", itemId)
     if count > 1 then
         return BBB.FormatLabel("MAIL_HISTORY_ITEM_QTY", "%s ×%d", name, count)
     end
@@ -1689,7 +1693,7 @@ local function itemWords(itemId, count)
 end
 
 -- The Items cell: the first item and how many more, or a count where the ids are unknown.
-local function itemsText(row)
+local function itemsText(row, name)
     local items = row.items
     if items == nil then
         if row.itemCount <= 0 then return nil end
@@ -1697,7 +1701,7 @@ local function itemsText(row)
         return BBB.FormatLabel("MAIL_HISTORY_ITEMS", "%d items", row.itemCount)
     end
     if #items == 0 then return nil end
-    local first = itemWords(items[1].itemId, items[1].count)
+    local first = itemWords(items[1].itemId, items[1].count, name)
     if #items == 1 then return first end
     return BBB.FormatLabel("MAIL_HISTORY_ITEMS_MORE", "%s +%d", first, #items - 1)
 end
@@ -1794,6 +1798,20 @@ end
 
 local function makeProvider(owner, columns)
     local provider = { columns = columns, cache = UI.RowCache(columns), rows = {}, index = {} }
+    local waiting = {}
+    local function nameArrived(itemId)
+        waiting[itemId] = nil
+        local pane = livePane
+        if not pane or pane.providers[pane.kind] ~= provider then return end
+        if not call(pane, "IsVisible") then pane.dirty = true return end
+        call(pane.list, "Invalidate")
+    end
+    local function shownName(itemId)
+        if waiting[itemId] then return itemName(itemId) end
+        local name = itemName(itemId, nameArrived)
+        if not name then waiting[itemId] = true end
+        return name
+    end
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
     function provider:idIsStable() return true end
@@ -1803,6 +1821,15 @@ local function makeProvider(owner, columns)
         local record = id and self.rows[id] or nil
         if cells == nil or record == nil then return end
         local cache = self.cache
+        -- Request each missing name once, and only for rows brought into view.
+        local first = record.items and record.items[1]
+        if cells.items and first and record.nameMissing then
+            local name = shownName(first.itemId)
+            if name then
+                memo(cache, id, "items", itemsText(record, name))
+                record.nameMissing = nil
+            end
+        end
         for _, key in ipairs({ "when", "party", "subject", "items", "note" }) do
             if cells[key] then cells[key]:SetUntrusted(cache:Get(id, key)) end
         end
@@ -1841,7 +1868,10 @@ local function makeProvider(owner, columns)
             memo(self.cache, i, "when", whenText(owner, row.at))
             memo(self.cache, i, "party", row.party)
             memo(self.cache, i, "subject", row.subject)
-            memo(self.cache, i, "items", itemsText(row))
+            local first = row.items and row.items[1]
+            local name = first and itemName(first.itemId)
+            row.nameMissing = first and not name
+            memo(self.cache, i, "items", itemsText(row, name))
             local word = row.letterKind and KIND_WORD[row.letterKind]
             if row.kind == "sent" and row.money <= 0 and row.cod > 0 then word = codWord end
             memo(self.cache, i, "note", word and word() or nil)
@@ -1872,7 +1902,7 @@ local function makeProvider(owner, columns)
                 coins(row.cod))
         end
         for _, item in ipairs(row.items or {}) do
-            write:Text(itemWords(item.itemId, item.count))
+            write:Text(itemWords(item.itemId, item.count, shownName(item.itemId)))
         end
         if row.items == nil and row.itemCount > 0 then write:Text(itemsText(row)) end
     end

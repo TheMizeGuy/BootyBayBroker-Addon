@@ -1549,10 +1549,11 @@ local function armWaitTick(view, wait)
     if call(view.container, "IsVisible") ~= true then return false end
     local timer = _G.C_Timer
     if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
-    local delay = wait - (waitMinutes(wait) - 1) * 60 + WAIT_TICK_SLACK
+    -- The server clock counts whole seconds. Only the timer needs the extra half second.
+    local delay = wait - (waitMinutes(wait) - 1) * 60
     local now = tonumber(ask("ServerNow"))
     local token = { due = now and (now + delay) or nil }
-    local armed = pcall(timer.After, delay, function()
+    local armed = pcall(timer.After, delay + WAIT_TICK_SLACK, function()
         if waitTick ~= token then return end
         waitTick = nil
         -- A callback run before its time is a queue being drained rather than a clock

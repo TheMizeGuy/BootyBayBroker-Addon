@@ -549,7 +549,7 @@ local function judge(self, s, pass, row, ctx, now)
     end
     local key = tostring(row.itemId) .. ":" .. tostring(row.suffix)
     local seen = D.visit.keys[key]
-    if seen ~= nil and seen.minPrice == row.minPrice and seen.quantity == row.quantity
+    if seen ~= nil and seen.least <= ctx.least and seen.minPrice == row.minPrice and seen.quantity == row.quantity
         and now - seen.at < number(BBB.AHW_DEALS_RECHECK, 600) then
         return
     end
@@ -730,7 +730,8 @@ local function answerLead(self, s, record, ok, result, now)
     if not ok or type(result) ~= "table" or (tonumber(result.rowsRead) or 0) == 0 then
         return retry(s, lead)
     end
-    D.visit.keys[lead.key] = { minPrice = lead.minPrice, quantity = lead.quantity, at = now }
+    local least = self:WatchDealsMinProfit()
+    D.visit.keys[lead.key] = { minPrice = lead.minPrice, quantity = lead.quantity, at = now, least = least }
     local rows = ask(self, "AHSearchBuyRows", result.rows)
     local winner = type(rows) == "table" and rows[1] or nil
     if type(winner) ~= "table" or winner.commodity == true then return end
@@ -743,14 +744,13 @@ local function answerLead(self, s, record, ok, result, now)
     local floor = shared.visitFloor(lead.key)
     if floor ~= nil and unit >= floor then return end
     local figure, proven, paidAt = self:WatchDealVendorUnit(lead.itemId, winner.itemLink, lead.bonus)
-    local least = self:WatchDealsMinProfit()
     local seen = D.visit.listings[auctionId]
-    if seen ~= nil and seen.price == unit and seen.figure == figure and seen.proven == proven then
+    if seen ~= nil and seen.least <= least and seen.price == unit and seen.figure == figure and seen.proven == proven then
         return
     end
     if figure == nil or figure - unit < least
         or (proven ~= true and self:WatchDealsUnprovenSpent()) then
-        D.visit.listings[auctionId] = { price = unit, figure = figure, proven = proven }
+        D.visit.listings[auctionId] = { price = unit, figure = figure, proven = proven, least = least }
         return
     end
     local line = openLine(self, lead, figure, proven, paidAt, least)

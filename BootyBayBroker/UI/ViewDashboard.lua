@@ -1141,6 +1141,10 @@ end
 function chart.sentence(card, width, under)
     local top = PAD + TITLE_H + 8
     place(card.empty, card, PAD, top, width - 2 * PAD)
+    if BBB.FIRST_OPEN and view.firstRun and (card == view.gold or card == view.recent or card == view.flow) then
+        local _, words = call(card.empty, "GetText")
+        if not words or words == "" then return top + 4 + (under or 0) end
+    end
     return top + math.max(LINE_H, math.ceil(textHeight(card.empty))) + (under or 0) + PAD
 end
 
@@ -1957,7 +1961,10 @@ local function buildStartCard(surface)
         -- so the presses share a left edge and the steps wrap at one width.
         step.press = UI.Button(card, { kind = "secondary", size = "lg",
             onClick = function(self)
-                if self.section then selectWindowSection(self.section) end
+                if self.section and selectWindowSection(self.section) and self.section == "warehouse"
+                    and type(BBB.SelectWarehouseTab) == "function" then
+                    BBB:SelectWarehouseTab("rules")
+                end
             end })
         if step.press ~= nil then call(step.press, "Hide") end
         card.steps[i] = step
@@ -4293,6 +4300,55 @@ function lay.kpiStack()
     return 22 + raised, subY, subY + 2 * small + KPI_SUB_PAD
 end
 
+function lay.jump(card, id)
+    if card == nil then return end
+    local press = UI.Button(card, { kind = "ghost", border = false,
+        onClick = function() selectWindowSection(id) end })
+    if not press then return end
+    card.jump = press
+    call(press, "SetAllPoints", card)
+    press.word = newLabel(press, "body", "text.hi", "LEFT")
+    call(press.word, "SetPoint", "LEFT", press, "LEFT", 34, 0)
+    call(press.word, "SetPoint", "RIGHT", press, "RIGHT", -30, 0)
+    setText(press.word, function() return UI.SectionLabel(id) end)
+    if type(UI.SectionMark) == "function" then
+        UI.SectionMark(press, id, { size = 16, token = "accent", point = { "LEFT", press, "LEFT", PAD, 0 } })
+    end
+    if type(UI.Glyph) == "function" then
+        UI.Glyph(press, "chevronRight", { size = 14, token = "text.mid", point = { "RIGHT", press, "RIGHT", -PAD, 0 } })
+    end
+    show(press, false)
+end
+
+function lay.pair(y, width, narrow, rowGap)
+    local surface = view.surface
+    local half = narrow and width or math.floor((width - GAP) / 2)
+    local first = view.firstRun == true and view.start ~= nil
+    local flowH = (view.flow and view.flowBare) and layoutFlow(view.flow, half) or PAIR_H
+    local otherH = PAIR_H
+    if first then
+        otherH = lay.start(view.start, half)
+    elseif view.top then
+        otherH = layoutTop(view.top, half, PAIR_H)
+    end
+    if not narrow then
+        flowH = math.max(flowH, otherH)
+        otherH = flowH
+    end
+    if view.flow then
+        place(view.flow, surface, 0, y, half, flowH)
+        layoutFlow(view.flow, half)
+    end
+    local bx, by = width - half, y
+    if narrow then bx, by = 0, y + flowH + rowGap end
+    if view.top then
+        place(view.top, surface, bx, by, half, otherH)
+        layoutTop(view.top, half, otherH)
+    end
+    if view.start then place(view.start, surface, bx, by, half, otherH) end
+    return y + (narrow and (flowH + rowGap + otherH + rowGap) or (flowH + rowGap))
+end
+
 -- The whole page for one canvas width, the gold chart `view.goldSpare` taller than its
 -- own height. Answers the content height.
 function lay.page()
@@ -4313,6 +4369,20 @@ function lay.page()
     lay.scroll(top)
     -- Without a scroll frame the page shares the container with the header.
     local y = view.scrollFrame ~= nil and 0 or top
+
+    local welcome = BBB.FIRST_OPEN and view.firstRun and view.start and view.status
+        and view.flowBare and not view.comingShown
+    if welcome then
+        local side = math.floor((width - 2 * GAP) / 3)
+        local main = narrow and width or width - side - GAP
+        local height = lay.start(view.start, main)
+        if not narrow then
+            height = math.max(height, layoutLines(view.status, side))
+            place(view.status, surface, width - side, y, side, height)
+        end
+        place(view.start, surface, 0, y, main, height)
+        y = y + height + rowGap
+    end
 
     -- The KPI strip: four across, or two by two, at the face that holds every figure
     -- whole (lay.kpiStrip).
@@ -4383,36 +4453,14 @@ function lay.page()
         y = y + goldH + rowGap
     end
 
-    -- Flow and top items (or, on an account with nothing yet, the first steps): side
-    -- by side at the taller one's height, or one above the other, each at its own. A
-    -- card that draws keeps the pair's height; one with only a sentence needs only that.
-    local half = narrow and width or math.floor((width - GAP) / 2)
-    local first = view.firstRun == true and view.start ~= nil
-    local flowH = (view.flow and view.flowBare) and layoutFlow(view.flow, half) or PAIR_H
-    local otherH = PAIR_H
-    if first then
-        otherH = lay.start(view.start, half)
-    elseif view.top then
-        otherH = layoutTop(view.top, half, PAIR_H)
+    if not welcome then
+        y = lay.pair(y, width, narrow, rowGap)
+    elseif narrow and view.flow then
+        local h = layoutFlow(view.flow, width)
+        place(view.flow, surface, 0, y, width, h)
+        y = y + h + rowGap
     end
-    if not narrow then
-        flowH = math.max(flowH, otherH)
-        otherH = flowH
-    end
-    if view.flow then
-        place(view.flow, surface, 0, y, half, flowH)
-        layoutFlow(view.flow, half)
-    end
-    local bx, by = width - half, y
-    if narrow then bx, by = 0, y + flowH + rowGap end
-    if view.top then
-        place(view.top, surface, bx, by, half, otherH)
-        layoutTop(view.top, half, otherH)
-    end
-    if view.start then place(view.start, surface, bx, by, half, otherH) end
-    y = y + (narrow and (flowH + rowGap + otherH + rowGap) or (flowH + rowGap))
-
-    y = lay.trio(y, width, narrow, rowGap)
+    y = lay.trio(y, width, narrow, rowGap, welcome)
 
     -- Recent sales and purchases.
     if view.recent then
@@ -4487,13 +4535,38 @@ lay.GOLD_SPARE_MOST = 160
 -- content; side by side the row takes the tallest, never under a title and two lines. Where
 -- sale gold is on its way its card joins the row after Your auctions: two by two side by side,
 -- one under another in one column.
-function lay.trio(y, width, narrow, rowGap)
+function lay.trio(y, width, narrow, rowGap, welcome)
     local surface = view.surface
     local coming = view.comingShown == true and view.coming or nil
     show(view.coming, coming ~= nil)
+    local links = welcome and view.startVisits
+        and view.auctions and view.auctions.jump and view.todo and view.todo.jump
+        and not lay.hasText(view.auctions.empty) and not lay.hasText(view.todo.foot)
+        and view.todoShown == 0 and UI.SectionReachable("myauctions") and UI.SectionReachable("tasks")
+    for _, card in ipairs({ view.auctions, view.todo }) do
+        if card.jump then
+            show(card.jump, links)
+            show(card.title, not links)
+        end
+    end
+    if links then
+        local half = math.floor((width - GAP) / 2)
+        local h = narrow and 40 or math.max(40, math.ceil((layoutFlow(view.flow, half) - rowGap) / 2))
+        if narrow then
+            local statusH = layoutLines(view.status, width)
+            place(view.status, surface, 0, y, width, statusH)
+            y = y + statusH + rowGap
+        else
+            place(view.flow, surface, 0, y, half, 2 * h + rowGap)
+        end
+        place(view.auctions, surface, narrow and 0 or width - half, y, half, h)
+        place(view.todo, surface, width - half, narrow and y or y + h + rowGap, half, h)
+        return y + (narrow and h or 2 * h + rowGap) + rowGap
+    end
     local function measure(card, w)
         if card == nil then return 0 end
         if card == view.todo then return layoutTodo(card, w) end
+        if card == view.flow then return layoutFlow(card, w) end
         return layoutLines(card, w)
     end
     if coming ~= nil and not narrow then
@@ -4509,7 +4582,8 @@ function lay.trio(y, width, narrow, rowGap)
         end
         return y
     end
-    local trio = { view.auctions, view.todo, view.status }
+    local trio = welcome and not narrow and { view.flow, view.auctions, view.todo }
+        or { view.auctions, view.todo, view.status }
     local third = narrow and width or math.floor((width - 2 * GAP) / 3)
     for i, card in ipairs(trio) do
         if card then
@@ -4517,8 +4591,7 @@ function lay.trio(y, width, narrow, rowGap)
             place(card, surface, x, y, third)
         end
     end
-    local heights = { measure(view.auctions, third), measure(view.todo, third),
-        measure(view.status, third) }
+    local heights = { measure(trio[1], third), measure(trio[2], third), measure(trio[3], third) }
     if narrow then
         if coming ~= nil then
             place(coming, surface, 0, y, width)
@@ -5143,6 +5216,10 @@ local function buildSection(container, win)
         show(view.coming, false)
     end
     view.todo = buildTodoCard(surface)
+    if BBB.FIRST_OPEN and type(UI.SectionReachable) == "function" then
+        lay.jump(view.auctions, "myauctions")
+        lay.jump(view.todo, "tasks")
+    end
     view.status = newCard(surface, TEXT.statusTitle)
     if view.status then
         buildLines(view.status, TRIO_LINES, "body", true)

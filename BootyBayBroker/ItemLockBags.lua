@@ -559,12 +559,14 @@ function B.placeToggle(button, window, kind, anchor)
         pcall(button.SetPoint, button, "RIGHT", anchor, "LEFT", -t.GAP, 0)
         local clear = t.CLEAR[B.kindOf(window)] or 0
         if callable(button.SetHitRectInsets) then
-            pcall(button.SetHitRectInsets, button, 0, 0, clear, 0)
+            -- Keep the 20-unit target below the portrait, with the artwork centred on Search.
+            pcall(button.SetHitRectInsets, button, -1, -1, clear, -2 - clear)
         end
     else
         pcall(button.SetPoint, button, "LEFT", anchor, "LEFT", t.INSET, 0)
         if callable(button.SetHitRectInsets) then
-            pcall(button.SetHitRectInsets, button, 0, 0, 0, 0)
+            -- The 13-unit money row has four units above it and three below. Grow left, away from the coins.
+            pcall(button.SetHitRectInsets, button, -2, 0, -1.5, -0.5)
         end
     end
     B.anchored[button] = anchor

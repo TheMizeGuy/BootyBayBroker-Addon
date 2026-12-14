@@ -983,6 +983,16 @@ end
 -- Answers whether the row was hovered.
 local function rehover(list, row)
     if not row._hovered or list._resaying then return false end
+    -- A menu or another control can take the shared tooltip between two paints.
+    local tip = _G.GameTooltip
+    if row._visible ~= false and type(tip) == "table" and type(tip.IsShown) == "function"
+        and type(tip.GetOwner) == "function" then
+        local ok, shown = pcall(tip.IsShown, tip)
+        if ok and BBB.PlainValue(shown) then
+            local read, owner = pcall(tip.GetOwner, tip)
+            if not read or BBB.PlainValue(owner) ~= row then return true end
+        end
+    end
     -- Latched, so a provider that refreshes its own list from inside its hover cannot
     -- say it again within it.
     list._resaying = true
@@ -1810,12 +1820,7 @@ local function noMatchModelFor(list)
     }
     list._noMatchAction = {
         captionResolver = UI.ListClearSearchCaption,
-        onClick = function()
-            if list.search ~= nil and type(list.search.SetContents) == "function" then
-                list.search:SetContents("")
-            end
-            list:SetFilter("")
-        end,
+        onClick = function() list:ClearSearch() end,
     }
     return model
 end
@@ -5250,6 +5255,7 @@ function UI.List(parent, opts)
         local wasFilterable = self._filterable
         self._filterable = filterable
         if self.search ~= nil then
+            call(self.search, "SetQuery", "", true)
             if filterable then call(self.search, "Show") else call(self.search, "Hide") end
         end
         -- The box's room in the header comes and goes with the box.
@@ -5368,20 +5374,43 @@ function UI.List(parent, opts)
     -- O(count) by construction, and stated rather than hidden: the list holds no
     -- index of its own, so finding a row by identity is a walk over the provider's
     -- own order. A provider that can answer faster publishes `indexOfId`.
-    function frame:ScrollToId(id)
+    local function indexForId(self, id)
         local provider = self._provider
-        if provider == nil or id == nil then return false end
+        if provider == nil or id == nil then return nil end
         if type(provider.indexOfId) == "function" then
             local ok, index = pcall(provider.indexOfId, provider, id)
-            if ok and tonumber(index) then return self:ScrollTo(tonumber(index)) end
+            if ok and tonumber(index) then return tonumber(index) end
         end
         local idFor = provider.idFor
-        if type(idFor) ~= "function" then return false end
+        if type(idFor) ~= "function" then return nil end
         for i = 1, self._count do
             local ok, value = pcall(idFor, provider, i)
-            if ok and value == id then return self:ScrollTo(i) end
+            if ok and value == id then return i end
         end
-        return false
+    end
+
+    function frame:ScrollToId(id)
+        local index = indexForId(self, id)
+        if not index then return false end
+        return self:ScrollTo(index)
+    end
+
+    -- Scroll just far enough to show a whole row. Only a jump to a known task
+    -- may clear a search that hides it.
+    function frame:RevealId(id, clearFilter)
+        if id == nil then return false end
+        local index = indexForId(self, id)
+        if not index and clearFilter and self._filterable and self._filter and self._filter ~= "" then
+            self:ClearSearch()
+            self:Refresh()
+            index = indexForId(self, id)
+        end
+        if not index then return false end
+        local first = self._offsetRow + 1
+        local whole = math.max(1, self._visible or 0)
+        if index < first then return self:ScrollTo(index) end
+        if index >= first + whole then return self:ScrollTo(index - whole + 1) end
+        return true
     end
 
     -- Turn the subline on or off (see UI.LIST_SUBLINE_HEIGHT). A GEOMETRY change,
@@ -5627,6 +5656,12 @@ function UI.List(parent, opts)
     end
 
     function frame:Filter() return self._filter end
+
+    function frame:ClearSearch()
+        call(self.search, "SetQuery", "", true)
+        call(self.search, "ClearFocus")
+        return self:SetFilter("")
+    end
 
     function frame:IsFilterable() return self._filterable == true end
 

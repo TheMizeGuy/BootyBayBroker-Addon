@@ -2228,7 +2228,7 @@ function V.layoutHead(summary)
     call(summary.trained, "SetPoint", "RIGHT", head, "RIGHT", -(right + skillW + M.MD), 0)
     call(summary.trained, "SetWidth", trainedW > 0 and trainedW or 1)
     if not useChooser then
-        local room = width - (need() - left) - M.MD
+        local room = width - (need() - left)
         leftW = math.max(1, width > 0 and math.min(left, room) or left)
         call(summary.name, "SetWidth", leftW)
     end
@@ -2452,6 +2452,12 @@ function V.typing(stepper)
     if type(box) ~= "table" then return false end
     local ok, focused = pcall(function() return box:HasFocus() end)
     return ok and focused and true or false
+end
+
+function V.finishTarget()
+    local summary = V.pane and V.pane.summary
+    local target = summary and summary.target
+    if V.typing(target) then call(target.box, "ClearFocus") end
 end
 
 local function paintHead(vm, profs, others)
@@ -2976,6 +2982,11 @@ function V.goIn(held, said)
         if pinned == false then
             held.refused = warnGlyph() .. " " .. tostring(ask("PinRefusedText", held.place) or "")
         end
+    end
+    if not held.refused then
+        if V.said == V.tripRefusal then V.said = nil end
+        V.tripRefusal = nil
+        if V.where.line == held.line and V.where.key == held.key then V.where.refused = nil end
     end
 end
 
@@ -3514,10 +3525,10 @@ local function queueWhy(vm, current)
     local queued, wanted = tonumber(vm.queued) or 0, tonumber(current.queueCrafts) or 1
     if (tonumber(vm.sidesOwed) or 0) > 0 then return nil end
     if queued >= wanted and queued == 1 then
-        return label("CRAFT_LEVEL_QUEUE_ALREADY_ONE", "1 craft of it is already on your queue.")
+        return label("CRAFT_LEVEL_QUEUE_ALREADY_ONE", "1 craft of it is already on your queue."), true
     elseif queued >= wanted then
         return BBB.FormatLabel("CRAFT_LEVEL_QUEUE_ALREADY", "%s crafts of it are already on your queue.",
-            count(queued))
+            count(queued)), true
     end
     return nil
 end
@@ -3613,7 +3624,14 @@ local function paintBar(vm, current, shown)
         local shopWhy, _, needsPrices
         shopWhy, _, needsPrices, V.shopHint = V.shopWhy(vm, listName)
         greyWith(bar.shop, shopWhy)
-        greyWith(bar.queue, needsPrices or queueWhy(vm, current))
+        local why, complete = queueWhy(vm, current)
+        local queuedLabel = complete == true and not needsPrices and whole(vm.queued) > 0
+        if bar.queue and (bar.queue._queuedLabel == true) ~= queuedLabel then
+            bar.queue._queuedLabel = queuedLabel
+            if queuedLabel then bar.queue:SetKey("UI_STATUS_QUEUED", "Queued")
+            else bar.queue:SetKey("CRAFT_LEVEL_QUEUE", "Queue next step") end
+        end
+        greyWith(bar.queue, needsPrices or why)
         V.queueHint = nil
         local queued = whole(vm.queued)
         if current ~= nil and not current.gap then
@@ -3727,17 +3745,11 @@ local function mirror(list, provider)
     return ordinal
 end
 
-local function reveal(list, provider, ordinal)
+local function reveal(list, ordinal)
     if not V.reveal or ordinal == nil then return end
     V.reveal = false
     if V.pane ~= nil then call(V.pane, "Reflow") end
-    if callable(list.VisibleRange) and callable(list.ScrollToId) then
-        local index = provider:indexOfId(ordinal)
-        local first, last = list:VisibleRange()
-        if index ~= nil and (index < (first or 0) or index > (last or 0)) then
-            pcall(list.ScrollToId, list, ordinal)
-        end
-    end
+    call(list, "RevealId", ordinal)
 end
 
 -- The list: its rows (refilled only when the model handed a new route or its figures
@@ -3817,7 +3829,7 @@ local function paintList(vm, state, title, because)
             gap = chosen.gap == true }
     end
     local ordinal = mirror(list, provider)
-    reveal(list, provider, ordinal)
+    reveal(list, ordinal)
     return chosen
 end
 
@@ -3881,10 +3893,8 @@ function V.paintMaterials(vm, wanted)
         end
         -- A selected row a re-price moved stays in sight; the player's own scroll is left.
         local index = id ~= nil and provider:indexOfId(id) or nil
-        if index ~= nil and (id ~= V.matRevealed or index ~= V.matRevealedAt)
-            and callable(list.VisibleRange) and callable(list.ScrollToId) then
-            local first, last = list:VisibleRange()
-            if index < (first or 0) or index > (last or 0) then pcall(list.ScrollToId, list, id) end
+        if index ~= nil and (id ~= V.matRevealed or index ~= V.matRevealedAt) then
+            call(list, "RevealId", id)
         end
         V.matRevealed, V.matRevealedAt = id, index
     end
@@ -4005,6 +4015,7 @@ local function paintShown(ctx)
         end
     end
     if line == nil and preview == nil and profs[1] ~= nil then line = profs[1].line end
+    if V.vm and V.vm.line ~= (preview or line) then V.finishTarget() end
     V.line = preview or line
     local vm = nil
     if preview ~= nil then
@@ -4453,7 +4464,10 @@ function V.rowTravel(row)
         return false
     end
     V.goIn(held, held.travel)
-    if held.refused ~= nil then V.said, V.saidQueued, V.saidShop = held.refused, nil, nil end
+    if held.refused ~= nil then
+        V.tripRefusal = held.refused
+        V.said, V.saidQueued, V.saidShop = held.refused, nil, nil
+    end
     BBB:RefreshLevelingSection()
     return true
 end
@@ -5279,6 +5293,7 @@ function V.choose(id)
 end
 
 function V.showOverview()
+    V.finishTarget()
     V.overview = true
     V.selected, V.matSelected, V.said, V.reveal = nil, nil, nil, true
     V.holdWhere(nil, nil)
@@ -5459,6 +5474,7 @@ function BBB:SelectLevelingProfession(line)
     end
     if not learned and V.otherLine(V.othersOf(), line) == nil then return false end
     if V.line ~= line then
+        V.finishTarget()
         V.line, V.selected, V.said, V.reveal, V.openPick = line, nil, nil, true, true
         -- A selection cleared is a selection changed: the trainer's place goes too.
         V.holdWhere(nil, nil)

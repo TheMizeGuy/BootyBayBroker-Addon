@@ -967,9 +967,8 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
         end
         F.call(events, "SetScript", "OnEvent", function() pane:RequestPaint() end)
     end
-    -- A lock pressed or released moves nothing in the bags, so no bag event repaints the page;
-    -- the lock's notice does, through the host so its header counts again.
-    function pane:LockChanged()
+    -- Neither a lock nor a change to the kept list moves a stack. Refresh the header too.
+    local function choicesChanged()
         local ok, visible = F.call(pane, "IsVisible")
         if not (ok and visible) then
             pane.dirty = true
@@ -985,7 +984,11 @@ function BBB.DestroyLocalBuildPane(owner, parent, opts)
     end
     local itemLock = rawget(BBB, "ItemLock")
     if type(itemLock) == "table" and F.callable(itemLock.onChange) then
-        pcall(itemLock.onChange, function() pane:LockChanged() end)
+        pcall(itemLock.onChange, choicesChanged)
+    end
+    local space = rawget(BBB, "BagSpace")
+    if type(space) == "table" and F.callable(space.onKeptChange) then
+        pcall(space.onKeptChange, choicesChanged)
     end
     -- Shown again, the pick stands the dwell anew.
     local function onShow()

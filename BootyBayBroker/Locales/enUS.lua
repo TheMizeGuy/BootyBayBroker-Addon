@@ -2240,7 +2240,7 @@ L["PREF_CHAT_SCAN_HINT"] = "A scan you start yourself always reports in chat."
 L["PREF_CHAT_PEERS_LABEL"] = "Shared scans"
 L["PREF_CHAT_PEERS"] = "Say in chat when a scan is shared or arrives"
 L["PREF_CHAT_VENDOR_LABEL"] = "Vendor"
-L["PREF_CHAT_VENDOR"] = "Warn in chat at a vendor about items the auction house pays more for"
+L["PREF_CHAT_VENDOR"] = "Warn in chat when an item is worth more at auction"
 L["PREF_CHAT_VENDOR_HINT"] = "Only while the panel beside the vendor is not on screen."
 -- The item tooltip's rows. "min buyout" is the tooltip's "min buyout each" row and
 -- "market value" its "market value each" row: use the words those rows use.

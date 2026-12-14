@@ -1175,7 +1175,7 @@ local function logisticsKey(sectionId, taskUid)
 end
 
 local SELECT = {
-    buy = function(row) ask("ShoppingSelect", row.taskUid) end,
+    buy = function(row) ask("ShoppingSelect", row.taskUid, true) end,
     post = function(row) ask("AuctioningSelect", row.taskUid) end,
     craft = function(row)
         ask("SelectCraftingTab", "queue")
@@ -1189,16 +1189,13 @@ local SELECT = {
     -- auctions, which the task does not name, and the section works the plan's
     -- cancel task itself.
 }
--- The Warehouse and the Vendor are TABBED sections that keep the player's last tab
--- (Logistics.lua), so the press turns to the tab that lists the plan's rows first,
--- the way the gather press turns Crafting's: a task selected on the Rules or History
--- tab is a selection no one can see.
+-- A jump goes to the task list even if the player left the section on a different tab.
 for kind, where in pairs({ move = { "warehouse", "moves" }, mail = { "mail" },
-    vendor = { "vendor", "plan" }, destroy = { "destroy" } }) do
+    vendor = { "vendor", "plan" }, destroy = { "destroy", "plan" } }) do
     local sectionId, planTab = where[1], where[2]
     SELECT[kind] = function(row)
         if planTab ~= nil then ask("SelectLogisticsTab", sectionId, planTab) end
-        ask("SelectLogisticsRow", sectionId, logisticsKey(sectionId, row.taskUid))
+        ask("SelectLogisticsRow", sectionId, logisticsKey(sectionId, row.taskUid), true)
     end
 end
 

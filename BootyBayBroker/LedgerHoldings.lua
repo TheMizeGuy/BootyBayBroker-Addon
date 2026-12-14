@@ -99,7 +99,7 @@ end
 --- those has a price. `realised` is every row's, positions closed included, and `oldest` the
 --- age of the oldest price behind `worth`. Rows by what they cost, most first: no price orders
 --- them.
-function BBB:LedgerHoldings()
+function BBB:LedgerHoldings(list)
     if BBB.LEDGER_HOLDINGS_ENABLED == false then return nil end
     H.pending = {}
     local counts, bankRead, away, mailAt, bound = H.read("DashboardHeldCounts")
@@ -165,7 +165,25 @@ function BBB:LedgerHoldings()
         return a.itemId < b.itemId
     end)
     model.oldest = oldest and oldest.age or nil
+    if list then H.follow(list, model.rows) end
     return model
+end
+
+function H.repaint()
+    H.read("RefreshLedgerView")
+end
+
+-- Some rows have a current quote but no cost, so the totals alone cannot decide this.
+function H.follow(list, rows)
+    local ui = BBB.UI
+    if type(ui) ~= "table" then return end
+    for _, row in ipairs(rows) do
+        if row.now and row.now.age and H.callable(ui.ArmPriceRetraction) then
+            ui.ArmPriceRetraction(list, H.repaint)
+            return
+        end
+    end
+    if H.callable(ui.StandDownPriceRetraction) then ui.StandDownPriceRetraction(list) end
 end
 
 -- A private frame: a Holdings view on screen is drawn again when the bags or the bank move

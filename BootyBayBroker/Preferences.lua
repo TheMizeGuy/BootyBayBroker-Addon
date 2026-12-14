@@ -313,7 +313,7 @@ declare({
     label = function() return label("PREF_CHAT_VENDOR_LABEL", "Vendor") end,
     text = function()
         return label("PREF_CHAT_VENDOR",
-            "Warn in chat at a vendor about items the auction house pays more for")
+            "Warn in chat when an item is worth more at auction")
     end,
     hint = function()
         return label("PREF_CHAT_VENDOR_HINT",

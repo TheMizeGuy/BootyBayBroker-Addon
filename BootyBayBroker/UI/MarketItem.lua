@@ -173,7 +173,7 @@ function K.build(parent, seam)
     return K.methods(page)
 end
 
--- The alert lines (PriceAlerts.lua): two money boxes, Set and Clear, on two rows.
+-- Allow a third row for the buttons when the input and its echo need the width.
 function K.buildAlerts(page, body, host)
     local box = UI.Frame(host, {})
     if box == nil then return end
@@ -184,8 +184,18 @@ function K.buildAlerts(page, body, host)
     box.aboveLabel = UI.Label(box, { font = "body", color = "text.mid" })
     K.call(box.aboveLabel, "SetResolver", TEXT.above)
     if type(UI.MoneyInput) == "function" then
-        box.below = UI.MoneyInput(box, { height = ctrl })
-        box.above = UI.MoneyInput(box, { height = ctrl })
+        local function input()
+            local field = UI.MoneyInput(box, { height = ctrl, inlineEcho = true,
+                onMode = function()
+                    if box.inner then
+                        K.layoutAlerts(page, box.inner)
+                        K.call(body, "Reflow")
+                    end
+                end })
+            K.call(field and field.placeholder, "SetResolver", function() return "" end)
+            return field
+        end
+        box.below, box.above = input(), input()
     end
     box.set = UI.Button(box, { kind = "secondary", fit = true, height = ctrl,
         onClick = function() K.setLines(page) end })
@@ -193,7 +203,8 @@ function K.buildAlerts(page, body, host)
     box.clear = UI.Button(box, { kind = "ghost", fit = true, height = ctrl,
         onClick = function() K.clearLines(page) end })
     K.call(box.clear, "SetWords", TEXT.clear)
-    body:Add(box, { height = 2 * ctrl + K.space("sm", 4) })
+    box.spec = { height = 2 * ctrl + K.space("sm", 4) }
+    body:Add(box, box.spec)
     -- Why a star or a line the player pressed for was not kept.
     page.alertRefusal = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.hi" })
     if page.alertRefusal then
@@ -507,7 +518,14 @@ function K.paintStar(page)
 end
 
 -- A write's answer: its refusal's sentence stands under the boxes until the next press.
-function K.answer(page, ok, why)
+function K.answer(page, ok, why, clear)
+    if clear and ok and page.alerts then
+        for _, input in ipairs({ page.alerts.below, page.alerts.above }) do
+            K.call(input, "SetCopper", nil)
+            K.call(input, "ClearFocus")
+        end
+        page.alerts.drawn = nil
+    end
     page.refusalText = (ok == false and type(why) == "string" and why ~= "") and why or nil
     K.paint(page)
 end
@@ -515,14 +533,20 @@ end
 function K.toggleStar(page)
     local key = K.key(page)
     if key == nil then return end
-    K.answer(page, K.ask("SetStarred", key, K.ask("IsStarred", key) ~= true))
+    local remove = K.ask("IsStarred", key) == true
+    local ok, why = K.ask("SetStarred", key, not remove)
+    K.answer(page, ok, why, remove)
 end
 
 -- A box that does not read stays as typed and writes nothing.
 function K.setLines(page)
     local key, box = K.key(page), page.alerts
     if key == nil or box == nil then return end
-    if K.call(box.below, "IsValid") == false or K.call(box.above, "IsValid") == false then return end
+    for _, field in ipairs({ box.below, box.above }) do
+        if K.call(field, "IsValid") == false then
+            return K.answer(page, false, K.call(field, "InvalidReason"))
+        end
+    end
     K.answer(page, K.ask("SetAlertLines", key, K.call(box.below, "GetCopper"),
         K.call(box.above, "GetCopper")))
 end
@@ -530,7 +554,8 @@ end
 function K.clearLines(page)
     local key = K.key(page)
     if key == nil then return end
-    K.answer(page, K.ask("SetAlertLines", key, nil, nil))
+    local ok, why = K.ask("SetAlertLines", key, nil, nil)
+    K.answer(page, ok, why, true)
 end
 
 -- ── The market value by day ─────────────────────────────────────────────────
@@ -674,9 +699,33 @@ function K.layout(page, width, height)
     K.call(page.body, "Reflow")
 end
 
+-- Use a full gold, silver and copper amount in the field's body face. The
+-- table's narrower number face and smaller price range would clip the echo.
+function K.alertFieldSample() return K.ask("FormatMoney", BBB.LOCAL_MAX_MONEY_COPPER - 1) end
+function K.alertCoinSample() return K.ask("FormatMoneyIcons", BBB.LOCAL_MAX_MONEY_COPPER - 1) end
+
+function K.alertWidths(box, sm, md)
+    if type(UI.MoneyInCoins) == "function" and UI.MoneyInCoins(box.below) then
+        return UI.MoneyInputWidth(box.below, 110), 0
+    end
+    if not box.probe then
+        box.probe = UI.Label(box, { font = "body", hideOnRefusal = false })
+        K.call(box.probe, "Hide")
+    end
+    local probe = box.probe
+    if not probe or type(UI.TextWidth) ~= "function" then return 110, 144 end
+    probe:SetResolver(K.alertFieldSample)
+    local field = math.ceil(UI.TextWidth(probe, 0)) + 2 * md
+    probe:SetResolver(K.alertCoinSample)
+    local echo = math.ceil(UI.TextWidth(probe, 0)) + md
+    probe:Clear()
+    return math.max(110, field), echo + sm
+end
+
 function K.layoutAlerts(page, inner)
     local box = page.alerts
     if box == nil then return end
+    box.inner = inner
     local sm, md, ctrl = K.space("sm", 4), K.space("md", 8), K.control()
     local labelW = 0
     for _, region in ipairs({ box.belowLabel, box.aboveLabel }) do
@@ -684,21 +733,26 @@ function K.layoutAlerts(page, inner)
         if w > labelW then labelW = w end
     end
     labelW = math.ceil(labelW)
-    local boxW = 110
-    if type(UI.MoneyInputWidth) == "function" and box.below ~= nil then
-        boxW = tonumber(UI.MoneyInputWidth(box.below)) or boxW
-    end
+    local boxW, echo = K.alertWidths(box, sm, md)
     local x = labelW + md
     K.place(box.belowLabel, box, 0, -(ctrl - 14) / 2, labelW, 14)
     K.place(box.below, box, x, 0, boxW, ctrl)
     K.place(box.aboveLabel, box, 0, -(ctrl + sm) - (ctrl - 14) / 2, labelW, 14)
     K.place(box.above, box, x, -(ctrl + sm), boxW, ctrl)
-    local px = x + boxW + md
+    local px = x + boxW + echo + md
     local setW = math.ceil(tonumber(K.call(box.set, "FitWidth")) or 48)
     local clearW = math.ceil(tonumber(K.call(box.clear, "FitWidth")) or 48)
-    if px + setW + sm + clearW > inner then px = math.max(x, inner - setW - sm - clearW) end
-    K.place(box.set, box, px, -(ctrl + sm), setW, ctrl)
-    K.place(box.clear, box, px + setW + sm, -(ctrl + sm), clearW, ctrl)
+    local line = ctrl + sm
+    if px + setW + sm + clearW > inner then
+        px, line = math.min(x, math.max(0, inner - setW - sm - clearW)), 2 * line
+    end
+    local room = math.max(1, inner - x - boxW - sm)
+    K.call(box.below and box.below.echo, "SetWidth", room)
+    local above = line > ctrl + sm and room or math.min(room, math.max(1, echo - sm))
+    K.call(box.above and box.above.echo, "SetWidth", above)
+    K.place(box.set, box, px, -line, setW, ctrl)
+    K.place(box.clear, box, px + setW + sm, -line, clearW, ctrl)
+    box.spec.height = line + ctrl
 end
 
 function K.layoutByDay(page, inner)

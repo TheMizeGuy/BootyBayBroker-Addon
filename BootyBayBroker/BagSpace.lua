@@ -740,7 +740,14 @@ function P.storeKept(section, list)
     local copy = {}
     for i = 1, #list do copy[i] = list[i] end
     if #copy == 0 then copy = nil end
-    return (pcall(P.assign, section, "spaceKept", copy))
+    if not pcall(P.assign, section, "spaceKept", copy) then return false end
+    for _, fn in ipairs(P.keptListeners) do pcall(fn) end
+    return true
+end
+
+P.keptListeners = {}
+function BagSpace.onKeptChange(fn)
+    if callable(fn) then P.keptListeners[#P.keptListeners + 1] = fn end
 end
 
 --- The items the player keeps off the list, by id, ascending.

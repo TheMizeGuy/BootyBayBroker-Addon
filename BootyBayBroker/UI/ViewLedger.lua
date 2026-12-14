@@ -2359,6 +2359,7 @@ local function pressClear()
         -- The first press, a press long after the arming, or a count that moved since
         -- the arming (the new count is said, and a further press is needed).
         view.clearArmed, view.clearArmedAt, view.clearArmedCount = true, now, count
+        UI.ExpireConfirmation(view, CLEAR_CONFIRM_MAX_SECONDS, disarmClear)
         local row = view.clearRow
         local date = scope.before ~= nil and (scope.date or "?") or nil
         countedCaption(row.confirm, function() return TEXT.clearAgainText(count, date) end)
@@ -3665,7 +3666,7 @@ function view.refreshHold()
     view.painted = nil
     local model = nil
     if type(BBB.LedgerHoldings) == "function" then
-        local ok, answer = pcall(BBB.LedgerHoldings, BBB)
+        local ok, answer = pcall(BBB.LedgerHoldings, BBB, view.holdList)
         if ok and type(answer) == "table" then model = answer end
     end
     dropDrill()
@@ -3838,11 +3839,7 @@ function BBB:DrillLedgerItem(itemKey, span)
         end
         self:RefreshLedgerView()
     end
-    local list = view.list
-    if list ~= nil and type(list.SetFilter) == "function" then
-        call(list.search, "SetContents", "")
-        pcall(list.SetFilter, list, "")
-    end
+    call(view.list, "ClearSearch")
     return self:SetLedgerItem(itemKey)
 end
 
@@ -4259,12 +4256,7 @@ local function emptyModel()
     -- press is the "All" chip's own write, from the player's click.
     local clearSearch = {
         captionResolver = UI.ListClearSearchCaption,
-        onClick = function()
-            local list = view.list
-            if list == nil then return end
-            call(list.search, "SetContents", "")
-            pcall(list.SetFilter, list, "")
-        end,
+        onClick = function() call(view.list, "ClearSearch") end,
     }
     local showAll = {
         captionResolver = TEXT.emptyRangeActionText,

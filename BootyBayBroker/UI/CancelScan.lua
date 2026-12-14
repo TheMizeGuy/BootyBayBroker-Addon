@@ -872,18 +872,18 @@ function BBB:CancelScanRescan()
     -- while one is running, and a rescan press that answered `in_flight` would be a
     -- button that does nothing.
     if laneState().running == true then ask("AHCancelScanStop", "stopped") end
-    if type(UI.ClearUnknownLatch) == "function" then pcall(UI.ClearUnknownLatch, uid) end
-    skipped = {}
-    selected = nil
-    lastEnding = nil
-    afterStop = nil
-    rereads.current = nil
-    standDownPresses()
     local started, reason = ask("AHCancelScanStart", uid)
+    local lane = laneState()
+    if started or lane.pending then
+        if type(UI.ClearUnknownLatch) == "function" then pcall(UI.ClearUnknownLatch, uid) end
+        skipped = {}
+        selected, lastEnding, afterStop, rereads.current = nil, nil, nil, nil
+        standDownPresses()
+    end
     -- A press the lane refused over rows it had already checked leaves those rows on
     -- screen and armed (AHCancel.lua's state keeps the finished sweep's reason), so the
     -- section's own state says nothing about it: the bar does (paintView).
-    rescanRefused = started ~= true and queuedCount(laneState()) > 0
+    rescanRefused = not started and not lane.pending and queuedCount(lane) > 0
     BBB:CancelScanRefresh()
     if started ~= true then return false, reason end
     return true, nil
@@ -3102,15 +3102,8 @@ local function paintView(view)
             pcall(list.SetSelection, list, want ~= nil and { want } or {})
             view.drawingSelection = false
         end
-        if view.mirror and want ~= nil then
-            local index = nil
-            for i, model in ipairs(provider.rows) do
-                if model.index == selected then index = i break end
-            end
-            local first, last = list:VisibleRange()
-            if index ~= nil and (first == nil or index < first or index > last) then
-                list:ScrollToId(want)
-            end
+        if want ~= nil and (view.mirror or ids[1] ~= want) then
+            call(list, "RevealId", want)
         end
     end
     view.mirror = false

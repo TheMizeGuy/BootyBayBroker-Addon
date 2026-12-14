@@ -5539,6 +5539,9 @@ function grid.lock.ask(panel, which)
     else
         panel._armed = { which = which, at = now, key = shown.key }
     end
+    if panel._armed then
+        UI.ExpireConfirmation(panel, grid.lock.AGAIN_MAX, function() grid.lock.disarm(panel) end)
+    end
     grid.lock.paintPresses(panel)
     return 0
 end

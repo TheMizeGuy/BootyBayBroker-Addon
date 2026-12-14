@@ -944,19 +944,16 @@ end
 
 -- The columns. Heads the shared catalog lacks are declared twice, as the ledger's are
 -- (the (key, fallback) pair for the list, the TEXT resolver for the locale scanner).
--- Words first, figures last; Rule fits its longest English sentence and For its widest
--- word on screen (up to its longest translation's), so the item column gives up width
--- and the Value column fits the shipped window. Whose rule it is outlives what its stock
--- is worth.
+-- The rule can give some room to a long translated scope before Value drops.
 local RULE_COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100, sortable = true },
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 96, sortable = true },
     { key = "rule", titleKey = "WAREHOUSE_COL_RULE", titleFallback = "Rule", width = 236,
-        cell = "text", priority = 2 },
+        minWidth = 224, cell = "text", priority = 2 },
     { key = "scope", titleKey = "WAREHOUSE_COL_SCOPE", titleFallback = "For", width = 64,
-        sample = widestScopeWord, maxWidth = 116, cell = "text", priority = 5 },
-    { key = "bags", titleKey = "WAREHOUSE_COL_BAGS", titleFallback = "Bags", width = 44,
+        sample = widestScopeWord, maxWidth = 132, cell = "text", priority = 5 },
+    { key = "bags", titleKey = "WAREHOUSE_COL_BAGS", titleFallback = "Bags", width = 42,
         cell = "num", justify = "RIGHT", priority = 3 },
-    { key = "bank", titleKey = "WAREHOUSE_COL_BANK", titleFallback = "Bank", width = 44,
+    { key = "bank", titleKey = "WAREHOUSE_COL_BANK", titleFallback = "Bank", width = 42,
         cell = "num", justify = "RIGHT", priority = 4 },
     { key = "value", titleKey = "WAREHOUSE_COL_VALUE", titleFallback = "Value",
         cell = "money", priority = 6 },
@@ -1417,6 +1414,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         if armed and age ~= nil and age < REMOVE_CONFIRM_MIN_SECONDS then return end
         if not armed or (age ~= nil and age > REMOVE_CONFIRM_MAX_SECONDS) then
             state.removeArmed, state.removeArmedAt = rule.id, now
+            UI.ExpireConfirmation(state, REMOVE_CONFIRM_MAX_SECONDS, disarmRemove)
             buttons.remove:SetKey("WAREHOUSE_REMOVE_AGAIN", TEXT.removeAgain())
             call(buttons.remove, "SetKind", "danger")
             return
@@ -1720,6 +1718,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     --- stays in the sentence under the editor; a rule that already stands for the item
     --- is selected so the player can change it.
     function pane:Save()
+        if editor.count then call(editor.count.box, "ClearFocus") end
+        if editor.bankKeep then call(editor.bankKeep.box, "ClearFocus") end
         local f = fields()
         local ok, code, sentence, standing
         if state.editing then
@@ -1729,6 +1729,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         end
         if ok then
             if not state.editing then state.editing = ok end
+            if f.thisCharacter ~= nil then state.loadedMine = f.thisCharacter end
             state.refusal = nil
             pane:Refresh()
             changed()

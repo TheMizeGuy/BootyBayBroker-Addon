@@ -410,6 +410,25 @@ function F.listenItems(on)
     F.call(F.events, on and "RegisterEvent" or "UnregisterEvent", "GET_ITEM_INFO_RECEIVED")
 end
 
+-- Loot can reorder the rows or change a price without moving the pointer.
+function F.refreshTip(frame)
+    local tip = _G.GameTooltip
+    if not F.isShown(tip) then return end
+    local ok, held = F.call(tip, "GetOwner")
+    local owner = ok and BBB.PlainValue(held) or nil
+    if not owner then return end
+    if owner == frame.items then
+        if F.isShown(owner) then F.itemsEnter(owner) else F.tipLeave(owner) end
+        return
+    end
+    for _, row in ipairs(frame._itemRows) do
+        if owner == row then
+            if row.model then F.rowEnter(row) else F.tipLeave(row) end
+            return
+        end
+    end
+end
+
 function F.paint()
     F.paintDue = nil
     if F.frame == nil or not F.shown() then return end
@@ -455,6 +474,7 @@ function F.paint()
         end
     end
     F.layout()
+    F.refreshTip(frame)
     if figures and (auction or (tonumber(r.auction) or 0) > 0) and F.callable(UI.ArmPriceRetraction) then
         UI.ArmPriceRetraction(frame, F.paint, true)
     elseif F.callable(UI.StandDownPriceRetraction) then

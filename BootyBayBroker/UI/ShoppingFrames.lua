@@ -823,6 +823,7 @@ function own.buildHeader(view, root)
     header.nameBox = UI.EditBox(header, {
         height = press, maxLetters = 48,
         placeholderKey = "SHOP_LIST_NAME_PLACEHOLDER", placeholderFallback = "Name the list",
+        onChange = function(text) if own.editing then own.editing.text = text end end,
         onEnter = function(text) own.commitName(text) end,
     })
     header.save = UI.Button(header, {
@@ -855,26 +856,16 @@ function own.buildHeader(view, root)
     fitPress(header.rename, 60, 140)
     -- TWO PRESSES on our own frame, never a StaticPopup (shared Blizzard state): a quiet
     -- one asks, then the DANGER press deletes beside a quiet Cancel.
-    local function deletePress()
-        local listId = own.contextListId()
-        if listId == nil then return end
-        if own.confirmDelete == listId then
-            BBB:ShoppingDeleteList(listId)
-        else
-            own.confirmDelete, own.editing = listId, nil
-            BBB:ShoppingRefresh()
-        end
-    end
     header.delete = UI.Button(header, {
         kind = "ghost", width = 80, height = press,
         key = "SHOP_LIST_DELETE", fallback = "Delete",
-        onClick = deletePress,
+        onClick = function() own.deletePress(view, false) end,
     })
     fitPress(header.delete, 60, 140)
     header.deleteConfirm = UI.Button(header, {
         kind = "danger", width = 80, height = press,
         key = "SHOP_LIST_DELETE", fallback = "Delete",
-        onClick = deletePress,
+        onClick = function() own.deletePress(view, true) end,
     })
     fitPress(header.deleteConfirm, 60, 140)
     header.moveUp = UI.Button(header, {
@@ -1114,8 +1105,13 @@ end
 -- Each is a click handler and nothing else: Start watching is the only place Watch is
 -- started from, and no timer, frame script or event reaches it.
 
-function own.watchStartPress()
+function own.watchStartPress(view)
     if own.watchSettling(own.watchStartMovedAt) then return end
+    if own.dealsShown() then
+        local box = view.header and view.header.profitBox
+        if own.watchFocused(box) then call(box, "ClearFocus") end
+        if own.dealsSaid then return BBB:ShoppingRefresh() end
+    end
     local started = BBB:WatchStart()
     -- A press Start refused repaints, so the greyed press and its reason say why.
     if not started then BBB:ShoppingRefresh() end
@@ -1203,11 +1199,12 @@ end
 -- through the store, and one the setting refuses stays in the box with its reason under
 -- it. An empty box puts the stored figure back.
 function own.dealsProfitEntered(copper, valid, leaving)
-    if valid ~= false and copper == nil then
+    if valid == false then
+        own.dealsSaid, own.dealsSaidFor = TEXT.capInvalid(), nil
+    elseif copper == nil then
         own.dealsSaid = nil
     elseif not (leaving and own.dealsSaid ~= nil and own.dealsSaidFor == copper) then
-        local ok, word, sentence = nil, "invalid", nil
-        if valid ~= false then ok, word, sentence = BBB:SetWatchDealsMinProfit(copper) end
+        local ok, word, sentence = BBB:SetWatchDealsMinProfit(copper)
         if ok then
             own.dealsSaid = nil
         elseif word == "unreadable" and sentence ~= nil then
@@ -1220,6 +1217,12 @@ function own.dealsProfitEntered(copper, valid, leaving)
     end
     own.scheduleRefresh()
 end
+
+function own.dealsProfitHint()
+    return label("SHOP_DEALS_PROFIT_HINT", "What a vendor pays, less the listing's price.")
+end
+
+function own.dealsProfitReason() return own.dealsSaid end
 
 -- Watch's two switches under its idle pane: the sound and the chat line of a listing
 -- found, the same two settings the Settings page holds.
@@ -1717,7 +1720,7 @@ local function buildRunStrip(view, root)
                 kind = "secondary", width = 60, height = view.press,
                 key = "SHOP_WATCH_START", fallback = "Start watching",
                 onClick = function()
-                    if own.watchRunning() then own.watchTogglePress() else own.watchStartPress() end
+                    if own.watchRunning() then own.watchTogglePress() else own.watchStartPress(view) end
                 end,
             })
             fitPressToWords(press, 60, 180, { { "SHOP_WATCH_STOP", "Stop watching" },
@@ -1970,11 +1973,16 @@ function own.buildDealsHead(view, root, header)
     -- The words' hover: what the minimum measures.
     header.profitHover = UI.Frame(header, {})
     if header.profitHover ~= nil and type(UI.AttachTooltip) == "function" then
-        UI.AttachTooltip(header.profitHover, { bodyFn = function()
-            return label("SHOP_DEALS_PROFIT_HINT", "What a vendor pays, less the listing's price.")
-        end })
+        UI.AttachTooltip(header.profitHover, { bodyFn = own.dealsProfitHint })
     end
-    header.profitBox = UI.MoneyInput(header, { width = 110, height = view.press,
+    header.profitBox = UI.MoneyInput(header, { width = 110, height = view.press, inlineEcho = true,
+        onChange = function(copper, valid)
+            if own.dealsSaid and own.watchFocused(header.profitBox) and valid
+                and (not copper or (copper >= 1 and copper <= BBB.AHW_DEALS_MIN_PROFIT_MAX)) then
+                own.dealsSaid, own.dealsSaidFor = nil, nil
+                own.scheduleRefresh()
+            end
+        end,
         onEnter = function(copper, valid) own.dealsProfitEntered(copper, valid) end,
         onMode = function() own.scheduleRefresh() end })
     -- Never empty for long (Enter or leaving puts the stored figure back): no example amount.
@@ -2653,8 +2661,16 @@ function own.layoutHeader(view, width, squeeze, toggle, fresh)
         if given then call(header.message, "Hide") end
     end
     if squeeze >= 1 then call(header.fillCaps, "Hide") end
-    if squeeze >= 2 then call(header.drop, "Hide") end
-    if squeeze >= 3 then
+    if squeeze >= 2 then
+        -- Hiding the field releases the name index. Keep only the words across a resize.
+        if header.finder and header.finder:Typed() then view.foldedQuery = header.drop:Query() end
+        call(header.drop, "Hide")
+    end
+    local naming = squeeze >= 3 and own.editing ~= nil
+    if naming then
+        call(header.picker, "Hide")
+        call(header.nameLabel, "Hide")
+    elseif squeeze >= 3 then
         -- Past the list's own row the sentence goes with it, wherever it would stand.
         header._lineAway = nil
         for _, name in ipairs({ "nameLabel", "nameBox", "save", "cancel", "rename", "delete",
@@ -2688,7 +2704,7 @@ function own.layoutHeader(view, width, squeeze, toggle, fresh)
         pin(header.newList, "TOPRIGHT", header, "TOPRIGHT", 0, 0)
         call(header.picker, "SetWidth", math.max(80, width - newWidth))
     end
-    y = y + row + small
+    if not naming then y = y + row + small end
     if shownFlag(header.drop) then
         pin(header.drop, "TOPLEFT", header, "TOPLEFT", 0, -y)
         call(header.drop, "SetWidth", width)
@@ -3045,8 +3061,10 @@ function own.layoutDealsRow(view, width, top)
     local mid = -(top + math.floor(view.press / 2))
     pin(labelRegion, "LEFT", header, "TOPLEFT", 0, mid)
     place(header.profitHover, header, 0, -top, words, view.press)
-    pin(box, "TOPLEFT", header, "TOPLEFT", math.min(words + gap, math.max(0, width - boxWidth)), -top)
+    local x = math.min(words + gap, math.max(0, width - boxWidth))
+    pin(box, "TOPLEFT", header, "TOPLEFT", x, -top)
     call(box, "SetWidth", boxWidth)
+    call(box and box.echo, "SetWidth", math.max(1, width - x - boxWidth - small))
     local y = top + view.press + small
     local said = header.profitSaid
     if shownFlag(said) then
@@ -3718,20 +3736,25 @@ function own.fitWatchSubline(view, pane)
 end
 
 -- THE SHOPPING LIST'S SECOND LINE, in the auction house's pane on WoW Forever, as Watch's: where
--- a version's whole name is wider than the room its name column is sure of (own.shopNamesRoom),
+-- a whole name is wider than the room its name column is sure of (own.shopNamesRoom),
 -- every row takes a line under its cells and the version's words stand there whole (Shopping.lua's
 -- bindItem). Once it stands it holds until the view is shown again or resized (own.resetRooms), so
 -- a search answering or a status word changing never moves a row.
 function own.fitShopSubline(view, pane)
     local list = view.list
     if type(list) ~= "table" or type(list.SetSubline) ~= "function" then return end
-    local want = pane == true and own.versionLines() and own.shopNamesFold(view)
+    local want, changed = false, false
+    if pane == true and own.versionLines() then want, changed = own.shopNamesFold(view) end
     if want then
         view._sublineHeld = true
     elseif pane == true and view._sublineHeld then
         want = true
     end
-    if (call(list, "HasSubline") == true) ~= want then list:SetSubline(want) end
+    if (call(list, "HasSubline") == true) ~= want then
+        list:SetSubline(want)
+    elseif want and changed then
+        list:Refresh()
+    end
 end
 
 -- The least the names' column gets at the list's width, read from the declaration alone: the set
@@ -3768,6 +3791,20 @@ function own.shopNamesRoom(view)
     return math.max(floor, width - whole + floor)
 end
 
+-- A name added after the pane opened cannot widen the list under the pointer.
+local function splitPlainName(probe, name, room)
+    probe:SetUntrusted(name)
+    if textWidth(probe) <= room then return false end
+    local cut
+    for space in name:gmatch("()%s+") do
+        probe:SetUntrusted(name:sub(1, space - 1))
+        if textWidth(probe) > room then break end
+        cut = space
+    end
+    if not cut then return false end
+    return { head = name:sub(1, cut - 1), below = name:sub(cut + 1) }
+end
+
 function own.shopNamesFold(view)
     local list, provider = view.list, view.provider
     local rows = type(provider) == "table" and provider.rows or nil
@@ -3778,10 +3815,26 @@ function own.shopNamesFold(view)
     local probe = own.nameProbe(view)
     if width == nil or width <= 0 or not probe then return false end
     local room = width - (tonumber(call(cell, "NameInset")) or themeRow(nil, 20))
+    local changed = view._foldRoom ~= room or not view._nameFolds
+    if changed then
+        view._foldRoom, view._nameFolds = room, {}
+    end
+    provider.nameFolds = view._nameFolds
     local folds = false
     for index, task in ipairs(rows) do
         local suffix, itemId = tonumber(task.suffix), provider.itemIds[index]
-        if not folds and suffix ~= nil and suffix > 0 and itemId ~= nil then
+        if itemId ~= nil and (suffix == nil or suffix == 0) and view._openingNames
+            and not view._openingNames[itemId] then
+            local split = provider.nameFolds[itemId]
+            if split == nil then
+                -- BindItem draws a trusted string. Saved names must stay on the normal SetItem path.
+                local name = ask("AHSearchItemName", itemId)
+                split = type(name) == "string" and splitPlainName(probe, name, room) or false
+                provider.nameFolds[itemId] = split
+                if split then changed = true end
+            end
+            if split then folds = true end
+        elseif not folds and suffix ~= nil and suffix > 0 and itemId ~= nil then
             local name, _, tail = ask("ItemVersionName", itemId, suffix)
             if type(name) == "string" and tail ~= nil then
                 probe:SetUntrusted(name)
@@ -3790,7 +3843,7 @@ function own.shopNamesFold(view)
         end
     end
     clearLabel(probe)
-    return folds
+    return folds, changed
 end
 
 -- The least the names' column can get at the list's width: every column standing, each
@@ -3864,6 +3917,7 @@ end
 
 function own.measureNames(view)
     local list, provider = view.list, view.provider
+    view._nameFolds = nil
     local rows = type(provider) == "table" and provider.rows or nil
     view._namesEmpty = type(rows) ~= "table" or #rows == 0
     view._namesUnread = nil
@@ -3874,12 +3928,15 @@ function own.measureNames(view)
     local whole = own.declaredWithout(own.baseColumns(provider), "cap")
     if whole == nil then return 0 end
     view._namesRest = whole - UI.SHOPPING_LIST_ITEM_MIN_WIDTH
+    local opening = (view._namesWidth or 0) == 0 and own.inPane(view) and own.versionLines()
+    if opening then view._openingNames = {} end
     local probe = own.nameProbe(view)
     if not probe then return 0 end
     local widest = 0
     for index in ipairs(rows) do
         local itemId = provider.itemIds and provider.itemIds[index]
-        if itemId ~= nil then
+        if itemId ~= nil and (opening or not view._openingNames or view._openingNames[itemId]) then
+            if opening then view._openingNames[itemId] = true end
             local name = own.itemName(itemId)
             if name == "#" .. tostring(itemId) then
                 view._namesUnread = view._namesUnread or {}
@@ -4603,7 +4660,13 @@ function own.placeFinder(view, root, x, y, width, height)
         if deals then setShown(view.list, false) end
         return
     end
-    local showing = finder:Showing() == true and not deals
+    local visible = shownFlag(finder.box) and not deals
+    if visible and view.foldedQuery then
+        local query = view.foldedQuery
+        view.foldedQuery = nil
+        if not finder:Typed() then finder.box:SetQuery(query) end
+    end
+    local showing = visible and finder:Showing() == true
     if showing then placeList(results, root, x, y, width, height) end
     setShown(results, showing)
     setShown(view.list, not showing and not deals)
@@ -5197,7 +5260,7 @@ end
 
 -- The editor's values CLEARED (rule 2): a market figure, the cap and the quantity leave
 -- the tree with the line.
-function own.clearEditor(detail)
+function own.clearEditor(detail, editing)
     own.painting = true
     local editRow = detail.editRow
     -- The grid's rows come and go many times in one paint; the stack is re-laid once,
@@ -5208,11 +5271,11 @@ function own.clearEditor(detail)
         clearLabel(editRow.capSource)
         -- A draft the player is typing stays in its box: the paint that follows
         -- decides whether it still belongs to the line on the editor.
-        if editRow.qty ~= nil and editRow.qty.box ~= nil and own.qtyDraftBox ~= editRow.qty then
+        if not editing and editRow.qty ~= nil and editRow.qty.box ~= nil and own.qtyDraftBox ~= editRow.qty then
             editRow.qty.box:SetContents("")
         end
         if editRow.cap ~= nil and type(editRow.cap.SetCopper) == "function" then
-            if own.capDraftBox ~= editRow.cap then editRow.cap:SetCopper(nil) end
+            if not editing and own.capDraftBox ~= editRow.cap then editRow.cap:SetCopper(nil) end
             clearLabel(editRow.cap.placeholder)
             call(editRow.cap.echo, "Hide")
         end
@@ -5317,8 +5380,8 @@ function own.hookDrops(view)
     end
 end
 
-local function clearDetail(detail)
-    own.clearEditor(detail)
+local function clearDetail(detail, editing)
+    own.clearEditor(detail, editing)
     clearBlock(detail.listName)
     if detail.alsoOn ~= nil then
         -- The words and the hover's lines both: a hidden row is still on the tree.
@@ -5584,6 +5647,7 @@ local function paintRunStrip(view)
     local strip = view.runStrip
     if type(strip) ~= "table" then return false end
     local state = BBB:ShoppingRunState()
+    if not state.running and state.otherList then state.searched, state.total = 0, 0 end
     -- Nothing to run: no press that could only do nothing, and no empty track under
     -- it. A run in flight keeps its Stop whatever the list holds. The track shows once
     -- a run has counted something; the compact strip itself shows only while it has
@@ -5702,8 +5766,11 @@ function own.paintWatchStrip(view)
             press:SetKey("SHOP_WATCH_START", "Start watching")
         end
     end
-    own.watchReason(press, not watching and (own.watchDraftHold() or own.watchStartRefusal())
-        or nil)
+    if press and not watching and own.dealsShown() and own.dealsSaid then
+        press:SetReason("AUC_DEFAULT_REFUSED_INVALID", own.dealsProfitReason)
+    else
+        own.watchReason(press, not watching and (own.watchDraftHold() or own.watchStartRefusal()) or nil)
+    end
     setShown(strip, watch ~= nil)
     clearLabel(strip.pace)
     call(strip.pace, "Hide")
@@ -5800,7 +5867,7 @@ function own.paintDealsHead(view, running)
             if box:GetCopper() ~= copper then box:SetCopper(copper) end
         end
     end
-    local said = deals and own.dealsSaid or nil
+    local said = deals and (own.dealsSaid or own.dealsProfitHint()) or nil
     if said ~= nil then
         header.profitSaid:SetUntrusted(said)
     else
@@ -5837,6 +5904,8 @@ own.watchFixedWords = own.watchSaying("WatchRefusalText", "fixed")
 -- A stop past stage one hands the client its purchase back first, as a reselect does
 -- (abandonReviews): disarmed, no press could finish or decline it.
 local function releaseHidden(view)
+    view.foldedQuery = nil
+    if own.confirmDelete and own.confirmDelete.view == view then own.confirmDelete = nil end
     view.dirty = true
     local detail = view.detail
     if type(detail) ~= "table" then return end

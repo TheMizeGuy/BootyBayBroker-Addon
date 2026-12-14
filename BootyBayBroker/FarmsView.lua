@@ -776,12 +776,7 @@ function V.mirror(list, provider, reveal)
         pcall(list.SetSelection, list, wanted and { wanted } or {})
         V.mirroring = nil
     end
-    if reveal and wanted ~= nil and callable(list.ScrollToId) then
-        local ok2, first, last = call(list, "VisibleRange")
-        if not ok2 or wanted < (first or 0) or wanted > (last or 0) then
-            pcall(list.ScrollToId, list, wanted)
-        end
-    end
+    if reveal and wanted ~= nil then call(list, "RevealId", wanted) end
 end
 
 -- The row a ride or a farm's trip runs for, where the list holds it: the route ridden, else
@@ -1437,12 +1432,16 @@ function V.buildRoutes(host)
     block.lines = {}
     for i = 1, 3 do
         local press = UI.Button(block, { kind = "ghost", height = M.PRESS, font = "small",
-            justify = "LEFT", captionRight = 96,
+            justify = "LEFT",
             onClick = function() if block.ids and block.ids[i] then V.select(block.ids[i]) end end })
         if press ~= nil then
             press.figure = UI.Label(press, { font = "small", color = "text.hi", justify = "RIGHT",
                 point = { "RIGHT", press, "RIGHT", -M.PAD, 0 } })
             press.figure:SetResolver(function() return press.figureText end)
+            local caption = press:EnsureCaption()
+            call(caption, "ClearAllPoints")
+            call(caption, "SetPoint", "LEFT", press, "LEFT", M.PAD, 0)
+            call(caption, "SetPoint", "RIGHT", press.figure, "LEFT", -M.PAD, 0)
             setShown(press, false)
             block.lines[i] = press
         end
@@ -1518,6 +1517,13 @@ local function placeList(body, list, x, y, w, h)
     if callable(list.SetListSize) then pcall(list.SetListSize, list, w, h) end
 end
 
+local function textWidth(region)
+    if region == nil or not callable(UI.TextWidth) then return 0 end
+    local ok, w = pcall(UI.TextWidth, region, 0)
+    w = ok and BBB.PlainValue(w) or nil
+    return type(w) == "number" and w or 0
+end
+
 -- The body laid at its width: two columns (the breakdown at the left, the routes and rare
 -- drops at the right) where it is TWO units or wider and the right one holds anything, else
 -- one; a route's breakdown alone at the full width. Answers its height.
@@ -1530,7 +1536,14 @@ function V.layBody(body)
     local rareH = n.rare > 0 and (M.HEADER + n.rare * M.ROW) or 0
     local right = routesH + rareH + ((routesH > 0 and rareH > 0) and M.PAD or 0)
     local two = width >= M.TWO and right > 0 and itemsH > 0
-    local leftW = two and floor(width * M.LEFT) or width
+    local leftW = floor(width * M.LEFT)
+    for i = 1, n.routes do
+        local press = body.routes.lines[i]
+        local need = math.ceil(textWidth(press.caption) + textWidth(press.figure)) + 3 * M.PAD + M.GAP
+        leftW = math.min(leftW, width - M.COLUMN_GAP - need)
+    end
+    if leftW < floor(M.TWO * M.LEFT) then two = false end
+    if not two then leftW = width end
     local x = two and (leftW + M.COLUMN_GAP) or 0
     local rightW = two and (width - x) or width
     placeList(body, body.items, 0, 0, leftW, itemsH)
@@ -1634,13 +1647,6 @@ function V.buildHead(host)
     function band:ContentHeight() return M.BAND end
     setShown(band, false)
     return band
-end
-
-local function textWidth(region)
-    if region == nil or not callable(UI.TextWidth) then return 0 end
-    local ok, w = pcall(UI.TextWidth, region, 0)
-    w = ok and BBB.PlainValue(w) or nil
-    return type(w) == "number" and w or 0
 end
 
 local function textHeight(region)
@@ -2606,7 +2612,8 @@ function V.build(container, win)
     container.bar = V.buildBar(host)
     if container.bar ~= nil then stack:Add(container.bar, { measure = true }) end
     container.list = UI.List(host, { sectionId = SECTION_ID, emptyState = V.EMPTY, stateFill = true,
-        selectionMode = "single", itemHover = false, onSelectionChanged = V.pick })
+        selectionMode = "single", itemHover = false, onSelectionChanged = V.pick,
+        keepsPick = function() return true end })
     V.listSpec = { height = M.HEADER + M.LEAST * M.ROW }
     if container.list ~= nil then stack:Add(container.list, V.listSpec) end
     V.probe = UI.Label(host, { hideOnRefusal = false })

@@ -1880,6 +1880,7 @@ end
 --- permits; what it never does is arm a button, and the lane's own `AHPostFocus`
 --- releases the hold state so a held key cannot walk the queue.
 function BBB:AuctioningSelect(taskUid)
+    if taskUid and rulesOpen and self:AuctioningToggleRules(false) then return false end
     surface.noteActive()
     return focusRow(taskUid, false)
 end
@@ -2368,6 +2369,26 @@ function surface.myVersionSample(measure)
         end
     end
     return widest
+end
+
+-- Let the listing name use the icon slot and unused count space before cutting it.
+MY_COMPACT_COLUMNS[1].want = function(measure)
+    local widest, word = 0, nil
+    for _, model in ipairs(myProvider.rows) do
+        local name = surface.versionName(model) or UI.ItemName(model.itemId)
+        local width = name and measure(name) or 0
+        if width > widest then widest, word = width, name end
+    end
+    return word
+end
+MY_COMPACT_COLUMNS[2].floorSample = function(measure)
+    local widest, word = 0, nil
+    for _, model in ipairs(myProvider.rows) do
+        local count = tostring(model.count or 0)
+        local width = measure(count)
+        if width > widest then widest, word = width, count end
+    end
+    return word
 end
 
 -- The dock's pane 1 over the rows it holds now: a version's words floor the item, and a
@@ -3372,6 +3393,10 @@ function surface.paneSet(width, hold)
         item.min = need
         return true
     elseif room ~= nil and room >= keep then
+        if keepNeed < need and room < need and (surface.paneRoom(width, 1) or 0) >= need then
+            item.min = need
+            return false
+        end
         item.min = math.min(need, room)
         return room >= need
     else
@@ -4032,6 +4057,17 @@ function surface.setFilter(query, state)
     return changed
 end
 
+-- A Market jump narrows the list without picking, pricing or posting a row.
+function BBB:AuctioningShowItem(itemId)
+    if type(itemId) ~= "number" or not surface.filterOffered() then return false end
+    local name = surface.rowName({ itemId = itemId })
+    if not name or (rulesOpen and self:AuctioningToggleRules(false)) then return false end
+    surface.releaseSearchFocus()
+    if selected then moveFocus(nil, false) end
+    if not surface.setFilter(name, "all") then self:AuctioningRefresh() end
+    return true
+end
+
 -- The filter row shown or put away, and its two controls saying the filter in force (the
 -- other mount's box may be the one the player typed in).
 function surface.paintFilter(pane, shown)
@@ -4046,7 +4082,7 @@ function surface.paintFilter(pane, shown)
     if box ~= nil and call(box, "HasFocus") ~= true then
         local ok, query = pcall(box.Query, box)
         if ok and type(query) == "string" and query ~= surface.filterRaw then
-            call(box, "SetContents", surface.filterRaw)
+            call(box, "SetQuery", surface.filterRaw, true)
         end
     end
     local pick = pane.filterPick
@@ -5639,11 +5675,36 @@ local function layoutRules(rules, width, pad, beside)
     across(rules.refusal, refusalLeft, top + 2)
 end
 
+-- A button press can arrive before the focused rule has committed its value.
+function surface.finishRuleEdit()
+    for _, view in ipairs(views) do
+        local rules = view.queuePane and view.queuePane.rules
+        if rules and rules._painted then
+            for _, key in ipairs({ "undercut", "silver", "buyout", "floor", "ceiling" }) do
+                local field = rules[key]
+                local box = field and (field.box or field)
+                if call(box, "HasFocus") then
+                    if type(box.IsValid) == "function" and call(box, "IsValid") == false then
+                        rulesNote = call(box, "InvalidReason") or defaultEditRefusal()
+                        BBB:AuctioningRefresh()
+                        return false
+                    end
+                    rulesNote = nil
+                    call(box, "ClearFocus")
+                    return rulesNote == nil
+                end
+            end
+        end
+    end
+    return true
+end
+
 --- Open or close the posting rules (`open` nil toggles). Opening lets go of the
 --- focused row: the rules take the list's place, and a press armed over a row the
 --- player cannot see would be a press nobody chose.
 function BBB:AuctioningToggleRules(open)
     if open == nil then open = not rulesOpen end
+    if rulesOpen and not open and not surface.finishRuleEdit() then return true end
     rulesOpen = open and true or false
     releaseEditorFocus()
     if rulesOpen then

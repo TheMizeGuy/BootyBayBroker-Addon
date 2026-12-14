@@ -3559,6 +3559,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
                 -- moved since the arming (the new count is said, and a further press
                 -- is needed): armed with the count on screen.
                 pane.clearArmed, pane.clearArmedAt, pane.clearArmedCount = true, now, count
+                UI.ExpireConfirmation(pane, CLEAR_CONFIRM_MAX_SECONDS, pane.DisarmClear)
                 if count == 1 then
                     countedCaption(pane.clear, "VENDOR_CLEAR_AGAIN_ONE",
                         "Press again to clear 1 sale",

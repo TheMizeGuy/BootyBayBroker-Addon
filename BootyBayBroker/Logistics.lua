@@ -5251,7 +5251,7 @@ refreshSection = function(self, sectionId) return self:RefreshLogisticsSection(s
 
 --- Select (or deselect, with nil) a row in a section, and repaint: the only path that
 --- puts a money region on screen.
-function BBB:SelectLogisticsRow(sectionId, key)
+function BBB:SelectLogisticsRow(sectionId, key, reveal)
     if KIND_OF_SECTION[sectionId] == nil then return false end
     local sequence = self:LogisticsPlanSequence()
     S.setSelected(sectionId, key, sequence)
@@ -5262,6 +5262,10 @@ function BBB:SelectLogisticsRow(sectionId, key)
         S.repickMail(view, key)
     end
     self:RefreshLogisticsSection(sectionId)
+    if reveal and key ~= nil and view and view.provider then
+        local _, ordinal = view.provider:RowFor(key)
+        if ordinal then call(view.list, "RevealId", ordinal, true) end
+    end
     return true
 end
 
