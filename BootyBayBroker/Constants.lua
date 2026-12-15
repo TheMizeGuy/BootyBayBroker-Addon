@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.94.0"
+BBB.PACKAGE_VERSION = "0.94.1"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -366,6 +366,15 @@ function BBB.SafeEcho(token, limit)
         token = token:sub(1, cut)
     end
     return token
+end
+
+-- `text` folded for a case-blind comparison of names: the kit's fold (UI.FoldText), read at
+-- call time, which also lowers the accented and Cyrillic capitals the client's lower() leaves
+-- as they are; lower() where the kit has none.
+function BBB.FoldCase(text)
+    local fold = type(BBB.UI) == "table" and BBB.UI.FoldText or nil
+    if type(fold) == "function" then return fold(text) end
+    return text:lower()
 end
 
 -- `value`, or nil where the client handed it back as a secret: `type` answers a secret's

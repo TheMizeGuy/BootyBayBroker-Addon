@@ -1053,14 +1053,15 @@ end
 -- ── The header ──────────────────────────────────────────────────────────────
 
 -- A character's name as a list shows it: " · realm" after it only where the list spans
--- more than one realm.
+-- more than one realm. The client's spelling of a realm and its key's are one realm.
 local function sharesOneRealm(chars)
     local realm = nil
     for _, c in ipairs(chars or {}) do
         if c.realm ~= nil then
+            local same = BBB.PlausibleRealmName(c.realm) or c.realm
             if realm == nil then
-                realm = c.realm
-            elseif c.realm ~= realm then
+                realm = same
+            elseif same ~= realm then
                 return false
             end
         end

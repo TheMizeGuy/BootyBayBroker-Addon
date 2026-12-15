@@ -410,11 +410,25 @@ end
 -- Read locally and never gated on the characters lane's consent: a display decision
 -- about rows already on screen. Legacy PlaceAuctionBid on your own auction is refused
 -- with no event, so an own row must never reach the buy path.
+-- The key every spelling of one realm shares (Identity.lua's realmKey).
+local function realmKeyOf(v)
+    local name = BBB.PlausibleRealmName(v)
+    return name and BBB.FoldCase((name:gsub("%p", ""))) or nil
+end
+
+-- Where `names` keeps this realm's keys: a key no seller string can be.
+local HERE = {}
+
 local function ownNames(self)
-    local names = {}
+    local names = { [HERE] = {} }
+    for _, read in ipairs({ self.GetUploadRealmName, self.GetDisplayRealmName }) do
+        local ok, realm = guarded(read, self)
+        local key = ok and realmKeyOf(realm) or nil
+        if key then names[HERE][key] = true end
+    end
     local player = BBB:GetPlayerName()
     if type(player) == "string" and player ~= "" then
-        names[player:lower()] = true
+        names[BBB.FoldCase(player)] = true
     end
     local db = self.db
     local roster = db and db.global and db.global.characters
@@ -430,20 +444,23 @@ local function ownNames(self)
             local name = key:sub(#prefix + 1)
             -- A character name is unique per realm whichever faction it plays, so
             -- the realm prefix is the whole scope this needs.
-            if name ~= "" then names[name:lower()] = true end
+            if name ~= "" then names[BBB.FoldCase(name)] = true end
         end
     end
     return names
 end
 
 -- Whether one seller string names this account. Both spellings are compared: a
--- Classic row carries a bare name, and a connected-realm one carries `Name-Realm`.
+-- Classic row carries a bare name, and a connected-realm one carries `Name-Realm`, which
+-- is this account's only on this realm. A suffix no realm can be, or no realm of ours read,
+-- leaves the name to decide.
 local function isOwnSeller(names, seller)
     if type(seller) ~= "string" or seller == "" then return false end
-    local lowered = seller:lower()
-    if names[lowered] then return true end
-    local bare = lowered:match("^([^%-]+)%-")
-    return bare ~= nil and names[bare] == true
+    if names[BBB.FoldCase(seller)] then return true end
+    local bare, realm = seller:match("^([^%-]+)%-(.*)$")
+    if bare == nil or not names[BBB.FoldCase(bare)] then return false end
+    local here, key = names[HERE], realmKeyOf(realm)
+    return key == nil or here == nil or next(here) == nil or here[key] == true
 end
 
 -- ── Ranking (both generations) ──────────────────────────────────────────────
@@ -1569,7 +1586,8 @@ local function priceOf(info) return tonumber(info.unitPrice) end
 function BBB:AHSearchBuyWalk()
     local names = ownNames(self)
     local player = BBB:GetPlayerName()
-    local me = type(player) == "string" and player ~= "" and { [player:lower()] = true } or nil
+    local me = type(player) == "string" and player ~= ""
+        and { [BBB.FoldCase(player)] = true, [HERE] = names[HERE] } or nil
     local walk, last, ordered, unseen = {}, nil, true, false
     local function hold(price, why)
         if walk.from == nil or price < walk.from then walk.from = price end

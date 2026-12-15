@@ -28,9 +28,10 @@ local HELD_CEILING = 900
 local LEVELING_BASIS_MAX_ITEMS = 60
 -- The recipe items whose Merchant's Favor cost is kept, likewise a file local.
 local LEVELING_FAVOR_MAX = 400
--- The recipes whose crafts the Craft press put on the queue are kept, and the widest client
--- build a refused stop is kept for.
-local LEVELING_QUEUED_MAX = 8
+-- The recipes whose crafts the Craft press put on the queue are kept: every line the store
+-- holds at a step's own recipe and the 17 side crafts the widest shipped step can carry
+-- (test_leveling_queued_marks_property). And the widest client build a refused stop is kept for.
+local LEVELING_QUEUED_MAX = 288
 local LEVELING_BUILD_MAX = 999999999
 
 -- The widest fields a stored entry may carry, which the budget model bills.

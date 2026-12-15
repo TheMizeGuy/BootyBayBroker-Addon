@@ -810,8 +810,9 @@ local function stopCheck(self, s, now)
     end
     local away = _G.UnitIsAFK
     if callable(away) then
+        -- A secret flag (chat-messaging lockdown) raises at a comparison: it reads as not away.
         local ok, flagged = pcall(away, "player")
-        if ok and flagged == true then return stop(self, "afk") end
+        if ok and BBB.PlainValue(flagged) == true then return stop(self, "afk") end
     end
     if now - s.lastInputAt >= number(BBB.AHW_IDLE_STOP, 300) then return stop(self, "idle") end
     if now - s.startedAt >= number(BBB.AHW_SESSION_SECONDS, 1800) then return stop(self, "time") end

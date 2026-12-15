@@ -308,10 +308,12 @@ end
 -- the newest rises of it this visit (`gold`, `at`), `gained` the sum of every rise,
 -- `claimed` per amount the answered takes' gold, `claimedGold` their sum, and `lateUntil`
 -- the end of the closed visit's wait.
--- `results` counts the mail results (MAIL_SUCCESS, MAIL_FAILED) the visit has heard.
+-- `results` counts the mail results (MAIL_SUCCESS, MAIL_FAILED) the visit has heard, and
+-- `failures` the failures among them that named no item. `asking` is the frame the take-money
+-- dialog last asked in, until the next take is hooked.
 local function freshVisit()
     return { snapshot = nil, stages = {}, total = nil, owed = 0, purse = nil, rises = {},
-        gained = 0, claimed = {}, claimedGold = 0, lateUntil = nil, results = 0 }
+        gained = 0, claimed = {}, claimedGold = 0, lateUntil = nil, results = 0, failures = 0 }
 end
 
 local visit = freshVisit()
@@ -604,9 +606,17 @@ local function onTake(call, index, slot)
         left.money, left.cod, left.count = 0, 0, 0
     end
     local stage = newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
+    stage.fromPlayer = letter.canReply or letter.returned
     stage.after = identityOf(left)
     stage.empties = left.money == 0 and left.cod == 0 and left.count == 0
     stage.index, stage.results, stage.counts = index, visit.results, inboxCounts()
+    stage.failures = visit.failures
+    local asking = visit.asking
+    visit.asking = nil
+    if asking ~= nil and content.money > 0 and stage.fromPlayer
+        and (asking == true or asking == frameNow()) then
+        stage.held = true
+    end
 end
 
 -- A walk's reading of a changed letter covers every take on it since the last walk:
@@ -630,17 +640,21 @@ local function coverFollowing(stage, upTo)
 end
 
 -- Takes of one letter's gold made before any of them was answered (a second click on the
--- gold; no mail result came and the client's counts held between them): the walk that saw
--- that gold leave answers them all, and they add nothing of their own, since a letter's gold
--- leaves once; the server refused the rest.
+-- gold; no mail result came and the client's counts held between them) repeat one another:
+-- the walk that saw that gold leave answers them all (coverRepeats), and they add nothing of
+-- their own, since a letter's gold leaves once; the server refused the rest. `carrying` counts
+-- the takes that carried the letter's items with its gold too, for the failures alone.
+local function waitingRepeat(stage, other, carrying)
+    return other ~= stage and stage.index ~= nil and other.after ~= nil and not other.confirmed
+        and not other.walkSeen and other.identity == stage.identity and other.index == stage.index
+        and other.results == stage.results and other.counts == stage.counts
+        and other.content.money == stage.content.money
+        and (carrying or other.content.count == 0 and next(other.content.items or {}) == nil)
+end
+
 local function coverRepeats(stage)
-    if stage.index == nil then return end
     for _, other in ipairs(visit.stages) do
-        if other ~= stage and other.after ~= nil and not other.confirmed and not other.walkSeen
-            and other.identity == stage.identity and other.index == stage.index
-            and other.results == stage.results and other.counts == stage.counts
-            and other.content.money == stage.content.money
-            and other.content.count == 0 and next(other.content.items or {}) == nil then
+        if waitingRepeat(stage, other) then
             other.confirmed, other.walkSeen, other.state = true, true, stage.state
         end
     end
@@ -842,9 +856,10 @@ end
 -- Its gold's own witness is the purse. Until LATE_SECONDS after the close, a waiting take
 -- is answered by a rise of exactly its gold that no answered take accounts for, oldest take
 -- first, and never past the gold the purse gained this visit; one the server refused waits
--- for good. Each is a row of its own: the run takes identical letters where the last one
--- stood, which the last walk's reading of that index cannot tell apart. Mail.lua takes that
--- gold out of the mailbox reading it last stored.
+-- for good (mayBeRefused), and so does one the take-money dialog may hold (held). Each is a row
+-- of its own: the run takes identical letters where the last one stood, which the last walk's
+-- reading of that index cannot tell apart. Mail.lua takes that gold out of the mailbox reading
+-- it last stored.
 
 local function purseNow()
     local fn = rawget(_G, "GetMoney")
@@ -883,6 +898,34 @@ local function unclaimedRise(gold)
     return nil
 end
 
+-- Whether the failures naming no item since `stage`'s call could be the refusals of it and every
+-- repeat of it still waiting. Mail results are one stream every take, delete and send shares, so
+-- each such failure may refuse any one waiting command; a letter's repeats stand for one answer.
+local function mayBeRefused(stage)
+    local since = visit.failures - (stage.failures or visit.failures)
+    if since <= 0 then return false end
+    local takes = 1
+    for _, other in ipairs(visit.stages) do
+        if waitingRepeat(stage, other, true) then takes = takes + 1 end
+    end
+    return since >= takes
+end
+
+-- WoW Forever's and Retail's take-money dialog holds a take of a stranger's gold until the player
+-- answers it, and neither a decline nor a hide is sure to fire anything, so a take it may hold
+-- is `held`: one still waiting when it asks (an ask after the call), and the take hooked in the
+-- ask's own frame (an ask inside the call). Only a letter a player sent or returned carries a
+-- stranger's gold; the auction house's and the game's own never wait on the dialog.
+local function onTakeMoneyAsked()
+    for _, stage in ipairs(visit.stages) do
+        if stage.after ~= nil and not stage.confirmed and not stage.walkSeen
+            and stage.content.money > 0 and stage.fromPlayer then
+            stage.held = true
+        end
+    end
+    visit.asking = frameNow() or true
+end
+
 local function settleLate(self)
     local lateUntil = visit.lateUntil
     local now = frameNow()
@@ -890,7 +933,8 @@ local function settleLate(self)
     for _, stage in ipairs(visit.stages) do
         local gold = stage.content.money - stage.content.cod
         if stage.after ~= nil and not stage.confirmed and not stage.walkSeen and gold > 0
-            and visit.claimedGold + gold <= visit.gained then
+            and visit.claimedGold + gold <= visit.gained and not stage.held
+            and not mayBeRefused(stage) then
             local rise = unclaimedRise(gold)
             if rise ~= nil then
                 confirm(self, stage, stage.content, nil)
@@ -1062,10 +1106,12 @@ local function dropUnsent()
 end
 
 -- A failure naming an item, with no send waiting, is a refused take of that item: it
--- handed nothing over, so the newest waiting take of the item is answered by no walk.
+-- handed nothing over, so the newest waiting take of the item is answered by no walk. One
+-- naming no item is counted, a send waiting or not, for the purse's answers (mayBeRefused).
 local function onMailFailed(itemID)
-    if outgoing ~= nil and outgoing.written == nil then return dropUnsent() end
     local id = whole(itemID, 1, MAX_COUNT)
+    if id == nil then visit.failures = visit.failures + 1 end
+    if outgoing ~= nil and outgoing.written == nil then return dropUnsent() end
     if id == nil then return end
     local stages = visit.stages
     for i = #stages, 1, -1 do
@@ -1534,6 +1580,7 @@ local HANDLERS = {
         onMailFailed(itemID)
     end,
     SECURE_TRANSFER_CANCEL = dropUnsent,
+    SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY = onTakeMoneyAsked,
 }
 
 do
@@ -1548,7 +1595,8 @@ do
                 if handler then pcall(handler, ...) end
             end)
             for _, event in ipairs({ "MAIL_SHOW", "PLAYER_ENTERING_WORLD", "MAIL_SEND_SUCCESS",
-                "MAIL_FAILED", "SECURE_TRANSFER_CANCEL", "PLAYER_MONEY", "MAIL_SUCCESS" }) do
+                "MAIL_FAILED", "SECURE_TRANSFER_CANCEL", "PLAYER_MONEY", "MAIL_SUCCESS",
+                "SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY" }) do
                 pcall(frame.RegisterEvent, frame, event)
             end
         end

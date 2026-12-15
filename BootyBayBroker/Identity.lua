@@ -37,7 +37,7 @@ end
 local function realmKey(v)
     local name = plausible(v)
     if not name then return nil end
-    return (name:gsub("%p", "")):lower()
+    return BBB.FoldCase((name:gsub("%p", "")))
 end
 
 local function nonEmpty(v)

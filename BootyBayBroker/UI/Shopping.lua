@@ -5390,7 +5390,7 @@ local function outcomeFor(view)
             and type(ask("AHBuyRefusalText", code)) == "string" then
             notice = { taskUid = uid, code = code }
         end
-        if result == "cancelled" and code == "quote_expired" then
+        if result == "cancelled" and (code == "quote_expired" or code == "self_found") then
             notice = { taskUid = uid, code = code }
         end
         -- The game refused the press: a purchase its first step left standing goes with it.
@@ -5731,7 +5731,7 @@ mountBuyConfirm = function(view)
     -- its await event settles `cancelled` and CANCELS the client's purchase, right for an
     -- aged-out quote and wrong for an addressed bid (which must close `unknown` and
     -- latch). Two clicks because StartCommoditiesPurchase and ConfirmCommoditiesPurchase
-    -- are two #hwevent calls with a server round trip between them.
+    -- are two calls with a server round trip between them.
     detail.buyCommodity = UI.ConfirmButton(slot, {
         family = "buy",
         mechanism = buyMechanism(),
@@ -5752,7 +5752,11 @@ mountBuyConfirm = function(view)
             {
                 perform = commitBuy,
                 awaitEvents = { "COMMODITY_PRICE_UPDATED" },
-                failEvents = { "COMMODITY_PRICE_UNAVAILABLE" },
+                -- Retail answers a self-found character with an event of its own, and the
+                -- bar says it in the client's words (AHBuy.lua's `self_found`).
+                failEvents = { "COMMODITY_PRICE_UNAVAILABLE",
+                    "COMMODITY_PRICE_UNAVAILABLE_SELF_FOUND" },
+                failCodes = { COMMODITY_PRICE_UNAVAILABLE_SELF_FOUND = "self_found" },
                 -- A quote that never came is handed back through the lane, which
                 -- cancels only a purchase the client still holds for us.
                 abandon = function() ask("AHBuyCancelPurchase", "quote_expired") end,

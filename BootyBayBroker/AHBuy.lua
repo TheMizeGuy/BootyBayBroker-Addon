@@ -142,6 +142,9 @@ local REFUSALS = {
     -- nothing, the client is not ready yet, the server re-priced under them, or
     -- the quote they were looking at aged out.
     "quote_unavailable", "throttle_not_ready", "quote_changed", "quote_expired",
+    -- Retail's answer to a self-found character's stage one in place of a quote: the
+    -- auction house is not theirs to use (COMMODITY_PRICE_UNAVAILABLE_SELF_FOUND).
+    "self_found",
     -- The server quoted more than the client's search rows show N costing at or under
     -- the cap, and the lane has asked the client to read those rows again: the
     -- purchase stands, nothing is payable until they answer, and the press after
@@ -364,11 +367,25 @@ end
 -- Read locally and never gated on the characters lane's consent: a decision about a row
 -- on the player's screen, not a capture. The client refuses a bid on your own auction
 -- with no event, so an own row would close its window at `unknown`.
+-- The key every spelling of one realm shares (Identity.lua's realmKey).
+local function realmKeyOf(v)
+    local name = BBB.PlausibleRealmName(v)
+    return name and BBB.FoldCase((name:gsub("%p", ""))) or nil
+end
+
+-- Where `names` keeps this realm's keys: a key no seller string can be.
+local HERE = {}
+
 local function ownNames(self)
-    local names = {}
+    local names = { [HERE] = {} }
+    for _, read in ipairs({ self.GetUploadRealmName, self.GetDisplayRealmName }) do
+        local ok, realm = guarded(read, self)
+        local key = ok and realmKeyOf(realm) or nil
+        if key then names[HERE][key] = true end
+    end
     local player = BBB:GetPlayerName()
     if type(player) == "string" and player ~= "" then
-        names[player:lower()] = true
+        names[BBB.FoldCase(player)] = true
     end
     local db = self.db
     local roster = db and db.global and db.global.characters
@@ -381,20 +398,22 @@ local function ownNames(self)
     for key in pairs(roster) do
         if type(key) == "string" and key:sub(1, #prefix) == prefix then
             local name = key:sub(#prefix + 1)
-            if name ~= "" then names[name:lower()] = true end
+            if name ~= "" then names[BBB.FoldCase(name)] = true end
         end
     end
     return names
 end
 
 -- Both spellings are compared: a Classic row carries a bare name and a
--- connected-realm one carries `Name-Realm`.
+-- connected-realm one carries `Name-Realm`, which is this account's only on this realm. A
+-- suffix no realm can be, or no realm of ours read, leaves the name to decide.
 local function isOwnSeller(names, seller)
     if type(seller) ~= "string" or seller == "" then return false end
-    local lowered = seller:lower()
-    if names[lowered] then return true end
-    local bare = lowered:match("^([^%-]+)%-")
-    return bare ~= nil and names[bare] == true
+    if names[BBB.FoldCase(seller)] then return true end
+    local bare, realm = seller:match("^([^%-]+)%-(.*)$")
+    if bare == nil or not names[BBB.FoldCase(bare)] then return false end
+    local here, key = names[HERE], realmKeyOf(realm)
+    return key == nil or here == nil or next(here) == nil or here[key] == true
 end
 
 -- ── The addressed re-read (check 5), per generation ─────────────────────────
@@ -819,6 +838,37 @@ local function pendingRowsIfAny(self)
     return store.pending
 end
 
+-- How many attempts that may have bought this character holds at this market, and their
+-- bound, where they fill it: each still inside the match window (an undatable one, or any
+-- without a clock, counts), and none an error closed. Nil where there is room. Another
+-- character's attempts do not count: only their own mail settles them.
+local function pendingFull(self)
+    local rows = pendingRowsIfAny(self)
+    if type(rows) ~= "table" then return nil end
+    local key, unnamed = stand.key(self)
+    local realmKey = unnamed and stand.anywhere or key
+    local who = BBB:GetPlayerName()
+    who = type(who) == "string" and who or nil
+    local cap = math.max(1, math.floor(BBB.StoredBound(BBB.AH_BUY_PENDING_MAX, 200)))
+    local window = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_MATCH_WINDOW, 48 * 60 * 60))
+    local okNow, now = guarded(self.ServerNow, self)
+    now = (okNow and type(now) == "number") and now or nil
+    local open = 0
+    for _, held in ipairs(rows) do
+        local at = type(held) == "table" and tonumber(held.at) or nil
+        if type(held) == "table" and not held.failedOnError
+            and not (now and at and now - at > window) then
+            local market = stand.named(held.realmFaction)
+            if (market == nil or realmKey == stand.anywhere or market == realmKey)
+                and (held.character == nil or held.character == who) then
+                open = open + 1
+            end
+        end
+    end
+    if open < cap then return nil end
+    return open, cap
+end
+
 local function progressKey(taskUid, revision)
     return tostring(taskUid) .. "@" .. tostring(revision)
 end
@@ -1183,7 +1233,12 @@ function BBB:AHBuyRefusalText(reason, detail)
     elseif reason == "deal_unproven_spent" then
         return BBB.LocaleLabel("AH_BUY_DEAL_UNPROVEN_SPENT",
             "you have bought one item with an unconfirmed vendor price this visit")
-    elseif reason == "quote_unavailable" then
+    elseif reason == "quote_unavailable" or reason == "self_found" then
+        -- Self-found in the client's own sentence, as Blizzard's buy dialog says it; a client
+        -- without that sentence sends no self-found answer.
+        local own = reason == "self_found"
+            and rawget(_G, "ERR_PLAYER_IS_SELF_FOUND_CANNOT_USE_AUCTION_HOUSE") or nil
+        if type(own) == "string" and own ~= "" then return own end
         return BBB.LocaleLabel("AH_BUY_QUOTE_UNAVAILABLE",
             "the game did not quote a price for that quantity")
     elseif reason == "throttle_not_ready" then
@@ -1223,6 +1278,10 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.LocaleLabel("AH_BUY_SUPERSEDED",
             "another buy window took over this purchase; search again")
     elseif reason == "receipt_queue_full" then
+        -- The pending store full of attempts that may have bought: their mail settles them.
+        if type(detail) == "table" and detail.field == "pending" then
+            return self:AHBuyOutcomeText("unknown")
+        end
         return BBB.LocaleLabel("AH_BUY_RECEIPT_QUEUE_FULL",
             "there is no room to record this until the desktop app syncs; /reload, then"
                 .. " try again")
@@ -1269,6 +1328,13 @@ function BBB:AHBuyFailureText(failure, clientError)
         if notFound ~= nil and tonumber(clientError) == notFound then
             return BBB.LocaleLabel("AH_BUY_SOLD_FIRST",
                 "somebody else bought that listing first; search again")
+        end
+        -- Retail's self-found refusal in the client's own sentence, as its auction house says it.
+        local selfFound = type(enum) == "table" and tonumber(enum.SelfFound) or nil
+        local own = rawget(_G, "ERR_PLAYER_IS_SELF_FOUND_CANNOT_USE_AUCTION_HOUSE")
+        if selfFound ~= nil and tonumber(clientError) == selfFound
+            and type(own) == "string" and own ~= "" then
+            return own
         end
         return BBB.LocaleLabel("AH_BUY_PURCHASE_FAILED",
             "the auction house did not complete that purchase")
@@ -2036,6 +2102,12 @@ sharedChecks = function(self, request, uid, row, inputs)
                 { rows = capacity.rows, cap = capacity.cap }
         end
     end
+    -- Check 4d. The pending store can still take this purchase's row should its window close
+    -- at `unknown`: it never makes room from an attempt that may have bought.
+    local waiting, room = pendingFull(self)
+    if waiting then
+        return nil, "receipt_queue_full", { field = "pending", rows = waiting, cap = room }
+    end
 
     -- Which of the modern house's two lanes this row belongs to, decided by the
     -- client and never by the flavor. The row states the class the search read off
@@ -2716,14 +2788,36 @@ end
 local receipt = ActionKit.receipt
 
 -- Record an attempt whose window closed at `unknown`, for §9.6 state (d) and the
--- invoice matcher. Bounded, oldest first.
+-- invoice matcher. Bounded for each character at each market: room is made from rows no
+-- invoice can confirm any more, then from attempts an error closed (they hold no task),
+-- oldest first, and never from an attempt that may have bought, whose row holds its line
+-- (`pendingFull` refuses the press while this character's fill its bound).
 local function rememberPending(self, row)
     local rows = pendingTable(self)
     if not rows then return end
     -- Through StoredBound, like `pruneProgress`: `#rows >= cap` against a NaN or an
     -- infinity never holds, and the store then grew without limit.
     local cap = math.max(1, math.floor(BBB.StoredBound(BBB.AH_BUY_PENDING_MAX, 200)))
-    while #rows >= cap do table.remove(rows, 1) end
+    local window = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_MATCH_WINDOW, 48 * 60 * 60))
+    local okNow, now = guarded(self.ServerNow, self)
+    now = (okNow and type(now) == "number") and now or tonumber(row.at)
+    for _, spent in ipairs({
+        function(held)
+            local at = tonumber(held.at)
+            return now ~= nil and at ~= nil and now - at > window
+        end,
+        function(held) return held.failedOnError == true end,
+    }) do
+        local index = 1
+        while #rows >= cap and index <= #rows do
+            local held = rows[index]
+            if type(held) ~= "table" or spent(held) then
+                table.remove(rows, index)
+            else
+                index = index + 1
+            end
+        end
+    end
     rows[#rows + 1] = row
 end
 
@@ -3333,11 +3427,11 @@ end
 -- Two clicks, one purchase, and a server round trip between them: stage one asks the
 -- server to quote `(itemID, N)`, stage two pays it. N is frozen at click 1 (any change
 -- needs a fresh click 1); the confirm arms only on a live quote with the
--- throttled-message system ready (`ConfirmCommoditiesPurchase` is `#hwevent`). The
--- server's `COMMODITY_PRICE_UPDATED` total is the quote, believed whatever its averaged
--- unit says; an event without one quotes nothing. A rise stops once, showing both
--- figures, and only the next press at the new figure pays it; a total above the cap for
--- N, or the plan's `maxTotalCopper`, hands the purchase back.
+-- throttled-message system ready (the client restricts `StartCommoditiesPurchase`, not
+-- `ConfirmCommoditiesPurchase`). The server's `COMMODITY_PRICE_UPDATED` total is the
+-- quote, believed whatever its averaged unit says; an event without one quotes nothing. A
+-- rise stops once, showing both figures, and only the next press at the new figure pays
+-- it; a total above the cap for N, or the plan's `maxTotalCopper`, hands the purchase back.
 
 local purchase = nil            -- the standing two-stage purchase, or nil
 local quoteFrame = nil
@@ -3353,6 +3447,9 @@ local hookedHouse = nil         -- the namespace whose two purchase calls are ho
 -- can no longer see.
 local QUOTE_EVENTS = {
     "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE",
+    -- Retail's answer to a self-found character in place of a quote; a client that does not
+    -- publish it refuses this registration alone.
+    "COMMODITY_PRICE_UNAVAILABLE_SELF_FOUND",
     "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_CLOSED",
     -- The client's commodity rows were read again, which is what a recheck waits on
     -- (`maybeRecheck`).
@@ -3738,6 +3835,9 @@ local function armQuoteWatch(self)
                     -- confirm at, so the purchase ends rather than standing armed
                     -- over nothing.
                     cancelPurchase(BBB, "quote_unavailable")
+                elseif event == "COMMODITY_PRICE_UNAVAILABLE_SELF_FOUND" then
+                    -- No quote will come: a self-found character may not buy here.
+                    cancelPurchase(BBB, "self_found")
                 elseif event == "AUCTION_HOUSE_CLOSED" then
                     cancelPurchase(BBB, "ah_closed")
                 end
@@ -3996,8 +4096,9 @@ function BBB:AHBuyGateOpen()
 end
 
 -- Click 2: pay the quote the player is looking at. **Call this from inside the OnClick
--- handler of a button the player pressed** (`ConfirmCommoditiesPurchase` is `#hwevent`);
--- every refusal happens before the call. `request` is `{ taskUid?, taskRevision?,
+-- handler of a button the player pressed**: the client does not restrict
+-- `ConfirmCommoditiesPurchase`, so nothing else keeps it from a timer. Every refusal
+-- happens before the call. `request` is `{ taskUid?, taskRevision?,
 -- quantity?, totalCopper?, row? }`, where `quantity` and `totalCopper` are what the
 -- surface showed, and a mismatch stops. Answers whether the call was issued, the
 -- prepared record or the refusal word, and the detail.

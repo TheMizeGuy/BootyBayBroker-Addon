@@ -932,14 +932,31 @@ function BBB:RetractRulesetExports()
     retractSessionExports(self)
 end
 
+-- A generation as the wire carries it: a positive whole number under 2^53 (Bridge.lua's rule).
+local function wireGeneration(n)
+    return type(n) == "number" and n >= 1 and n < 2 ^ 53 and n == floor(n)
+end
+
 -- Evict whole scan envelopes until the retained weight fits the budget, never the
 -- just-written key. A packed row weighs 1, a flat row EXPORT_FLAT_ROW_WEIGHT. Order: the
 -- shape this session's helper reads least, then flushed before unflushed, then oldest.
 -- The last eviction is recorded (GetLastScanEviction). Stamps go through NormalizeStamp:
--- a NaN in a table.sort comparator is no ordering and can raise.
+-- a NaN in a table.sort comparator is no ordering and can raise. First, unrecorded, every
+-- envelope stamped with a generation other than the one in force where both are known:
+-- no reader takes it (ScanPrices.lua envelopeWindow, the desktop app's upload).
 function BBB:PruneExports(keepKey)
     local exports = self.db and self.db.global and self.db.global.exports
     if type(exports) ~= "table" then return end
+
+    local current = self:CollectionGeneration()
+    if wireGeneration(current) then
+        for key, envelope in pairs(exports) do
+            local stamped = type(envelope) == "table" and envelope.collectionGeneration or nil
+            if key ~= keepKey and wireGeneration(stamped) and stamped ~= current then
+                exports[key] = nil
+            end
+        end
+    end
 
     local candidates = {}
     local total = 0

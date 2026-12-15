@@ -1330,6 +1330,22 @@ local function collectCharacters()
             end
         end
     end
+    -- One realm, one name: a realm only a key spells (squashed, as the client's normalized
+    -- call answers it) takes the client's spelling where any record of that realm carries it,
+    -- the character playing's first.
+    local spelled = {}
+    local function spell(realm)
+        local same = BBB.PlausibleRealmName(realm)
+        if same ~= nil and same ~= realm and spelled[same] == nil then spelled[same] = realm end
+    end
+    for _, c in ipairs(list) do
+        spell(c.realm)
+        if type(c.roster) == "table" then spell(c.roster.realm) end
+    end
+    for _, c in ipairs(list) do
+        local same = BBB.PlausibleRealmName(c.realm)
+        if same ~= nil and spelled[same] ~= nil then c.realm = spelled[same] end
+    end
     local items = storeMap("items", false)
     for key, packed in pairs(items or {}) do
         -- An item snapshot carries no game version of its own, so it joins only a

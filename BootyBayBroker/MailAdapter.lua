@@ -611,13 +611,7 @@ local function marketCount(store)
     return count
 end
 
--- The kit's case fold (UI.FoldText), which also lowers the accented and Cyrillic
--- capitals the client's lower() leaves as they are.
-local function foldCase(text)
-    local fold = type(BBB.UI) == "table" and BBB.UI.FoldText or nil
-    if callable(fold) then return fold(text) end
-    return text:lower()
-end
+local foldCase = BBB.FoldCase
 
 -- The comparison form: the client is case-insensitive about a character name and
 -- the plan's own spelling is what the player reads, so the STORED key is folded and
@@ -929,10 +923,10 @@ local function registryVerified(self, name, sender)
     if not callable(self.GlobalTable) then return false end
     local ok, chars = pcall(self.GlobalTable, self, "characters")
     if not ok or type(chars) ~= "table" then return false end
-    local folded = name:lower()
+    local folded = foldCase(name)
     for _, entry in pairs(chars) do
         if type(entry) == "table" and type(entry.name) == "string"
-            and entry.name:lower() == folded then
+            and foldCase(entry.name) == folded then
             local realmOk = entry.normalizedRealm == nil
                 or onSenderRealm(entry.normalizedRealm, sender)
             local factionOk = sender.faction == nil

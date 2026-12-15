@@ -5360,7 +5360,10 @@ local function onStageEvent(button, st, generation, event, ...)
     if stage.failEvents ~= nil then
         for i = 1, #stage.failEvents do
             if stage.failEvents[i] == event then
-                settle(button, st, "cancelled", "quote_unavailable")
+                -- The code the stage names for this event (`stage.failCodes`), else this one.
+                local code = type(stage.failCodes) == "table" and stage.failCodes[event] or nil
+                if type(code) ~= "string" then code = "quote_unavailable" end
+                settle(button, st, "cancelled", code)
                 return true
             end
         end

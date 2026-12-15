@@ -148,28 +148,29 @@ function IF.parseGuid(guid)
     return nil
 end
 
--- A realm name as the roster's keys spell it, compared case-blind: without spaces, `-` or `.`.
+-- A realm name as the roster's keys spell it, compared case-blind (BBB.FoldCase): without
+-- spaces, `-` or `.`.
 function IF.realmKey(realm)
     if type(realm) ~= "string" then return nil end
-    local key = realm:gsub("[%s%-%.]", ""):lower()
+    local key = BBB.FoldCase((realm:gsub("[%s%-%.]", "")))
     if key == "" then return nil end
     return key
 end
 
 -- Whether `name` is one of this account's own characters, from the roster the addon keeps,
--- compared case-blind. A `-Realm` suffix names the character's realm (a character name has
--- no hyphen; a realm name may); a bare name is on this realm.
+-- compared case-blind (BBB.FoldCase). A `-Realm` suffix names the character's realm (a
+-- character name has no hyphen; a realm name may); a bare name is on this realm.
 function IF.ownCharacter(name)
     name = IF.plain(name)
     if type(name) ~= "string" or name == "" then return false end
-    local lowered = name:lower()
+    local lowered = BBB.FoldCase(name)
     local bare, suffix = lowered:match("^([^%-]+)%-(.*)$")
     bare = bare or lowered
     local here = IF.realmKey(IF.first(BBB.GetUploadRealmName, BBB))
     local realm = here
     if suffix then realm = IF.realmKey(suffix) end
     local player = BBB:GetPlayerName()
-    if type(player) == "string" and player:lower() == bare
+    if type(player) == "string" and BBB.FoldCase(player) == bare
         and (suffix == nil or (realm ~= nil and realm == here)) then
         return true
     end
@@ -178,10 +179,10 @@ function IF.ownCharacter(name)
     if type(roster) ~= "table" then return false end
     local region = IF.first(BBB.GetUploadRegionKey, BBB)
     if type(region) ~= "string" or realm == nil then return false end
-    local prefix = (region .. "/"):lower()
+    local prefix = BBB.FoldCase(region .. "/")
     for key in pairs(roster) do
         if type(key) == "string" then
-            local lowkey = key:lower()
+            local lowkey = BBB.FoldCase(key)
             if lowkey:sub(1, #prefix) == prefix then
                 local keyRealm, own = lowkey:sub(#prefix + 1):match("^([^/]*)/(.*)$")
                 if own == bare and IF.realmKey(keyRealm) == realm then return true end

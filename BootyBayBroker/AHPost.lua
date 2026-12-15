@@ -1955,13 +1955,22 @@ function BBB:AHPostDeferText(reason)
     return entry()
 end
 
---- The sentence for an outcome the observation window closed on.
-function BBB:AHPostOutcomeText(outcome)
+--- The sentence for an outcome the observation window closed on. `clientError` is the
+--- house's own error code a failed post was refused with (`AHPostOutcome().clientError`).
+function BBB:AHPostOutcomeText(outcome, clientError)
     if outcome == "confirmed" then
         return label("AH_POST_OUTCOME_CONFIRMED", "Listed")
     elseif outcome == "failed" then
         local failed = label("AH_POST_OUTCOME_FAILED",
             "the game refused the post; nothing was listed")
+        -- Retail's self-found refusal in the client's own sentence, as its auction house says it.
+        local enum = type(_G.Enum) == "table" and _G.Enum.AuctionHouseError or nil
+        local selfFound = type(enum) == "table" and tonumber(enum.SelfFound) or nil
+        local own = rawget(_G, "ERR_PLAYER_IS_SELF_FOUND_CANNOT_USE_AUCTION_HOUSE")
+        if selfFound ~= nil and tonumber(clientError) == selfFound
+            and type(own) == "string" and own ~= "" then
+            failed = own
+        end
         -- Said only while the plain press is what posts: a guided row lists nothing itself.
         if steps.oneAPressNews and not (callable(self.ActionMechanism)
             and self:ActionMechanism("post") == "player-executes") then
@@ -5249,7 +5258,10 @@ end
 -- vendor's two as steps.vendorOver and steps.vendorSilver answer them), for display only,
 -- and only while that figure is no older than its source allows (steps.heldMaxAge). Never
 -- where this visit's owned read is missing or shows the item listed: the delivered min
--- buyout may be the player's own listing, which the live reading leaves out.
+-- buyout may be the player's own listing, which the live reading leaves out. Nor, as My
+-- auctions' surface.heldVerdicts, where the player posted or cancelled that version at or
+-- after the figure was read: the post's search read a newer market, and the figure may
+-- count the listing the cancel took down.
 function steps.heldUnderMin(self, row)
     if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
         or row.live ~= nil or not isLocalUid(row.taskUid) or not steps.retailOrForever(self)
@@ -5275,6 +5287,15 @@ function steps.heldUnderMin(self, row)
     if why ~= BBB.AH_SKIP_REASON_BELOW_MIN then return nil end
     local listed = listedQuantity(steps.ownedRead(self), row.itemId)
     if listed == nil or listed > 0 then return nil end
+    local suffix = 0
+    if row.priceVariant ~= nil then
+        suffix = callable(self.ItemSuffixOfBonus) and self:ItemSuffixOfBonus(row.priceVariant) or nil
+    end
+    local posted = self:AHPostLastPostedAt(row.itemId, suffix)
+    local cancelled = self:AHPostLastCancelledAt(row.itemId, suffix)
+    if (type(posted) == "number" and posted >= at) or (type(cancelled) == "number" and cancelled >= at) then
+        return nil
+    end
     local vendor = steps.vendorOver(self, action, lowest)
     return { lowestCopper = lowest, minCopper = action.minUnitCopper, vendorCopper = vendor,
         vendorSilver = vendor == nil and steps.vendorSilver(self, action) or nil, quote = quote }
@@ -8465,6 +8486,8 @@ settleAttempt = function(self)
         depositCopper = row.depositCopper,
         -- What a press of several set out to list, beside what it listed (`quantity`).
         asked = row.several and listings or nil,
+        -- The house's own error code the post failed on, for its sentence.
+        clientError = row.errorFailed and row.errorCode or nil,
     }
     attempt = nil
     -- A press of several ends on the client's multisell events, which no surface repaints

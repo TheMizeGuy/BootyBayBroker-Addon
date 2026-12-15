@@ -153,7 +153,8 @@ function BBB:LogisticsBlockedText(code, family, character)
         if name:find("%S") then
             local okName, player = pcall(self.GetPlayerName, self)
             local own = (name:match("^([^%-]+)%-") or name):match("^%s*(.-)%s*$")
-            if not okName or type(player) ~= "string" or own:lower() == player:lower() then
+            if not okName or type(player) ~= "string"
+                or BBB.FoldCase(own) == BBB.FoldCase(player) then
                 return label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here.")
             end
             return BBB.FormatLabel("LOGISTICS_NAMED_WRONG_CHARACTER",

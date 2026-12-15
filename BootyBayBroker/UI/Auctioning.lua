@@ -6091,8 +6091,9 @@ end
 local function postOutcomeSentence(outcome, record)
     local deposit = outcome == "confirmed" and type(record) == "table"
         and surface.shownDeposit(record.depositCopper) or nil
+    local clientError = type(record) == "table" and record.clientError or nil
     return function()
-        local text = ask("AHPostOutcomeText", outcome) or ""
+        local text = ask("AHPostOutcomeText", outcome, clientError) or ""
         local coins = deposit ~= nil and surface.coins(deposit) or nil
         if coins ~= nil then
             text = metaText(text, BBB.FormatLabel("AUC_OUTCOME_DEPOSIT", "deposit %s", coins))
@@ -9496,7 +9497,7 @@ local function settlePost()
     elseif outcome.outcome == "failed" then
         call(press, "Settle", "failed", outcome.reasonCode or "client_error")
         if bar ~= nil then
-            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed"),
+            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed", outcome),
                 failed = true })
         end
         surface.lateFailed = { taskUid = watch.taskUid, press = press }
@@ -9559,7 +9560,7 @@ local function reconcilePost()
     elseif outcome.outcome == "failed" then
         if clear ~= nil then pcall(clear, pending.taskUid) end
         if bar ~= nil then
-            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed"),
+            bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed", outcome),
                 failed = true })
         end
         surface.lateFailed = { taskUid = pending.taskUid, press = pending.press }

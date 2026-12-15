@@ -4706,8 +4706,7 @@ function slash.logisticsAllow(self, verb, nameArg, ctx)
         local okList, listed = pcall(self.MailRecipientAllowlist, self)
         if okList and type(listed) == "table" then
             for _, name in ipairs(listed) do
-                -- One shape check per row: `name:lower()` raises on a number.
-                if type(name) == "string" then held[name:lower()] = true end
+                if type(name) == "string" then held[BBB.FoldCase(name)] = true end
             end
         end
         if verb == "forget" then
@@ -4720,14 +4719,15 @@ function slash.logisticsAllow(self, verb, nameArg, ctx)
             if okDrop and dropped then
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_REMOVED",
                     "%s will not be offered as a mail recipient any more.", shown))
-            elseif okDrop and okList and type(listed) == "table" and not held[typedName] then
+            elseif okDrop and okList and type(listed) == "table"
+                and not held[BBB.FoldCase(typedName)] then
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_FORGET_ABSENT",
                     "%s is not on this realm's mail list.", shown))
             else
                 self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_UNREADABLE",
                     "That list could not be changed here."))
             end
-        elseif held[typedName] then
+        elseif held[BBB.FoldCase(typedName)] then
             self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_ALREADY",
                 "%s is already on this realm's mail list.", shown))
         else
