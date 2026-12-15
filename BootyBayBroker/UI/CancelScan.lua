@@ -1635,11 +1635,10 @@ function readiness.holdCheck(check)
         and UI.NotReadyText() or nil)
 end
 
--- Draws the view's press not ready while the gate reads shut, and answers whether it is held.
+-- Draws the press not ready while the gate reads shut or a bid's fee is being read.
 -- `view.gateSince` dates the hold, for the bar (readiness.named).
-function readiness.hold(view, press, primary)
-    if not readiness.on() then return false end
-    local held = readiness.offered(view.bar, primary) and readiness.gateShut()
+function readiness.hold(view, press, primary, readingBid)
+    local held = readiness.offered(view.bar, primary) and (readingBid or readiness.gateShut())
     if press ~= nil then call(press, "SetNotReady", held and press == primary) end
     if not held then
         view.gateSince = nil
@@ -1824,7 +1823,7 @@ local function mountCancelConfirm(view)
         end,
         perform = function(ctx)
             local uid = currentTaskUid()
-            local ok, reason = ask("AHCancelConfirm", uid, {
+            local ok, reason, detail = ask("AHCancelConfirm", uid, {
                 index = ctx and ctx.index or nil,
                 shownCostCopper = ctx and ctx.shownCostCopper or nil,
             })
@@ -1832,6 +1831,13 @@ local function mountCancelConfirm(view)
             -- pending window, so it can never re-arm the press this click made.
             scheduleRefresh()
             if ok == true then return true end
+            local diff = type(detail) == "table" and detail.diff or nil
+            if reason == "revalidation_diff" and type(diff) == "table"
+                and diff.field == "cancelCost" and diff.now == nil then
+                -- The lane asked for the bid. Keep this press for the answer's repaint.
+                if cancelWatch ~= nil and cancelWatch.press == press then cancelWatch = nil end
+                return false, reason, nil, true
+            end
             return false, (type(reason) == "string" and reason) or "client_error"
         end,
     })
@@ -3283,7 +3289,8 @@ local function paintView(view)
         end
     end
 
-    local gateHeld = readiness.hold(view, press, primary)
+    local readingBid = type(notice) == "table" and notice.kind == "pending" and primary == press
+    local gateHeld = readiness.hold(view, press, primary, readingBid)
 
     -- The state line, for whatever the press is not saying itself. A stale press the gate has
     -- held past the quiet wait has the wait named over it, as an armed one has.
@@ -3303,6 +3310,8 @@ local function paintView(view)
             -- held press and a search past the bound.
             bar:SetState("pending", { becauseResolver = stateResolver(state),
                 titleResolver = state == "scanning" and TEXT.scanningTitle or nil })
+        elseif gateHeld and readingBid then
+            bar:SetState("pending", { becauseResolver = TEXT.reading })
         elseif gateHeld and readiness.named(view) then
             bar:SetState("pending", { becauseResolver = readiness.waitText })
         elseif rowBearing and rechecking then

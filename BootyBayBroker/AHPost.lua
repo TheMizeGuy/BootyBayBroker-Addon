@@ -3689,8 +3689,7 @@ function steps.covers(post)
     return tonumber(post.believed) or tonumber(post.listings) or 1
 end
 
--- Whether an owned row is, by item and quantity, one listing of the post: the test
--- `createdIsAnother` puts an announced auction to.
+-- Whether an owned row has the item and quantity of one listing of the post.
 function steps.sameListing(owned, post)
     return owned.itemId == post.itemId
         and (tonumber(owned.count) or 0) == (post.listingQty or post.quantity)
@@ -7397,12 +7396,8 @@ end
 -- walking whatever a replaced reader claims.
 local CREATED_LOOKUP_MAX = 2000
 
--- Whether the auction a created event names is, by the client's own owned list,
--- ANOTHER item or another quantity than the attempt's: somebody else's post (the
--- player's own, in the auction house's window) made inside our window. The event
--- carries the auction's id and nothing else, so the owned list is where the id is
--- read back; an id it cannot resolve says nothing either way, and is answered false.
--- Answers second whether the list named it as the attempt's own item and quantity.
+-- A created event carries only an id. The owned list can rule it out by any mismatch,
+-- but names it as the attempt's own (the second answer) only by all three figures.
 local function createdIsAnother(auctionID, row)
     if type(auctionID) ~= "number" then return false end
     local ns = modernNamespace()
@@ -7418,35 +7413,32 @@ local function createdIsAnother(auctionID, row)
             local key = info.itemKey
             local id = type(key) == "table" and key.itemID or nil
             if type(id) == "number" and id ~= row.itemId then return true end
-            -- Against ONE listing of the attempt: a modern item post of twenty
-            -- creates twenty auctions of one (matchingOwned).
             local quantity = tonumber(info.quantity)
-            if quantity == nil then return false end
-            return quantity ~= (row.listingQty or row.quantity), id == row.itemId
+            if quantity ~= nil and quantity ~= (row.listingQty or row.quantity) then return true end
+            -- The modern list quotes one unit, even for a commodity stack. Only the
+            -- stored snapshot uses the stack total (OwnedAuctionStackTotal).
+            local unit = tonumber(info.buyoutAmount)
+            if unit ~= nil and unit ~= row.unitCopper then return true end
+            return false, id == row.itemId and quantity ~= nil and unit ~= nil
         end
     end
     return false
 end
 
--- Whether the client's own owned list names a created auction as the attempt's: its item,
--- one listing's quantity and that listing's buyout (a commodity's list answers the unit's).
-function steps.namedAsAttempts(auctionID, row)
+-- Whether the client's own owned list holds the auction a created event names: nil where the
+-- list cannot be read, false where it reads and lacks it (one that moves only on a query's
+-- answer has not taken it yet).
+function steps.listHolds(auctionID)
     local ns = modernNamespace()
     if type(auctionID) ~= "number" or not ns or not callable(ns.GetNumOwnedAuctions)
         or not callable(ns.GetOwnedAuctionInfo) then
-        return false
+        return nil
     end
     local ok, count = pcall(ns.GetNumOwnedAuctions)
-    if not ok or type(count) ~= "number" then return false end
+    if not ok or type(count) ~= "number" then return nil end
     for index = 1, math.min(count, CREATED_LOOKUP_MAX) do
         local read, info = pcall(ns.GetOwnedAuctionInfo, index)
-        if read and type(info) == "table" and info.auctionID == auctionID then
-            local key = info.itemKey
-            local buyout = tonumber(info.buyoutAmount)
-            return type(key) == "table" and key.itemID == row.itemId
-                and tonumber(info.quantity) == (row.listingQty or row.quantity)
-                and buyout ~= nil and (buyout == row.listingCopper or buyout == row.unitCopper)
-        end
+        if read and type(info) == "table" and info.auctionID == auctionID then return true end
     end
     return false
 end
@@ -7498,6 +7490,7 @@ function steps.noteForeignCreated(self, auctionID)
 end
 
 function steps.createdUnread(row)
+    if steps.heldCreated ~= nil then return true end
     local unread = steps.unreadCreated
     if unread == nil then return false end
     if unread.unnamed then return true end
@@ -7505,6 +7498,34 @@ function steps.createdUnread(row)
         if item == true or item == row.itemId then return true end
     end
     return false
+end
+
+-- A late answer for a post the red error closed failed (errorTail) whose auction the client's own
+-- list cannot name yet (Retail and WoW Forever, a list that moves only on a query's answer): held,
+-- neither the post's nor noted as another's, until a stored read names it (steps.settleHeld). The
+-- cap waits on it as on a noted one (steps.createdUnread), and a watch that ends first notes it as
+-- another's, as its event once did (steps.takeHeld).
+steps.HELD_MAX = 64
+
+function steps.holdCreated(self, auctionID, post)
+    local held = steps.heldCreated or {}
+    held[#held + 1] = { id = auctionID, post = post }
+    if #held > steps.HELD_MAX then steps.noteForeignCreated(self, table.remove(held, 1).id) end
+    steps.heldCreated = held
+end
+
+function steps.takeHeld(self, post)
+    local held = steps.heldCreated
+    if held == nil then return end
+    local kept = {}
+    for _, hold in ipairs(held) do
+        if hold.post == post then
+            steps.noteForeignCreated(self, hold.id)
+        else
+            kept[#kept + 1] = hold
+        end
+    end
+    steps.heldCreated = (#kept > 0) and kept or nil
 end
 
 -- The auction ids the owned-list asker still expects a read to list (OwnedAuctions.lua's
@@ -7585,8 +7606,8 @@ end
 
 --- Whether a created event's owned read rests with the posting run's (Retail and WoW
 --- Forever): the auction its observer just counted, one its open post or still-counting
---- multisell waits on that the client's owned list does not name as another item or
---- quantity, a late post the list names as its own (errorTail), or anyone else's while no
+--- multisell waits on that the client's owned list does not rule out, a late post
+--- the list names as its own (errorTail), or anyone else's while no
 --- read is waited on (steps.readAwaited). The owned-list asker rests its read only for these
 --- (OwnedAuctions.lua `OnOwnedAuctionChanged`).
 function BBB:AHPostCreatedIsOwn(auctionID)
@@ -8014,6 +8035,10 @@ local function observeHandler(self, event, first, second)
         local late = errorTail
         if late == nil then return steps.noteForeignCreated(self, first) end
         local another, named = createdIsAnother(first, late)
+        if not another and not named and late.refusedWatch == nil and self:AHPostRetailOrForever()
+            and steps.listHolds(first) == false then
+            return steps.holdCreated(self, first, late)
+        end
         if another or (not named and late.refusedWatch ~= "confirm") or not steps.reopenLate(self, late) then
             return steps.noteForeignCreated(self, first)
         end
@@ -8022,19 +8047,14 @@ local function observeHandler(self, event, first, second)
         -- While the client holds this post for the player's second press, nothing of
         -- ours exists yet: an auction created in that wait is somebody else's (the
         -- player posting by hand in the auction house's own window), for the same
-        -- reason an owned-list move in it is. After the call, one the client's own
-        -- list names as another item or quantity is somebody else's too, and the
-        -- window stays open for ours.
-        if attempt.awaiting or createdIsAnother(first, attempt) then
+        -- reason an owned-list move in it is.
+        if attempt.awaiting then return steps.noteForeignCreated(self, first) end
+        local another, named = createdIsAnother(first, attempt)
+        -- A call that answered nothing owns only an auction the client's list names as its own.
+        if another or (attempt.unanswered and not named) then
             return steps.noteForeignCreated(self, first)
         end
-        -- A call that answered nothing owns only an auction the client's list names as its own.
-        if attempt.unanswered then
-            if not steps.namedAsAttempts(first, attempt) then
-                return steps.noteForeignCreated(self, first)
-            end
-            steps.adoptUnanswered(self, attempt)
-        end
+        if attempt.unanswered then steps.adoptUnanswered(self, attempt) end
         steps.heard(attempt)
         attempt.created = true
         -- A post the client lists as several auctions (a modern item post of twenty
@@ -8127,6 +8147,39 @@ local function resumeAwaitingRead(self)
     end
 end
 
+-- The held late answers a stored read lets the client's own list name: one it names as its post's
+-- own (its item, one listing's quantity and unit price) reopens that post as the
+-- game's word that it was created, and any other is no post's (the read counts it). One the read
+-- lacks goes as a note of it would (steps.readCreated): once the asker no longer awaits it.
+function steps.settleHeld(self)
+    local held = steps.heldCreated
+    local snapshot = steps.ownedRead(self)
+    if held == nil or type(snapshot) ~= "table" then return end
+    local expected = steps.expectedCreated(self)
+    local kept, own = {}, {}
+    for _, hold in ipairs(held) do
+        if steps.listHolds(hold.id) then
+            local _, named = createdIsAnother(hold.id, hold.post)
+            if named then own[#own + 1] = hold end
+        elseif (expected ~= nil and expected[hold.id]) or (expected == nil and snapshot.pending) then
+            kept[#kept + 1] = hold
+        end
+    end
+    steps.heldCreated = (#kept > 0) and kept or nil
+    for _, hold in ipairs(own) do steps.adoptHeld(self, hold) end
+end
+
+-- The read that named it counts it, as it counts any reopened post's listing (observeOwnedRead).
+function steps.adoptHeld(self, hold)
+    local post = hold.post
+    if post == errorTail and not steps.reopenLate(self, post) then return end
+    if attempt ~= post or post.done then return end
+    post.created = true
+    steps.noteCreatedId(post, hold.id)
+    local ids = post.auctionIds
+    post.listedCount = math.max(tonumber(post.listedCount) or 0, type(ids) == "table" and ids.n or 0)
+end
+
 -- Whether the post being watched is now in the stored read: checked, never taken as
 -- the answer — a list that moved without the attempt's exact figures in it is somebody
 -- else's fact, and the window stays open for its deadline.
@@ -8163,6 +8216,7 @@ end
 function BBB:OnAHPostOwnedRefreshed()
     noteWholeRead(steps.ownedRead(self))
     steps.readCreated(self)
+    steps.settleHeld(self)
     -- A post closed failed on the red error alone that this read shows was listed after
     -- all is the attempt again, reopened before the read is matched so the read counts
     -- what the reopening noted.
@@ -8245,7 +8299,9 @@ function steps.watchLate(row, seconds)
     if type(timer) ~= "table" or not callable(timer.After) then return end
     local ok = pcall(timer.After,
         math.max(0, tonumber(seconds) or tonumber(BBB.AH_POST_LATE_ANSWER_SECONDS) or 60), function()
-            if errorTail == row then errorTail = nil end
+            if errorTail ~= row then return end
+            steps.takeHeld(BBB, row)
+            errorTail = nil
         end)
     if ok then errorTail = row end
 end
@@ -8257,6 +8313,7 @@ settleAttempt = function(self)
     if not row or row.done then
         return lastOutcome and lastOutcome.outcome or nil
     end
+    steps.takeHeld(self, row)
 
     -- One last look before concluding: the owned list may have refreshed while
     -- another module's handler ran ahead of ours. Skipped while the client is still
@@ -9435,6 +9492,7 @@ function BBB:AHPostConfirm(taskUid, opts)
     end
     local serverNow = callable(self.ServerNow) and self:ServerNow() or nil
     -- The lane watches one attempt at a time: a failed post's late-answer watch ends.
+    if errorTail ~= nil then steps.takeHeld(self, errorTail) end
     errorTail = nil
     steps.oneAPressNews = nil
     if steps.quietNewsUid == taskUid then steps.quietNews, steps.quietNewsUid = nil, nil end
@@ -9776,7 +9834,7 @@ function BBB:OnAHPostShow()
     visitStartedAt = frameClock()
     steps.visitOpen = true
     steps.oneAPress, steps.oneAPressNews, steps.boundMemo = nil, nil, nil
-    steps.unreadCreated, steps.claimedId = nil, nil
+    steps.unreadCreated, steps.claimedId, steps.heldCreated = nil, nil, nil
     -- The next read mints the plan's rows and walks the bags afresh. The player's own
     -- terms are not the queue's, and survive the visit.
     mintedSequence, syncDirty = false, true
@@ -9816,7 +9874,7 @@ function BBB:AHPostVisitClosed()
     end
     -- Away from the house nothing is ready to post, the price quote's figure included.
     steps.visitOpen = nil
-    steps.unreadCreated = nil
+    steps.unreadCreated, steps.heldCreated = nil, nil
     local kept = {}
     for _, row in ipairs(queue) do
         row.reservedUnits = nil

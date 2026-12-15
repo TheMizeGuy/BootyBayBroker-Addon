@@ -219,6 +219,8 @@ local ownedSnapshot = nil
 local ownedInFlight = false
 local ownedSkips = 0
 local ownedRefusals = 0
+-- The bid before an unresolved event, and whether a query could predate it, by auction id.
+local unreadBids = {}
 
 -- The visit and the scan press, in one table (the chunk's local budget):
 --   visit         a serial bumped at every AUCTION_HOUSE_SHOW and stamped on each stored
@@ -237,10 +239,13 @@ local ownedRefusals = 0
 --   focusNext     the one it would hand on to (`BBB:AHCancelFocus`): the licence's pair;
 --   ranked        the resolved entries in queue order, which the licence reads;
 --   swept         the tasks a sweep already ran for on this visit: the player pressing
---                 again is a Rescan, which starts at the top (startScan).
+--                 again is a Rescan, which starts at the top (startScan);
+--   bids          each modern listing's bid at the lane's last read of the client's list, by
+--                 auction id, and bidsEpoch the owned epoch then: with no update since, only
+--                 the client's own events can have moved a bid from that read.
 local lane = { visit = 0, pendingStart = nil, startRefusal = nil, queryAt = nil,
     readings = {}, cancelled = 0, serial = 0, queueBuilds = 0,
-    focus = nil, focusNext = nil, ranked = {}, swept = {} }
+    focus = nil, focusNext = nil, ranked = {}, swept = {}, bids = {}, bidsEpoch = 0 }
 -- Forward-declared: the owned read's completion event starts a pending sweep and
 -- brings the queue into line with the list it read, and the sweep's starter and the
 -- queue's reconciliation are defined with the sweep and the write half, below it.
@@ -629,6 +634,15 @@ function BBB:AHOwnedAge()
     return age
 end
 
+-- The bids a read of the client's list holds (lane.bids).
+local function noteBids(rows)
+    local bids = {}
+    for _, row in ipairs(type(rows) == "table" and rows or {}) do
+        if row.auctionId ~= nil then bids[row.auctionId] = row.bidCopper end
+    end
+    lane.bids, lane.bidsEpoch = bids, ownedEpoch
+end
+
 -- Keep one read of the player's own listings, stamped with the frame clock and the
 -- visit it was taken in.
 local function storeOwned(generation, rows, incomplete)
@@ -651,6 +665,7 @@ local function storeOwned(generation, rows, incomplete)
         truncated = truncated and true or false,
         incomplete = incomplete and true or false,
     }
+    noteBids(rows)
 end
 
 -- Read the list the client is holding again, with no query. The owner list a legacy
@@ -723,6 +738,8 @@ function BBB:OnAHCancelOwnedUpdate(_event)
         if ownedSkips < math.max(0, tonumber(BBB.AH_OWNED_PENDING_SKIP_MAX) or 3) then
             ownedSkips = ownedSkips + 1
             armSkipFollowUp(self)
+            -- Not kept, but read for its bids: a bid's event compares against them.
+            noteBids((readModernOwned()))
             return
         end
     end
@@ -759,10 +776,20 @@ function BBB:OnAHCancelOwnedUpdate(_event)
     end
     -- Only a whole read ends the wait: one stored because the budget ran out leaves it
     -- spent for the rest of the visit (OnAHCancelShow starts the next).
-    if not incomplete and (generation ~= "modern" or modernOwnedReady()) then
-        ownedSkips = 0
-    end
+    local complete = not incomplete and (generation ~= "modern" or modernOwnedReady())
+    if complete then ownedSkips = 0 end
     storeOwned(generation, rows, incomplete)
+    -- The local row cap can truncate a complete answer. A visible bid still
+    -- counts if it rose, even when another window asked for the list.
+    if generation == "modern" and complete then
+        for id, mark in pairs(unreadBids) do
+            local bid = lane.bids[id]
+            if bid ~= nil then
+                if mark.early then mark.early = nil
+                elseif bid > mark.before then unreadBids[id] = nil end
+            end
+        end
+    end
     -- The queue follows the list: a listing the player cancelled in Blizzard's own
     -- window, or one that sold or ended, leaves it here (reconcileQueue).
     pcall(reconcileQueue, self)
@@ -786,6 +813,32 @@ function BBB:OnAHCancelOwnedUpdate(_event)
         -- round trip, which the sweep waits out rather than reading as contention.
         pcall(startScan, self, pending, true)
     end
+end
+
+--- A bid on one of the player's listings (modern house). The client's list may take the bid at
+--- this event or only when an owned query is answered (Blizzard's Auctions tab asks again here,
+--- which fits either), and `GetCancelCost` follows that list. Where the list already holds a
+--- bid other than the one the lane read, with no answer since that read, it moved at the event.
+--- Otherwise a press waits for an answer that follows the event (check 4c).
+function BBB:OnAHCancelBidReceived(_event, auctionId)
+    local id = tonumber(auctionId)
+    if id == nil or generationOf(self) ~= "modern" then return end
+    local prior = unreadBids[id]
+    local known = lane.bids[id]
+    local before = math.max(known or 0, prior and prior.before or 0)
+    local current = lane.bidsEpoch == ownedEpoch
+    noteBids((readModernOwned()))
+    local now = lane.bids[id]
+    if current and known ~= nil and now ~= nil and now > before then
+        unreadBids[id] = nil
+        return
+    end
+    local asker = modernAsker(self)
+    -- An outstanding query can show the previous bid. Two unread bids can straddle
+    -- another window's query too, so a changed amount in that first answer is insufficient.
+    local early = prior ~= nil or waitStanding(frameClock())
+        or (asker ~= nil and asker.outstanding == true)
+    unreadBids[id] = { before = before, early = early }
 end
 
 -- ── The rule arms ───────────────────────────────────────────────────────────
@@ -1908,6 +1961,8 @@ local OWNED_EVENTS = {
 local FRAME_EVENTS = {
     AUCTION_OWNED_LIST_UPDATE = "OnAHCancelOwnedUpdate",
     OWNED_AUCTIONS_UPDATED = "OnAHCancelOwnedUpdate",
+    -- Held beside the modern completion event, which settles what it marks.
+    AUCTION_HOUSE_NEW_BID_RECEIVED = "OnAHCancelBidReceived",
     AUCTION_HOUSE_CLOSED = "OnAHCancelVisitClosed",
     -- The write half's two, on the SAME private frame. `AUCTION_ITEM_LIST_UPDATE` is
     -- the browse list moving under an owner index; `AUCTION_CANCELED` (one L, the
@@ -1963,12 +2018,18 @@ armOwnedEvents = function(self)
     if ownedEventsArmed == wanted then return end
     if ownedEventsArmed and callable(frame.UnregisterEvent) then
         pcall(frame.UnregisterEvent, frame, ownedEventsArmed)
+        if ownedEventsArmed == OWNED_EVENTS.modern then
+            pcall(frame.UnregisterEvent, frame, "AUCTION_HOUSE_NEW_BID_RECEIVED")
+        end
     end
     ownedEventsArmed = nil
     if not wanted then return end
     -- pcall'd because a bare registration for an event the client does not publish
     -- RAISES, and this runs inside Core's own step().
     if pcall(frame.RegisterEvent, frame, wanted) then ownedEventsArmed = wanted end
+    if ownedEventsArmed == OWNED_EVENTS.modern then
+        pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_NEW_BID_RECEIVED")
+    end
 end
 
 --- The end of the visit a sweep read its market on: the sweep, its queue and the press's
@@ -2344,7 +2405,8 @@ end
 -- client's `GetCancelCost` (non-zero exactly when the auction has a bid), modern zero
 -- says nothing. Legacy always forfeits the deposit, which no owned row reads back, so
 -- the sentence says so in words; a bid adds the legacy fee as a figure, flagged
--- `forfeit` because the deposit goes with it. Answers `{ kind = "cost"|"forfeit"|"none",
+-- `forfeit` because the deposit goes with it. Answers
+-- `{ kind = "cost"|"forfeit"|"none"|"unread"|"pending",
 -- copper = number|nil, forfeit = true|nil, sentence }`.
 function BBB:AHCancelCostNotice(row)
     local generation = generationOf(self)
@@ -2392,6 +2454,8 @@ function BBB:AHCancelCostNotice(row)
             end
         end
     end
+    -- Hide a stale quote only while the read is out. A lost query must allow another press.
+    if unreadBids[id] and waitStanding(frameClock()) then return { kind = "pending" } end
     if not ns or not callable(ns.GetCancelCost) or id == nil then return unreadCost(row, id) end
     local ok, cost = pcall(ns.GetCancelCost, id)
     local copper = ok and countOf(cost) or nil
@@ -3126,6 +3190,11 @@ local function commit(prepared)
     if not ns or not callable(ns.CancelAuction) then
         return commitRefusal(prepared, "adapter_unsupported")
     end
+    local shown = countOf(prepared.shownCostCopper)
+    if unreadBids[prepared.auctionId] ~= nil then
+        return commitRefusal(prepared, "revalidation_diff", {
+            diff = { field = "cancelCost", was = shown, now = nil } })
+    end
     -- The cost is re-read immediately before the call rather than trusted from the
     -- revalidation: a bid landing between the two changes what this click costs, and
     -- the number the ledger books has to be the number the client charged.
@@ -3134,7 +3203,6 @@ local function commit(prepared)
         local ok, quoted = pcall(ns.GetCancelCost, prepared.auctionId)
         if ok then cost = countOf(quoted) end
     end
-    local shown = countOf(prepared.shownCostCopper)
     if cost ~= nil and shown ~= nil and cost > shown then
         return commitRefusal(prepared, "revalidation_diff", {
             diff = { field = "cancelCost", was = shown, now = cost } })
@@ -3629,7 +3697,8 @@ end
 -- Cancel the addressed listing. **Call this from inside the OnClick handler of a button
 -- the player pressed, and from nowhere else.** The revalidation issues no query: the list
 -- the client holds is read again in the click (`readOwnedNow`), and only a client that
--- cannot read it now asks, for the next click to cancel against. `opts` carries
+-- cannot read it now, or a listing whose bid it has not answered for, asks, for the next
+-- click to cancel against. `opts` carries
 -- `{ index, itemName }`; answers whether the call was issued, the result or the refusal
 -- word, and the diff or guard behind a refusal.
 function BBB:AHCancelConfirm(taskUid, opts)
@@ -3704,6 +3773,15 @@ function BBB:AHCancelConfirm(taskUid, opts)
     do
         local notice = prepared.costNotice
         local shown = countOf(opts.shownCostCopper) or 0
+        -- A bid the client's list may not hold yet leaves the cost it quotes unread
+        -- (OnAHCancelBidReceived): the press stops on it and asks for the list, which the next
+        -- press reads.
+        if prepared.generation == "modern" and unreadBids[prepared.auctionId] ~= nil then
+            self:AHOwnedRead({ force = true })
+            receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
+            return false, "revalidation_diff", { reason = "revalidation_diff",
+                diff = { field = "cancelCost", was = shown, now = nil } }
+        end
         -- A cost the client would not tell is not a cost of nothing.
         if type(notice) == "table" and notice.kind == "unread" then
             receipt(self, "task_blocked", taskUid, { reasonCode = "adapter_unsupported" })

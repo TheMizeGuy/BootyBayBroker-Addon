@@ -878,7 +878,8 @@ end
 -- the look that ends it: { stacks, held, left }, the key's stacks at its last settled look,
 -- the units its locks held then by GUID, and whether a window has opened since) }. Answers
 -- { records, added, ended, away, byHand (a lock a hand pickup named lost units), why (each
--- lock rule 5 ended: "accounted" or "used") }; the inputs are not changed.
+-- lock rule 5 ended: "accounted" or "used"), sold (the GUIDs of `away` that may have left with
+-- units the bags lost, `L.markSold`) }; the inputs are not changed.
 function L.reconcile(records, s0, s1, ctx)
     ctx = ctx or {}
     local out, added, ended, away = {}, {}, {}, {}
@@ -910,17 +911,22 @@ function L.reconcile(records, s0, s1, ctx)
 
     if s0 == nil then
         -- No home is decided at this look.
+        local sold = {}
         for _, r in ipairs(out) do
             local stack = now[r.guid]
             if stack then
                 L.found(r, stack)
             else
-                if not r.away then away[#away + 1] = r.guid end
+                if not r.away then
+                    away[#away + 1] = r.guid
+                    -- Without a settled count, a sale before this first look is still possible.
+                    if not (ctx.equipped and ctx.equipped[r.guid]) then sold[r.guid] = true end
+                end
                 r.away = true
             end
         end
         out = L.mergeByGuid(out, ended)
-        return { records = out, added = added, ended = ended, away = away, why = {} }
+        return { records = out, added = added, ended = ended, away = away, why = {}, sold = sold }
     end
 
     -- Rules 1 to 3. `handLoss`: a lock a hand pickup named lost units in this look; `losers`,
@@ -1174,8 +1180,68 @@ function L.reconcile(records, s0, s1, ctx)
     for guid in pairs(ctx.young or {}) do made[guid] = true end
     for _, r in ipairs(added) do made[r.guid] = true end
     L.settleHomes(out, made, ended, nil, ctx.snap)
+    -- A lock that went away at this look left with units the bags lost, or it was not sold: a
+    -- merge pours its units into another stack. A stack kept unseen that is back gives back
+    -- what it holds, up to what it held, since its units did not leave at this look; what the
+    -- stacks S0 held gained is all a merge can have poured.
+    local sold, spent, stayed = {}, 0, 0
+    for _, stack in ipairs(s0) do
+        local still = stack.guid and now[stack.guid]
+        if not stack.kept then
+            spent = spent + stack.count
+        elseif still then
+            spent = spent + math.min(stack.count, still.count)
+        end
+        if still and not reclaimed[stack.guid] and still.count > stack.count then
+            stayed = stayed + still.count - stack.count
+        end
+    end
+    for _, stack in ipairs(s1 or {}) do spent = spent - stack.count end
+    L.markSold(sold, away, before, ctx.equipped, spent, stayed)
     return { records = out, added = added, ended = ended, away = away, byHand = handLoss,
-        why = why, spanMade = spanMade, sure = sure }
+        why = why, spanMade = spanMade, sure = sure, sold = sold }
+end
+
+-- Of `away`'s locks, the ones that may have left with units the bags lost, into `sold`. Each
+-- went whole: out of the bags (the worn among them), at most `spent` units in all, or poured into
+-- a stack S0 held, at most `stayed`. A lock is sold where some such split has it out, whatever
+-- order the locks were made in; where none fits, or past L.SOLD_SPLIT_MAX locks, something else
+-- moved the key at this look and every one may be.
+L.SOLD_SPLIT_MAX = 8
+function L.markSold(sold, away, before, equipped, spent, stayed)
+    local guids, counts, worn, total = {}, {}, 0, 0
+    for _, guid in ipairs(away) do
+        local was = before[guid]
+        if was and not was.kept then
+            total = total + was.count
+            if equipped and equipped[guid] then
+                worn = worn + was.count
+            else
+                guids[#guids + 1], counts[#counts + 1] = guid, was.count
+            end
+        end
+    end
+    local low, high, n = math.max(0, total - stayed - worn), spent - worn, #guids
+    local out, any = {}, false
+    if n <= L.SOLD_SPLIT_MAX then
+        for mask = 0, 2 ^ n - 1 do
+            local sum, bits = 0, mask
+            for i = 1, n do
+                if bits % 2 == 1 then sum = sum + counts[i] end
+                bits = math.floor(bits / 2)
+            end
+            if sum >= low and sum <= high then
+                any, bits = true, mask
+                for i = 1, n do
+                    if bits % 2 == 1 then out[i] = true end
+                    bits = math.floor(bits / 2)
+                end
+            end
+        end
+    end
+    for i, guid in ipairs(guids) do
+        if out[i] or not any then sold[guid] = true end
+    end
 end
 
 -- ── The settled look ────────────────────────────────────────────────────────
@@ -1608,10 +1674,14 @@ function L.look()
                     L.rehome[guid] = nil
                     L.awayStamp = L.awayStamp + 1
                     L.awayAt[guid] = L.awayStamp
-                    if atMerchant and not (equipped and equipped[guid]) then
+                    if atMerchant and result.sold[guid] and not (equipped and equipped[guid]) then
                         L.awayVisit[guid] = L.exit.visit
                     end
                     L.trace("away", L.short(guid), L.exitKind(guid, equipped, hold))
+                end
+                -- A lock this look finds carries no sale from a look that missed its stack.
+                for _, r in ipairs(result.records) do
+                    if not r.away then L.awayVisit[r.guid] = nil end
                 end
                 if homes ~= nil then
                     local wasAway = {}

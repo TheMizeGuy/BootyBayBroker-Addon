@@ -422,6 +422,27 @@ function Kit.planStamps(addon, taskUid)
     return stamps
 end
 
+-- A later login can have a different linked account, grant or capture floor.
+function Kit.stampPending(addon, pending, requestedQty)
+    pending.collectionGeneration = addon:CollectionGeneration()
+    pending.taskSyncAllowed = addon:TaskSyncAllowed()
+    pending.capturedAt = Kit.serverNow(addon)
+    pending.requestedQty = requestedQty
+    return pending
+end
+
+function Kit.sameGeneration(addon, pending)
+    return type(pending) == "table" and pending.collectionGeneration ~= nil
+        and pending.collectionGeneration == addon:CollectionGeneration()
+end
+
+function Kit.canReportPending(addon, pending)
+    return Kit.sameGeneration(addon, pending) and pending.taskSyncAllowed == true
+        and addon:TaskSyncAllowed() and type(pending.capturedAt) == "number"
+        and pending.capturedAt < 2 ^ 53 and pending.capturedAt == math.floor(pending.capturedAt)
+        and pending.capturedAt > addon:ReceiptsCaptureFloor()
+end
+
 -- The stamps an attempt froze when it was made, as a fresh receipt table, or nil when
 -- `frozen` is not a whole set for this task: an outcome settling after its list expired
 -- or was replaced belongs to the list the attempt was made under, as AHBuy's rows do.

@@ -438,15 +438,20 @@ local function destinationSlot(api, containers, key, qty, exclude, requireFree)
     return merge
 end
 
--- How much of `key` an endpoint holds. The bag-diff verification's two readings,
--- and the only arithmetic this file does over the player's stock.
+-- Missing item links and unreadable slots do not prove a departure.
 local function endpointCount(api, containers, key)
     local total, scratch = 0, {}
+    local id = tonumber(key:match("^i:(%d+)"))
     for _, bag in ipairs(containers) do
         local slots = BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED)
         for slot = 1, slots do
-            local record = readSlot(api, bag, slot, scratch)
-            if record and record.key == key then total = total + record.count end
+            local record, unreadable = readSlot(api, bag, slot, scratch)
+            if unreadable or (record and record.key == nil
+                and (record.itemId == nil or record.itemId == id)) then return nil end
+            if record and record.key == key then
+                if record.count < 1 or record.count == math.huge then return nil end
+                total = total + record.count
+            end
         end
     end
     return total
@@ -553,12 +558,8 @@ local taskRecord = ActionKit.taskRecord
 
 -- ── What a plan move has already moved, kept across a reload ────────────────
 --
--- The solver sends ONE move per route, never split by stack, so a plan task is a route
--- moved stack by stack, one confirmation per stack, complete once what landed reaches
--- its quantity. What landed is kept in the per-character file, because the plan
--- resident after a /reload is the same plan: what counts is the larger of the plan's
--- `progress.qty` and this record. One entry per task, reset by a new revision, dropped
--- once the plan no longer carries the task.
+-- The site may revise a task before it hears the last result. Carry the count
+-- only for the same task and route, including the source's reservation.
 local function progressStore(create)
     return ActionKit.progressStore("moveProgress", create)
 end
@@ -569,21 +570,24 @@ local function wholeCount(value)
     return math.floor(n)
 end
 
--- The stack in flight is kept too, as the entry's `pending` (the confirmed quantity,
--- both places' counts before it, and the slot it left), since its settle is a file-local
--- a /reload kills. A pending stack counts against its route until its settle confirms
--- it or proves it failed. One whose settle was lost is resolved by the task's next
--- confirmation: both places as they stood and the slot unlocked prove it never moved;
--- anything else is presumed landed, the direction that moves less.
+local function routeKey(action)
+    if type(action) ~= "table" or not action.moveUid then return nil end
+    return table.concat({ action.moveUid, action.itemKey, action.from, action.to,
+        action.requestedQty or action.qty, action.reservedQty }, "|")
+end
 
--- This character's record of a task under `revision`: what landed, and the stack in
--- flight or nil.
-local function progressEntry(uid, revision)
+local function progressEntry(uid, revision, route)
     local store = progressStore(false)
     local entry = store and store[uid] or nil
-    if type(entry) ~= "table" or entry.revision ~= revision then return 0, nil end
-    local pending = type(entry.pending) == "table" and entry.pending or nil
-    return wholeCount(entry.qty), pending
+    if type(entry) ~= "table" then return nil end
+    if entry.collectionGeneration ~= nil and not ActionKit.sameGeneration(BBB, entry) then return nil end
+    if entry.route ~= nil and route ~= nil then
+        if entry.route ~= route then return nil end
+        if entry.revision ~= revision and not ActionKit.sameGeneration(BBB, entry) then return nil end
+    elseif entry.revision ~= revision then
+        return nil
+    end
+    return entry
 end
 
 local function plannedQty(record)
@@ -591,85 +595,251 @@ local function plannedQty(record)
     return type(progress) == "table" and wholeCount(progress.qty) or 0
 end
 
--- What counts against a task: this character's own record under `revision`, its
--- stack in flight included, or the plan's own count where that is larger.
-local function movedSoFar(uid, revision, record)
-    local landed, pending = progressEntry(uid, revision)
-    local done = landed + (pending and wholeCount(pending.qty) or 0)
-    local planned = plannedQty(record)
-    if planned > done then done = planned end
-    return done
+local function beginStack(self, prepared, pending)
+    local uid, revision = prepared.taskUid, prepared.taskRevision
+    local route = routeKey(prepared)
+    local prior = progressEntry(uid, revision, route)
+    local planned = prepared.plannedQty or 0
+    local reported, captured = planned, pending.capturedAt
+    if ActionKit.canReportPending(self, prior) and ActionKit.canReportPending(self, pending)
+        and wholeCount(prior.reportedQty) > planned then
+        reported = wholeCount(prior.reportedQty)
+        captured = math.min(prior.capturedAt, captured)
+    end
+    return { revision = revision, route = route, pending = pending,
+        qty = math.max(planned, wholeCount(prior and prior.qty)), reportedQty = reported,
+        collectionGeneration = pending.collectionGeneration, capturedAt = captured,
+        taskSyncAllowed = pending.taskSyncAllowed }
 end
 
--- Write a task's record: what landed and the stack in flight, and drop the entries
--- of tasks the resident plan no longer carries.
-local function writeProgress(self, uid, revision, landed, pending)
-    local store = progressStore(true)
-    if store == nil then return end
-    store[uid] = { revision = revision, qty = landed, pending = pending }
-    -- Pruned only against a plan that answered: an expired plan or an unusable clock
-    -- answers nil, and the same tasks can be resident again before the site has read
-    -- this settle's receipts.
-    if not callable(self.WorkflowTasks) then return end
+-- The resident plan's task revisions by uid; nil where no plan answers.
+local function planRevisions(self)
+    if not callable(self.WorkflowTasks) then return nil end
     local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return end
-    local live = {}
+    if not ok or type(tasks) ~= "table" then return nil end
+    local out = {}
     for i = 1, #tasks do
         local task = tasks[i]
         if type(task) == "table" and type(task.taskUid) == "string" then
-            live[task.taskUid] = true
+            out[task.taskUid] = task.revision
         end
     end
-    for key in pairs(store) do
-        if key ~= uid and not live[key] then store[key] = nil end
+    return out
+end
+
+-- A lagging plan can omit a route and bring it back. Reserve room before
+-- the call, retaining every pending stack and the resident plan's counts.
+local MAX_KEPT_ROUTES = 2000
+
+local function keylessStack(pending)
+    return type(pending) == "table" and pending.key == nil and pending.from == nil and pending.to == nil
+        and pending.collectionGeneration == nil and pending.deviceRef == nil and pending.planSequence == nil
+        and type(pending.qty) == "number" and type(pending.source) == "number"
+        and type(pending.destination) == "number" and type(pending.bag) == "number"
+        and type(pending.slot) == "number"
+end
+
+local function keylessAction(self, uid, entry, revision)
+    if not entry or not revision or revision ~= entry.revision or entry.route ~= nil
+        or entry.collectionGeneration ~= nil or not keylessStack(entry.pending) then return nil end
+    local ok, action = guarded(self.WorkflowTaskIdentity, self, uid)
+    if ok and type(action) == "table" and action.kind == "move" then return action end
+end
+
+-- Older entries omit the plan's base. Keep it locally, capped at the
+-- request in case the plan already acknowledges the stack.
+local function localTotal(self, uid, entry, record, planned, added)
+    local legacy = keylessAction(self, uid, entry, record and record.revision)
+    if legacy then planned = plannedQty(record) end
+    local total = math.max(planned, wholeCount(entry and entry.qty)) + added
+    return legacy and math.min(legacy.qty, total) or total
+end
+
+-- The whole stack protects against a second move. Only proven units captured
+-- under this grant can be included in the next cumulative receipt.
+local function movedSoFar(uid, record, action)
+    local entry = progressEntry(uid, record and record.revision, routeKey(action))
+    local pending = entry and entry.pending
+    return localTotal(BBB, uid, entry, record, plannedQty(record),
+        type(pending) == "table" and wholeCount(pending.qty) or 0)
+end
+
+local function progressSlot(self, uid, revision, resolving)
+    local store = progressStore(false)
+    if not store then return uid end
+    local current = store[uid]
+    if type(current) == "table" and current.pending ~= nil
+        and not (resolving and resolving[current.pending]) then
+        -- A revalidated newer revision can replace an unidentifiable
+        -- pre-upgrade record on success. None of its units transfer.
+        if keylessStack(current.pending) and current.route == nil and current.collectionGeneration == nil
+            and type(current.revision) == "number" and type(revision) == "number"
+            and revision > current.revision then return uid end
+        return nil
+    end
+    if current ~= nil then return uid end
+    local count = 0
+    for _ in pairs(store) do count = count + 1 end
+    if count < MAX_KEPT_ROUTES then return uid end
+    local live, oldest, at = planRevisions(self) or {}
+    for key, held in pairs(store) do
+        if not live[key] and not (type(held) == "table" and held.pending ~= nil) then
+            local when = wholeCount(type(held) == "table" and held.capturedAt)
+            if oldest == nil or when < at then oldest, at = key, when end
+        end
+    end
+    return oldest
+end
+
+local function writeProgress(self, uid, entry, slot)
+    local store = progressStore(true)
+    if store == nil or store[uid] == entry then return end
+    slot = slot or progressSlot(self, uid, entry.revision)
+    if slot == nil then return end
+    if slot ~= uid then store[slot] = nil end
+    store[uid] = entry
+end
+
+-- The reading applies to the original task even if its plan has expired.
+local function bookStack(self, uid, entry, counted, credit)
+    local pending = entry.pending
+    local record = taskRecord(self, uid)
+    local planned = 0
+    if record and record.revision == entry.revision and ActionKit.sameGeneration(self, pending) then
+        self:MoveEnsureAdapter()
+        if entry.route == routeKey(actionFor(self, uid, "move")) then planned = plannedQty(record) end
+    end
+    local before = planned
+    if ActionKit.canReportPending(self, entry) then
+        before = math.max(planned, wholeCount(entry.reportedQty))
+    else
+        entry.capturedAt = pending.capturedAt
+    end
+    entry.qty = localTotal(self, uid, entry, record, planned, counted)
+    entry.reportedQty = ActionKit.canReportPending(self, pending) and before + credit or 0
+    entry.pending = nil
+    return before, entry.reportedQty
+end
+
+-- A kept stack is read where its settle no longer can be: at the logout, on both places as they
+-- read then; at the first world after a /reload, where a shut bank reads nothing; and at the next
+-- commit once the plan no longer carries its task. Read on both places, one that left whole is
+-- confirmed, one that left in part books that part, and one that never left is dropped as failed.
+-- Read on one, what left it (or reached it) is booked under an unknown result and the stack
+-- presumed landed whole, the lane's rule for a lost stack.
+
+-- What a kept stack's places read now against the counts it was kept with: "flight" (the slot it
+-- left still locked, so the server has not answered), "landed", "part" (both moved by the same
+-- units, fewer than the stack), "unmoved" (neither, both read), "unproven" (nothing moved on the
+-- one place read) or "moved"; nil where neither place reads. Second, the units every place read
+-- agrees moved, up to the stack.
+local function stackReading(pending)
+    if type(pending) ~= "table" or type(pending.key) ~= "string" then return nil end
+    local qty = wholeCount(pending.qty)
+    local api = BBB.Containers.readApi()
+    if qty < 1 or api == nil then return nil end
+    local from = type(pending.from) == "string" and BBB:MoveEndpoint(pending.from) or nil
+    local to = type(pending.to) == "string" and BBB:MoveEndpoint(pending.to) or nil
+    if from == nil and to == nil then return nil end
+    if from and type(pending.bag) == "number" and type(pending.slot) == "number" then
+        if BBB.Containers.slotCountOf(api, pending.bag, BBB.MOVE_MAX_SLOTS_SCANNED) < pending.slot then
+            return nil
+        end
+        local slot = readSlot(api, pending.bag, pending.slot)
+        if slot and slot.locked then return "flight", 0 end
+    end
+    local source = from and endpointCount(api, from, pending.key)
+    local destination = to and endpointCount(api, to, pending.key)
+    if (from and (not source or not pending.source))
+        or (to and (not destination or not pending.destination)) then return nil end
+    local left = source and wholeCount(pending.source) - source
+    local arrived = destination and destination - wholeCount(pending.destination)
+    if (not left or left <= 0) and (not arrived or arrived <= 0) then
+        return (from and to) and "unmoved" or "unproven", 0
+    end
+    if left == qty and arrived == qty then return "landed", qty end
+    if left and left == arrived and left > 0 and left < qty then return "part", left end
+    return "moved", math.max(0, math.min(qty, left or qty, arrived or qty))
+end
+
+-- A lost settle reports only the units seen to move, under the original stamps.
+local function resolveStack(self, uid, entry, reading, credit)
+    local pending = entry.pending
+    local counted = (reading == "part" or reading == "unmoved") and credit or wholeCount(pending.qty)
+    local before, reported = bookStack(self, uid, entry, counted, credit)
+    if not ActionKit.canReportPending(self, pending) or pending.planSequence == nil
+        or pending.deviceRef == nil or entry.revision == nil then return end
+    local frozen = { planSequence = pending.planSequence, deviceRef = pending.deviceRef,
+        taskRevision = entry.revision }
+    local extra = { payload = { result = "unknown", progress = { qty = reported } } }
+    if reading == "landed" then
+        extra.payload.result = "confirmed"
+    elseif reading == "unmoved" then
+        extra = { payload = { result = "failed", progress = { qty = 0 } }, reasonCode = "interrupted" }
+    end
+    ActionKit.taskReceipt(self, "action_result_observed", uid, extra, frozen)
+    local wanted = wholeCount(pending.requestedQty)
+    if before < wanted and reported >= wanted then
+        ActionKit.taskReceipt(self, "task_completed", uid, nil, frozen)
     end
 end
 
--- Book the stack `prepared` confirmed as landed, `qty` of it, and answer the task's
--- running totals before and after it. The stack's own pending entry becomes part of
--- what landed; another stack's still pending (one whose settle was never recorded)
--- is presumed landed rather than forgotten.
-local function recordMoved(self, prepared, qty)
-    local uid, revision = prepared.taskUid, prepared.taskRevision
-    local landed, pending = progressEntry(uid, revision)
-    if pending ~= nil and pending ~= prepared.pendingStack then
-        landed = landed + wholeCount(pending.qty)
+-- Older records kept just the slot, take and two counts. A matching live
+-- task can supply the endpoints, never a receipt grant for that attempt.
+local function stackIdentity(self, uid, entry, revision)
+    local pending = entry.pending
+    local action = keylessAction(self, uid, entry, revision)
+    if not action then return pending end
+    return { key = action.itemKey, from = action.from, to = action.to, qty = pending.qty,
+        bag = pending.bag, slot = pending.slot, source = pending.source, destination = pending.destination }
+end
+
+-- A guided drag has no commit. Remember the pre-drag evidence so its bag
+-- event can never answer an older attempt, even for another route.
+local beforeDrag = setmetatable({}, { __mode = "k" })
+
+local function resolveKeptStacks(self, held, nextKey, preparing, carried)
+    local store = progressStore(false)
+    if store == nil then return true end
+    local revisions = planRevisions(self)
+    for uid, entry in pairs(store) do
+        local pending = type(entry) == "table" and entry.pending
+        if type(pending) == "table" and (not carried or carried[pending]) then
+            local revision = revisions and revisions[uid]
+            local gone = revisions ~= nil and revision ~= entry.revision
+            local stack = stackIdentity(self, uid, entry, revision)
+            local frozen = beforeDrag[pending]
+            local overlaps = nextKey ~= nil and (frozen and frozen.key or stack.key) == nextKey
+            if overlaps or not nextKey or (gone and not preparing) then
+                local reading, credit
+                if frozen then
+                    reading, credit = frozen.reading, frozen.credit
+                else
+                    reading, credit = stackReading(stack)
+                end
+                if overlaps and (reading == nil or reading == "flight" or reading == "unproven") then
+                    return false
+                end
+                if preparing then
+                    beforeDrag[pending] = { key = nextKey, reading = reading, credit = credit }
+                elseif reading == "landed" or reading == "part" or reading == "moved"
+                    or (reading == "unmoved" and pending ~= held) then
+                    resolveStack(self, uid, entry, reading, credit)
+                elseif gone and reading == "unproven" and pending ~= held then
+                    resolveStack(self, uid, entry, "moved", 0)
+                end
+            end
+        end
     end
-    local planned = plannedQty(taskRecord(self, uid))
-    local before = landed > planned and landed or planned
-    local total = before + qty
-    writeProgress(self, uid, revision, total, nil)
-    return before, total
-end
-
--- A stack its settle proved never moved: drop it from the running total, if it is
--- still the one pending.
-local function dropPending(self, prepared)
-    local landed, pending = progressEntry(prepared.taskUid, prepared.taskRevision)
-    if pending == nil or pending ~= prepared.pendingStack then return end
-    writeProgress(self, prepared.taskUid, prepared.taskRevision, landed, nil)
-end
-
--- What a task has landed once an earlier stack whose settle was lost is resolved
--- against the places as they stand now, just before the next stack (the block above).
-local function landedBeforeNext(uid, revision, api, from, to, key)
-    local landed, pending = progressEntry(uid, revision)
-    if pending == nil then return landed end
-    local slot = readSlot(api, pending.bag, pending.slot)
-    local unmoved = endpointCount(api, from, key) == pending.source
-        and endpointCount(api, to, key) == pending.destination
-        and not (slot ~= nil and slot.locked)
-    if unmoved then return landed end
-    return landed + wholeCount(pending.qty)
+    return true
 end
 
 -- A plan task's route: its quantity, what has landed, and what it still wants. Nil
 -- for a task that has landed in full, which is not moved again: the plan resident
 -- until the next sync still lists it, and that plan is what is out of date.
-local function planRoute(self, uid, qty)
+local function planRoute(self, uid, qty, action)
     local record = taskRecord(self, uid)
-    local revision = record and record.revision or nil
-    local done = movedSoFar(uid, revision, record)
+    local done = movedSoFar(uid, record, action)
     if done >= qty then return nil end
     return { total = qty, done = done, remaining = qty - done }
 end
@@ -991,6 +1161,7 @@ local receipt = ActionKit.receipt
 -- A receipt about a PLAN task, and never about a local move (`planOrigin`).
 local function planReceipt(self, prepared, event, details)
     if not planOrigin(prepared) then return false end
+    if not ActionKit.canReportPending(self, prepared.pendingStack or prepared.guidedStack) then return false end
     return receipt(self, event, details)
 end
 
@@ -1059,7 +1230,7 @@ function BBB:MoveDryRun(task)
     end
     local reserved = math.max(0, math.floor(tonumber(action.reservedQty) or 0))
     local qty = math.max(1, math.floor(tonumber(action.qty) or 1))
-    local route = planRoute(self, uid, qty)
+    local route = planRoute(self, uid, qty, action)
     if route == nil then return "revalidation_diff" end
     local source, take = routeStack(api, from, action.itemKey, route.remaining, reserved)
     if source == nil then return "revalidation_diff" end
@@ -1108,7 +1279,7 @@ local function revalidate(self, request, previous)
     -- stack's share of the rule's live `want`.
     local route = nil
     if type(request.localKey) ~= "string" then
-        route = planRoute(self, request.taskUid, qty)
+        route = planRoute(self, request.taskUid, qty, action)
         if route == nil then return refuse("plan_stale", diffFor("plan_stale")) end
     end
 
@@ -1364,10 +1535,16 @@ local function prepareMove(self, request)
         end
     end
 
+    if not resolveKeptStacks(self, nil, resolved.itemKey, true)
+        or not progressSlot(self, uid, task and task.revision, beforeDrag) then
+        return refuse("slot_locked", diffFor("slot_locked"))
+    end
     local stamps = state and self:WorkflowReceiptStamps(uid) or {}
     return {
         taskUid = uid,
         taskRevision = task and task.revision or nil,
+        plannedQty = plannedQty(task),
+        guidedStack = ActionKit.stampPending(self, {}, resolved.route.total),
         planSequence = stamps.planSequence,
         deviceRef = stamps.deviceRef,
         itemKey = resolved.itemKey,
@@ -1411,7 +1588,8 @@ local function heldOnlyInBags(self, taskUid)
     local api = BBB.Containers.readApi()
     local bags = self:MoveEndpoint("bags")
     if api == nil or bags == nil then return false end
-    local route = planRoute(self, taskUid, math.max(1, math.floor(tonumber(identity.qty) or 1)))
+    local route = planRoute(self, taskUid, math.max(1, math.floor(tonumber(identity.qty) or 1)),
+        actionFor(self, taskUid, "move"))
     if route == nil then return false end
     local free, kept = movableCount(api, bags, identity.itemKey)
     return kept > 0 and free < route.remaining and free + kept >= route.remaining
@@ -1457,6 +1635,14 @@ local refusalVerdict = ActionKit.refusalVerdict
 local function commit(self, prepared)
     if type(prepared) ~= "table" then
         return commitRefusal(self, nil, "validation_failed")
+    end
+    if planOrigin(prepared) then
+        local current = ActionKit.planStamps(self, prepared.taskUid)
+        if not ActionKit.sameGeneration(self, prepared.guidedStack) or not current
+            or current.taskRevision ~= prepared.taskRevision or current.planSequence ~= prepared.planSequence
+            or current.deviceRef ~= prepared.deviceRef then
+            return ActionKit.commitRefusal(prepared, "plan_stale", diffFor("plan_stale"), "moved", latched)
+        end
     end
     -- The kill switches, first and every time. A family switched off between the
     -- arm and the click performs nothing, and the receipt says which switch it was.
@@ -1561,21 +1747,28 @@ local function commit(self, prepared)
         return commitRefusal(self, prepared, "adapter_unsupported")
     end
 
-    -- A plan route's stack is held as pending (the progress block above), so the
-    -- running total knows of it whether or not its settle is ever heard. What an
-    -- earlier lost stack did, and both places' counts, are read BEFORE this stack's
-    -- call and written once the drop is made.
-    local landed, pendingStack = nil, nil
+    -- Resolve earlier attempts before this move can change the same counts.
+    if not resolveKeptStacks(self, nil, resolved.itemKey) then
+        return commitRefusal(self, prepared, "slot_locked")
+    end
+    local entry, progressKey
     if planOrigin(prepared) and resolved.route ~= nil then
-        landed = landedBeforeNext(prepared.taskUid, prepared.taskRevision, api,
-            resolved.from, resolved.to, resolved.itemKey)
-        pendingStack = {
+        progressKey = progressSlot(self, prepared.taskUid, prepared.taskRevision)
+        if progressKey == nil then return commitRefusal(self, prepared, "slot_locked") end
+        local pending = ActionKit.stampPending(self, {
             qty = resolved.qty,
+            key = resolved.itemKey,
+            from = resolved.action.from,
+            to = resolved.action.to,
             source = endpointCount(api, resolved.from, resolved.itemKey),
             destination = endpointCount(api, resolved.to, resolved.itemKey),
             bag = resolved.source.bag,
             slot = resolved.source.slot,
-        }
+            planSequence = prepared.planSequence,
+            deviceRef = prepared.deviceRef,
+        }, prepared.requestedQty)
+        entry = beginStack(self, prepared, pending)
+        prepared.pendingStack, prepared.moveEntry = pending, entry
     end
 
     planReceipt(self, prepared, "action_attempted", {
@@ -1664,9 +1857,11 @@ local function commit(self, prepared)
     if stuck then
         return commitRefusal(self, prepared, "cursor_stuck")
     end
-    if pendingStack ~= nil then
-        writeProgress(self, prepared.taskUid, prepared.taskRevision, landed, pendingStack)
-        prepared.pendingStack = pendingStack
+    if entry ~= nil then
+        writeProgress(self, prepared.taskUid, entry, progressKey)
+        if callable(self.AddEventListener) then
+            pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnMoveLogout")
+        end
     end
     return {
         ok = true,
@@ -2000,8 +2195,11 @@ local function observeMove(self, prepared)
 
     local sourceNow = endpointCount(api, from, prepared.itemKey)
     local destinationNow = endpointCount(api, to, prepared.itemKey)
-    local sourceDelta = (prepared.before and prepared.before.source or 0) - sourceNow
-    local destinationDelta = destinationNow - (prepared.before and prepared.before.destination or 0)
+    local before = prepared.pendingStack or prepared.before
+    if not sourceNow or not destinationNow or not before or not before.source
+        or not before.destination then return "unknown" end
+    local sourceDelta = before.source - sourceNow
+    local destinationDelta = destinationNow - before.destination
     local detail = {
         moved = destinationDelta,
         sourceDelta = sourceDelta,
@@ -2030,6 +2228,14 @@ end
 local function settleMove(self, prepared)
     if type(prepared) ~= "table" then return "unknown" end
     local outcome, detail = self:MoveObserve(prepared)
+    local attempt = prepared.pendingStack or prepared.guidedStack
+    if planOrigin(prepared) and not ActionKit.sameGeneration(self, attempt) then
+        if settle and settle.prepared == prepared then
+            settle = nil
+            disarmSettle()
+        end
+        return outcome, detail
+    end
     -- Still in flight: the window has not closed, so there is nothing to record
     -- yet. Answering here rather than emitting an `unknown` result is what keeps
     -- one confirmation to one result row.
@@ -2037,7 +2243,8 @@ local function settleMove(self, prepared)
         and not settle.timedOut then
         return outcome, detail
     end
-    local moved = math.max(0, math.floor((detail and detail.moved) or 0))
+    local moved = detail and math.min(wholeCount(detail.sourceDelta),
+        wholeCount(detail.destinationDelta), wholeCount(prepared.qty)) or 0
     local details = {
         planSequence = prepared.planSequence,
         deviceRef = prepared.deviceRef,
@@ -2053,16 +2260,27 @@ local function settleMove(self, prepared)
     -- no route (one built before the route existed) completes on its one stack.
     local reached = outcome == "confirmed"
     local wanted = math.floor(tonumber(prepared.requestedQty) or 0)
-    if outcome == "confirmed" and planOrigin(prepared) and wanted > 0 then
-        local before, total = recordMoved(self, prepared, moved)
-        reached = before < wanted and total >= wanted
-        prepared.progress = { qty = total, requestedQty = wanted }
-        details.payload.progress.qty = total
-    elseif outcome == "failed" and planOrigin(prepared) then
-        -- Both places read exactly as they did and the client answered: the stack
-        -- never moved, so it no longer counts against its route. An `unknown` keeps
-        -- it pending (the progress block above).
-        dropPending(self, prepared)
+    -- A stack the server made only part of: both places moved by the same units, fewer than
+    -- the stack, and those landed. Booked as they are, so the route offers the rest.
+    local part = outcome == "unknown" and type(detail) == "table"
+        and detail.sourceDelta == detail.destinationDelta
+        and moved > 0 and moved < (tonumber(prepared.qty) or 0)
+    local entry = prepared.moveEntry
+    if entry and entry.pending ~= attempt then return outcome, detail end
+    if (outcome == "confirmed" or part) and planOrigin(prepared) and wanted > 0 then
+        -- A guided move can reach its settle without a successful addon call.
+        if not entry then
+            if not resolveKeptStacks(self, nil, prepared.itemKey) then return "unknown", detail end
+            entry = beginStack(self, prepared, attempt)
+            prepared.moveEntry = entry
+        end
+        local before, reported = bookStack(self, prepared.taskUid, entry, moved, moved)
+        writeProgress(self, prepared.taskUid, entry)
+        reached = before < wanted and reported >= wanted
+        prepared.progress = { qty = entry.qty, requestedQty = wanted }
+        details.payload.progress.qty = reported
+    elseif outcome == "failed" and entry then
+        entry.pending = nil
     end
     planReceipt(self, prepared, "action_result_observed", details)
     -- ONCE, on the stack that reached the task's quantity: a stack short of it is
@@ -2084,6 +2302,54 @@ function BBB:MoveSettleOutcome(prepared)
     return inReadScope(settleMove, self, prepared)
 end
 
+-- ── A stack the session ends on ─────────────────────────────────────────────
+
+--- PLAYER_LOGOUT, which a /reload fires too, through the Collectors fan-out ahead of the
+--- saved-data budget: every kept stack, the one in flight included, is read where its settle no
+--- longer can be.
+function BBB:OnMoveLogout()
+    local prepared = settle ~= nil and settle.prepared or nil
+    inReadScope(resolveKeptStacks, self, type(prepared) == "table" and prepared.pendingStack or nil)
+end
+
+-- Cold bags may still be arriving. Only stacks carried into this login
+-- belong to its first sweep, never a fresh call made before the sweep.
+local function onWorldEntered(frame, _, _, reloading)
+    pcall(frame.UnregisterEvent, frame, "PLAYER_ENTERING_WORLD")
+    local store = progressStore(false)
+    if store == nil then return end
+    local kept = {}
+    for _, entry in pairs(store) do
+        if type(entry) == "table" and type(entry.pending) == "table" then kept[entry.pending] = true end
+    end
+    if not next(kept) then return end
+    if BBB.PlainValue(reloading) == true then
+        inReadScope(resolveKeptStacks, BBB)
+    else
+        frame:SetScript("OnEvent", function()
+            pcall(frame.UnregisterEvent, frame, "BAG_UPDATE_DELAYED")
+            frame:SetScript("OnEvent", nil)
+            inReadScope(function(self) resolveKeptStacks(self, nil, nil, false, kept) end, BBB)
+        end)
+        pcall(frame.RegisterEvent, frame, "BAG_UPDATE_DELAYED")
+    end
+    if callable(BBB.AddEventListener) then
+        pcall(BBB.AddEventListener, BBB, "PLAYER_LOGOUT", "OnMoveLogout")
+    end
+end
+
+do
+    local create = rawget(_G, "CreateFrame")
+    if callable(create) then
+        local ok, frame = pcall(create, "Frame")
+        if ok and type(frame) == "table" and callable(frame.RegisterEvent)
+            and callable(frame.SetScript) then
+            frame:SetScript("OnEvent", onWorldEntered)
+            pcall(frame.RegisterEvent, frame, "PLAYER_ENTERING_WORLD")
+        end
+    end
+end
+
 --- What a plan move task has moved and what it asks for: `{ qty, requestedQty }`, or
 --- nil for a task the resident plan does not carry. `qty` counts a stack still in
 --- flight or whose settle was lost, as the route itself does. A READ, and the move
@@ -2101,7 +2367,7 @@ function BBB:MoveProgress(taskUid)
         requested = wholeCount(record.progress.requestedQty)
     end
     return {
-        qty = movedSoFar(taskUid, record.revision, record),
+        qty = movedSoFar(taskUid, record, action),
         requestedQty = requested or 0,
     }
 end

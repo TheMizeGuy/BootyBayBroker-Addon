@@ -288,9 +288,12 @@ end
 -- one now holding another item (a product can land where the stack was), hold none of
 -- it. A slot whose link this build cannot name is read by its base id, the one fact
 -- left to tell the stack from a stranger. Nil where the record names no slot.
-local function targetCount(api, source)
+local function targetCount(api, source, stable)
     if type(source) ~= "table" or source.bag == nil or source.slot == nil then return nil end
-    local live = BBB.Containers.readSlot(api, source.bag, source.slot)
+    if stable and type(source.slot) == "number" and source.slot > BBB.Containers.slotCountOf(
+        api, source.bag, BBB.DESTROY_MAX_SLOTS_SCANNED, true) then return nil end
+    local live, unread = BBB.Containers.readSlot(api, source.bag, source.slot, nil, stable)
+    if stable and (unread or (live and live.locked)) then return nil end
     if live == nil then return 0 end
     if live.key ~= nil then return live.key == source.key and live.count or 0 end
     return live.itemId == source.itemId and live.count or 0
@@ -435,37 +438,81 @@ local function progressStore(create)
     return ActionKit.progressStore("destroyProgress", create)
 end
 
--- What counts against a task: this character's own record under the task's
--- revision, or the plan's own count where that is larger. `revision`, where given, is
--- the one a press was made under, which a plan read since may no longer answer.
-local function destroyedSoFar(uid, record, revision)
+-- The cast in flight is kept too, as the entry's `pending` (the targeted stack's slot, key,
+-- item and count, the cast's minStack, and the stamps of the plan it was made under), since its
+-- settle is a file-local a /reload kills. What its slot holds now: "landed" (one cast fewer than
+-- the stack), "whole" (the stack as it was), "moved" (anything else), or nil unread.
+local function castReading(pending, stable)
+    if type(pending) ~= "table" then return "moved" end
+    local api = BBB.Containers.readApi()
+    if api == nil then return nil end
+    local qty = boundedInt(pending.qty, 1, 1000)
+    local count = boundedInt(pending.count, 1, 1000000)
+    if qty == nil or count == nil or qty > count then return "moved" end
+    local now = targetCount(api, pending, stable)
+    if stable and now == nil then return nil end
+    if now == count - qty then return "landed" end
+    if now == count then return "whole" end
+    return "moved"
+end
+
+-- A sort can erase the evidence of a cast that landed. Reserve it locally, but never
+-- report a presumption as a confirmed destroy.
+local function castQuantity(pending, reading)
+    if reading ~= "landed" and reading ~= "moved" then return 0 end
+    return boundedInt(pending.qty, 1, 1000) or 0
+end
+
+-- An older file without a generation can prevent a repeat, but cannot authorize receipts.
+local function belongsHere(self, entry)
+    return type(entry) == "table" and (entry.collectionGeneration == nil
+        or ActionKit.sameGeneration(self, entry))
+end
+
+local function progressBefore(self, uid, record, revision)
     if revision == nil then revision = type(record) == "table" and record.revision or nil end
-    local done = 0
+    local progress = type(record) == "table" and record.revision == revision and record.progress
+    local planned = type(progress) == "table" and boundedInt(progress.qty, 0, 1000000) or 0
     local store = progressStore(false)
     local entry = store and store[uid] or nil
-    if type(entry) == "table" and entry.revision == revision then
-        done = boundedInt(entry.qty, 0, 1000000) or 0
+    if not belongsHere(self, entry) or entry.revision ~= revision
+        or (entry.pending ~= nil and not belongsHere(self, entry.pending)) then
+        return planned, planned
     end
-    local progress = type(record) == "table" and record.progress or nil
-    local planned = type(progress) == "table" and boundedInt(progress.qty, 0, 1000000) or 0
-    if planned > done then done = planned end
+    return math.max(boundedInt(entry.qty, 0, 1000000) or 0, planned), planned, entry
+end
+
+local function destroyedSoFar(self, uid, record)
+    local done, _, entry = progressBefore(self, uid, record)
+    local pending = entry and entry.pending
+    if pending then done = done + castQuantity(pending, castReading(pending)) end
     return done
 end
 
--- Book `qty` more against a task under `revision` and answer its new running total.
-local function recordDestroyed(self, uid, revision, qty)
-    local record = taskRecord(self, uid)
-    if revision == nil and type(record) == "table" then revision = record.revision end
-    local total = destroyedSoFar(uid, record, revision) + qty
-    local store = progressStore(true)
-    if store == nil then return total end
-    store[uid] = { revision = revision, qty = total }
-    -- Pruned only against a plan that answered: an expired plan or an unusable clock
-    -- answers nil, and the same tasks can be resident again before the site has read
-    -- this settle's receipts.
-    if not callable(self.WorkflowTasks) then return total end
+-- A later grant can exclude part of a running total. Keep its earliest contributing
+-- cast's time, so the local count survives without re-stamping private progress.
+local function progressEntry(self, uid, revision, stamp)
+    local done, reported, prior = progressBefore(self, uid, taskRecord(self, uid), revision)
+    local at = stamp.capturedAt
+    if ActionKit.canReportPending(self, prior) and ActionKit.canReportPending(self, stamp) then
+        local known = math.min(done, boundedInt(prior.reportedQty, 0, 1000000) or 0)
+        if known > reported then
+            reported = known
+            at = math.min(at, prior.capturedAt)
+        end
+    end
+    return { revision = revision, qty = done, reportedQty = reported,
+        collectionGeneration = stamp.collectionGeneration, taskSyncAllowed = stamp.taskSyncAllowed,
+        capturedAt = at }
+end
+
+-- Drop the entries of tasks the resident plan no longer carries, `uid`'s aside. Pruned
+-- only against a plan that answered: an expired plan or an unusable clock answers nil, and
+-- the same tasks can be resident again before the site has read this settle's receipts.
+local function prune(self, store, uid)
+    if not callable(self.WorkflowTasks) then return end
     local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return total end
+    if not ok or type(tasks) ~= "table" then return end
     local live = {}
     for i = 1, #tasks do
         local task = tasks[i]
@@ -476,7 +523,81 @@ local function recordDestroyed(self, uid, revision, qty)
     for key in pairs(store) do
         if key ~= uid and not live[key] then store[key] = nil end
     end
-    return total
+end
+
+-- A normal settle and a recovery both finish the press under its original terms.
+local function finishCast(self, uid, revision, stamp, outcome, qty, recovered)
+    if type(stamp) ~= "table" then return end
+    local store = progressStore(true)
+    if not belongsHere(self, stamp) then
+        local held = store and store[uid]
+        if type(held) == "table" and held.pending == stamp then store[uid] = nil end
+        return
+    end
+    local entry = progressEntry(self, uid, revision, stamp)
+    local before = entry.reportedQty
+    local allowed = ActionKit.canReportPending(self, stamp)
+    entry.qty = entry.qty + qty
+    if allowed and outcome == "confirmed" then entry.reportedQty = before + qty end
+    if store then
+        store[uid] = entry
+        if not recovered then prune(self, store, uid) end
+    end
+    if not allowed or stamp.planSequence == nil or stamp.deviceRef == nil or revision == nil then return end
+    local frozen = { planSequence = stamp.planSequence, deviceRef = stamp.deviceRef,
+        taskRevision = revision }
+    local extra = { payload = { result = outcome } }
+    if not recovered or outcome ~= "unknown" then
+        extra.payload.progress = { qty = recovered and outcome == "failed" and 0 or entry.reportedQty }
+    end
+    if outcome == "failed" then extra.reasonCode = "interrupted" end
+    ActionKit.taskReceipt(self, "action_result_observed", uid, extra, frozen)
+    local wanted = boundedInt(stamp.requestedQty, 1, 1000000)
+    if outcome == "confirmed" and wanted and before < wanted and entry.reportedQty >= wanted then
+        ActionKit.taskReceipt(self, "task_completed", uid, nil, frozen)
+    end
+end
+
+-- Every kept cast resolved on the bags as they read now, but `held` while its stack stands
+-- whole: the cast in flight at a logout, which may yet land. A cast unread stays kept.
+local function resolveKeptCasts(self, held, readings, inherited)
+    local store = progressStore(false)
+    if store == nil then return end
+    local waiting = false
+    for uid, entry in pairs(store) do
+        if type(entry) == "table" and entry.pending ~= nil
+            and (not inherited or inherited[entry.pending]) then
+            local pending = entry.pending
+            if not belongsHere(self, entry) or not belongsHere(self, pending) then
+                store[uid] = nil
+            else
+                local reading = readings and readings[pending] or castReading(pending, inherited ~= nil)
+                if reading == nil then
+                    waiting = true
+                elseif not (reading == "whole" and pending == held) then
+                    local outcome = reading == "landed" and "confirmed"
+                        or reading == "whole" and "failed" or "unknown"
+                    finishCast(self, uid, entry.revision, pending, outcome,
+                        castQuantity(pending, reading), true)
+                end
+            end
+        end
+    end
+    return waiting
+end
+
+-- Keep the cast `prepared` just made as its task's `pending`, beside what counted before it,
+-- the plan's figure included, so it is resolved on top of that figure even where the plan no
+-- longer carries the task then.
+local function keepCast(self, prepared, pending)
+    prepared.pendingCast = pending
+    local store = progressStore(true)
+    if store == nil then return end
+    local uid, revision = prepared.taskUid, prepared.taskRevision
+    local entry = progressEntry(self, uid, revision, pending)
+    entry.pending = pending
+    store[uid] = entry
+    prune(self, store, uid)
 end
 
 local locallyIgnored = ActionKit.locallyIgnored
@@ -597,7 +718,8 @@ local function onListenEvent(_frame, event, unit, castGuid, spellId)
             cast = {}
             playerCasts[spell] = cast
         end
-        cast.seq, cast.at = castSeq, serverNow(BBB)
+        cast.seq = castSeq
+        ActionKit.stampPending(BBB, cast)
         return
     end
     -- The player's own payloads, read past the secret marking as the finished cast's
@@ -820,7 +942,7 @@ local function revalidate(self, uid, previous)
     -- sync still lists it, and that plan is what is out of date.
     local record = taskRecord(self, uid)
     local requested = boundedInt(action.qty, 1, 1000000) or minStack
-    local done = destroyedSoFar(uid, record)
+    local done = destroyedSoFar(self, uid, record)
     if done >= requested then return refuse("plan_stale", diffFor("plan_stale")) end
 
     -- The stack, at the SLOT the confirmation was armed against where there is one.
@@ -972,6 +1094,7 @@ local function preparedFrom(self, uid, resolved)
     return {
         taskUid = uid,
         taskRevision = resolved.record and resolved.record.revision or nil,
+        collectionGeneration = self:CollectionGeneration(),
         planSequence = stamps.planSequence,
         deviceRef = stamps.deviceRef,
         itemKey = action.itemKey,
@@ -1113,7 +1236,7 @@ function BBB:DestroyProgress(taskUid)
     if record and type(record.progress) == "table" then
         requested = math.max(0, math.floor(tonumber(record.progress.requestedQty) or 0))
     end
-    return { qty = destroyedSoFar(taskUid, record), requestedQty = requested }
+    return { qty = destroyedSoFar(self, taskUid, record), requestedQty = requested }
 end
 
 --- The progress sentence, with its own plural forms: "1 stack" and "12 stacks" are
@@ -1156,6 +1279,9 @@ local function commit(self, prepared)
     if type(prepared) ~= "table" then
         return commitRefusal(self, nil, "validation_failed")
     end
+    if not ActionKit.sameGeneration(self, prepared) then
+        return commitRefusal(self, nil, "plan_stale")
+    end
     -- The kill switches, first and every time. A family switched off between the
     -- arm and the click performs nothing, and the receipt says which switch it was.
     local row = self:DestroyDescribe()
@@ -1167,6 +1293,9 @@ local function commit(self, prepared)
     if inCombat("closed") then return commitRefusal(self, prepared, "in_combat") end
     local armable, armReason = destroyArmable(self)
     if not armable then return commitRefusal(self, prepared, armReason) end
+
+    -- Recovery can use the last receipt slot or finish the task.
+    resolveKeptCasts(self)
 
     -- The receipt queue, re-asked inside the click (it can fill between arm and press):
     -- a destroy whose attempt and result rows are dropped is an item gone with no
@@ -1239,6 +1368,12 @@ local function commit(self, prepared)
             return commitRefusal(self, prepared, "mechanic_unavailable")
         end
     end
+
+    local pending = ActionKit.stampPending(self, {
+        bag = bag, slot = slot, key = resolved.source.key, itemId = resolved.source.itemId,
+        count = resolved.source.count, qty = resolved.minStack,
+        planSequence = prepared.planSequence, deviceRef = prepared.deviceRef,
+    }, resolved.requested)
 
     receipt(self, "action_attempted", {
         planSequence = prepared.planSequence,
@@ -1315,6 +1450,10 @@ local function commit(self, prepared)
         call = call,
         startSeq = startsBefore,
     }
+    keepCast(self, prepared, pending)
+    if callable(self.AddEventListener) then
+        pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnDestroyLogout")
+    end
     listen()
 
     return {
@@ -1376,9 +1515,9 @@ local function castSince(self, spellId, handoff)
     local cast = spellId ~= nil and playerCasts[spellId] or nil
     if type(cast) ~= "table" or cast.seq <= (handoff.castSeq or 0) then return false end
     local now = serverNow(self)
-    if now == nil or cast.at == nil then return false end
+    if now == nil or cast.capturedAt == nil then return false end
     local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.DESTROY_SETTLE_SECONDS, 10)))
-    return now - cast.at <= ceiling
+    return now - cast.capturedAt <= ceiling
 end
 
 --- Arm the guided hand-off on `prepared`: the bag reading the player's own destroy is
@@ -1386,9 +1525,9 @@ end
 --- with the standing record as `standing`: unmoved bags renew it, moved bags leave it
 --- for the observation, and a lapsed one is replaced. Answers whether one stands.
 function BBB:DestroyGuidedArm(prepared, standing)
-    if type(prepared) ~= "table" or prepared.attempted == true then return false end
+    if not ActionKit.sameGeneration(self, prepared) or prepared.attempted == true then return false end
     if type(standing) == "table" and standing ~= prepared
-        and type(standing.handoff) == "table" then
+        and ActionKit.sameGeneration(self, standing.handoff) then
         prepared.handoff = standing.handoff
     end
     local api = BBB.Containers.readApi()
@@ -1405,7 +1544,18 @@ function BBB:DestroyGuidedArm(prepared, standing)
         if handoff.carried == carried then handoff.at = serverNow(self) end
         return true
     end
-    prepared.handoff = { carried = carried, at = serverNow(self), castSeq = castSeq }
+    handoff = { carried = carried, at = serverNow(self), castSeq = castSeq,
+        planSequence = prepared.planSequence, deviceRef = prepared.deviceRef,
+        collectionGeneration = prepared.collectionGeneration, requestedQty = prepared.qty }
+    -- The player's next cast can change a kept cast's slot. Read it before that happens,
+    -- but write nothing until a cast actually lands.
+    for _, entry in pairs(progressStore(false) or {}) do
+        if type(entry) == "table" and type(entry.pending) == "table" then
+            handoff.readings = handoff.readings or {}
+            handoff.readings[entry.pending] = castReading(entry.pending)
+        end
+    end
+    prepared.handoff = handoff
     return true
 end
 
@@ -1474,42 +1624,75 @@ function BBB:DestroySettleOutcome(prepared)
     if outcome == "unknown" and flight ~= nil and not settleDone(self) then
         return outcome, detail
     end
-    local destroyed = math.max(0, math.floor((detail and detail.destroyed) or 0))
-    -- The running total before and after this cast, under the revision and quantity of
-    -- the record the press was made under: the plan may have expired since, and an
-    -- expired plan answers neither. Both, so a completion is recorded ONCE, on the cast
-    -- that reached the quantity.
-    local revision = prepared.taskRevision
-    local before = destroyedSoFar(prepared.taskUid, taskRecord(self, prepared.taskUid),
-        revision)
-    local total = before
-    if outcome == "confirmed" then
-        total = recordDestroyed(self, prepared.taskUid, revision, destroyed)
+    local stamp = prepared.pendingCast
+    if prepared.attempted ~= true then
+        stamp = prepared.handoff
+        if stamp.readings then resolveKeptCasts(self, nil, stamp.readings) end
+        local cast = playerCasts[prepared.spellId]
+        stamp.capturedAt = cast.capturedAt
+        stamp.taskSyncAllowed = cast.taskSyncAllowed and cast.collectionGeneration == stamp.collectionGeneration
     end
-    local wanted = boundedInt(prepared.qty, 0, 1000000) or 0
-    local details = {
-        planSequence = prepared.planSequence,
-        deviceRef = prepared.deviceRef,
-        taskUid = prepared.taskUid,
-        taskRevision = prepared.taskRevision,
-        payload = { result = outcome, progress = { qty = total } },
-    }
-    if outcome == "failed" then details.reasonCode = "interrupted" end
-    receipt(self, "action_result_observed", details)
-    -- A task completes when every cast it asked for is done, not when one is: the
-    -- quantity bounds the work and the confirmation bounds the permission.
-    if outcome == "confirmed" and wanted > 0 and total >= wanted and before < wanted then
-        receipt(self, "task_completed", {
-            planSequence = prepared.planSequence,
-            deviceRef = prepared.deviceRef,
-            taskUid = prepared.taskUid,
-            taskRevision = prepared.taskRevision,
-        })
-    end
+    local destroyed = outcome == "confirmed" and detail.destroyed or 0
+    finishCast(self, prepared.taskUid, prepared.taskRevision, stamp, outcome, destroyed, false)
     flight = nil
     selection = nil
     unlisten()
     return outcome, detail
+end
+
+-- ── A cast the session ends on ─────────────────────────────────────────────
+
+--- PLAYER_LOGOUT, which a /reload fires too, through the Collectors fan-out ahead of the
+--- saved-data budget: the cast in flight is read where its settle no longer can be, and every
+--- kept cast is resolved, but one whose stack still stands whole, which may yet land.
+function BBB:OnDestroyLogout()
+    local prepared = flight ~= nil and flight.prepared or nil
+    resolveKeptCasts(self, type(prepared) == "table" and prepared.pendingCast or nil)
+end
+
+-- A reload preserves the bags. At login, wait for their first readable sweep and keep
+-- only the attempts seen on entry. A click before that sweep may start a new cast.
+local function onWorldEntered(frame, _, _, reloading)
+    pcall(frame.UnregisterEvent, frame, "PLAYER_ENTERING_WORLD")
+    local store = progressStore(false)
+    if store == nil or flight ~= nil then return end
+    local inherited = {}
+    for _, entry in pairs(store) do
+        if type(entry) == "table" and type(entry.pending) == "table" then
+            inherited[entry.pending] = true
+        end
+    end
+    if next(inherited) == nil then return end
+    if BBB.PlainValue(reloading) == true then
+        resolveKeptCasts(BBB)
+    else
+        frame:SetScript("OnEvent", function(listener, event)
+            if event ~= SETTLE_EVENT then return end
+            -- A guided cast may itself have triggered this sweep.
+            local prepared = selection and selection.prepared
+            local handoff = prepared and prepared.handoff
+            local readings = handoff and castSince(BBB, prepared.spellId, handoff) and handoff.readings
+            if resolveKeptCasts(BBB, nil, readings, inherited) then return end
+            pcall(listener.UnregisterEvent, listener, SETTLE_EVENT)
+            listener:SetScript("OnEvent", nil)
+        end)
+        pcall(frame.RegisterEvent, frame, SETTLE_EVENT)
+    end
+    if callable(BBB.AddEventListener) then
+        pcall(BBB.AddEventListener, BBB, "PLAYER_LOGOUT", "OnDestroyLogout")
+    end
+end
+
+do
+    local create = rawget(_G, "CreateFrame")
+    if callable(create) then
+        local ok, frame = pcall(create, "Frame")
+        if ok and type(frame) == "table" and callable(frame.RegisterEvent)
+            and callable(frame.SetScript) then
+            frame:SetScript("OnEvent", onWorldEntered)
+            pcall(frame.RegisterEvent, frame, "PLAYER_ENTERING_WORLD")
+        end
+    end
 end
 
 -- ── The rendered words ──────────────────────────────────────────────────────

@@ -399,6 +399,45 @@ local actionFor = ActionKit.actionFor
 local locallyIgnored = ActionKit.locallyIgnored
 local taskRecord = ActionKit.taskRecord
 
+-- ── The guided hand-off: what the player's own purchase could have caused ───
+--
+-- On guided manual the player buys in Blizzard's window and this checks the purchase
+-- arrived. It counts only a change that purchase could have caused: the task's item
+-- arriving while a merchant offering it is open and no other window an item arrives
+-- through (bank, guild bank, mailbox, trade) is, against the bags as they read when the
+-- surface armed the hand-off, inside its window.
+local OTHER_ITEM_SOURCES = { "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame" }
+
+local function frameShown(name)
+    local frame = _G[name]
+    if type(frame) ~= "table" or not callable(frame.IsShown) then return false end
+    local ok, shown = pcall(frame.IsShown, frame)
+    return ok and shown and true or false
+end
+
+-- Whether an arrival of `itemKey` here can be a purchase of it: a merchant open and
+-- offering it, and no other window an item arrives through open beside it.
+local function purchaseContext(itemKey)
+    if not merchantOpen() then return false end
+    for _, name in ipairs(OTHER_ITEM_SOURCES) do
+        if frameShown(name) then return false end
+    end
+    local api = merchantApi()
+    if api == nil or not callable(api.link) then return false end
+    return merchantRowFor(api, itemKey) ~= nil
+end
+
+local serverNow = ActionKit.serverNow
+
+-- Read-time expiry. A client with no clock has no window to stand inside, so its
+-- reading counts nothing rather than standing forever.
+local function handoffLapsed(self, at)
+    local now = serverNow(self)
+    if now == nil or type(at) ~= "number" then return true end
+    local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_GUIDED_SECONDS, 600)))
+    return now - at > ceiling
+end
+
 -- ── What a task has already bought or sold, kept across a reload ────────────
 --
 -- A merchant caps one purchase (`GetMerchantItemMaxStack`), so a big buy task is several
@@ -414,47 +453,150 @@ local function progressStore(create, arm)
     return ActionKit.progressStore(arm, create)
 end
 
--- What counts against a task: this character's own record under `revision`, or the
--- plan's own count where that is larger.
-local function doneSoFar(arm, uid, revision, record)
-    local done = 0
-    local store = progressStore(false, arm)
-    local entry = store and store[uid] or nil
-    if type(entry) == "table" and entry.revision == revision then
-        done = positive(entry.qty) or 0
-    end
-    local progress = type(record) == "table" and record.progress or nil
-    local planned = type(progress) == "table" and positive(progress.qty) or 0
-    if planned > done then done = planned end
-    return done
+-- Kept purchases whose window closed unknown this session: their late reading decides what
+-- arrived, in the purchase's own context, so the bags alone count them only past a /reload.
+local lateRead = setmetatable({}, { __mode = "k" })
+-- A live plan change can remove a task before its own merchant delivers.
+-- Keep that observation for this visit, within the same saved-lot budget.
+local departed = {}
+local MAX_PENDING_LOTS = 201
+
+-- The purchase in flight is kept too, as the buy entry's `pending` (the item, what the bags
+-- carried of it as the click read them, the lot, and the plan's stamps and the prices it was
+-- made under), since its settle is a file-local a /reload kills. What the bags carry of the item
+-- over that reading now, or nil unread.
+local function lotRise(pending, current)
+    if type(pending) ~= "table" or type(pending.key) ~= "string" then return nil end
+    local frozen = positive(pending.frozenQty) or 0
+    if frozen > 0 then return frozen end
+    if handoffLapsed(BBB, pending.lateFrom) then return 0 end
+    local carried = positive(pending.carried)
+    if carried == nil then return nil end
+    if current ~= nil then return current - carried end
+    local api = BBB.Containers.readApi()
+    if api == nil then return nil end
+    return carriedCount(api, BBB.Containers.carriedBags(), pending.key) - carried
 end
 
--- Book `qty` more against a task and answer its new running total. The total starts
--- from what already counts (the plan's figure included), so a character whose own
--- record is empty does not re-buy what the plan already says was bought.
-local function recordDone(self, arm, uid, revision, qty)
-    local record = taskRecord(self, uid)
-    local total = doneSoFar(arm, uid, revision, record) + qty
-    local store = progressStore(true, arm)
-    if store == nil then return total end
-    store[uid] = { revision = revision, qty = total }
-    -- Pruned only against a plan that answered: an expired plan or an unusable clock
-    -- answers nil, and the same tasks can be resident again before the site has read
-    -- this settle's receipts.
-    if not callable(self.WorkflowTasks) then return total end
+-- Until it is resolved, a kept purchase counts what the bags show of it, up to the lot.
+local function lotLanded(pending, current)
+    if not ActionKit.sameGeneration(BBB, pending) or lateRead[pending] then return 0 end
+    local qty, rise = positive(pending.qty), lotRise(pending, current)
+    if qty == nil or rise == nil or rise <= 0 then return 0 end
+    return math.min(rise, qty)
+end
+
+-- What a task has booked locally, its entry, and the plan's own progress.
+local function bookedSoFar(arm, uid, revision, record)
+    local store = progressStore(false, arm)
+    local entry = store and store[uid] or nil
+    if type(entry) ~= "table" or entry.revision ~= revision or (arm == BOUGHT
+        and entry.collectionGeneration ~= nil and not ActionKit.sameGeneration(BBB, entry)) then
+        entry = nil
+    end
+    local progress = type(record) == "table" and (arm ~= BOUGHT
+        or (record.kind == "vendor" and record.revision == revision)) and record.progress or nil
+    local planned = type(progress) == "table" and positive(progress.qty) or 0
+    return math.max(positive(entry and entry.qty) or 0, planned), entry, planned
+end
+
+-- What counts against a task: what it has booked, and its kept purchase where the bags show it.
+local function doneSoFar(arm, uid, revision, record)
+    local done, entry = bookedSoFar(arm, uid, revision, record)
+    return done + lotLanded(entry and entry.pending)
+end
+
+local function taskKinds(self)
+    if not callable(self.WorkflowTasks) then return end
     local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return total end
+    if not ok or type(tasks) ~= "table" then return end
     local live = {}
     for i = 1, #tasks do
         local task = tasks[i]
         if type(task) == "table" and type(task.taskUid) == "string" then
-            live[task.taskUid] = true
+            live[task.taskUid] = task.kind
         end
     end
-    for key in pairs(store) do
-        if key ~= uid and not live[key] then store[key] = nil end
+    return live
+end
+
+-- Only a new purchase can displace an unresolved lot. Its validated v3
+-- task list bounds the pending entries by the plan's action-task cap.
+local function prune(self, store, uid, replacement)
+    local live = replacement or taskKinds(self)
+    if not live or not store then return end
+    for key, entry in pairs(store) do
+        local kept = type(entry) == "table" and entry.pending or nil
+        if key ~= uid and live[key] ~= "vendor" and (replacement or not kept) then
+            if kept then
+                if lateRead[kept] then departed[key] = entry end
+                lateRead[kept] = nil
+            end
+            store[key] = nil
+        end
     end
+end
+
+local function recordSold(self, uid, revision, qty)
+    local total = bookedSoFar(SOLD, uid, revision, taskRecord(self, uid)) + qty
+    local store = progressStore(true, SOLD)
+    if store == nil then return total end
+    store[uid] = { revision = revision, qty = total }
+    prune(self, store, uid)
     return total
+end
+
+-- Keep the earliest contributing receipt time. A new grant can exclude
+-- the cumulative evidence while the local total still prevents a repeat.
+local function buyEntry(self, uid, revision, stamp)
+    local done, prior, reported = bookedSoFar(BOUGHT, uid, revision, taskRecord(self, uid))
+    local at = stamp.capturedAt
+    if ActionKit.canReportPending(self, prior) and ActionKit.canReportPending(self, stamp) then
+        local known = math.min(done, positive(prior.reportedQty) or 0)
+        if known > reported then
+            reported, at = known, math.min(prior.capturedAt, at)
+        end
+    end
+    return { revision = revision, qty = done, pending = prior and prior.pending, reportedQty = reported,
+        collectionGeneration = stamp.collectionGeneration, taskSyncAllowed = stamp.taskSyncAllowed,
+        capturedAt = at }
+end
+
+-- Keep the purchase `prepared` just made as its task's `pending`, beside what it had booked
+-- before, the plan's figure included, so it is resolved on top of that figure even where the
+-- plan no longer carries the task then.
+local function keepLot(self, prepared, pending, live)
+    prepared.keptLot = pending
+    if pending.carried == nil then return end
+    local store = progressStore(true, BOUGHT)
+    if store == nil then return end
+    local uid, revision = prepared.taskUid, prepared.taskRevision
+    prune(self, store, uid, live)
+    local entry = buyEntry(self, uid, revision, pending)
+    entry.pending = pending
+    store[uid] = entry
+end
+
+-- A settled purchase's own `pending` goes: what it bought is read off the bags at its settle.
+local function dropLot(uid, kept)
+    if type(kept) ~= "table" then return end
+    lateRead[kept] = nil
+    local store = progressStore(false, BOUGHT)
+    local entry = store and store[uid] or nil
+    if type(entry) == "table" and entry.pending == kept then entry.pending = nil end
+end
+
+-- What a late reading credited of a kept purchase is no longer kept: the lot shrinks by it, and
+-- goes once whole.
+local function shrinkLot(uid, kept, bought, spent)
+    local left = (positive(kept.qty) or 0) - bought
+    if left <= 0 or kept.frozenQty > 0 then
+        dropLot(uid, kept)
+        return
+    end
+    kept.qty, kept.carried = left, (positive(kept.carried) or 0) + bought
+    local whole = positive(kept.totalCopper)
+    if whole ~= nil then kept.totalCopper = math.max(0, whole - (spent or 0)) end
 end
 
 -- ── Attributed money ────────────────────────────────────────────────────────
@@ -511,8 +653,110 @@ local function ledgerRow(self, kind, row)
         qty = row.qty,
         unitCopper = row.unitCopper,
         totalCopper = row.totalCopper,
+        observedAt = row.observedAt,
     })
     return ok and stored == true
+end
+
+-- ── A purchase kept across a session's end ──────────────────────────────────
+
+-- What `n` units of a kept purchase cost: the lot's own total for all of it, else its unit
+-- price times them, never past that total.
+local function lotSpend(kept, n)
+    local whole, unit = positive(kept.totalCopper), positive(kept.unitCopper)
+    if whole ~= nil and n >= (positive(kept.qty) or 0) then return whole end
+    if unit == nil then return nil end
+    if whole ~= nil and unit * n > whole then return whole end
+    return unit * n
+end
+
+-- The direct, late and recovered paths report the same running total. A quiet
+-- credit is a precaution against rebuying an uncertain lot, never evidence.
+local function creditPurchase(self, uid, revision, lot, qty, spent, itemName, quiet)
+    local entry = buyEntry(self, uid, revision, lot)
+    local report = not quiet and ActionKit.canReportPending(self, lot)
+        and lot.planSequence ~= nil and lot.deviceRef ~= nil and revision ~= nil
+    local before = entry.reportedQty
+    entry.qty = entry.qty + qty
+    if report then entry.reportedQty = before + qty end
+    local store = progressStore(true, BOUGHT)
+    if store then store[uid] = entry end
+    if quiet then return entry.qty end
+    if report then
+        local frozen = { planSequence = lot.planSequence, deviceRef = lot.deviceRef,
+            taskRevision = revision }
+        ActionKit.taskReceipt(self, "action_result_observed", uid,
+            { payload = { result = "confirmed", progress = { qty = entry.reportedQty } } }, frozen)
+        local wanted = positive(lot.requestedQty) or 0
+        if before < wanted and entry.reportedQty >= wanted then
+            ActionKit.taskReceipt(self, "task_completed", uid, nil, frozen)
+        end
+    end
+    if type(lot.capturedAt) ~= "number" then return entry.qty, false end
+    local ledgered = ledgerRow(self, "vendor_purchase_observed", {
+        itemId = itemIdOf(lot.key or lot.itemKey), itemName = itemName, qty = qty,
+        unitCopper = positive(lot.unitCopper), totalCopper = spent, observedAt = lot.ledgerAt or lot.capturedAt })
+    return entry.qty, ledgered
+end
+
+local function bookLot(self, uid, entry, credit, quiet)
+    local kept = entry.pending
+    entry.pending, lateRead[kept] = nil, nil
+    if credit > 0 and ActionKit.sameGeneration(self, kept) then
+        creditPurchase(self, uid, entry.revision, kept, credit, lotSpend(kept, credit), nil, quiet)
+    end
+end
+
+local pending
+
+-- Resolve previous sessions first. A live late reading stays with its own task,
+-- unless the next call would overwrite that task's only record.
+local function resolveKeptLots(self, nextBuy, live)
+    local store = progressStore(false, BOUGHT)
+    if store == nil then return true end
+    for uid, entry in pairs(departed) do
+        if not store[uid] then
+            store[uid], lateRead[entry.pending] = entry, uid
+        end
+        departed[uid] = nil
+    end
+    local ready, count = true, 0
+    for uid, entry in pairs(store) do
+        local kept = type(entry) == "table" and entry.pending or nil
+        if kept ~= nil and (not ActionKit.sameGeneration(self, kept)
+            or type(kept.key) ~= "string" or positive(kept.carried) == nil) then
+            store[uid] = nil
+        elseif kept and not (pending and pending.prepared.keptLot == kept) then
+            local active = lateRead[kept] and kept.frozenQty == 0
+            local displaced = nextBuy and (uid == nextBuy.taskUid or live[uid] ~= "vendor")
+            if active and handoffLapsed(self, kept.lateFrom) then
+                dropLot(uid, kept)
+            elseif not active or displaced then
+                local rise = lotRise(kept)
+                if rise == nil then
+                    if displaced or (nextBuy and kept.key == nextBuy.itemKey) then ready = false end
+                elseif not active or rise > 0 then
+                    if active and not purchaseContext(kept.key) then rise = 0 end
+                    bookLot(self, uid, entry, math.max(0, math.min(rise, positive(kept.qty) or 0)))
+                end
+            end
+            if nextBuy and uid ~= nextBuy.taskUid and entry.pending then count = count + 1 end
+        end
+    end
+    return ready and count < MAX_PENDING_LOTS
+end
+
+-- Only the rise seen before the next successful call belongs to the previous
+-- observation. Keep that reading for the old row, even if the player uses it.
+local function precedingLot(key)
+    local store = progressStore(false, BOUGHT)
+    for kept, uid in pairs(lateRead) do
+        local entry = store and store[uid]
+        if entry and entry.pending == kept and kept.frozenQty == 0 and kept.key == key then
+            local rise = purchaseContext(kept.key) and lotRise(kept) or 0
+            return uid, kept, math.max(0, math.min(rise or 0, kept.qty)), entry.revision
+        end
+    end
 end
 
 -- ── The purchase's observation window ───────────────────────────────────────
@@ -524,7 +768,6 @@ end
 -- callback per (addon, event), so a fan-out registration would replace Bags.lua's. The
 -- handler reads the bags, sets a flag and performs nothing; the next purchase is the
 -- player's.
-local pending = nil
 local settleFrame = nil
 local settleArmed = false
 
@@ -549,6 +792,7 @@ local function armSettle(self, prepared)
         reported = false,
         itemKey = prepared.itemKey,
         before = type(prepared.before) == "table" and prepared.before.carried or nil,
+        prepared = prepared,
     }
     if callable(self.ServerNow) then
         local ok, now = pcall(self.ServerNow, self)
@@ -1386,7 +1630,7 @@ function BBB:VendorSellRecord(prepared)
     local wanted = positive(prepared.qty) or 0
     local before = doneSoFar(SOLD, prepared.taskUid, prepared.taskRevision,
         taskRecord(self, prepared.taskUid))
-    local total = recordDone(self, SOLD, prepared.taskUid, prepared.taskRevision, sold)
+    local total = recordSold(self, prepared.taskUid, prepared.taskRevision, sold)
     local reached = wanted > 0 and before < wanted and total >= wanted
     prepared.progress = { qty = total, requestedQty = wanted }
     details.payload = { result = "confirmed", progress = { qty = total } }
@@ -1602,6 +1846,7 @@ function BBB:VendorBuyPrepare(request)
     return {
         taskUid = uid,
         family = "vendor_buy",
+        collectionGeneration = self:CollectionGeneration(),
         taskRevision = resolved.taskRevision,
         planSequence = stamps.planSequence,
         deviceRef = stamps.deviceRef,
@@ -1640,6 +1885,9 @@ local function buyCommit(self, prepared)
     if type(prepared) ~= "table" then
         return commitRefusal(self, nil, "validation_failed")
     end
+    if not ActionKit.sameGeneration(self, prepared) then
+        return commitRefusal(self, nil, "plan_stale")
+    end
     -- The kill switches, first and every time. A family switched off between the arm
     -- and the click performs nothing, and the receipt says which switch it was.
     local row = self:VendorDescribe("vendor_buy")
@@ -1649,13 +1897,25 @@ local function buyCommit(self, prepared)
     end
     if latched then return commitRefusal(self, prepared, "adapter_unsupported") end
     if inCombat("closed") then return commitRefusal(self, prepared, "in_combat") end
-    if evidenceFull(self) then return commitRefusal(self, prepared, "throttled") end
     if not settleDone(self) or not saleSettled(self) then
         return commitRefusal(self, prepared, "throttled")
     end
+    if pending then self:VendorBuySettle(pending.prepared) end
+    local state = planState(self)
+    local live = state and state.schemaVersion == 3 and taskKinds(self)
+    if not live or live[prepared.taskUid] ~= "vendor" then
+        return commitRefusal(self, prepared, "plan_stale")
+    end
+    if not resolveKeptLots(self, prepared, live) then
+        return commitRefusal(self, prepared, "throttled")
+    end
+    if evidenceFull(self) then return commitRefusal(self, prepared, "throttled") end
 
     local resolved, reason, diff = buyResolve(self, prepared.taskUid)
     if resolved == nil then return commitRefusal(self, prepared, reason, diff) end
+    if resolved.taskRevision ~= prepared.taskRevision or resolved.itemKey ~= prepared.itemKey then
+        return commitRefusal(self, prepared, "plan_stale")
+    end
 
     -- The figures the player was SHOWN, re-checked against the ones the click just
     -- re-derived. A merchant that re-priced between the arm and the click is a
@@ -1682,6 +1942,16 @@ local function buyCommit(self, prepared)
                 field("total_price", prepared.totalCopper, resolved.totalCopper, "money"),
             }))
     end
+
+    local api = BBB.Containers.readApi()
+    local carried = api and carriedCount(api, BBB.Containers.carriedBags(), resolved.itemKey)
+        or nil
+    local oldUid, older, rise, oldRevision = precedingLot(resolved.itemKey)
+    if older and carried == nil then return commitRefusal(self, prepared, "throttled") end
+    local lot = ActionKit.stampPending(self, { key = resolved.itemKey, carried = carried,
+        qty = resolved.buyQty, planSequence = prepared.planSequence, deviceRef = prepared.deviceRef,
+        unitCopper = resolved.unitCopper, totalCopper = resolved.totalCopper, frozenQty = 0 }, resolved.qty)
+    lot.lateFrom = lot.capturedAt
 
     receipt(self, "action_attempted", {
         planSequence = prepared.planSequence,
@@ -1745,11 +2015,25 @@ local function buyCommit(self, prepared)
     end
 
     prepared.index = resolved.index
+    prepared.before.carried = carried
     prepared.attempted = true
     prepared.unitCopper = resolved.unitCopper
     prepared.totalCopper = resolved.totalCopper
     prepared.buyQty = resolved.buyQty
     armSettle(self, prepared)
+    if older then
+        if oldUid == prepared.taskUid and oldRevision == prepared.taskRevision then
+            pending.previous = older
+        elseif rise > 0 then
+            older.frozenQty = rise
+        else
+            dropLot(oldUid, older)
+        end
+    end
+    keepLot(self, prepared, lot, live)
+    if callable(self.AddEventListener) then
+        pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnVendorBuyLogout")
+    end
     return {
         ok = true,
         taskUid = prepared.taskUid,
@@ -1798,43 +2082,21 @@ local function guidedSpend(prepared, bought)
     return unit * bought
 end
 
--- ── The guided hand-off: what the player's own purchase could have caused ───
---
--- On guided manual the player buys in Blizzard's window and this checks the purchase
--- arrived. It counts only a change that purchase could have caused: the task's item
--- arriving while a merchant offering it is open and no other window an item arrives
--- through (bank, guild bank, mailbox, trade) is, against the bags as they read when the
--- surface armed the hand-off, inside its window.
-local OTHER_ITEM_SOURCES = { "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame" }
+local awaitingBags = false
 
-local function frameShown(name)
-    local frame = _G[name]
-    if type(frame) ~= "table" or not callable(frame.IsShown) then return false end
-    local ok, shown = pcall(frame.IsShown, frame)
-    return ok and shown and true or false
-end
-
--- Whether an arrival of `itemKey` here can be a purchase of it: a merchant open and
--- offering it, and no other window an item arrives through open beside it.
-local function purchaseContext(itemKey)
-    if not merchantOpen() then return false end
-    for _, name in ipairs(OTHER_ITEM_SOURCES) do
-        if frameShown(name) then return false end
+-- The guided baseline ends the inherited observation of this item. Other
+-- items may still be arriving and keep their first sweep.
+local function settleBeforeHandoff(self, key, carried)
+    if not awaitingBags then return end
+    local store = progressStore(false, BOUGHT)
+    if not store then return end
+    for uid, entry in pairs(store) do
+        local kept = type(entry) == "table" and entry.pending or nil
+        if type(kept) == "table" and kept.key == key and not lateRead[kept]
+            and not (pending and pending.prepared.keptLot == kept) then
+            bookLot(self, uid, entry, lotLanded(kept, carried))
+        end
     end
-    local api = merchantApi()
-    if api == nil or not callable(api.link) then return false end
-    return merchantRowFor(api, itemKey) ~= nil
-end
-
-local serverNow = ActionKit.serverNow
-
--- Read-time expiry. A client with no clock has no window to stand inside, so its
--- reading counts nothing rather than standing forever.
-local function handoffLapsed(self, handoff)
-    local now = serverNow(self)
-    if now == nil or type(handoff.at) ~= "number" then return true end
-    local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_GUIDED_SECONDS, 600)))
-    return now - handoff.at > ceiling
 end
 
 --- Arm the guided hand-off on `prepared`: the bag reading the player's own purchase is
@@ -1844,22 +2106,26 @@ end
 --- open) it arms nothing and clears what it held. Answers whether one stands.
 function BBB:VendorBuyGuidedArm(prepared, standing)
     if type(prepared) ~= "table" or prepared.attempted == true then return false end
-    if type(standing) == "table" and standing ~= prepared
-        and type(standing.handoff) == "table" then
-        prepared.handoff = standing.handoff
-    end
     local api = BBB.Containers.readApi()
-    if api == nil or not purchaseContext(prepared.itemKey) then
+    if api == nil or not ActionKit.sameGeneration(self, prepared) or not purchaseContext(prepared.itemKey) then
         prepared.handoff = nil
         return false
     end
     local carried = carriedCount(api, BBB.Containers.carriedBags(), prepared.itemKey)
-    local handoff = prepared.handoff
-    if type(handoff) == "table" and not handoffLapsed(self, handoff) then
-        if handoff.carried == carried then handoff.at = serverNow(self) end
+    local handoff = type(standing) == "table" and standing.handoff or prepared.handoff
+    if ActionKit.sameGeneration(self, handoff) and not handoff.consumed
+        and handoff.taskUid == prepared.taskUid and handoff.itemKey == prepared.itemKey
+        and handoff.carried ~= carried and not handoffLapsed(self, handoff.capturedAt) then
+        handoff.observedAt = handoff.observedAt or serverNow(self)
+        prepared.handoff = handoff
         return true
     end
-    prepared.handoff = { carried = carried, at = serverNow(self) }
+    settleBeforeHandoff(self, prepared.itemKey, carried)
+    prepared.handoff = ActionKit.stampPending(self, {
+        carried = carried, itemKey = prepared.itemKey, taskUid = prepared.taskUid,
+        taskRevision = prepared.taskRevision, deviceRef = prepared.deviceRef, planSequence = prepared.planSequence,
+        buyQty = prepared.buyQty, unitCopper = prepared.unitCopper, totalCopper = prepared.totalCopper,
+    }, prepared.qty)
     return true
 end
 
@@ -1881,12 +2147,16 @@ function BBB:VendorBuyObserve(prepared)
     if prepared.attempted ~= true then
         local handoff = prepared.handoff
         if type(handoff) ~= "table" then return "unknown", { bought = 0 } end
-        if handoffLapsed(self, handoff) or not purchaseContext(prepared.itemKey) then
+        if handoff.consumed or not ActionKit.sameGeneration(self, handoff)
+            or handoffLapsed(self, handoff.capturedAt) or not purchaseContext(prepared.itemKey) then
             return "unknown", { bought = 0, discard = true }
         end
         local arrived = now - handoff.carried
-        local detail = { bought = arrived, spent = guidedSpend(prepared, arrived) }
-        if arrived > 0 then return "confirmed", detail end
+        local detail = { bought = arrived, spent = guidedSpend(handoff, arrived) }
+        if arrived > 0 then
+            handoff.observedAt = handoff.observedAt or serverNow(self)
+            return "confirmed", detail
+        end
         if arrived < 0 then detail.discard = true end
         return "unknown", detail
     end
@@ -1927,69 +2197,52 @@ function BBB:VendorBuySettle(prepared)
         and not pending.timedOut then
         return outcome, detail
     end
-    local details = {
-        planSequence = prepared.planSequence,
-        deviceRef = prepared.deviceRef,
-        taskUid = prepared.taskUid,
-        taskRevision = prepared.taskRevision,
-    }
-    local bought = math.max(0, math.floor((detail and detail.bought) or 0))
-    -- The task's running total, and whether this lot is the one that reached it. The
-    -- wire keeps `progress_qty = max(stored, reported)`, so a lot reports the TOTAL
-    -- after it rather than its own size: two lots of two reported as "2" and "2"
-    -- would leave the site at two.
-    local wanted = positive(prepared.qty) or 0
-    local reached = false
-    if outcome == "confirmed" then
-        local before = doneSoFar(BOUGHT, prepared.taskUid, prepared.taskRevision,
-            taskRecord(self, prepared.taskUid))
-        local total = recordDone(self, BOUGHT, prepared.taskUid, prepared.taskRevision, bought)
-        reached = wanted > 0 and before < wanted and total >= wanted
-        prepared.progress = { qty = total, requestedQty = wanted }
-        details.payload = { result = "confirmed", progress = { qty = total } }
-    elseif outcome == "failed" then
-        details.payload = { result = "failed", progress = { qty = 0 } }
-        details.reasonCode = "interrupted"
-        -- The silent no-op, reported rather than left blank: an attributed refusal never
-        -- arms the window, so one that closed with the call made and nothing in the bags
-        -- is the client doing nothing unsaid (§10.3). Visible on the action; no family
-        -- is latched for an unattributed refusal.
-        blockedReceipt(self, prepared, "call_refused_unattributed")
-        prepared.refusal = "call_refused_unattributed"
+    local lot = guided and prepared.handoff or prepared.keptLot
+    local valid = ActionKit.sameGeneration(self, lot)
+    if not valid then outcome, detail = "unknown", nil end
+    if valid and outcome == "unknown" then
+        lot.lateFrom = serverNow(self)
+        lateRead[lot] = prepared.taskUid
     else
-        -- UNKNOWN IS NOT ZERO: no `progress` field at all, and the task stays where
-        -- it is so the surface can say "check your bags".
-        details.payload = { result = "unknown" }
+        dropLot(prepared.taskUid, prepared.keptLot)
     end
-    receipt(self, "action_result_observed", details)
     if outcome == "confirmed" then
-        -- ONCE, on the lot that reached the task's quantity: a lot short of it is
-        -- progress, and a lot after it is not a second completion.
-        if reached then
-            receipt(self, "task_completed", {
-                planSequence = prepared.planSequence,
-                deviceRef = prepared.deviceRef,
-                taskUid = prepared.taskUid,
-                taskRevision = prepared.taskRevision,
-            })
+        if guided then
+            -- The first rise dates the purchase. A reading that straddles a
+            -- new grant cannot establish which side of its floor the rise fell on.
+            lot.consumed = true
+            lot.taskSyncAllowed = ActionKit.canReportPending(self, lot)
+            if lot.capturedAt <= self:LedgerCaptureFloor() then lot.ledgerAt = lot.capturedAt end
+            lot.capturedAt = lot.observedAt
         end
-        prepared.ledgered = ledgerRow(self, "vendor_purchase_observed", {
-            itemId = prepared.itemId,
-            itemName = prepared.itemName,
-            qty = bought,
-            unitCopper = prepared.unitCopper,
-            -- The observation's own figure: the lot this file bought on an attempted
-            -- row (the same `totalCopper`), what arrived on a guided one.
-            totalCopper = (detail and detail.spent) or prepared.totalCopper,
-        })
+        local revision = lot.taskRevision or prepared.taskRevision
+        local total, ledgered = creditPurchase(self, prepared.taskUid, revision, lot,
+            detail.bought, detail.spent or lot.totalCopper, prepared.itemName)
+        if revision == prepared.taskRevision then
+            prepared.progress = { qty = total, requestedQty = lot.requestedQty }
+        end
+        prepared.ledgered = ledgered
+        if guided then prune(self, progressStore(true, BOUGHT), prepared.taskUid) end
+    else
+        local report = ActionKit.canReportPending(self, lot)
+        local details = { planSequence = lot.planSequence, deviceRef = lot.deviceRef,
+            taskUid = prepared.taskUid, taskRevision = prepared.taskRevision }
+        if outcome == "failed" then
+            details.payload = { result = "failed", progress = { qty = 0 } }
+            details.reasonCode = "interrupted"
+            if report then blockedReceipt(self, prepared, "call_refused_unattributed") end
+            prepared.refusal = "call_refused_unattributed"
+        else
+            -- An unknown result carries no progress, even zero.
+            details.payload = { result = "unknown" }
+        end
+        if report then receipt(self, "action_result_observed", details) end
     end
     prepared.settled, prepared.settledDetail = outcome, detail
-    -- Where a later reading of this purchase may still be credited from
-    -- (`VendorBuyLateSettle`): the window that closed without the bags moving.
-    if outcome == "unknown" then prepared.lateFrom = serverNow(self) end
     -- The window is the ATTEMPTED purchase's own: a guided row never opened one, and
     -- closing it here would take down a purchase of ours still being observed.
     if not guided then
+        if pending and pending.previous then lateRead[pending.previous] = nil end
         pending = nil
         disarmSettle()
     end
@@ -2011,18 +2264,33 @@ function BBB:VendorBuyLateSettle(prepared)
     if prepared.settled ~= (lateDone > 0 and "confirmed" or "unknown") then return "lapsed" end
     local lot = positive(prepared.buyQty)
     if lot ~= nil and lateDone >= lot then return "lapsed" end
-    local before = type(prepared.before) == "table" and tonumber(prepared.before.carried)
-        or nil
-    local api = BBB.Containers.readApi()
-    if before == nil or api == nil then return "lapsed" end
-    if prepared.lateFrom == nil or handoffLapsed(self, { at = prepared.lateFrom })
-        or not purchaseContext(prepared.itemKey) then
+    local kept = prepared.keptLot
+    if not lateRead[kept] then
+        local left = departed[prepared.taskUid]
+        if left and left.pending == kept then departed[prepared.taskUid] = nil end
         return "lapsed"
     end
-    local arrived = carriedCount(api, BBB.Containers.carriedBags(), prepared.itemKey) - before
-    local reached = math.min(arrived, lot or arrived)
-    if reached <= lateDone then return "unknown" end
-    local bought = reached - lateDone
+    if not ActionKit.sameGeneration(self, kept) or (kept.frozenQty == 0
+        and (handoffLapsed(self, kept.lateFrom) or not purchaseContext(kept.key))) then
+        dropLot(prepared.taskUid, kept)
+        return "lapsed"
+    end
+    local rise = lotRise(kept)
+    if rise == nil then
+        dropLot(prepared.taskUid, kept)
+        return "lapsed"
+    end
+    local bought = math.min(rise, kept.qty)
+    if bought <= 0 then return "unknown" end
+    local reached = lateDone + bought
+    -- Two explicit reads of the same task can race. The later lot must
+    -- start beyond anything this reading just credited.
+    if pending and pending.previous == kept then
+        local fresh = pending.prepared
+        pending.before = pending.before + bought
+        fresh.before.carried, fresh.keptLot.carried = pending.before, pending.before
+        pending.reported = false
+    end
     -- The lot's spend across its credits: each books what the credits so far come to less
     -- what the earlier ones booked, never past the lot's own total.
     local whole = positive(prepared.totalCopper)
@@ -2034,37 +2302,106 @@ function BBB:VendorBuyLateSettle(prepared)
     local spent = spentFor(reached)
     if spent ~= nil then spent = spent - (spentFor(lateDone) or 0) end
     local detail = { bought = bought, spent = spent }
-    local wanted = positive(prepared.qty) or 0
-    local done = doneSoFar(BOUGHT, prepared.taskUid, prepared.taskRevision,
-        taskRecord(self, prepared.taskUid))
-    local total = recordDone(self, BOUGHT, prepared.taskUid, prepared.taskRevision, bought)
-    prepared.progress = { qty = total, requestedQty = wanted }
-    receipt(self, "action_result_observed", {
-        planSequence = prepared.planSequence,
-        deviceRef = prepared.deviceRef,
-        taskUid = prepared.taskUid,
-        taskRevision = prepared.taskRevision,
-        payload = { result = "confirmed", progress = { qty = total } },
-    })
-    if wanted > 0 and done < wanted and total >= wanted then
-        receipt(self, "task_completed", {
-            planSequence = prepared.planSequence,
-            deviceRef = prepared.deviceRef,
-            taskUid = prepared.taskUid,
-            taskRevision = prepared.taskRevision,
-        })
-    end
-    prepared.ledgered = ledgerRow(self, "vendor_purchase_observed", {
-        itemId = prepared.itemId,
-        itemName = prepared.itemName,
-        qty = bought,
-        unitCopper = prepared.unitCopper,
-        totalCopper = detail.spent,
-    })
+    shrinkLot(prepared.taskUid, kept, bought, spent)
+    local total, ledgered = creditPurchase(self, prepared.taskUid, prepared.taskRevision,
+        kept, bought, spent, prepared.itemName)
+    prepared.progress = { qty = total, requestedQty = kept.requestedQty }
+    prepared.ledgered = ledgered
     prepared.lateBought = reached
     prepared.settled = "confirmed"
     prepared.settledDetail = { bought = reached, spent = spentFor(reached) }
     return "confirmed", detail
+end
+
+-- A logout cuts a live call short. If some of its lot may already have been
+-- used, count it locally without claiming proof of a purchase.
+local function endKeptLots(self, cut)
+    resolveKeptLots(self)
+    local store = progressStore(false, BOUGHT)
+    if store == nil then return end
+    for uid, entry in pairs(store) do
+        local kept = type(entry) == "table" and entry.pending or nil
+        if kept and lateRead[kept] then
+            local rise = lotRise(kept)
+            if kept ~= cut and (handoffLapsed(self, kept.lateFrom) or not purchaseContext(kept.key)) then
+                bookLot(self, uid, entry, 0)
+            elseif rise and rise >= kept.qty then
+                bookLot(self, uid, entry, kept.qty)
+            elseif kept == cut and rise and rise > 0 then
+                bookLot(self, uid, entry, kept.qty, true)
+            elseif rise and rise > 0 then
+                local spent = lotSpend(kept, rise)
+                shrinkLot(uid, kept, rise, spent)
+                creditPurchase(self, uid, entry.revision, kept, rise, spent)
+            elseif rise then
+                kept.carried = kept.carried + rise
+            end
+        end
+    end
+end
+
+--- PLAYER_LOGOUT, which a /reload fires too, through the Collectors fan-out ahead of the
+--- saved-data budget: the purchase in flight settles on the bags as they read now, its window
+--- ending with the session, so what has not arrived is unknown and never failed.
+function BBB:OnVendorBuyLogout()
+    local open = pending
+    local prepared = open ~= nil and open.prepared or nil
+    local cut = nil
+    if type(prepared) == "table" and prepared.settled == nil then
+        open.reported, open.timedOut = true, true
+        self:VendorBuySettle(prepared)
+        if prepared.settled == "unknown" then cut = prepared.keptLot end
+    end
+    endKeptLots(self, cut)
+end
+
+-- A /reload leaves the bags intact. On login the first world can precede
+-- the bags, so read them at their first sweep, the next press or logout.
+local function onRecoveryEvent(frame, event, _, reloading)
+    if event == "MERCHANT_CLOSED" then
+        departed = {}
+        for lot, uid in pairs(lateRead) do
+            if lot.frozenQty == 0 then dropLot(uid, lot) end
+        end
+        -- End a cold read before loot away from the merchant can claim it.
+        if not awaitingBags then return end
+    end
+    if event ~= "PLAYER_ENTERING_WORLD" then
+        awaitingBags = false
+        pcall(frame.UnregisterEvent, frame, "BAG_UPDATE_DELAYED")
+        resolveKeptLots(BBB)
+        return
+    end
+    pcall(frame.UnregisterEvent, frame, "PLAYER_ENTERING_WORLD")
+    local store = progressStore(false, BOUGHT)
+    if store == nil then return end
+    local kept = false
+    for _, entry in pairs(store) do
+        if type(entry) == "table" and entry.pending ~= nil then kept = true end
+    end
+    if not kept then return end
+    if BBB.PlainValue(reloading) == true then
+        resolveKeptLots(BBB)
+    else
+        awaitingBags = true
+        pcall(frame.RegisterEvent, frame, "BAG_UPDATE_DELAYED")
+    end
+    if callable(BBB.AddEventListener) then
+        pcall(BBB.AddEventListener, BBB, "PLAYER_LOGOUT", "OnVendorBuyLogout")
+    end
+end
+
+do
+    local create = rawget(_G, "CreateFrame")
+    if callable(create) then
+        local ok, frame = pcall(create, "Frame")
+        if ok and type(frame) == "table" and callable(frame.RegisterEvent)
+            and callable(frame.SetScript) then
+            frame:SetScript("OnEvent", onRecoveryEvent)
+            pcall(frame.RegisterEvent, frame, "PLAYER_ENTERING_WORLD")
+            pcall(frame.RegisterEvent, frame, "MERCHANT_CLOSED")
+        end
+    end
 end
 
 --- What a buy task has bought and what it asks for: `{ qty, requestedQty }`, or nil
