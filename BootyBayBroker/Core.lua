@@ -121,10 +121,14 @@ function BBB:ApplyCollectionPolicy()
         self.db.global.realms = {}
         -- The scanner's visit and eviction records name the market and how much of it was
         -- read; the account's whole-market allowance stamps are the server's window, which
-        -- the next read must still wait out.
+        -- the next read must still wait out. A read still running was begun under the
+        -- revocation (ReplicateLaneMoved ends any other) and keeps the record it writes.
         local scanner = self.db.global.scanner
         if type(scanner) == "table" then
-            scanner.lastVisit = nil
+            if not (type(self.ReplicateVisitRuns) == "function"
+                and self:ReplicateVisitRuns(scanner.lastVisit)) then
+                scanner.lastVisit = nil
+            end
             scanner.lastEviction = nil
         else
             self.db.global.scanner = nil
@@ -996,6 +1000,13 @@ function BBB:LiveSlotsCanLoad()
     return liveSlotsLoad(self) == true
 end
 
+-- Whether the desktop app writing this install was never signed in (Bridge.lua
+-- AppNotSignedIn): it delivers nothing, so /bbb status and the login line do not say it will.
+local function appNeverSignedIn(self)
+    local ok, unsigned = pcall(self.AppNotSignedIn, self)
+    return ok and unsigned == true
+end
+
 -- The open-but-empty qualifier: a slot or the /reload loads what is on disk.
 local function emptyDeliveryText(self)
     if liveSlotsLoad(self) then
@@ -1168,9 +1179,8 @@ local function loginNoteScan(self)
     return answer("AutoscanEnabled") == true and "opens" or "press"
 end
 
-local function loginNoteText(self)
-    local okAlone, alone = pcall(self.IsStandalone, self)
-    if not (okAlone and alone == true) then return loginNote.appText(self) end
+-- The line of an install no desktop app delivers: the scan that prices it, else the window.
+function loginNote.scanText(self)
     local scan = loginNoteScan(self)
     if scan == "opens" then
         return BBB.LocaleLabel("LOGIN_NOTE_SCAN_OPENS", "Open the auction house once to price"
@@ -1180,6 +1190,12 @@ local function loginNoteText(self)
             .. " price your tooltips; /bbb opens the window.")
     end
     return BBB.LocaleLabel("LOGIN_NOTE_WINDOW", "Type /bbb to open the window.")
+end
+
+local function loginNoteText(self)
+    local okAlone, alone = pcall(self.IsStandalone, self)
+    if not (okAlone and alone == true) then return loginNote.appText(self) end
+    return loginNote.scanText(self)
 end
 
 -- On the PLAYER_ENTERING_WORLD fan-out (OnEnable): armed once a session, said once an
@@ -2371,6 +2387,7 @@ function loginNote.appText(self)
     if not (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and okLane and lane == true) then
         return BBB.LocaleLabel("LOGIN_NOTE_WINDOW", "Type /bbb to open the window.")
     end
+    if appNeverSignedIn(self) then return loginNote.scanText(self) end
     if liveSlotsLoad(self) then
         return BBB.LocaleLabel("LOGIN_NOTE_APP_LIVE", "No prices yet; they load within minutes"
             .. " while the desktop app runs.")
@@ -3665,15 +3682,17 @@ function slash.statusReport(self)
                 -- a shut lane gets the bare form, leaving the fix to the verdict above.
                 -- On Retail the app delivers to every install it writes whatever the
                 -- scan does, so there the delivery rungs speak; a standalone Retail
-                -- install has only its own scan, and hears that.
+                -- install, or one whose app was never signed in, has only its own scan,
+                -- and hears that.
                 local scanner = self.StartScan and self:GetGameVersion() ~= "retail"
                 local alone = slash.standalone(self)
-                local earnable = scannable and self.StartScan and (scanner or alone)
+                local unsigned = not scanner and appNeverSignedIn(self)
+                local earnable = scannable and self.StartScan and (scanner or alone or unsigned)
                     and self.ScanSweepAllowed and self:ScanSweepAllowed()
                 local delivers = scanner and self:PricesDeliveredWithoutScan()
                     and self:MarketCollectionConsented()
                 local agedOut, restamped = false, false
-                if not scanner and not alone then
+                if not scanner and not alone and not unsigned then
                     agedOut, restamped = registryRowAgedOut(self)
                 end
                 local none
@@ -3702,12 +3721,12 @@ function slash.statusReport(self)
                         "in-game prices: none yet; the desktop app delivers this realm's"
                         .. " prices after your next /reload or logout")
                     priceArm = "AFTER_FLUSH"
-                elseif (delivers or not scanner) and liveSlotsLoad(self) then
+                elseif (delivers or (not scanner and not unsigned)) and liveSlotsLoad(self) then
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED_LIVE",
                         "in-game prices: none right now; the desktop app delivers them,"
                         .. " and they load on their own within minutes, or at once on /reload")
                     priceArm = "LIVE"
-                elseif delivers or (not scanner and not alone) then
+                elseif delivers or (not scanner and not alone and not unsigned) then
                     -- A standalone install has no app to deliver.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED",
                         "in-game prices: none right now — the desktop app delivers"

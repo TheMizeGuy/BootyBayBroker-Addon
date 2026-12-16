@@ -642,7 +642,7 @@ local TREND_SPANS = { "1d", "3d", "7d" }
 
 declare({
     id = "tooltip.change", page = "game", group = "tooltip", kind = "choice", default = "3d",
-    apply = refillPinned,
+    needs = "tooltip.trend", apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip.trend") end,
     read = function(self)
         local t = self:ProfileTable("tooltip")

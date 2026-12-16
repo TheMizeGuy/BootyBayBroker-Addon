@@ -479,7 +479,7 @@ function D.routes(text)
 end
 
 -- A route document's header alone, read before its lines and held to the decoder's header
--- rules: { generated, walking }, or nil where it does not read.
+-- rules: { generated, walking, routes }, or nil where it does not read.
 function D.routeHead(text)
     local R = D.R
     local nl = find(text, "\n", 1, true)
@@ -500,7 +500,7 @@ function D.routeHead(text)
         or nz == nil or nr == nil or nr > 3 * nz then
         return nil
     end
-    return { generated = head.generated, walking = walking }
+    return { generated = head.generated, walking = walking, routes = nr }
 end
 
 -- The landmasses a route document walks, by the number its walking header gives them.
@@ -508,9 +508,10 @@ D.LANDMASS = { [0] = "Eastern Kingdoms", [1] = "Kalimdor" }
 
 --- A route document's lines found and held to every rule D.routes holds the whole document to,
 --- no route line decoded: { generated, floor, walking, zones = { { uiMap, landmass, routes =
---- { { id, from, to } } } } } (a route line by its first and last byte), or nil and the word
---- D.routes refuses the document with, "decode" where it would drop a line for its length or
---- its fields. Read only off a text the envelope passed: the characters are not read again.
+--- { { id, from, to } } } }, routes, dropped } (a route line by its first and last byte; `routes`
+--- the route lines it holds, `dropped` those left out for their length or their fields, as
+--- D.routes drops them), or nil and the word D.routes refuses the document with. Read only off
+--- a text the envelope passed: the characters are not read again.
 function D.routeIndex(text)
     local R = D.R
     if type(text) ~= "string" then return nil, "magic" end
@@ -560,7 +561,7 @@ function D.routeIndex(text)
     for m in pairs(walking) do
         if not used[m] then return nil, "header" end
     end
-    local seen, prev, whole = {}, nil, true
+    local seen, prev, dropped = {}, nil, 0
     for i = first + nz, last - 1 do
         local s, e = starts[i], ends[i]
         -- The tag, the zone and the size alone, off the line's head: none is longer than this.
@@ -575,7 +576,7 @@ function D.routeIndex(text)
             seen[key], prev = true, key
         end
         if e - s + 1 > R.MAX_LINE or rank == nil then
-            whole = false
+            dropped = dropped + 1
         else
             local fields, at = 1, find(text, ";", s, true)
             while at ~= nil and at <= e and fields <= 10 do
@@ -583,15 +584,15 @@ function D.routeIndex(text)
                 at = find(text, ";", at + 1, true)
             end
             if fields ~= 10 then
-                whole = false
+                dropped = dropped + 1
             else
                 local held = by[ui].routes
                 held[#held + 1] = { id = f[3], from = s, to = e }
             end
         end
     end
-    if not whole then return nil, "decode" end
-    return { generated = head.generated, floor = floorOf, walking = walking, zones = zones }
+    return { generated = head.generated, floor = floorOf, walking = walking, zones = zones, routes = nr,
+        dropped = dropped }
 end
 
 --- One route line's ranked fields, read off bytes `from` to `to` of `text` (a line D.routeIndex
@@ -1374,6 +1375,18 @@ function D.walked(walking, stated)
     return nil
 end
 
+--- Why routes the routes copy held back would have offered are not offered: "ferryman" (no
+--- Ferryman with the route calls), "walking" (one that walks other data than they were made
+--- on), "stale" or "no-off-list"; nil where none was held back, or for another word.
+function D.routesWithheld()
+    local st = S.status.FARM_ROUTES
+    local word = st ~= nil and st.withheld and st.word or nil
+    if type(word) ~= "string" then return nil end
+    if sub(word, 1, 7) == "walking" then return "walking" end
+    if word == "ferryman" or word == "stale" or word == "no-off-list" then return word end
+    return nil
+end
+
 --- How many delivered routes failed their line when first read, each dropped alone.
 function D.routeDropped()
     local st = S.status.FARM_ROUTES
@@ -1421,10 +1434,14 @@ function D.routesInUse(fileData, stated, draws)
     if fileOk then st.copy, st.date = "file", fileDay end
     if fileOk or not fileHolds then data = fileData end
     st.word = text ~= nil and barred(off, draws ~= false, text) or nil
+    if st.word ~= nil then
+        local head = D.routeHead(text)
+        st.withheld = head ~= nil and head.routes > 0
+    end
     -- A file Ferryman walks otherwise, with nothing delivered in its place and no word the Bridge
     -- left for a line it refused, says why it is not used.
     if text == nil and fileHolds and not fileOk and bridge.refused.FARM_ROUTES == nil then
-        st.word = "walking"
+        st.word, st.withheld = "walking", true
     end
     if text ~= nil and st.word == nil then
         local head = D.routeHead(text)
@@ -1433,7 +1450,7 @@ function D.routesInUse(fileData, stated, draws)
         if head == nil then
             st.word = "decode"
         elseif kept == nil then
-            st.word = "walking"
+            st.word, st.withheld = "walking", head.routes > 0
         elseif fileDay ~= nil and D.less(head.generated, fileDay) then
             st.word = "older"
         else
@@ -1445,9 +1462,12 @@ function D.routesInUse(fileData, stated, draws)
                 for _, zone in ipairs(index.zones) do
                     if kept[zone.landmass] then
                         data.zones[zone.uiMap] = { landmass = zone.landmass, routes = zone.routes }
+                    elseif #zone.routes > 0 then
+                        st.withheld = true
                     end
                 end
-                st.copy, st.date = "delivered", index.generated
+                st.copy, st.date, st.routes = "delivered", index.generated, index.routes
+                if index.dropped > 0 then st.dropped = index.dropped end
                 if other ~= nil then st.word = ("walking (%s)"):format(D.LANDMASS[other] or other) end
             end
         end
@@ -1556,10 +1576,11 @@ local PART = {
 }
 
 --- /bbb status's rows, one a document in the order yields, routes, chests, off list: the copy
---- in use, its date, the word a refused delivery left (a route file Ferryman walks otherwise:
---- walking), and a data file the off list holds back with nothing delivered for its part. Nil
---- where no document was delivered and no data file holds one, so a client the desktop app
---- writes no farm line for says nothing. Off the client that may use one (D.here) nothing is
+--- in use, its date (a delivered route document's with the routes it holds, its date the day
+--- of the data they were made from), the word a refused delivery left (a route file Ferryman
+--- walks otherwise: walking), and a data file the off list holds back with nothing delivered
+--- for its part. Nil where no document was delivered and no data file holds one, so a client the
+--- desktop app writes no farm line for says nothing. Off the client that may use one (D.here) nothing is
 --- decoded, and a line held or a copy decided before says off-client.
 function BBB:FarmDocumentsStatusRows()
     local forever = D.here()
@@ -1573,14 +1594,17 @@ function BBB:FarmDocumentsStatusRows()
     local rows, any = {}, false
     for _, dataType in ipairs(D.ORDER) do
         local decided = S.status[dataType] or { copy = "none" }
-        local st = { copy = decided.copy, date = decided.date, dropped = decided.dropped, held = decided.held,
-            word = decided.word or bridge.refused[dataType] }
+        local st = { copy = decided.copy, date = decided.date, routes = decided.routes, dropped = decided.dropped,
+            held = decided.held, word = decided.word or bridge.refused[dataType] }
         if not forever and (bridge.held[dataType] ~= nil or st.word ~= nil or st.copy ~= "none" or st.held) then
             st = { copy = "none", word = "off-client" }
         end
         if st.copy ~= "none" or st.word ~= nil or st.held then any = true end
         local what
-        if st.copy == "delivered" and st.date ~= nil then
+        if st.copy == "delivered" and st.date ~= nil and st.routes ~= nil then
+            what = BBB.FormatLabel("CMD_STATUS_FARM_ROUTES_DELIVERED", "%d delivered, from data of %s", st.routes,
+                st.date)
+        elseif st.copy == "delivered" and st.date ~= nil then
             what = BBB.FormatLabel("CMD_STATUS_FARM_DELIVERED", "delivered %s", st.date)
         elseif st.copy == "delivered" then
             what = BBB.LocaleLabel("CMD_STATUS_FARM_DELIVERED_UNDATED", "delivered")

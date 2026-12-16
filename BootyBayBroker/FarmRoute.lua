@@ -52,7 +52,7 @@ local C = {
     TICK = 0.5, EVERY = 0.5, WAIT = 2, RETRY = 2, SETTLE = 5, BACKOFF = 10, FAILS = 3,
     SCREEN = 30, STUCK = 4, MAPS = 10, TITLE = 120, MAP_MAX = 2 ^ 31 - 1,
     FORMAT = 1, POINTS_MAX = 2000, IDS = { tight = 1, medium = 2, wide = 3 },
-    LENT = { Marks = true, MarksStop = true }, WAY = "bbb-route-way",
+    LENT = { Marks = true, MarksStop = true }, WAY = "bbb-route-way", FOLDER = "BootyBayBrokerFerryman",
     LEADS = { walking = true, waiting = true, riding = true }, OVER = { failed = true, dead = true, idle = true },
     DIRECTED = { far = true, away = true },
 }
@@ -622,6 +622,33 @@ function F.farmsOff()
     return okWithheld and withheld == true
 end
 
+-- Whether the client names Ferryman's folder as an add-on switched off.
+function F.switchedOff()
+    local info = member("C_AddOns", "GetAddOnInfo") or global("GetAddOnInfo")
+    if info == nil then return false end
+    local ok, name, _, _, _, reason = pcall(info, C.FOLDER)
+    return ok and plain(name) ~= nil and plain(reason) == "DISABLED"
+end
+
+--- Why routes are held back from the page, where some are: "missing" (no Ferryman), "off"
+--- (Ferryman switched off in the AddOns list), "old" (a Ferryman without the route calls),
+--- "walking" (one that walks other data than they were made on) or "data" (a delivery gone
+--- stale, or no off list delivered beside it); nil otherwise.
+function BBB:FarmRouteWithheld()
+    if not F.here() then return nil end
+    local docs = rawget(BBB, "FarmDocuments")
+    if type(docs) ~= "table" or not callable(docs.routesWithheld) then return nil end
+    local ok, word = pcall(docs.routesWithheld)
+    if not ok then return nil end
+    if word == "ferryman" then
+        if F.satellite() ~= nil then return "old" end
+        return F.switchedOff() and "off" or "missing"
+    end
+    if word == "walking" then return "walking" end
+    if word == "stale" or word == "no-off-list" then return "data" end
+    return nil
+end
+
 --- Whether the farm routes are offered here: WoW Forever off its Hardcore ruleset as it reads
 --- now, a route in the data and, at PLAYER_LOGIN, a Ferryman with the five calls.
 function BBB:FarmRouteOffered() return S.offered == true and F.here() end
@@ -931,8 +958,8 @@ function F.turn(way, u, a, hi, pass)
 end
 
 -- The place found over a whole lap of the way ridden: on a new ride from the route's first
--- stop, the first pass of that lap; else within half a lap either way of where it was, the
--- first pass on from BEHIND yards back of it, or the last before.
+-- stop, the first pass of that lap (R.a0, the ride's start); else within half a lap either way
+-- of where it was, the first pass on from BEHIND yards back of it, or the last before.
 function F.place(R, px, py)
     local way, _ = R.way
     local len = way.geo.len
@@ -940,10 +967,12 @@ function F.place(R, px, py)
         R.u = R.route.stops[1]
         R.a = R.route.geo.cum[R.u]
         _, R.a, R.u = F.seek(way, R.u, R.a, R.a + len, px, py, R.a)
+        R.a0 = R.a
     else
         _, R.a, R.u = F.seek(way, R.u, R.a - len / 2, R.a + len / 2, px, py, R.a - C.BEHIND)
+        R.a0 = nil
     end
-    R.top = R.a
+    R.top, R.aimArc = R.a, nil
 end
 
 -- The player's way of travel, from the last place STEP yards back of where they stand: an
@@ -1002,7 +1031,10 @@ end
 -- that runs with it lies no more than SIDE yards farther and within SIDE of the place, that
 -- pass is the place: a spur the
 -- player turns back on, short of its end or at it, is ridden back on its way back. The
--- farthest the place reached counts from a place found anew or so taken.
+-- farthest the place reached counts from a place found anew or so taken. A place found anew
+-- against the way of travel with no such pass, within AHEAD of the ride's start and before any
+-- turn about, is the other way round (R.against): two ways over one ground at a ride's start
+-- part there.
 function F.follow(R, px, py, d)
     local way, a = R.way, R.a
     local hi = a + C.AHEAD
@@ -1013,26 +1045,34 @@ function F.follow(R, px, py, d)
         if pd + C.MARGIN < nd then nd, na, nu = pd, pa, pu end
     end
     local top = na > R.top and na or R.top
-    if nd > d + C.LOST then
+    local anew = nd > d + C.LOST
+    if anew then
         local len = way.geo.len
         nd, na, nu = F.seek(way, R.u, a - len / 2, a + len / 2, px, py, a - C.BEHIND)
         top = na
     end
     if F.along(R, nu) < -C.AGREE then
         local sa, su = F.agree(R, px, py, nd + C.SIDE)
-        if sa ~= nil then na, nu, top = sa, su, sa end
+        if sa ~= nil then
+            na, nu, top = sa, su, sa
+        elseif anew and R.a0 ~= nil and math.abs(na - R.a0) <= C.AHEAD then
+            R.against = true
+        end
     end
     R.a, R.u, R.top = na, nu, top
 end
 
 -- TURN yards back from the farthest the place reached with no pass running the player's way
--- having taken it, the player rides the other way round: the way is turned about.
+-- having taken it, or a place found anew against it (F.follow), the player rides the other way
+-- round: the way is turned about.
 function F.about(R)
-    if R.top - R.a < C.TURN then return end
+    local against = R.against
+    R.against = nil
+    if R.top - R.a < C.TURN and not against then return end
     R.dir = -R.dir
     R.way = R.dir == 1 and R.route or R.route.back
     R.a, R.u = -R.a, 1 - R.u
-    R.top = R.a
+    R.top, R.aimArc, R.a0 = R.a, nil, nil
 end
 
 -- Yards squared from point (mx, my) to the line from (x0, y0) to (x1, y1).
@@ -1058,22 +1098,24 @@ end
 -- Where the arrow leads on the loop: LEAD yards on along the way from the place, short of
 -- the way's next turn back on itself until the place is at it, at the farthest point of the
 -- way the line from the place reaches with every point of the way between within WIDE yards
--- of it. So it leads round a gentle bend, stops just past a sharp one until the player is
--- at it, never points across a hairpin's gap, and never back down the way being ridden.
+-- of it, and its arc. So it leads round a gentle bend, stops just past a sharp one until the
+-- player is at it, never points across a hairpin's gap, and never back down the way being
+-- ridden.
 function F.aim(R)
     local way, a, u = R.way, R.a, R.u
     local g, n = way.geo, way.n
     local want = F.turn(way, u, a, a + C.LEAD, C.PASS) or a + C.LEAD
     local x0, y0 = F.at(g, n, u, a)
-    local ax, ay, count, v = x0, y0, 0, u
+    local ax, ay, at, count, v = x0, y0, a, 0, u
     while true do
         local e = arcOf(g, n, v + 1)
-        local tx, ty
+        local tx, ty, to
         if e >= want then
             tx, ty = F.at(g, n, v, want)
+            to = want
         else
             local k = v % n + 1
-            tx, ty = g.X[k], g.Y[k]
+            tx, ty, to = g.X[k], g.Y[k], e
         end
         if not F.sees(g, count, x0, y0, tx, ty) then
             -- The farthest point of this stretch the line still reaches.
@@ -1082,14 +1124,43 @@ function F.aim(R)
                 local s = (lo + hi) / 2
                 if F.sees(g, count, x0, y0, ax + s * (tx - ax), ay + s * (ty - ay)) then lo = s else hi = s end
             end
-            return ax + lo * (tx - ax), ay + lo * (ty - ay)
+            return ax + lo * (tx - ax), ay + lo * (ty - ay), at + lo * (to - at)
         end
-        ax, ay = tx, ty
-        if e >= want or count >= C.VERTS then return ax, ay end
+        ax, ay, at = tx, ty, to
+        if e >= want or count >= C.VERTS then return ax, ay, at end
         count = count + 1
         S.mid[count] = v % n + 1
         v = v + 1
     end
+end
+
+-- Whether the line from the place to (x, y) at arc `arc` passes every point of the way between
+-- within WIDE yards, as F.aim's lines do.
+function F.clear(R, x, y, arc)
+    local g, n, u = R.way.geo, R.way.n, R.u
+    local x0, y0 = F.at(g, n, u, R.a)
+    local wide = C.WIDE * C.WIDE
+    for v = u + 1, u + C.VERTS do
+        if arcOf(g, n, v) >= arc then return true end
+        local k = (v - 1) % n + 1
+        if F.gap(g.X[k], g.Y[k], x0, y0, x, y) > wide then return false end
+    end
+    return true
+end
+
+-- The arrow on the loop: F.aim's, or the last aim where that lies further on and still ahead
+-- within LEAD, so the arrow never steps back along the way while the player rides on; but
+-- never one past a turn of the way back on itself (F.turn) out of sight of the place (F.clear),
+-- so it is never pointed at across a hairpin's gap.
+function F.ahead(R)
+    local x, y, arc = F.aim(R)
+    local held = R.aimArc
+    if held ~= nil and arc < held and held > R.a and held <= R.a + C.LEAD
+        and (F.turn(R.way, R.u, R.a, held, C.PASS) == nil or F.clear(R, R.aimX, R.aimY, held)) then
+        return R.aimX, R.aimY
+    end
+    R.aimX, R.aimY, R.aimArc = x, y, arc
+    return x, y
 end
 
 -- The rejoin point: the place just found, written as the data writes a point, and how far
@@ -1390,7 +1461,7 @@ function F.step(R)
         if held then
             R.wait = "held"
         else
-            F.point(R, t, stands, F.aim(R))
+            F.point(R, t, stands, F.ahead(R))
         end
     else
         F.lead(R, R.jx, R.jy, R.jpx, R.jpy, t, side)
@@ -1531,20 +1602,21 @@ function F.tick()
 end
 
 --- Ride route `id` of `uiMap`: Ferryman draws its loop and its arrow leads round it; a
---- route already ridden is let go first. Answers whether it rides; where the game gives no timer
---- or no clock, nothing starts or changes and false comes with "timer" or "clock".
+--- route already ridden is let go first. Answers whether it rides; where it does not, nothing
+--- starts or changes and false comes with why: "gone" (no such route is offered, or its line
+--- failed when read here), "timer" or "clock" (the game gives none).
 function BBB:FarmRouteRide(uiMap, id)
-    if not S.offered or F.farmsOff() then return false end
+    if not S.offered or F.farmsOff() then return false, "gone" end
     local zone, route = S.zones[uiMap], nil
     for _, r in ipairs(zone and zone.routes or {}) do
         if r.id == id then route = r end
     end
-    if route == nil then return false end
+    if route == nil then return false, "gone" end
     if not F.timers() then return false, "timer" end
     local t = now()
     if t == nil then return false, "clock" end
     -- A delivered route's line is read whole here, once; one that fails is gone from the list.
-    if not F.heavy(route) then return false end
+    if not F.heavy(route) then return false, "gone" end
     if not F.arm(0) then return false, "timer" end
     if S.ride ~= nil then
         fm("stop", C.WAY)
@@ -1602,7 +1674,7 @@ end
 --- began ends with its trip where the trip ends short of the loop (BBB:FarmRouteEnded).
 --- Answers nil, and asks Ferryman nothing, where no trip is offered or the player already
 --- stands within reach of the loop (the ride then leads), true where Ferryman took the trip,
---- and false with why where it did not: "timer" or "clock" (the ride refused, as Ride's),
+--- and false with why where it did not: "gone", "timer" or "clock" (the ride refused, as Ride's),
 --- or "trip" (Ferryman refused the trip; a ride this call began is let go).
 function BBB:FarmRouteDirectionsTo(uiMap, id, title)
     if not self:FarmRouteDirectionsOffered(uiMap, id) then return nil end

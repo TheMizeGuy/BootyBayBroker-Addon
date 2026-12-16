@@ -7724,6 +7724,17 @@ L["FARM_ROUTE_WAIT_REFUSED"] = "no way back to the route"
 -- (Ride then starts nothing).
 L["FARM_ROUTE_NO_TIMER"] = "the game gave no timer"
 L["FARM_ROUTE_NO_CLOCK"] = "the game gave no clock"
+-- One sentence over the Farm routes list while routes are held back: Ferryman (the travel
+-- addon's own name) is not installed; it is switched off in the game's AddOns list; it is too
+-- old to draw routes; it is another version than the routes were made for (nothing the player
+-- can do, so no step is named); the farm data the desktop app wrote is too old, or came without
+-- its off list. It folds onto a second line on a narrow window and shows whole on the hover:
+-- keep it short.
+L["FARM_ROUTE_WITHHELD_MISSING"] = "Routes need Ferryman. Install it from the desktop app, then /reload."
+L["FARM_ROUTE_WITHHELD_OFF"] = "Routes need Ferryman. Turn it on in the AddOns list, then /reload."
+L["FARM_ROUTE_WITHHELD_OLD"] = "Routes need a newer Ferryman. Update it in the desktop app, then /reload."
+L["FARM_ROUTE_WITHHELD_VERSION"] = "Routes made for another Ferryman version are hidden."
+L["FARM_ROUTE_WITHHELD_DATA"] = "Routes wait for fresh farm data. Open the desktop app, then /reload."
 -- The hover of a route's lap: what the lap's time counts.
 L["FARM_ROUTE_LAP_TIP"] = "Riding, mining and fights included."
 -- The Now line, beside the page's title, while a route is ridden: the route's name (%s).
@@ -7773,6 +7784,9 @@ L["CMD_STATUS_FARM_DELIVERED_UNDATED"] = "delivered"
 L["CMD_STATUS_FARM_FILE"] = "addon's file %s"
 L["CMD_STATUS_FARM_FILE_UNDATED"] = "addon's file"
 L["CMD_STATUS_FARM_NONE"] = "none"
+-- The routes row's delivered copy: how many routes it holds (%d) and the day (YYYY-MM-DD) of
+-- the data they were made from, which is not the day they were delivered.
+L["CMD_STATUS_FARM_ROUTES_DELIVERED"] = "%d delivered, from data of %s"
 -- After a row: how many of the off list's lines were left out as unreadable, and the word
 -- (a code, as it stands) for why a delivered copy was refused. HELD: the file that came with
 -- the addon is not used because the off list turns that part off, and nothing was delivered.
@@ -7908,6 +7922,9 @@ L["FARMS_DIRECTIONS"] = "Directions"
 L["FARMS_DIRECTIONS_TIP"] = "The arrow leads you to this farm."
 L["FARM_ROUTE_RIDE_TIP"] = "The arrow leads you round this route."
 L["FARMS_TRIP_REFUSED"] = "Trip refused: %s"
+-- The Now line where Ride asked nothing of the travel addon because the route named (%s) can no
+-- longer be read and has left the list: one short clause, with no press beside it.
+L["FARM_ROUTE_GONE"] = "Route not available: %s"
 -- The strip of figures under the head band: a short label over each value, an en dash where
 -- a slot has nothing. FARMS_KPI_ABOUT is a count an hour (%d); FARMS_NEEDS_SKILL a profession
 -- (%s) and its skill (%d).

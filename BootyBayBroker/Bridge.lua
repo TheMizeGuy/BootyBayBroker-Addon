@@ -2020,11 +2020,12 @@ local MAX_COPPER = 10 ^ 12
 -- Without it the delivery cannot prove it is newer and yields. Held to validExpiry's
 -- shape (`1/0` would be fresher than every stamp forever) and to the clock: a stamp
 -- further ahead than MAX_DELIVERY_LEAD_SECONDS dates nothing, or it would outrank the
--- player's own sweep and every peer's for as long as the chunk stayed.
-local function deliveredStamp(self, bucket)
+-- player's own sweep and every peer's for as long as the chunk stayed. `now`, where the
+-- caller has read the clock (packagedPrices.leads), is that reading.
+local function deliveredStamp(self, bucket, now)
     local stamp = bucket.observedAt
     if not validExpiry(stamp) then return nil end
-    local now = self:ServerNow()
+    now = now or self:ServerNow()
     if type(now) ~= "number" or now ~= now or stamp > now + MAX_DELIVERY_LEAD_SECONDS then
         return nil
     end
@@ -2240,9 +2241,10 @@ end
 -- fresh mid-session loads nothing until the next settle (a /reload at the latest). A hand-in
 -- counts only while that load runs; the realm's own house is decoded through the delivery's
 -- sandbox and bucket builder, and every string is let go. The bucket is read through
--- currentBucket alone, whole, only where no fresh delivery is open and only until
--- PriceWindowMaxSeconds past the build, which lets it go. Nothing of it passes through
--- LoadData, APP_INFO or the saved variables, and it is file-local for priceIndex's reason.
+-- currentBucket alone, whole, only where no delivery is open or the open one is not fresh and
+-- yields to it (packagedPrices.leads), and only until PriceWindowMaxSeconds past the build,
+-- which lets it go. Nothing of it passes through LoadData, APP_INFO or the saved variables,
+-- and it is file-local for priceIndex's reason.
 -- `asked`: the session's one load ran; `due`: a frame holds it; `fight`: combat holds it;
 -- `listening`: the fight's end is heard; `receiving`: the region whose folder is loading now;
 -- `held`: that load's hand-in, false once a call of another shape spent it.
@@ -2280,7 +2282,8 @@ function packagedPrices.world(key)
 end
 
 -- The slowest regular WoW Forever delivery comes every 8 hours, so one not refreshed for a day
--- means the app is not delivering, and the data file, rebuilt daily, is then at least as new.
+-- means the app is not delivering; the data file then leads only where its newest reading is
+-- the later one (packagedPrices.leads).
 packagedPrices.FRESH_SECONDS = 26 * 3600
 
 -- Whether a delivered `bucket` is fresh: open, and fetched (downloadTime) less than
@@ -2294,15 +2297,31 @@ function packagedPrices.fresh(self, bucket, now)
         and math.abs(now - fetched) < packagedPrices.FRESH_SECONDS
 end
 
--- The one rule BootyBayBroker Data prices by: no fresh delivery for `key` is held.
+-- The delivered bucket for `key`, a line still waiting read first.
+function packagedPrices.delivered(self, key)
+    if pendingPrices[key] ~= nil then return resolvePending(self, key) or priceIndex[key] end
+    return priceIndex[key]
+end
+
+-- The one rule BootyBayBroker Data is loaded by: no fresh delivery for `key` is held.
 function packagedPrices.unserved(self, key, now)
-    local delivered = priceIndex[key]
-    if pendingPrices[key] ~= nil then delivered = resolvePending(self, key) or priceIndex[key] end
-    return not packagedPrices.fresh(self, delivered, now)
+    return not packagedPrices.fresh(self, packagedPrices.delivered(self, key), now)
+end
+
+-- Whether the held data `bucket` may lead `delivered`, a delivery that is not fresh, by their
+-- newest readings (deliveredStamp): where no delivery is open, where only the data's reads (an
+-- undated delivery cannot prove it is newer and yields), or where both read and the data's is
+-- the later. Where the data's cannot be read, or neither can, the delivery keeps pricing.
+function packagedPrices.leads(self, bucket, delivered, now)
+    if not windowIsOpen(self, delivered, now) then return true end
+    local deliveredAt = deliveredStamp(self, delivered, now)
+    local heldAt = deliveredStamp(self, bucket, now)
+    if deliveredAt == nil then return heldAt ~= nil end
+    return heldAt ~= nil and heldAt > deliveredAt
 end
 
 --- Whether a fresh delivery from the desktop app is held for this realm's market now: the
---- rule BootyBayBroker Data prices by (packagedPrices.unserved), read by the automatic
+--- rule BootyBayBroker Data is loaded by (packagedPrices.unserved), read by the automatic
 --- scan's default on WoW Forever and by the own scan's window on Retail. False for a realm
 --- with no market key.
 function BBB:FreshDeliveryHeld()
@@ -2441,10 +2460,11 @@ function packagedPrices.load(self)
     end
 end
 
--- The bucket where it may price `key` now: kept for that key, no fresh delivery for it held,
--- inside PriceWindowMaxSeconds of the build (a build further ahead of the clock than a
--- delivery may sit dates nothing), and open as a continuous delivery is. A build past its
--- ceiling lets the bucket go; a fresh delivery only stands in front of it.
+-- The bucket where it may price `key` now: kept for that key, no fresh delivery for it held
+-- and any other open one yielding to it (packagedPrices.leads), inside PriceWindowMaxSeconds
+-- of the build (a build further ahead of the clock than a delivery may sit dates nothing), and
+-- open as a continuous delivery is. A build past its ceiling lets the bucket go; a delivery
+-- only stands in front of it.
 function packagedPrices.open(self, key)
     local bucket = packagedPrices.bucket
     if bucket == nil or key ~= packagedPrices.key then return nil end
@@ -2454,8 +2474,12 @@ function packagedPrices.open(self, key)
         packagedPrices.bucket, packagedPrices.key, packagedPrices.builtAt = nil, nil, nil
         return nil
     end
-    if not packagedPrices.dated(builtAt, now) or not windowIsOpen(self, bucket, now)
-        or not packagedPrices.unserved(self, key, now) then
+    if not packagedPrices.dated(builtAt, now) or not windowIsOpen(self, bucket, now) then
+        return nil
+    end
+    local delivered = packagedPrices.delivered(self, key)
+    if packagedPrices.fresh(self, delivered, now)
+        or not packagedPrices.leads(self, bucket, delivered, now) then
         return nil
     end
     return bucket
@@ -2470,8 +2494,9 @@ end
 -- test_entitlement's every_price_surface_inherits_the_one_expiry_check enumerates them, and
 -- test_market_by_day holds the by-day two), so pool and window checks live here, never at a
 -- surface. Only the current realm's chunk is decoded. An expired bucket stays resident
--- but unreadable. Where no fresh delivered bucket is open, a held BootyBayBroker Data bucket
--- answers, whole, behind the same kill switch and pool gate.
+-- but unreadable. Where no delivered bucket is open, or the open one is not fresh and a held
+-- BootyBayBroker Data bucket leads it (packagedPrices.leads), that bucket answers, whole,
+-- behind the same kill switch and pool gate.
 local function currentBucket(self)
     -- The kill switch here at the choke, before the pool memo (which caches success); read
     -- in place, since every priced item of a paint passes here.

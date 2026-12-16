@@ -135,6 +135,28 @@ W.WAIT = {
 }
 W.WARN = { refused = true, timer = true, clock = true }
 
+-- Why the routes the list would hold are held back, by BBB:FarmRouteWithheld's word, and what
+-- the player can do.
+W.WITHHELD = {
+    missing = function()
+        return label("FARM_ROUTE_WITHHELD_MISSING",
+            "Routes need Ferryman. Install it from the desktop app, then /reload.")
+    end,
+    off = function()
+        return label("FARM_ROUTE_WITHHELD_OFF", "Routes need Ferryman. Turn it on in the AddOns list, then /reload.")
+    end,
+    old = function()
+        return label("FARM_ROUTE_WITHHELD_OLD",
+            "Routes need a newer Ferryman. Update it in the desktop app, then /reload.")
+    end,
+    walking = function()
+        return label("FARM_ROUTE_WITHHELD_VERSION", "Routes made for another Ferryman version are hidden.")
+    end,
+    data = function()
+        return label("FARM_ROUTE_WITHHELD_DATA", "Routes wait for fresh farm data. Open the desktop app, then /reload.")
+    end,
+}
+
 -- Why a row does not fit, one clause each: the row's hover, while its Needs cell says in the
 -- caution ink what it lacks.
 W.UNFIT = {
@@ -2022,6 +2044,34 @@ function V.stampModel(vm)
     return clause, price ~= nil or unread, #lines > 0 and table.concat(lines, "\n") or nil
 end
 
+-- ── The withheld line ───────────────────────────────────────────────────────
+
+-- Over the list, only while routes are held back: one sentence (W.WITHHELD), folding onto a
+-- second line where the page is too narrow for it, and whole on the hover where cut there.
+-- Before the client has folded it, it measures a line (STAMP) so the list leaves it room.
+function V.buildWithheld(host)
+    if not callable(UI.TextBlock) then return nil end
+    local line = UI.TextBlock(host, { font = "body", color = "text.mid", maxLines = 2 })
+    if line == nil then return nil end
+    line:SetResolver(function() return line.said end)
+    local measured = line.ContentHeight
+    function line:ContentHeight()
+        local h = measured(self)
+        if h <= 0 and self.said ~= nil then return M.STAMP end
+        return h
+    end
+    setShown(line, false)
+    return line
+end
+
+function V.paintWithheld(line)
+    if line == nil then return end
+    local why = BBB:FarmRouteWithheld()
+    line.said = why ~= nil and W.WITHHELD[why] ~= nil and W.WITHHELD[why]() or nil
+    line:Refresh()
+    setShown(line, line.said ~= nil)
+end
+
 -- ── The Now line ────────────────────────────────────────────────────────────
 
 -- The sentinel the row's name stands as while the line's words are put together, so they
@@ -2321,6 +2371,10 @@ end
 -- state (the mark's), warn, tip, figure (This session drew an auction figure) }.
 function V.nowModel()
     local refused = V.refused
+    if refused ~= nil and refused.why == "gone" then
+        return { kind = "refused", row = refused.id, name = refused.name, state = "warn", warn = true,
+            words = BBB.FormatLabel("FARM_ROUTE_GONE", "Route not available: %s", W.NAME) }
+    end
     if refused ~= nil then
         local words = BBB.FormatLabel("FARMS_TRIP_REFUSED", "Trip refused: %s", W.NAME)
         local why = refused.why ~= nil and W.WAIT[refused.why] or nil
@@ -2611,6 +2665,8 @@ function V.build(container, win)
     if container.stamp ~= nil then stack:Add(container.stamp, { measure = true }) end
     container.bar = V.buildBar(host)
     if container.bar ~= nil then stack:Add(container.bar, { measure = true }) end
+    container.withheld = V.buildWithheld(host)
+    if container.withheld ~= nil then stack:Add(container.withheld, { measure = true }) end
     container.list = UI.List(host, { sectionId = SECTION_ID, emptyState = V.EMPTY, stateFill = true,
         selectionMode = "single", itemHover = false, onSelectionChanged = V.pick,
         keepsPick = function() return true end })
@@ -2640,7 +2696,7 @@ function V.aboveList()
     local above = 0
     local ok, width = call(container, "GetWidth")
     width = ok and BBB.PlainValue(width) or nil
-    for _, key in ipairs({ "header", "stamp", "bar" }) do
+    for _, key in ipairs({ "header", "stamp", "bar", "withheld" }) do
         local child = container[key]
         local okShown, isShown = call(child, "IsShown")
         local shown = child ~= nil and (not okShown or BBB.PlainValue(isShown) ~= false)
@@ -2988,6 +3044,7 @@ function V.paintList(memo, vm)
     local warn
     V.stampText, warn, V.stampTip = V.stampModel(vm)
     if container.stamp ~= nil then container.stamp:Say(V.stampText, V.stampTip, warn) end
+    V.paintWithheld(container.withheld)
     local provider, list = V.provider, container.list
     V.fill(provider, vm)
     V.riddenId = V.riddenRow(provider)
