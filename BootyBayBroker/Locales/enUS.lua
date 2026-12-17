@@ -5898,6 +5898,10 @@ L["PEER_SENDING"] = "Sharing your scan with %s. /bbb peers off stops it."
 -- and will take a while: whose scan it is (%s, a name) and about how long it takes
 -- (%s, "40 s" or "3 m"). PEER_RECEIVED or a failure line follows when it ends.
 L["PEER_GETTING"] = "Getting %s's scan, about %s."
+-- `/bbb peers` and `/bbb peers ask` on a WoW Forever trial or Veteran account, which the
+-- game does not let send addon messages, so the lane cannot ask, offer or take.
+L["PEER_TRIAL_ACCOUNT"] =
+    "The game does not let this account send addon messages, so it cannot share or receive scans."
 -- ── Live slots and paste (lanes A and C) ────────────────────────────────────
 --
 -- LiveSlots.lua's two once-per-session chat lines, each a whole sentence, also the

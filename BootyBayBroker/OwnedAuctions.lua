@@ -366,6 +366,8 @@ local asker = {
     confirms = 0, confirmArmed = false, tails = 0, tailArmed = false, lateArmed = false,
     readOwed = false,
     lastStoredRows = 0, removalSeen = false, emptyHeld = false, emptyHeldSerial = 0,
+    -- The frame clock of the last created event.
+    createdAt = nil,
     -- Created ids a close interrupted, with the frame clock of that close.
     carried = nil,
     lastReason = nil, heard = false,
@@ -382,7 +384,7 @@ local function resetAsker(open)
     asker.lastAskAt, asker.settleArmed = nil, false
     asker.settleToken = asker.settleToken + 1
     asker.spend, asker.windowArmed, asker.deferredReason = {}, false, nil
-    asker.created, asker.createdOrder = {}, {}
+    asker.created, asker.createdOrder, asker.createdAt = {}, {}, nil
     asker.cancelled, asker.cancelledOrder = {}, {}
     asker.confirms, asker.confirmArmed, asker.tails = 0, false, 0
     asker.tailArmed, asker.lateArmed, asker.readOwed = false, false, false
@@ -792,12 +794,16 @@ local function contradicted(self, list)
     end
     if named or #list == 0 then
         -- A sold id's value counts the answers that lacked it: its row leaves the list
-        -- unannounced once its money is taken, so it holds a read back CONFIRM_MAX times at
-        -- most, on its own count, and is then believed gone.
+        -- unannounced once its money is taken, so after CONFIRM_MAX of them it is believed gone.
+        -- The house may list a new auction seconds late and answers can come faster than the
+        -- confirms, so never sooner than the last created one's confirms take to run.
         local spent = BBB.StoredBudget(BBB.OWNED_AUCTIONS_CONFIRM_MAX)
+        local now = frameNow()
+        local early = now ~= nil and asker.createdAt ~= nil and now - asker.createdAt
+            < BBB.StoredBound(BBB.OWNED_AUCTIONS_SETTLE_SECONDS, 3) * (2 ^ spent - 1)
         for _, id in ipairs(copyList(asker.createdOrder)) do
             local sold = tonumber(asker.created[id])
-            if ids[id] or (sold ~= nil and sold >= spent) then
+            if ids[id] or (sold ~= nil and sold >= spent and not early) then
                 forgetId(asker.created, asker.createdOrder, id)
             elseif sold ~= nil then
                 asker.created[id] = sold + 1
@@ -898,12 +904,12 @@ local checkUnstoredAnswer
 local function closeVisit()
     -- Both the fan-out and the asker's frame can hear one close; the second changes nothing.
     if not asker.houseOpen then return end
-    local owed, sold = copyList(asker.createdOrder), {}
+    local owed, sold, createdAt = copyList(asker.createdOrder), {}, asker.createdAt
     for _, id in ipairs(owed) do sold[id] = tonumber(asker.created[id]) end
     resetCoalescer()
     resetAsker(false)
     if #owed > 0 then
-        asker.carried = { at = frameNow(), ids = owed, sold = sold }
+        asker.carried = { at = frameNow(), ids = owed, sold = sold, createdAt = createdAt }
     else
         asker.carried = nil
     end
@@ -1113,6 +1119,7 @@ function BBB:OnOwnedAuctionsShow()
     local now = frameNow()
     if carry and now ~= nil and carry.at ~= nil
         and now - carry.at <= BBB.StoredBound(BBB.OWNED_AUCTIONS_SETTLE_SECONDS, 3) * 4 then
+        asker.createdAt = carry.createdAt
         for _, id in ipairs(carry.ids) do
             rememberId(asker.created, asker.createdOrder, id)
             -- A sold id keeps the count it had: a reopen grants it nothing.
@@ -1154,6 +1161,7 @@ function BBB:OnOwnedAuctionChanged(event, auctionID)
         end
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" and id then
         rememberId(asker.created, asker.createdOrder, id)
+        asker.createdAt = frameNow()
     end
     -- A new expectation earns its own confirms and tail.
     if id then asker.confirms, asker.tails = 0, 0 end

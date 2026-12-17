@@ -46,6 +46,18 @@ local RESOLVE_MAX_SECONDS = 60
 -- is the backstop for a client that never answers.
 local RESOLVE_TICK_SECONDS = 1
 
+-- On WoW Forever the answer's list can arrive in batches of LIST_BATCH listings, its count
+-- rising between them: player scans on the website stopped on exact multiples of 1,024
+-- far more often than chance, stamped complete (decision 15's amendment). So the
+-- read asks the count again at its end (listEnd): a list that grew is read on, and an end
+-- the read cannot tell from a pause between batches is waited on a second at a time, once
+-- after a growth and up to LIST_SETTLE_CHECKS times on an exact multiple. The game names no
+-- other total for the house, and a batch slower than that wait cannot be told from the end,
+-- so a list still on a multiple after it is not taken as whole (`listUnproven`): it prices
+-- and exports nothing, as a read the close cut.
+local LIST_BATCH = 1024
+local LIST_SETTLE_CHECKS = 5
+
 -- How long the lane waits for the server's answer (the park on the throttle, or the sent
 -- request) before giving the visit up: neither has an exit if the server says nothing.
 -- Two minutes on MoP Classic, an order of magnitude over an observed answer there. Five on
@@ -823,7 +835,7 @@ end
 local function keepWholeItems(current, factsOnly)
     local partial = current.partialItems
     -- A raise leaves the cursor past the listing it raised on, the last one included.
-    local vouched = not current.readRaised
+    local vouched = not current.readRaised and not current.listUnproven
         and not (current.readCursor and current.readCursor <= current.readLast)
     for i = 1, #current.refusedItems do partial[current.refusedItems[i]] = true end
     for i = 1, #current.pending do
@@ -872,7 +884,7 @@ end
 -- queued or refused prices nothing, under the cap or past it, and every other item keeps
 -- its price, which bankRow notes before the cap.
 local function publishablePrices(current)
-    if current.tailUnread or current.readRaised
+    if current.tailUnread or current.readRaised or current.listUnproven
         or (current.readCursor or 0) <= (current.readLast or -1)
     then
         return {}, false, 0
@@ -912,7 +924,8 @@ end
 --                           fit (keepWholeItems), which the site publishes, keeping its
 --                           last price for the rest; elsewhere it is the prefix the cap
 --                           admits, a quarantined observation
---   "replicate-unresolved"  the retry bound was spent with rows still unreadable
+--   "replicate-unresolved"  the retry bound was spent with rows still unreadable, or
+--                           the list's end was never proven (listEnd, `listUnproven`)
 --   "replicate-timeout"     the server said nothing inside the answer deadline
 --   "throttle-dropped"      the same deadline, after a dropped throttled message was
 --                           reported while our request was outstanding
@@ -943,6 +956,7 @@ end
 -- Answers the reason the visit ended on, which a refusal may have put in place of
 -- `stopReason`, so a caller never needs the record (an unseen visit has none).
 local settle
+local readTurn
 local settlePrices
 
 -- Pack the banked rows the packer has not taken (a read finished at the close banks them
@@ -1032,10 +1046,80 @@ local function settleSpoiled()
     return "no-consent"
 end
 
+-- The house's count now, as a whole number, or nil where it cannot be read or is secret.
+local function listCountNow()
+    local count = houseCall("GetNumReplicateItems")
+    if not count then return nil end
+    local ok, n = pcall(count)
+    n = ok and BBB.PlainValue(n) or nil
+    n = type(n) == "number" and n or nil
+    if not n or n ~= n or n < 0 or n >= 2 ^ 53 then return nil end
+    return floor(n)
+end
+
+-- Whether the list read so far is the house's whole list, on WoW Forever (LIST_BATCH), asked at
+-- the end of the read (readTurn) and again at every ending (settle): "more" where it grew and the
+-- read may go on (`canWait`), "wait" where its end is not yet told from a pause between batches
+-- and the read may wait, nil where it may end. The end is never proven (`listUnproven`) where the
+-- list stands on a batch's edge and its count then fell or cannot be read, where it grew and the
+-- read may not go on, and where an edge still stands after the waits.
+local function listEnd(canWait)
+    local seen = visit.listingsSeen
+    -- An answer with no listing is the empty ending (settleRead), never a batch's edge.
+    local onEdge = seen > 0 and seen % LIST_BATCH == 0
+    local n = listCountNow()
+    -- A count off a batch's edge closes on the last batch, so a list read to it is whole.
+    if n == nil or n < seen then
+        if onEdge then visit.listUnproven = true end
+        return nil
+    end
+    if n > seen then
+        if not canWait then
+            visit.listUnproven = true
+            return nil
+        end
+        visit.listingsSeen, visit.readLast = n, n - 1
+        if visit.keptHere then visit.rowCap = n end
+        visit.grew, visit.endChecks = true, 0
+        noteVisit("listingsSeen", n)
+        return "more"
+    end
+    if not onEdge and not visit.grew then return nil end
+    local checks = visit.endChecks or 0
+    if canWait and checks < (onEdge and LIST_SETTLE_CHECKS or 1) then
+        visit.endChecks = checks + 1
+        return "wait"
+    end
+    if onEdge then visit.listUnproven = true end
+    return nil
+end
+
+-- Every ending of a WoW Forever read passes here before its export is chosen: the count is asked
+-- again (listEnd), so a batch that landed while rows resolved is read on where turns may still
+-- run, or the list is never called whole. Answers false where the read went on.
+local function endStands()
+    if not onForever() or not visit.read or not visit.readFinished or visit.choice
+        or visit.tailUnread or visit.readRaised or visit.listUnproven or not visit.region then
+        return true
+    end
+    local ending = listEnd(not (visit.readUnbounded or visit.packNow or visit.noTurns))
+    if ending == nil then return true end
+    -- The retry's armed pass is the read's no longer (armResolveTick).
+    visit.readFinished, visit.resolveArm = false, (visit.resolveArm or 0) + 1
+    readTurn(visit.generation)
+    return false
+end
+
 settle = function(stopReason, complete)
     if not visit then return nil end
     if visit.spoiled then return settleSpoiled() end
     if visit.priceOnly then return settlePrices(stopReason, complete) end
+    if not endStands() then return stopReason end
+    -- A list whose end was never proven is no whole market, whatever it holds or was named.
+    if visit.listUnproven then
+        stopReason, complete = "replicate-unresolved", false
+        visit.unresolved = math.max(0, visit.listingsSeen - #visit.rows)
+    end
     -- Whichever site settles an incomplete visit on the feed edition, its export is whole
     -- items within the cap, chosen once (a settle owed to the pack turns comes back here):
     -- whether any held row went, whether the visit vouched, the export's rows and their
@@ -1098,6 +1182,7 @@ settle = function(stopReason, complete)
         record.listingsSeen = current.listingsSeen
         record.listingsRead = current.read and listingsRead or nil
         record.rowsBanked = kept
+        record.listUnproven = current.listUnproven
         record.unresolved = current.unresolved
         record.stopReason = stopReason
         -- Written before any surface hears of the ending.
@@ -1137,8 +1222,12 @@ settle = function(stopReason, complete)
         -- A read that stopped short of its last listing priced nothing.
         if record and current.read and not whole then record.priced = "none" end
         -- Rows were held but no item could be kept whole: the verdict counts what was read,
-        -- and a player who asked hears why nothing was saved.
-        if chosen and current.manual then
+        -- and a player who asked hears why nothing was saved; where the list's end was never
+        -- proven (listEnd), that no listing set is known to be whole.
+        if current.listUnproven and current.manual then
+            BBB:Print(BBB.LocaleLabel("UI_DOCK_SCAN_NOTHING_PRICED",
+                "The scan could not read every listing, so nothing was priced."))
+        elseif chosen and current.manual then
             BBB:Print(BBB.LocaleLabel("SCANMSG_NO_WHOLE_ITEM",
                 "No item was read in full; your last saved scan is kept."))
         elseif stopReason == "replicate-empty" and current.manual then
@@ -1267,6 +1356,12 @@ end
 local function settleRead()
     -- A re-entrant settle may have nil'd the visit; "no visit" is not a whole market.
     if not visit then return end
+    -- A list whose end was never proven (listEnd) is no whole market, whatever it holds.
+    if visit.listUnproven then
+        visit.unresolved = math.max(0, visit.listingsSeen - #visit.rows)
+        settle("replicate-unresolved", false)
+        return
+    end
     if visit.truncated then
         -- A row past the cap still unresolved costs its own item (publishablePrices), as
         -- one under it does; on WoW Forever keepWholeItems chooses the export.
@@ -1831,8 +1926,14 @@ local finishOrWait
 -- progress when the queue shrank since the last one, by its own re-read or by the load
 -- edge in between, which is where most rows resolve.
 local function armResolveTick(forGeneration)
+    -- One chain at a time: a pass armed before the read went on stands down (endStands).
+    visit.resolveArm = (visit.resolveArm or 0) + 1
+    local forArm = visit.resolveArm
     local armed = BBB.ClientAfter and BBB.ClientAfter(RESOLVE_TICK_SECONDS, function()
-        if not visit or visit.generation ~= forGeneration or visit.settleOwed then return end
+        if not visit or visit.generation ~= forGeneration or visit.settleOwed
+            or visit.resolveArm ~= forArm then
+            return
+        end
         visit.passes = visit.passes + 1
         sweepPending()
         local progressed = visit.pendingCount < visit.pendingAtPass
@@ -1846,7 +1947,8 @@ local function armResolveTick(forGeneration)
     end)
     if armed then return true end
     -- The client would not take the timer: settle on what is banked rather than wait for
-    -- an event that may never come.
+    -- an event that may never come, with no turn left to read a later batch.
+    visit.noTurns = true
     settle("replicate-unresolved", false)
     return false
 end
@@ -1960,10 +2062,16 @@ local function finishRead()
     local early = visit.refusedDuringRead
     if early then
         for i = 1, #early do refuseItem(early[i]) end
+        visit.refusedDuringRead = nil
     end
     -- Reported before the settle, once: the read's counters are final, and the retry
     -- reports again only when a pass finds the queue shorter.
     notifyScanState()
+    -- A list never proven whole keeps nothing, so no row is worth resolving.
+    if visit.listUnproven then
+        settleRead()
+        return
+    end
     visit.resolveStartedAt = BBB:ServerNow()
     visit.idlePasses = 0
     visit.pendingAtPass = visit.pendingCount
@@ -1994,8 +2102,9 @@ end
 
 -- One turn of the read for the visit of `forGeneration`, and the arm of the next.
 -- Contained (settleRaisedRead). A client that refuses the timer gets the rest of the
--- read now, unbounded.
-local readTurn
+-- read now, unbounded. On WoW Forever the end of the listings counted is asked again
+-- (listEnd): a list that grew is read on, and an end not yet proven is asked about a
+-- second later.
 readTurn = function(forGeneration)
     if not visit or visit.generation ~= forGeneration then return end
     -- A finished read takes no more turns: an edge that finished it at once leaves the
@@ -2007,6 +2116,12 @@ readTurn = function(forGeneration)
         local read = readRows()
         noteWork(startedAt)
         if not read then return false end
+        if onForever() and not visit.tailUnread then
+            -- An unbounded read has no later turn, so a list that grew under it is unproven.
+            local ending = listEnd(not visit.readUnbounded)
+            if ending == "more" then return false end
+            if ending == "wait" then return "wait" end
+        end
         visit.readFinished = true
         -- The settle finishRead may reach weighs this whole turn; a visit that waits on
         -- carries no start into a later settle.
@@ -2017,9 +2132,19 @@ readTurn = function(forGeneration)
     if not ok then settleRaisedRead(forGeneration) end
     turnVisit.turnStartedAt = nil
     if not ok then return end
-    if finished or not visit or visit.generation ~= forGeneration then return end
+    if finished == true or not visit or visit.generation ~= forGeneration then return end
     -- Progress, a turn at a time.
     notifyScanState()
+    if finished == "wait" then
+        local waited = BBB.ClientAfter and BBB.ClientAfter(RESOLVE_TICK_SECONDS, function()
+            readTurn(forGeneration)
+        end)
+        if not waited then
+            visit.readUnbounded = true
+            readTurn(forGeneration)
+        end
+        return
+    end
     local armed = BBB.ClientAfter and BBB.ClientAfter(0, function()
         readTurn(forGeneration)
     end)
@@ -3208,6 +3333,11 @@ function BBB:ReplicateScanState()
             local cap = visit.rowCap
             keepOpen = remaining > math.min(UNBOUNDED_READ_ROWS_MAX,
                 math.max(0, cap - #visit.rows) + floor(cap / 4))
+        end
+        -- On WoW Forever a count on a batch's edge may be a pause, which a close would cut.
+        local seen = tonumber(visit.listingsSeen) or 0
+        if not visit.priceOnly and onForever() and seen > 0 and seen % LIST_BATCH == 0 then
+            keepOpen = true
         end
     end
     return {
