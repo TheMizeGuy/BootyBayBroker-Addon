@@ -207,7 +207,7 @@ local DIFF_REASONS = {
     end,
     revalidation_raised = function()
         return label("UI_DIFF_REASON_REVALIDATION_RAISED",
-            "the addon hit an error while re-checking; nothing was pressed.")
+            "the addon hit an error, so it did nothing.")
     end,
     -- The cancel scan's two (AHCancel.lua IDENTITY_REASONS): a bid on the player's own
     -- listing, which is what a modern cancel costs, and its time left ticking into a
@@ -351,7 +351,7 @@ UI.DIFF_FIELD_KINDS = {
 local GUIDED_TEXTS = {
     VENDOR = function()
         return label("UI_GUIDED_VENDOR",
-            "open the merchant and shift-click this stack to sell it.")
+            "open the merchant and right-click this stack to sell it.")
     end,
     DESTROY = function()
         return label("UI_GUIDED_DESTROY",
@@ -418,7 +418,7 @@ local BUILD_REASONS = {
     end,
     NO_PERFORM = function()
         return label("UI_CONFIRM_NO_PERFORM",
-            "this action names no call to make, so it is not offered.")
+            "this action is not offered because of an addon bug.")
     end,
     NO_GUIDED = function()
         return label("UI_CONFIRM_NO_GUIDED",
@@ -1024,6 +1024,9 @@ function UI.TryMechanismRow(parent, opts)
     -- The surface's own sentence for its family refused this visit (`{ key, fallback }`),
     -- which the row shows greyed over the refusal instead of hiding.
     local refusedWords = type(opts.refused) == "table" and opts.refused or nil
+    -- The surface's own sentence for what the press turns on and what the game's refusal of
+    -- it looks like (`{ key, fallback }`), said where the shared warning would be.
+    local tipWords = type(opts.tip) == "table" and opts.tip or nil
     -- The press the upgrade would bring back, in the words the player would read on
     -- it ("Buy next"), resolved at call time; nil where the caller names none.
     local captionFn = type(opts.captionFn) == "function" and opts.captionFn or nil
@@ -1088,7 +1091,7 @@ function UI.TryMechanismRow(parent, opts)
         call(self.press, "Refresh")
         -- As wide as its own word; on a bar, placed among the quiet presses at that width.
         fitPress(self.press, pressFloor, UI.ACTION_BAR_TERTIARY_MAX)
-        if self.warning ~= nil then applyText(self.warning, UI.TryWarningText()) end
+        if self.warning ~= nil then applyText(self.warning, self:TipText()) end
         call(self, "Show")
         self:RelayoutBar()
         return true
@@ -1096,6 +1099,18 @@ function UI.TryMechanismRow(parent, opts)
 
     --- The press's words, as the bar's hover reads them.
     function frame:Words() return words() end
+
+    --- Whether the press stands to be pressed: a call it can bring back, and no refusal by
+    --- the game greying it.
+    function frame:Offered()
+        return self:Candidate() ~= nil and confirmKit.refusals[family] == nil
+    end
+
+    --- What the warning beside the press and the bar's hover say under its words.
+    function frame:TipText()
+        if tipWords ~= nil then return label(tipWords.key, tipWords.fallback) end
+        return UI.TryWarningText()
+    end
 
     --- A bar this row's press sits on lays itself out again when the press comes or
     --- goes, so the presses beside it close the gap rather than leave one.
@@ -5639,6 +5654,7 @@ local function buildGuidedRow(parent, opts)
         family = opts.family,
         width = opts.width,
         refused = opts.tryRefused,
+        tip = opts.tryTip,
         point = { "TOPLEFT", frame, "BOTTOMLEFT", 0, -themeSpace("xs", 2) },
         captionFn = function()
             -- A press whose own words are not the family's (Auctioning's "Post the
@@ -5665,6 +5681,13 @@ local function buildGuidedRow(parent, opts)
     -- key of its own; the widget knows the family, so an auction family's row says
     -- what to do and in which tab rather than that the game will not do it.
     function frame:Instruction()
+        -- `guided.tryInstruction`: the surface's own move while the try press stands
+        -- offered, so the bar never names a second way beside that press.
+        local try = self.tryMechanism
+        if type(guided.tryInstruction) == "function" and try ~= nil and try:Offered() then
+            local ok, text = pcall(guided.tryInstruction)
+            if ok and type(text) == "string" and text ~= "" then return text end
+        end
         local id = guided.instructionId
         if id == "GENERIC" or (id == nil and guided.instructionKey == nil) then
             local own = UI.GuidedTextFor(opts.family)
@@ -5798,10 +5821,10 @@ local function buildGuidedRow(parent, opts)
         end
         if try.warning then call(try.warning, on and "Hide" or "Show") end
         if on and press and not self._warningHover then
-            -- The warning is what a click may meet: the hover's body, in white. This
-            -- hover replaces the press's own reason-only one (its SetOwner wipes those
-            -- lines), so it carries the press's reason itself, and drops the warning
-            -- while that reason stands: a greyed press takes no click.
+            -- The warning (or the surface's own tip) is what a click may meet: the hover's
+            -- body, in white. This hover replaces the press's own reason-only one (its
+            -- SetOwner wipes those lines), so it carries the press's reason itself, and drops
+            -- the warning while that reason stands: a greyed press takes no click.
             local function greyedReason()
                 if type(press.IsUIEnabled) ~= "function" or press:IsUIEnabled() then
                     return nil
@@ -5813,7 +5836,7 @@ local function buildGuidedRow(parent, opts)
                 captionFn = function() return try:Words() end,
                 bodyFn = function()
                     if greyedReason() ~= nil then return nil end
-                    return UI.TryWarningText()
+                    return try:TipText()
                 end,
                 reasonFn = greyedReason,
             })
@@ -6339,7 +6362,7 @@ function confirmKit.wheelRule(dwell)
     if type(dwell) == "table" and not dwell.wheelSaid and type(BBB.Print) == "function" then
         dwell.wheelSaid = true
         pcall(BBB.Print, BBB, label("SHOP_WATCH_WHEEL_KEY",
-            "The mouse wheel shares your auction bar key: click Buy next."))
+            "Keys bound with the mouse wheel won't buy, so a scroll can't. Click Buy next."))
     end
     return true
 end

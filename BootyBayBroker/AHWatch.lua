@@ -321,7 +321,7 @@ local HOLD_TEXT = {
     end,
     foreign = function()
         return label("SHOP_WATCH_HELD_FOREIGN",
-            "Watch waits a few seconds after an auction-house action it did not make.")
+            "Watch waits a few seconds after you or an addon uses the auction house.")
     end,
     gate = function()
         return label("SHOP_WATCH_GATE", "Waiting for the auction house.")
@@ -354,7 +354,8 @@ local REFUSAL_TEXT = {
             "Nothing left to buy: raise its quantity or press Reset bought.")
     end,
     ambiguous = function()
-        return label("SHOP_WATCH_MARK_AMBIGUOUS", "Watch cannot tell pets apart.")
+        return label("SHOP_WATCH_MARK_AMBIGUOUS", "Pets cannot be watched because Watch cannot"
+            .. " tell them apart.")
     end,
     needs_version = function()
         return label("SHOP_WATCH_MARK_NEEDS_VARIANT", "Remove it and add a variant.")
@@ -404,11 +405,11 @@ local OUT_TEXT = {
     end,
     ambiguous = function(name)
         return BBB.FormatLabel("CMD_WATCH_OUT_AMBIGUOUS",
-            "No longer watched: %s. The auction house cannot address it.", name)
+            "No longer watched: %s. The search cannot tell its variants apart.", name)
     end,
     version_unknown = function(name)
         return BBB.FormatLabel("CMD_WATCH_OUT_VARIANT_UNKNOWN",
-            "No longer watched: %s. The game would not address that variant.", name)
+            "No longer watched: %s. The game cannot search for that variant.", name)
     end,
 }
 
@@ -1890,30 +1891,30 @@ function BBB:WatchReadout()
             or BBB.FormatLabel("CMD_WATCH_RUNNING", "Watching %d items.", state.lines)
     end
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_COUNTS",
-        "Searches sent: %d. Answered: %d. Passed over after 3 seconds: %d (%d of them after a"
-        .. " response). Not sent by the game: %d.", stats.sent, stats.answered, stats.passedOver,
-        stats.passedOverAfterResponse, stats.neverSent)
+        "Searches: %d. Answered: %d. Given up after 3 seconds: %d (%d of them reached the"
+        .. " auction house but had no results yet). Not sent by the game: %d.",
+        stats.sent, stats.answered, stats.passedOver, stats.passedOverAfterResponse,
+        stats.neverSent)
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_PACE",
         "Spacing: %d ms measured, %d ms allowed. Slowest answer: %d ms. Auction house busy: %d s"
         .. " in all.", state.paceMillis, state.spacingMillis, stats.slowestMillis,
         math.floor(stats.gateShutSeconds + 0.5))
-    out[#out + 1] = BBB.FormatLabel("CMD_WATCH_SIGNALS",
-        "Answered by a results event: %d. By a new-results event: %d. By a response, read from"
-        .. " the game's memory: %d.", stats.byResults, stats.byNewResults, stats.byResponse)
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_MEMORY_HITS",
         "Listings found from the game's memory, shown without a sound: %d.", stats.memoryHits)
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_TRAFFIC",
-        "Auction messages the game sent in the last minute, from every sender: %d. Dropped: %d."
-        .. " Busy refusals: %d.", stats.clientSentMinute, stats.drops, stats.busy)
-    out[#out + 1] = BBB.FormatLabel("CMD_WATCH_LEFT", "Left of this start: %d min and %d searches.",
-        math.floor(state.secondsLeft / 60), state.searchesLeft)
+        "Auction house requests from your clicks and every addon: %d in the last minute. Since"
+        .. " Watch started, the game dropped %d and the auction house refused %d because"
+        .. " it was busy.", stats.clientSentMinute, stats.drops, stats.busy)
+    out[#out + 1] = BBB.FormatLabel("CMD_WATCH_LEFT",
+        "Watch stops in %d min or after %d more searches.", math.floor(state.secondsLeft / 60),
+        state.searchesLeft)
     if stats.versionDropped > 0 then
         out[#out + 1] = BBB.FormatLabel("CMD_WATCH_OTHER_VARIANTS",
             "Listings set aside as another variant: %d.", stats.versionDropped)
     end
     if stats.versionUnread > 0 then
         out[#out + 1] = BBB.FormatLabel("CMD_WATCH_UNREAD_VARIANTS",
-            "Listings set aside unread: %d.", stats.versionUnread)
+            "Listings set aside as an unknown variant: %d.", stats.versionUnread)
     end
     for _, line in ipairs(s.lines) do
         if OUT_TEXT[line.out] then

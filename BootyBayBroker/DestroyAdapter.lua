@@ -1707,7 +1707,7 @@ local REFUSAL_TEXT = {
     end,
     adapter_unsupported = function()
         return label("DESTROY_REFUSAL_ADAPTER_UNSUPPORTED",
-            "the game does not offer the call this destroy needs.")
+            "the addon cannot do this, so do it yourself from your bags.")
     end,
     in_combat = function()
         return label("DESTROY_REFUSAL_IN_COMBAT", "not while you are in combat.")

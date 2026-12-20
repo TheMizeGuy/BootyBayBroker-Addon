@@ -968,7 +968,7 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
     -- as the window offers Acknowledge only on a note.
     if not isNoteKind(task.kind) then
         self:Print(BBB.FormatLabel("CMD_TASKS_ACK_NOT_NOTE",
-            "Task %d is not a note, so it takes no acknowledgement: the window's Tasks"
+            "Task %d is something to do, not a note to acknowledge. The window's Tasks"
             .. " section shows where to do it.", index))
         return
     end
@@ -978,12 +978,12 @@ function BBB:AcknowledgeWorkflowTask(indexArg, shown)
         local policy = BBB.appInfo
         if type(policy) == "table" and policy.taskSyncEnabled == false then
             self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_SYNC_OFF",
-                "Results of tasks you run in game is off in the desktop app's Settings,"
-                .. " under Characters and gold, so acknowledgements are not kept."))
+                "To acknowledge tasks, turn on \"Results of tasks you run in game\" in the"
+                .. " desktop app and /reload."))
         else
             self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_SYNC_UNKNOWN",
-                "The desktop app has not turned on Results of tasks you run in game, so"
-                .. " acknowledgements are not kept."))
+                "To acknowledge tasks, \"Results of tasks you run in game\" must be on in the"
+                .. " desktop app."))
         end
         return
     end

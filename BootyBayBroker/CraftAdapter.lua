@@ -3125,7 +3125,7 @@ local function ladderStateWord(state)
         return label("CMD_CRAFT_STATE_OFF", "Crafting from your list is switched off.")
     elseif level == "degraded" then
         return label("CMD_CRAFT_STATE_GUIDED",
-            "The addon's craft press is off for this session; craft in the profession"
+            "Crafting from your list is off for this session. Craft in the profession"
                 .. " window.")
     end
     return label("CMD_CRAFT_STATE_ON", "Crafting from your list is on.")

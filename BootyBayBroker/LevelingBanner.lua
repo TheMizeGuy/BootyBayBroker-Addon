@@ -162,7 +162,8 @@ F.TEXT = {
     switch = function() return label("PREF_LEVELING_BANNER", "Leveling step banner") end,
     hint = function()
         return label("PREF_LEVELING_BANNER_HINT",
-            "Your leveling route's current step and its presses, with the window closed.")
+            "Shows the current step of your profession leveling route and its buttons, even when"
+            .. " this window is closed.")
     end,
     page = function()
         local name = F.callable(UI.SectionLabel) and UI.SectionLabel("leveling") or nil

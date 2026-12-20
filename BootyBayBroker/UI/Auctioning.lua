@@ -149,16 +149,16 @@ function TEXT.floorHeld() return label("AUC_SOURCE_FLOOR_HELD", "held to your mi
 -- `silver` is that price lifted to a whole silver (steps.vendorSetMin).
 function TEXT.vendorCell(held, age)
     if held == "cut" then
-        return BBB.FormatLabel("AUC_SOURCE_VENDOR_CUT", "vendor price after cut · %s", age)
+        return BBB.FormatLabel("AUC_SOURCE_VENDOR_CUT", "vendor price plus AH cut · %s", age)
     elseif held == "silver" then
         return BBB.FormatLabel("AUC_SOURCE_VENDOR_CUT_SILVER",
-            "vendor price after cut in whole silver · %s", age)
+            "vendor price plus AH cut, in whole silver · %s", age)
     end
     return BBB.FormatLabel("AUC_SOURCE_VENDOR_PRICE", "vendor price · %s", age)
 end
 function TEXT.vendorHeld(held)
     if held == "cut" then
-        return label("AUC_SOURCE_VENDOR_HELD", "held to vendor price after cut")
+        return label("AUC_SOURCE_VENDOR_HELD", "max price raised to vendor price plus AH cut")
     end
     return label("AUC_SOURCE_VENDOR_PRICE_HELD", "held to vendor price")
 end
@@ -168,9 +168,9 @@ end
 function TEXT.vendorRaised(held)
     if held == "silver" then
         return label("AUC_SOURCE_VENDOR_RAISED_SILVER",
-            "held to vendor price after cut in whole silver")
+            "raised to vendor price plus AH cut, in whole silver")
     end
-    return label("AUC_SOURCE_VENDOR_RAISED", "held to vendor price after cut")
+    return label("AUC_SOURCE_VENDOR_RAISED", "raised to vendor price plus cut")
 end
 
 -- A row under a min price that is the vendor's price in whole silver (AHPost.lua
@@ -243,7 +243,7 @@ end
 function TEXT.priceHow()
     local g, s, c = TEXT.coinMarks()
     return BBB.FormatLabel("AUC_EDIT_PRICE_HOW",
-        "Write the price in whole coins, each with its mark: %s, %s and %s.", g, s, c)
+        "Type the price as whole numbers, each followed by %s, %s or %s.", g, s, c)
 end
 
 -- THE BAR AFTER A PRESS THAT POSTED NOTHING and re-armed: what stopped it, until the
@@ -301,15 +301,24 @@ function TEXT.typedLow()
         "Your price is under what your posting rules allow. Post lists it as typed.")
 end
 
+-- The same where only what a vendor pays stands over it (Retail and WoW Forever): the bar
+-- gives the reason its detail line names, not the rules in general.
+function TEXT.typedLowVendor()
+    return label("AUC_TYPED_LOW_VENDOR_BAR",
+        "A vendor pays more than your price nets after the cut. Post lists it as typed.")
+end
+
 -- While the focused row's price box holds a figure the player typed and has not set.
 function TEXT.priceDraft()
     return label("AUC_PRICE_DRAFT", "press Enter to use the price you typed.")
 end
 
--- Over a post the game never confirmed, on Retail and WoW Forever: the way to post the
--- item again (surface.releaseVisit).
+-- Over a post the game never confirmed, on Retail and WoW Forever: where a listing it made
+-- shows (surface.releaseUnknowns lets the item go then), and the way to post the item again
+-- (surface.releaseVisit).
 function TEXT.unknownWayOut()
-    return label("AUC_UNKNOWN_WAY_OUT", "close and reopen the auction house to post it again")
+    return label("AUC_UNKNOWN_WAY_OUT",
+        "if the post is not in My auctions, reopen the auction house to post again")
 end
 
 -- A stop over bags that hold less than the row has left to post: the press lists what
@@ -410,12 +419,12 @@ local STATE_TEXT = {
     -- The bar's line over a focused row nothing prices. Not a section state (the
     -- section is `choose` around it), so AuctioningStateLabel never answers it.
     needs_price = function()
-        return label("AUC_STATE_NEEDS_PRICE", "type a price or use the price on offer.")
+        return label("AUC_STATE_NEEDS_PRICE", "type a price or press Use this price.")
     end,
     -- The same line over a row whose reading stands over its max price (the detail line
     -- names both figures).
     asks = function()
-        return label("AUC_STATE_ASKS", "type a price or use the price on offer.")
+        return label("AUC_STATE_ASKS", "type a price or press Use this price.")
     end,
     -- The same, where nothing was read to offer.
     needs_price_typed = function()
@@ -426,6 +435,11 @@ local STATE_TEXT = {
     below_floor = function()
         return label("AUC_STATE_BELOW_FLOOR",
             "use your min price or type a price to post anyway.")
+    end,
+    -- The same on Retail and WoW Forever, naming the press where the min price is set.
+    below_floor_rules = function()
+        return label("AUC_STATE_BELOW_FLOOR_RULES",
+            "use your min price from Posting rules, or type a price to post anyway.")
     end,
     -- The same row where the min price is the vendor's: the row says a vendor pays more
     -- and no price is offered against that, so the bar says only the way past it.
@@ -500,11 +514,18 @@ local ROW_BADGE = {
     -- Two words a waiting row says more precisely than "queued": its search is out,
     -- or nothing prices it and it waits for the player's own figure.
     checking = { "info", function() return label("AUC_ROW_CHECKING", "Checking") end },
-    -- A row not searched this visit and no run of searches to search it: "queued" would
-    -- say the addon will get to it, and nothing will until the player prices it.
-    -- Shopping's tone for the same state (SHOP_STATUS_WAITING); a word no wider than
+    -- A row nothing prices, not searched this visit and no run of searches to search it:
+    -- "queued" would say the addon will get to it, and nothing will until the player prices
+    -- it. Shopping's tone for the same state (SHOP_STATUS_WAITING); a word no wider than
     -- "Re-checking", so the State column takes no width from the item names.
     unpriced = { "info", function() return label("AUC_ROW_NOT_SEARCHED", "Unsearched") end },
+    -- Away from the house, a row a held figure prices (Retail and WoW Forever, rowBadgeKey):
+    -- the counterpart of Unsearched, under the done mark in the quiet tone: the queued row's
+    -- dash read as "no price" beside a word that says it has one.
+    priced = { "muted", function() return label("AUC_ROW_PRICED", "Priced") end, "done" },
+    -- At the house, a row a held figure prices that no run of searches will reach: its search
+    -- goes out when the player picks it or prices them all (Retail and WoW Forever).
+    pick = { "info", function() return label("AUC_ROW_PRICE_IT", "Price it") end },
     needs_price = { "warn", function() return label("AUC_ROW_NEEDS_PRICE", "Needs price") end },
     -- A bag row whose undercut would post under what a vendor pays: the lane passes it
     -- over and nothing is asked of the player here, so the quiet "skipped" mark.
@@ -526,8 +547,14 @@ end
 -- "needs price": its way past is the player's own figure (the editor offers the min
 -- price beside a typed one), which the warn tone asks for and "skipped" does not say.
 -- Where that min price is the vendor's (AHPost.lua steps.vendorOver) the row says where
--- it is worth more instead: "vendor it".
-local function rowBadgeKey(model, postingOff, running)
+-- it is worth more instead: "vendor it". `away`: the list is a preview away from the house.
+local function rowBadgeKey(model, postingOff, running, away)
+    -- A bag row whose post the game never confirmed is held, its Post greyed, until its
+    -- listing turns up or the house closes (surface.releaseUnknowns): it cannot post.
+    if model.source == "local" and type(UI.IsUnknownLatched) == "function"
+        and UI.IsUnknownLatched(model.taskUid) and ask("AHPostRetailOrForever") == true then
+        return "blocked"
+    end
     if model.pricing then return "checking" end
     -- A task list's row shown away from the house waits for the visit, as a bag row does,
     -- and says so in the bag row's word.
@@ -538,10 +565,22 @@ local function rowBadgeKey(model, postingOff, running)
         if postingOff then return postingOff == "paused" and "paused" or "blocked" end
         return tonumber(model.held.vendorCopper) ~= nil and "vendor" or "needs_price"
     end
-    -- A row not searched yet is "queued" only while a run of searches is under way.
+    -- A row not searched yet is "queued" only while a run of searches is under way. On
+    -- Retail and WoW Forever a row that draws a figure (queueProvider:figures) is not
+    -- "unsearched", which is for a row nothing prices: away from the house it is "priced",
+    -- and at the house, where no run will reach it, it says what does. The Classic clients
+    -- keep "unsearched" for it, as 0.94.4 drew it.
     local why = model.reason
     if model.state == "deferred" and not running
         and (why == "not_priced" or why == "budget_spent" or why == "scan_running") then
+        local live = type(model.live) == "table" and model.live or nil
+        local estimate = type(model.estimate) == "table" and model.estimate or nil
+        local unit = (live ~= nil and live.unitCopper) or (estimate ~= nil and estimate.unitCopper)
+        if (tonumber(unit) or 0) > 0 and ask("AHPostRetailOrForever") == true then
+            if away then return "priced" end
+            if why == "not_priced" then return "pick" end
+            return "deferred"
+        end
         return "unpriced"
     end
     -- `postingOff` is "paused" where the switch is the website's for this release.
@@ -645,33 +684,64 @@ local CAPTION = {
 -- read: with none read the head says how many are unchecked instead, and beside it while
 -- some still are. The listings that are the min buyout are counted where there are any,
 -- and those with no price at all in their rows' own word, after the rest. Every count
--- after the posted one stands only where it is more than none.
-local function postedText(posted, undercut, unchecked, lowest, unpriced)
+-- after the posted one stands only where it is more than none. The listings nothing compared
+-- are counted in the word the rows under the head say (`long`: "Not checked yet", where the
+-- status column holds it, surface.holdsNotChecked), else in the released "unchecked".
+TEXT.UNCHECKED_HEAD = {
+    plain = function(long, ...)
+        if long then
+            return BBB.FormatLabel("AUC_STATUS_POSTED_NOT_CHECKED_YET",
+                "%d posted · %d not checked yet", ...)
+        end
+        return BBB.FormatLabel("AUC_STATUS_POSTED_UNCHECKED", "%d posted · %d unchecked", ...)
+    end,
+    undercut = function(long, ...)
+        if long then
+            return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_NOT_CHECKED_YET",
+                "%d posted · %d undercut · %d not checked yet", ...)
+        end
+        return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_UNCHECKED",
+            "%d posted · %d undercut · %d unchecked", ...)
+    end,
+    lowest = function(long, ...)
+        if long then
+            return BBB.FormatLabel("AUC_STATUS_POSTED_LOWEST_NOT_CHECKED_YET",
+                "%d posted · %d lowest · %d not checked yet", ...)
+        end
+        return BBB.FormatLabel("AUC_STATUS_POSTED_LOWEST_UNCHECKED",
+            "%d posted · %d lowest · %d unchecked", ...)
+    end,
+    both = function(long, ...)
+        if long then
+            return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_LOWEST_NOT_CHECKED_YET",
+                "%d posted · %d undercut · %d lowest · %d not checked yet", ...)
+        end
+        return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_LOWEST_UNCHECKED",
+            "%d posted · %d undercut · %d lowest · %d unchecked", ...)
+    end,
+}
+
+local function postedText(posted, undercut, unchecked, lowest, unpriced, long)
     lowest, unpriced = lowest or 0, unpriced or 0
     if unpriced > 0 then
         local noPrice = BBB.FormatLabel("AUC_STATUS_NO_PRICE", "%d no price", unpriced)
         local rest
         if unchecked + unpriced < posted then
-            rest = postedText(posted, undercut, unchecked, lowest)
+            rest = postedText(posted, undercut, unchecked, lowest, 0, long)
         elseif unchecked > 0 then
-            rest = BBB.FormatLabel("AUC_STATUS_POSTED_UNCHECKED", "%d posted · %d unchecked",
-                posted, unchecked)
+            rest = TEXT.UNCHECKED_HEAD.plain(long, posted, unchecked)
         else
             rest = BBB.FormatLabel("AUC_STATUS_POSTED", "%d posted", posted)
         end
         return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", rest, noPrice)
     end
     if unchecked > 0 and unchecked >= posted then
-        return BBB.FormatLabel("AUC_STATUS_POSTED_UNCHECKED", "%d posted · %d unchecked",
-            posted, unchecked)
+        return TEXT.UNCHECKED_HEAD.plain(long, posted, unchecked)
     elseif lowest > 0 and unchecked > 0 then
         if undercut == 0 then
-            return BBB.FormatLabel("AUC_STATUS_POSTED_LOWEST_UNCHECKED",
-                "%d posted · %d lowest · %d unchecked", posted, lowest, unchecked)
+            return TEXT.UNCHECKED_HEAD.lowest(long, posted, lowest, unchecked)
         end
-        return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_LOWEST_UNCHECKED",
-            "%d posted · %d undercut · %d lowest · %d unchecked", posted, undercut, lowest,
-            unchecked)
+        return TEXT.UNCHECKED_HEAD.both(long, posted, undercut, lowest, unchecked)
     elseif lowest > 0 then
         if undercut == 0 then
             return BBB.FormatLabel("AUC_STATUS_POSTED_LOWEST", "%d posted · %d lowest",
@@ -680,12 +750,8 @@ local function postedText(posted, undercut, unchecked, lowest, unpriced)
         return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_LOWEST",
             "%d posted · %d undercut · %d lowest", posted, undercut, lowest)
     elseif unchecked > 0 then
-        if undercut == 0 then
-            return BBB.FormatLabel("AUC_STATUS_POSTED_UNCHECKED", "%d posted · %d unchecked",
-                posted, unchecked)
-        end
-        return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_UNCHECKED",
-            "%d posted · %d undercut · %d unchecked", posted, undercut, unchecked)
+        if undercut == 0 then return TEXT.UNCHECKED_HEAD.plain(long, posted, unchecked) end
+        return TEXT.UNCHECKED_HEAD.undercut(long, posted, undercut, unchecked)
     elseif undercut == 0 then
         return BBB.FormatLabel("AUC_STATUS_POSTED", "%d posted", posted)
     end
@@ -693,19 +759,47 @@ local function postedText(posted, undercut, unchecked, lowest, unpriced)
         posted, undercut)
 end
 
--- Rows not searched yet are counted where any are, so a list of them never reads as
--- "0 ready" with every row accounted for nowhere; a blocked count of none is left out.
-local function queueText(ready, blocked, unpriced)
-    if (unpriced or 0) > 0 and blocked > 0 then
-        return BBB.FormatLabel("AUC_STATUS_QUEUE_UNSEARCHED_BLOCKED",
+-- The head's counts after ready, unsearched and blocked: each the badge key (rowBadgeKey)
+-- whose rows it counts, and its phrase.
+TEXT.QUEUE_COUNTS = {
+    { "needs_price", function(n)
+        if n == 1 then
+            return BBB.FormatLabel("AUC_STATUS_NEEDS_PRICE_ONE", "%d needs price", n)
+        end
+        return BBB.FormatLabel("AUC_STATUS_NEEDS_PRICE", "%d need price", n)
+    end },
+    { "vendor", function(n) return BBB.FormatLabel("AUC_STATUS_TO_VENDOR", "%d to vendor", n) end },
+    { "pick", function(n) return BBB.FormatLabel("AUC_STATUS_TO_PRICE", "%d to price", n) end },
+    { "deferred", function(n) return BBB.FormatLabel("AUC_STATUS_QUEUED", "%d queued", n) end },
+    { "checking", function(n) return BBB.FormatLabel("AUC_STATUS_CHECKING", "%d checking", n) end },
+    { "skipped", function(n) return BBB.FormatLabel("AUC_STATUS_SKIPPED", "%d skipped", n) end },
+    { "done", function(n) return BBB.FormatLabel("AUC_STATUS_LISTED", "%d listed", n) end },
+    { "paused", function(n) return BBB.FormatLabel("AUC_STATUS_PAUSED", "%d paused", n) end },
+}
+
+-- Every row the head lists is counted once, under the word its badge says (`tally`, by
+-- badge key), so the counts sum to the rows. Ready leads, and rows not searched yet are
+-- counted where any are, so a list of them never reads as "0 ready" with every row
+-- accounted for nowhere; every other count of none is left out.
+local function queueText(tally)
+    local ready, blocked, unpriced = tally.ready or 0, tally.blocked or 0, tally.unpriced or 0
+    local text
+    if unpriced > 0 and blocked > 0 then
+        text = BBB.FormatLabel("AUC_STATUS_QUEUE_UNSEARCHED_BLOCKED",
             "%d ready · %d unsearched · %d blocked", ready, unpriced, blocked)
-    elseif (unpriced or 0) > 0 then
-        return BBB.FormatLabel("AUC_STATUS_QUEUE_UNSEARCHED", "%d ready · %d unsearched",
+    elseif unpriced > 0 then
+        text = BBB.FormatLabel("AUC_STATUS_QUEUE_UNSEARCHED", "%d ready · %d unsearched",
             ready, unpriced)
     elseif blocked > 0 then
-        return BBB.FormatLabel("AUC_STATUS_QUEUE", "%d ready · %d blocked", ready, blocked)
+        text = BBB.FormatLabel("AUC_STATUS_QUEUE", "%d ready · %d blocked", ready, blocked)
+    else
+        text = BBB.FormatLabel("AUC_STATUS_READY", "%d ready", ready)
     end
-    return BBB.FormatLabel("AUC_STATUS_READY", "%d ready", ready)
+    for _, part in ipairs(TEXT.QUEUE_COUNTS) do
+        local count = tally[part[1]] or 0
+        if count > 0 then text = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", text, part[2](count)) end
+    end
+    return text
 end
 
 local function pricedText(done, total)
@@ -743,7 +837,7 @@ function TEXT.buildTip()
     local spent, _, remaining = ask("WorkflowSearchBudget")
     if type(spent) == "number" and remaining == nil then
         return BBB.FormatLabel("AUC_CHECK_PRICES_TIP_PLAIN",
-            "Checks up to %d not checked in the last few minutes.",
+            "Checks up to %d of the items not checked in the last few minutes.",
             math.max(0, math.floor(tonumber(BBB.AH_QUEUE_BUILD_MAX_ITEMS) or 40)))
     end
     return label("AUC_CHECK_PRICES_TIP",
@@ -793,13 +887,14 @@ end
 -- second answer is the seconds until the words move (ageStep), so a shown list repaints
 -- them then (armAgeTick), nil where they do not move. With `wide` (surface.wideAges) each
 -- age producer here answers its words at the widest age it can say instead, for a layout
--- decision, and no tick.
-local function quoteAge(quote, figure, wide)
-    local ok, text = pcall(BBB.PriceAgeText, BBB, quote, figure, true)
+-- decision, and no tick. `bare`: the sentence without its verb ("59 m ago"), for a line that
+-- names its source before it.
+local function quoteAge(quote, figure, wide, bare)
+    local ok, text = pcall(BBB.PriceAgeText, BBB, quote, figure, true, bare == true)
     if not ok or type(text) ~= "string" or text == "" then
         return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), nil
     end
-    if wide ~= nil then return wide.quote(quote, figure, text), nil end
+    if wide ~= nil then return wide.quote(quote, figure, text, bare), nil end
     local market = figure == "market"
     local source = market and quote.marketSource or quote.source
     local at = tonumber(market and quote.marketAsOf or quote.asOf)
@@ -845,42 +940,85 @@ local function sourceLine(name, asOf, wide)
     return nil
 end
 
+-- A bags row under its min price that the player can still price (it wears Needs price):
+-- the figure that fell under the min price, what it is ("buyout", the min buyout a delivery
+-- holds before any search; "live", the lowest listing a search read) and the quote or the
+-- reading it came from. Nil for any other row, a row a vendor pays more for or whose min
+-- price stands over its max, and on the Classic clients, which keep their dashes.
+local function underFloorFigure(model)
+    if type(model) ~= "table" then return nil end
+    local figure, kind, from = nil, nil, nil
+    if model.state == "deferred" and type(model.held) == "table" then
+        if tonumber(model.held.vendorCopper) ~= nil then return nil end
+        figure, kind, from = tonumber(model.held.lowestCopper), "buyout", model.held.quote
+    elseif model.state == "skipped" and model.reason == BBB.AH_SKIP_REASON_BELOW_MIN
+        and model.source == "local" and type(model.skip) == "table" then
+        local skip = model.skip
+        if tonumber(skip.vendorCopper) ~= nil or tonumber(skip.maxCopper) ~= nil then return nil end
+        figure, kind, from = tonumber(skip.lowestCopper), "live", skip
+    end
+    if figure == nil or figure <= 0 or ask("AHPostRetailOrForever") ~= true then return nil end
+    return figure, kind, from
+end
+
 -- The figure a row shows and the line naming its source and age: LIVE first, then the
 -- ESTIMATE (re-read through the quote at every call), then nothing; a plan's own figure
 -- names its legend entry. The second answer is the seconds until the words move
--- (ageStep), or nil; the third the line's SHORTER form (the estimate's own age sentence,
--- still whole) for a cell too narrow for the line (queueProvider:bind). `wide`: every age
--- at its widest (quoteAge).
+-- (ageStep), or nil; the third the line's SHORTER form (the source with a bare age on
+-- Retail and WoW Forever, the estimate's own age sentence elsewhere) for a cell too narrow
+-- for the line (queueProvider:bind); the fifth, where a row has one, a shorter form still.
+-- `wide`: every age at its widest (quoteAge).
 local function figureSource(model, wide)
     if type(model) ~= "table" then return nil end
-    -- A row skipped under the player's min price shows NO figure (the estimate it
-    -- carries is a price no press posts), so its line says why instead. Its focused
-    -- line names the reading's lowest listing and that reading's age where the lane
-    -- says it (rowStateText), so the age moves as a live one does.
+    -- A row under the player's min price never shows the estimate it carries (a price no
+    -- press posts), so its line says why. Its focused line names the reading's lowest
+    -- listing and that reading's age where the lane says it (rowStateText), so the age
+    -- moves as a live one does.
+    local under, silver, step = false, false, nil
     if model.state == "skipped" and model.reason == BBB.AH_SKIP_REASON_BELOW_MIN then
         local skip = type(model.skip) == "table" and model.skip or nil
-        local tick = nil
         if skip ~= nil and tonumber(skip.ageSeconds) ~= nil then
-            tick = select(2, ageWords(skip.ageSeconds))
+            step = select(2, ageWords(skip.ageSeconds))
         end
         -- The lane names a max price only where the house's grain put the min price
         -- over it.
         if skip ~= nil and tonumber(skip.maxCopper) ~= nil then
-            return label("AUC_SOURCE_OVER_MAX", "min price over your max"), tick
+            return label("AUC_SOURCE_OVER_MAX", "min price over your max"), step
         end
         if skip ~= nil and tonumber(skip.vendorCopper) ~= nil then
-            return TEXT.vendorMore(skip.lowestCopper, skip.vendorCopper), tick
+            return TEXT.vendorMore(skip.lowestCopper, skip.vendorCopper), step
         end
-        if skip ~= nil and skip.vendorSilver then return TEXT.belowVendorSilver(), tick end
-        return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
-    end
-    if model.state == "deferred" and type(model.held) == "table" then
-        local tick = select(2, quoteAge(model.held.quote))
+        under, silver = true, skip ~= nil and skip.vendorSilver and true or false
+    elseif model.state == "deferred" and type(model.held) == "table" then
+        step = select(2, quoteAge(model.held.quote))
         if tonumber(model.held.vendorCopper) ~= nil then
-            return TEXT.vendorMore(model.held.lowestCopper, model.held.vendorCopper), tick
+            return TEXT.vendorMore(model.held.lowestCopper, model.held.vendorCopper), step
         end
-        if model.held.vendorSilver then return TEXT.belowVendorSilver(), tick end
-        return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
+        under, silver = true, model.held.vendorSilver and true or false
+    end
+    if under then
+        local why = silver and TEXT.belowVendorSilver()
+            or label("AUC_SOURCE_BELOW_FLOOR", "under your min price")
+        -- Where the row shows the figure that fell under (underFloorFigure), the line names
+        -- that figure's source and age before why, and its shorter form keeps the source.
+        local figure, kind, from = underFloorFigure(model)
+        if figure == nil then return why, step end
+        local short = why
+        if not silver then
+            short = kind == "buyout"
+                and label("AUC_SOURCE_BUYOUT_UNDER_MIN", "min buyout under your min price")
+                or label("AUC_SOURCE_LIVE_UNDER_MIN", "lowest listing under your min price")
+        end
+        -- The fifth answer, why alone, is the form a cell narrower than that falls to.
+        local shortest = short ~= why and why or nil
+        if kind == "buyout" then
+            return metaText(BBB.FormatLabel("AUC_SOURCE_BUYOUT_MATCH", "min buyout · %s",
+                (quoteAge(from, nil, wide))), why), step, short, nil, shortest
+        elseif tonumber(from.ageSeconds) ~= nil then
+            return metaText(BBB.FormatLabel("AUC_SOURCE_LIVE", "lowest listing · %s",
+                (ageWords(from.ageSeconds, wide))), why), step, short, nil, shortest
+        end
+        return short, step, short, nil, shortest
     end
     local live = type(model.live) == "table" and model.live or nil
     if live ~= nil and live.unitCopper ~= nil then
@@ -910,25 +1048,38 @@ local function figureSource(model, wide)
         local basis = estimate.basis
         if basis == "fixed" then return label("AUC_SOURCE_FIXED", "your price"), nil end
         if basis == "buyout" or basis == "ceiling" or basis == "market" or basis == "floor" then
-            local age, tick = quoteAge(estimate.quote, basis == "market" and "market" or nil,
-                wide)
-            if basis == "buyout" then
-                -- The min buyout LESS the undercut, which is what the figure is.
-                if tonumber(estimate.undercutCopper) == 0 then
-                    return BBB.FormatLabel("AUC_SOURCE_BUYOUT_MATCH", "min buyout · %s", age),
-                        tick, age
+            local figure = basis == "market" and "market" or nil
+            local age, tick = quoteAge(estimate.quote, figure, wide)
+            local function said(when)
+                if basis == "buyout" then
+                    -- The player's own listing, which readies nothing (AHPost.lua
+                    -- steps.ownEstimate): named as theirs, so a row Queued over it says why.
+                    if estimate.own then
+                        return BBB.FormatLabel("AUC_SOURCE_LIVE_OWN", "your listing · %s", when)
+                    end
+                    -- The min buyout LESS the undercut, which is what the figure is.
+                    if tonumber(estimate.undercutCopper) == 0 then
+                        return BBB.FormatLabel("AUC_SOURCE_BUYOUT_MATCH", "min buyout · %s", when)
+                    end
+                    return BBB.FormatLabel("AUC_SOURCE_BUYOUT", "undercut min buyout · %s", when)
+                elseif (basis == "ceiling" or basis == "floor") and estimate.vendorHeld then
+                    return TEXT.vendorCell(estimate.vendorHeld, when)
+                elseif basis == "ceiling" then
+                    return BBB.FormatLabel("AUC_SOURCE_CEILING", "your max price · %s", when)
+                elseif basis == "floor" then
+                    return metaText(TEXT.floorHeld(), when)
                 end
-                return BBB.FormatLabel("AUC_SOURCE_BUYOUT", "undercut min buyout · %s", age),
-                    tick, age
-            elseif (basis == "ceiling" or basis == "floor") and estimate.vendorHeld then
-                return TEXT.vendorCell(estimate.vendorHeld, age), tick, age
-            elseif basis == "ceiling" then
-                return BBB.FormatLabel("AUC_SOURCE_CEILING", "your max price · %s", age),
-                    tick, age
-            elseif basis == "floor" then
-                return metaText(TEXT.floorHeld(), age), tick, age
+                return BBB.FormatLabel("AUC_SOURCE_MARKET", "market value · %s", when)
             end
-            return BBB.FormatLabel("AUC_SOURCE_MARKET", "market value · %s", age), tick, age
+            -- The shorter form a narrow cell falls to keeps the source and drops the verb
+            -- ("min buyout · 59 m ago"): the age alone named no source. The age alone stays
+            -- the last resort, and a task list's mark still rides beside it (Retail and WoW
+            -- Forever; the Classic lists keep the age alone).
+            if ask("AHPostRetailOrForever") == true then
+                return said(age), tick, said((quoteAge(estimate.quote, figure, wide, true))),
+                    age, age
+            end
+            return said(age), tick, age
         end
         if basis == "last" then
             local age, tick = sinceWords(estimate.at, wide)
@@ -1029,6 +1180,25 @@ function surface.coins(copper)
         text = UI.CompactMoney(text, size, nil, surface.tightMoney) or text
     end
     return text
+end
+
+-- The min price of a bags row the list says is under it (figureSource), for the row's hover;
+-- nil for any other row, one whose words name the vendor's price, and on the Classic clients.
+function surface.underMinCopper(model)
+    if type(model) ~= "table" or model.source ~= "local" or ask("AHPostRetailOrForever") ~= true then
+        return nil
+    end
+    local from = nil
+    if model.state == "skipped" and model.reason == BBB.AH_SKIP_REASON_BELOW_MIN then
+        from = model.skip
+    elseif model.state == "deferred" then
+        from = model.held
+    end
+    if type(from) ~= "table" or from.vendorSilver or tonumber(from.vendorCopper) ~= nil
+        or tonumber(from.maxCopper) ~= nil then
+        return nil
+    end
+    return tonumber(from.minCopper)
 end
 
 -- The money form pane 2 draws in: its queue list and the bar under it take the compact
@@ -1368,9 +1538,29 @@ function surface.liveWord(unitCopper, lowestCopper, margin)
     return "lowest"
 end
 
+-- Whether the bait rule in force could pass `quote`'s held figure under a listing at `unit`
+-- (BaitListing.lua): asked of a unit at the figure under ten times as many at the lower of
+-- the listing's own price and the item's market value, where the depth stands. One figure
+-- cannot tell such a bait from a fall; the cancel scan reads the ladder and may pass it.
+function surface.heldMayBeBait(figure, unit, quote)
+    figure, unit = tonumber(figure), tonumber(unit)
+    local market = type(quote) == "table" and tonumber(quote.market) or nil
+    local wall = (market ~= nil and unit ~= nil and market < unit) and market or unit
+    if figure == nil or wall == nil or figure >= wall then return false end
+    local ratio = tonumber(BBB.BAIT_WALL_RATIO) or 10
+    -- A version's own row counts pieces of gear, one to a listing: fewer than a run and ten
+    -- times it over is no bait.
+    local listed = type(quote) == "table" and quote.variantExact == true
+        and tonumber(quote.auctions) or nil
+    if listed ~= nil and listed < ratio + 1 then return false end
+    return type(ask("BaitOfLevels", { { unit = figure, units = 1 },
+        { unit = wall, units = ratio } })) == "table"
+end
+
 -- What the held prices say of each listing of this owned read, keyed by the read's own row:
 -- `{ verdict, lowestCopper, quote, at }`, the verdict `undercut` (any cheaper figure, as
--- the local cancel scan reads one here: AHCancel.lua localThreshold) or `lowest`; `stale`
+-- the local cancel scan reads one here: AHCancel.lua localThreshold, unless the bait rule
+-- could pass it under that listing: surface.heldMayBeBait) or `lowest`; `stale`
 -- (a figure too old to judge by); `own` (a listing dearer than the player's own cheapest,
 -- which the figure may be); or `none` (nothing priced for exactly that item or version). A
 -- version is judged against the player's cheapest listing of that version, sold ones
@@ -1446,6 +1636,9 @@ function surface.heldVerdicts(rows)
             elseif verdict == "lowest" then
                 said = ask("PriceQuoteHeldVerdict", quote, row.unitCopper, 0)
                 if said == "undercut" then said = "own" end
+            elseif verdict == "undercut"
+                and surface.heldMayBeBait(figure, row.unitCopper, quote) then
+                said = nil
             end
             if said ~= nil and read == nil then
                 out[row] = { verdict = said, lowestCopper = figure, quote = quote, at = at }
@@ -1497,8 +1690,47 @@ local function ownStatus(row, verdicts)
     return "unknown", false
 end
 
+-- ONE ORDER OF THE LISTINGS FOR THE VISIT (Retail and WoW Forever; decision 70, G2). The house
+-- lists sales first, which pushed live listings out of view. The visit's first read puts what
+-- is still up before what sold, each in the house's order; after that a listing keeps its
+-- place, one that sells included, and one posted later joins the end of those first read as
+-- up. A listing with no auction id leaves the house's order.
+surface.myOrder = { visit = nil, rank = {}, up = 0, sold = 0 }
+
+function surface.orderMine(snapshot, models)
+    if snapshot.visit == nil or not surface.filterOffered() then return models end
+    for _, model in ipairs(models) do
+        if model.auctionId == nil then return models end
+    end
+    local order = surface.myOrder
+    if order.visit ~= snapshot.visit then
+        order.visit, order.rank, order.up, order.sold = snapshot.visit, {}, 0, 0
+    end
+    local place = {}
+    for index, model in ipairs(models) do
+        local id = model.auctionId
+        if order.rank[id] == nil then
+            if model.status == "sold" then
+                order.sold = order.sold + 1
+                order.rank[id] = { 2, order.sold }
+            else
+                order.up = order.up + 1
+                order.rank[id] = { 1, order.up }
+            end
+        end
+        place[model] = index
+    end
+    table.sort(models, function(a, b)
+        local ra, rb = order.rank[a.auctionId], order.rank[b.auctionId]
+        if ra[1] ~= rb[1] then return ra[1] < rb[1] end
+        if ra[2] ~= rb[2] then return ra[2] < rb[2] end
+        return place[a] < place[b]
+    end)
+    return models
+end
+
 -- The player's own listings, as a table of fresh row models over the live owned
--- read.
+-- read, in the visit's one order (surface.orderMine).
 function BBB:MyAuctionRowModels()
     local snapshot = ask("AHOwnedSnapshot")
     if type(snapshot) ~= "table" or type(snapshot.rows) ~= "table" then return {} end
@@ -1521,6 +1753,8 @@ function BBB:MyAuctionRowModels()
         end
         out[index] = {
             index = row.index,
+            -- The house's own name for the listing, which the visit's order keeps it by.
+            auctionId = row.auctionId,
             itemId = row.itemId,
             -- The listing's own link, which names its version, and its item key's suffix,
             -- which names it where the link does not.
@@ -1543,7 +1777,7 @@ function BBB:MyAuctionRowModels()
             held = heldFor,
         }
     end
-    return out
+    return surface.orderMine(snapshot, out)
 end
 
 --- Pane 1's own state: the auction house being open and this visit's read having
@@ -2187,7 +2421,8 @@ function myProvider:bind(row, index)
         local badge = OWN_STATUS_BADGE[model.status] or OWN_STATUS_BADGE.unknown
         local tone, word = badge[1], badge[2]
         -- A held Lowest is the prices' word, not a check's: the quiet tone. Either kind
-        -- carries the age of its evidence where the column holds both.
+        -- carries the age of its evidence where the column holds both, and says what that
+        -- age is of where it holds that too.
         if model.status == "lowest" and (model.held ~= nil or model.checkedAt ~= nil) then
             if model.held ~= nil then tone = "muted" end
             local memo = self.memo[index]
@@ -2195,24 +2430,43 @@ function myProvider:bind(row, index)
             if aged ~= nil then
                 local width = widthOf(cells.status)
                 if row._heldWord ~= aged or row._heldWidth ~= width then
-                    cells.status:SetState(tone, aged)
                     local room = width - (tonumber(UI.BADGE_GLYPH_SLOT) or 0) - themeSpace("xs", 2)
+                    local long = memo.heldLongFn
                     row._heldWord, row._heldWidth = aged, width
-                    row._heldFits = cells.status.text ~= nil
-                        and UI.TextWidth(cells.status.text, 0) <= room + 0.5
+                    row._heldPick = (surface.badgeHolds(cells.status, tone, long, room) and long)
+                        or (surface.badgeHolds(cells.status, tone, aged, room) and aged) or nil
                 end
-                if row._heldFits then word = aged end
+                if row._heldPick then word = row._heldPick end
             end
+        end
+        -- "Not checked yet" where the cell holds it whole, else the released word.
+        local long = badge == OWN_STATUS_BADGE.unknown and surface.notCheckedFn() or nil
+        if long ~= nil then
+            local width = widthOf(cells.status)
+            if row._uncheckedWidth ~= width then
+                row._uncheckedWidth = width
+                row._uncheckedLong = surface.holdsNotChecked(width, cells.status, tone)
+            end
+            if row._uncheckedLong then word = long end
         end
         cells.status:SetState(tone, word)
     end
 end
 
--- A listing the held prices judged names the figure, its source and its age.
+-- A listing the held prices judged names the figure, its source and its age; a checked
+-- Lowest says how old its check is, for a Status column too narrow for the age.
 function myProvider:hoverLines(_, index, write)
     local model = self.rows[index]
     local held = type(model) == "table" and model.held or nil
-    if type(held) ~= "table" then return end
+    if type(held) ~= "table" then
+        local at = type(model) == "table" and model.status == "lowest" and model.checkedAt or nil
+        local now = type(at) == "number" and ask("ServerNow") or nil
+        if type(now) == "number" and now >= at then
+            write:Text(BBB.FormatLabel("AUC_OWNED_LOWEST_UPDATED", "Lowest · updated %s",
+                (ageWords(now - at))))
+        end
+        return
+    end
     if held.live then
         local now = ask("ServerNow")
         if type(now) ~= "number" then return end
@@ -2237,9 +2491,22 @@ end
 
 surface.HELD_WORDS = { undercut = true, near = true, lowest = true }
 
+-- Lowest with an age of `seconds`, in the surface's one spelling of an age ("Lowest · 18 m
+-- ago"): a bare "18 m" one column from the time left read as a second time left. `updated`:
+-- the form that says what the age is of ("Lowest · updated 18 m ago"). nil under a minute.
+function surface.lowestAgedText(seconds, updated)
+    if BBB.AgeSpanText(seconds) == nil then return nil end
+    local ago = BBB.AgeAgoText(seconds)
+    if ago == nil then return nil end
+    if updated then
+        return BBB.FormatLabel("AUC_OWNED_LOWEST_UPDATED", "Lowest · updated %s", ago)
+    end
+    return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", OWN_STATUS_BADGE.lowest[2](), ago)
+end
+
 -- A Lowest's word with the age of the evidence it rests on (a held figure, the lane's
--- reading, or a check's own), and the seconds until that age reads otherwise; nil for any
--- other row and under a minute (the hover says a held one's).
+-- reading, or a check's own), the seconds until that age reads otherwise, and the form that
+-- says "updated"; nil for any other row and under a minute (the hover says a held one's).
 function surface.heldWordText(model)
     if model.status ~= "lowest" then return nil end
     local held = model.held
@@ -2248,10 +2515,50 @@ function surface.heldWordText(model)
     local now = ask("ServerNow")
     if type(now) ~= "number" or now < at then return nil end
     local age = math.floor(now - at)
-    local span = BBB.AgeSpanText(age)
-    if span == nil then return nil, ageStep(age, false) end
-    return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", OWN_STATUS_BADGE.lowest[2](), span),
-        ageStep(age, false)
+    return surface.lowestAgedText(age), ageStep(age, false), surface.lowestAgedText(age, true)
+end
+
+-- Owner decision 2's word for a listing nothing checked yet, on Retail and WoW Forever: nil
+-- elsewhere, where the released word stands alone.
+function surface.notCheckedWord() return label("AUC_OWNED_NOT_CHECKED_YET", "Not checked yet") end
+
+function surface.notCheckedFn()
+    if BBB.FIRST_OPEN ~= true then return nil end
+    return surface.notCheckedWord
+end
+
+-- The status words the window's and the pane's lists are sized for: "Not checked yet" beside
+-- the released ones, which those lists hold beside every column. The dock's column is sized for
+-- the released words and widens only where the longer one costs it no column and no name
+-- (myCompactFor).
+function surface.ownWide()
+    local long = surface.notCheckedFn()
+    if long == nil then return OWN_STATUS_BADGE end
+    local wide = { notChecked = { "muted", long } }
+    for key, badge in pairs(OWN_STATUS_BADGE) do wide[key] = badge end
+    return wide
+end
+
+-- Whether `form` stands whole in a badge cell's `room` (the cell less its glyph), drawn in the
+-- cell's own face.
+function surface.badgeHolds(cell, tone, form, room)
+    if form == nil then return false end
+    cell:SetState(tone, form)
+    return cell.text ~= nil and UI.TextWidth(cell.text, 0) <= room + 0.5
+end
+
+-- Whether "Not checked yet" stands whole in a status cell `width` wide: a listing nothing
+-- checked says it there, else the released word, and the head over the list counts those
+-- listings in the same word. Measured in `cell`, or in the probe of the list's body face.
+function surface.holdsNotChecked(width, cell, tone)
+    local long = surface.notCheckedFn()
+    width = tonumber(width)
+    if long == nil or width == nil then return false end
+    local room = width - (tonumber(UI.BADGE_GLYPH_SLOT) or 0) - themeSpace("xs", 2)
+    if cell ~= nil then return surface.badgeHolds(cell, tone, long, room) end
+    if not probes.badge then return false end
+    probes.badge:SetResolver(long)
+    return UI.TextWidth(probes.badge, 0) <= room + 0.5
 end
 
 -- A listing or bag row's own name where its link, or else a WoW Forever listing's item
@@ -2325,12 +2632,14 @@ local function refillMy()
             end
             myProvider.cache:Set(index, "timeLeft", said)
         end
-        -- A held Lowest's word with its figure's age ("Lowest · 18 m"), one resolver per
-        -- text so the badge latches; the list repaints when the age next reads otherwise.
-        local text, step = surface.heldWordText(model)
-        if text ~= held.heldText then
-            held.heldText = text
+        -- A held Lowest's word with its figure's age ("Lowest · 18 m ago", and "Lowest · updated
+        -- 18 m ago" for a column with the room), one resolver per text so the badge latches; the
+        -- list repaints when the age next reads otherwise.
+        local text, step, long = surface.heldWordText(model)
+        if text ~= held.heldText or long ~= held.heldLongText then
+            held.heldText, held.heldLongText = text, long
             held.heldFn = text and function() return text end or nil
+            held.heldLongFn = long and function() return long end or nil
         end
         if step ~= nil and (ticking == nil or step < ticking) then ticking = step end
     end
@@ -2486,9 +2795,10 @@ function surface.wideAges()
     local wide, quotes = { ago = (surface.widestLine(ages)) }, {}
     -- A quote's sentence at each sample age: its source and its stamps' readability kept, so
     -- it says the form the quote says.
-    function wide.quote(quote, figure, text)
+    function wide.quote(quote, figure, text, bare)
+        bare = bare == true
         local now = math.floor(tonumber(ask("ServerNow")) or 0)
-        local key, stamps = { tostring(figure), tostring(quote.source),
+        local key, stamps = { tostring(bare), tostring(figure), tostring(quote.source),
             tostring(quote.marketSource), tostring(quote.rowSource),
             tostring(quote.fromScan == true), tostring(quote.peerFrom) }, {}
         for _, field in ipairs(surface.AGE_STAMPS) do
@@ -2504,7 +2814,7 @@ function surface.wideAges()
             for _, field in ipairs(surface.AGE_STAMPS) do
                 aged[field] = stamps[field] and (now - seconds) or quote[field]
             end
-            local ok, said = pcall(BBB.PriceAgeText, BBB, aged, figure, true)
+            local ok, said = pcall(BBB.PriceAgeText, BBB, aged, figure, true, bare)
             if ok and type(said) == "string" and said ~= "" then lines[#lines + 1] = said end
         end
         quotes[key] = #lines > 0 and (surface.widestLine(lines)) or text
@@ -2582,14 +2892,19 @@ end
 
 -- Pane 1's compact provider for the rows it holds now (surface.myFitProvider).
 function surface.myCompactFor(view)
-    local versions, held = false, false
+    local versions, held, unchecked = false, false, false
+    local long = surface.notCheckedFn()
     for _, model in ipairs(myProvider.rows) do
         if surface.versionName(model) ~= nil then versions = true end
         if model.status == "lowest" and (model.held ~= nil or model.checkedAt ~= nil) then
             held = true
         end
+        if long ~= nil and (OWN_STATUS_BADGE[model.status] or OWN_STATUS_BADGE.unknown)
+            == OWN_STATUS_BADGE.unknown then
+            unchecked = true
+        end
     end
-    if not (versions or held) or not probes.badge then return myCompactProvider end
+    if not (versions or held or unchecked) or not probes.badge then return myCompactProvider end
     local function measure(text)
         probes.badge:SetUntrusted(text)
         return UI.TextWidth(probes.badge, 0)
@@ -2606,21 +2921,44 @@ function surface.myCompactFor(view)
                 + (tonumber(UI.LIST_ICON_SIZE) or 16) + 2 * xs))
         end
     end
-    if held then
-        local aged = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", OWN_STATUS_BADGE.lowest[2](),
-            BBB.AgeSpanText(59 * 60) or "")
-        local need = math.ceil((tonumber(UI.BADGE_GLYPH_SLOT) or 12) + xs + measure(aged))
-        -- Never at the time left's cost: where it stands beside the item's floor, the
-        -- widened word must leave it standing.
-        local width, was = widthOf(view.myPane), status.width
-        local skip = nil
-        if declaredListWidth(surface.myFitProvider.columns) > width then
-            skip = { timeLeft = true }
-        end
-        status.width = need
-        if declaredListWidth(surface.myFitProvider.columns, skip) > width then
+    if held or unchecked then
+        -- Asked of the list's own layout (UI.ListShownFor): a wider word stands only where
+        -- every column shown beside the released words still shows, and the item keeps the
+        -- room its names need, or all it had beside the released words where that was less.
+        -- The form that says "updated" where that holds, else the age alone; and "Not checked
+        -- yet" where that holds, else the released word.
+        local was, list = status.width, view.myPane and view.myPane.list
+        local columns, glyph = surface.myFitProvider.columns, tonumber(UI.BADGE_GLYPH_SLOT) or 12
+        local ok, before, laid = pcall(UI.ListShownFor, list, columns)
+        local names = surface.nameNeed(myProvider.rows)
+        local function stands(wide)
+            if not (ok and type(before) == "table" and type(laid) == "table") then return false end
+            status.width = wide
+            local okAfter, after, widths = pcall(UI.ListShownFor, list, columns)
             status.width = was
+            if not (okAfter and type(after) == "table" and type(widths) == "table") then
+                return false
+            end
+            for key in pairs(before) do
+                if not after[key] then return false end
+            end
+            local room, had = tonumber(widths.item), tonumber(laid.item)
+            return room ~= nil and had ~= nil and room + 0.5 >= math.min(names, had)
         end
+        local width = was
+        for _, updated in ipairs(held and { true, false } or {}) do
+            local aged = surface.lowestAgedText(59 * 60, updated) or ""
+            local wide = math.max(was, math.ceil(glyph + xs + measure(aged)))
+            if stands(wide) then
+                width = wide
+                break
+            end
+        end
+        if unchecked then
+            local wide = math.max(width, math.ceil(glyph + xs + measure(long())))
+            if stands(wide) then width = wide end
+        end
+        status.width = width
     end
     return surface.myFitProvider
 end
@@ -2695,7 +3033,7 @@ local function sizeCountColumns()
             if need > column.width then column.width = need end
         end
     end
-    local rowWords, ownWords = badgeWidth(ROW_BADGE), badgeWidth(OWN_STATUS_BADGE)
+    local rowWords, ownWords = badgeWidth(ROW_BADGE), badgeWidth(surface.ownWide())
     -- Pane 1's status in the dock's column is its last column and holds what the badge
     -- draws, so the listing's name keeps the room; the window's queue ends on its State
     -- the same way.
@@ -2739,8 +3077,8 @@ for _, column in ipairs(QUEUE_COLUMNS) do QUEUE_CACHE_KEYS[#QUEUE_CACHE_KEYS + 1
 -- (sublineParts), the source line alone, the source cell's shorter forms, and the source
 -- cell's forms at the widest age (surface.wideAges).
 for _, key in ipairs({ "sub", "sub2", "sub3", "sub4", "sub5", "subSource", "sourceTag",
-    "source2", "source3", "sourceWide", "sourceTagWide", "source2Wide", "source3Wide", "sold",
-    "subNoSold" }) do
+    "source2", "source3", "source4", "sourceWide", "sourceTagWide", "source2Wide", "source3Wide",
+    "source4Wide", "sold", "subNoSold" }) do
     QUEUE_CACHE_KEYS[#QUEUE_CACHE_KEYS + 1] = { key = key }
 end
 
@@ -2764,6 +3102,8 @@ function surface.shortLead(model, tag)
         short = label("AUC_SUB_POSTING_PAUSED", "posting paused")
     elseif model.state == "deferred" and model.reason == "budget_spent" then
         short = label("AUC_SUB_NO_SEARCHES", "no searches left")
+    elseif underFloorFigure(model) ~= nil then
+        short = select(3, figureSource(model))
     end
     if short == nil then return nil end
     if tag ~= nil and tag ~= "" then return metaText(tag, short) end
@@ -2772,10 +3112,14 @@ end
 
 -- And the legacy list's Price from cell's, in the order it gives words up. A task-list
 -- row keeps its mark while its age still stands beside it (the words for what the figure
--- was measured off go first), then the line without the mark; every row ends on an
--- estimate's own age sentence (figureSource's shorter form).
-surface.SOURCE_SHORTER = { "sourceTag", "source2", "source3" }
-surface.SOURCE_SHORTER_WIDE = { "sourceTagWide", "source2Wide", "source3Wide" }
+-- was measured off go first), then the line without the mark; an estimate's line then keeps
+-- its source with a bare age ("min buyout · 59 m ago", Retail and WoW Forever) and ends on
+-- its own age sentence; a row under its min price that shows the figure keeps its source
+-- beside why, then why alone. The pane's names give up their heads before a line gives up
+-- its source (SOURCE_KEEP_WIDE, surface.paneSet).
+surface.SOURCE_SHORTER = { "sourceTag", "source2", "source3", "source4" }
+surface.SOURCE_SHORTER_WIDE = { "sourceTagWide", "source2Wide", "source3Wide", "source4Wide" }
+surface.SOURCE_KEEP_WIDE = { "sourceTagWide", "source2Wide", "source3Wide" }
 
 local function newQueueCache()
     if type(UI.RowCache) ~= "function" then return nil end
@@ -2818,6 +3162,12 @@ function queueProvider:idFor(index)
     return row and row.taskUid or nil
 end
 
+-- The badge a queue row wears (rowBadgeKey's word in ROW_BADGE).
+function surface.rowBadge(model)
+    local key = rowBadgeKey(model, surface.postingOff, surface.queueRunning, surface.away)
+    return ROW_BADGE[key] or ROW_BADGE.deferred
+end
+
 function queueProvider:bind(row, index)
     local cells = row.cells
     local model = self.rows[index]
@@ -2855,8 +3205,7 @@ function queueProvider:bind(row, index)
         end
     end
     if cells.state ~= nil and type(cells.state.SetState) == "function" then
-        local badge = ROW_BADGE[rowBadgeKey(model, surface.postingOff, surface.queueRunning)]
-            or ROW_BADGE.deferred
+        local badge = surface.rowBadge(model)
         -- The third entry names the kit status whose mark the word wears.
         cells.state:SetState(badge[1], badge[2], nil, badge[3])
     end
@@ -2958,6 +3307,10 @@ surface.pane.source.sample = function(measure)
 end
 surface.pane.sourceFloor = function(measure)
     return surface.paneWidest("sourceWide", measure, surface.SOURCE_SHORTER_WIDE)
+end
+-- Its floor while every row still names its figure's source (surface.SOURCE_KEEP_WIDE).
+surface.pane.sourceKeep = function(measure)
+    return surface.paneWidest("sourceWide", measure, surface.SOURCE_KEEP_WIDE)
 end
 surface.pane.source.floorSample = surface.pane.sourceFloor
 surface.pane.provider = setmetatable({ columns = surface.pane.columns },
@@ -3202,10 +3555,11 @@ end
 -- The pane's provider for the rows it holds now: the item's floor raised toward the
 -- widest name. A NAME FIRST TAKES WHAT LEAVES EVERY PRICE FROM LINE WHOLE (a figure names
 -- its source and age, as the separate window's line under a row does); short of that, what
--- Price from's shorter lines leave it, cut no further than its version's words beside the
--- head's least; short of that, In bags drops and the name has what that leaves, down to the
--- column's floor. Every other column stands until then, Total right of Unit. Answers the
--- provider and whether every name stands whole beside every column.
+-- Price from's shorter lines leave it while each still names its source, then what its
+-- shortest lines leave it, cut no further than its version's words beside the head's least;
+-- short of that, In bags drops and the name has what that leaves, down to the column's
+-- floor. Every other column stands until then, Total right of Unit. Answers the provider
+-- and whether every name stands whole beside every column.
 --
 -- A HOLD NEVER COSTS A COLUMN: where the held measures would drop a column the live ones
 -- keep, the hold gives up what cost it: for In bags only the names' room, and only where that
@@ -3386,12 +3740,26 @@ function surface.paneSet(width, hold)
     item.min = 1
     pane.source.floorSample = nil
     local whole = surface.paneRoom(width, 0)
-    pane.source.floorSample = pane.sourceFloor
+    -- Asked of a copy of the held measures: the name is given the room the floor the list
+    -- lays leaves it, and a floor the set may not take raises none the hold keeps.
+    local scratch = nil
+    if measures ~= nil then
+        scratch = {}
+        for slot, value in pairs(measures) do scratch[slot] = value end
+    end
+    pane.source.floorSample, pane.source.hold = pane.sourceKeep, scratch
+    local kept = surface.paneRoom(width, 0)
+    pane.source.floorSample, pane.source.hold = pane.sourceFloor, measures
     local room = surface.paneRoom(width, 0)
     local keep = math.max(base, math.min(need, keepNeed))
     if whole ~= nil and whole >= need then
         item.min = need
         return true
+    elseif kept ~= nil and kept >= keep then
+        -- Every line keeps its source while a name can still keep its version's words.
+        pane.source.floorSample = pane.sourceKeep
+        item.min = math.min(need, kept)
+        return kept >= need
     elseif room ~= nil and room >= keep then
         if keepNeed < need and room < need and (surface.paneRoom(width, 1) or 0) >= need then
             item.min = need
@@ -3411,9 +3779,11 @@ end
 function surface.paneQueueFor(view)
     local provider, whole = surface.paneBaseFor(view)
     local pane, columns = surface.pane, surface.pane.columns
+    local list = view.queuePane and view.queuePane.list
+    local width = tonumber(call(list, "LaidWidth")) or widthOf(list)
+    -- Worked out before the list had a width: surface.paneRefit works it out again once it has.
+    view.paneUnlaid = width <= 0 or nil
     if surface.soldShown() then
-        local list = view.queuePane and view.queuePane.list
-        local width = tonumber(call(list, "LaidWidth")) or widthOf(list)
         local stands = surface.soldDecided("pane", width, function()
             return whole and surface.soldFitsWhole(pane.columns, function()
                 return surface.soldFits(pane.columns, surface.sold.pane, width, 0, pane.item.min)
@@ -3488,20 +3858,20 @@ function surface.myPaneFor(view)
         end
     end
     if held and probes.badge then
-        local widest = 0
-        for _, seconds in ipairs({ 59 * 60, 23 * 3600, 6 * 86400 }) do
-            probes.badge:SetUntrusted(BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s",
-                OWN_STATUS_BADGE.lowest[2](), BBB.AgeSpanText(seconds) or ""))
-            widest = math.max(widest, UI.TextWidth(probes.badge, 0))
-        end
-        local need = math.ceil((tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
-            + widest)
-        if need > status.width then
-            local was = status.width
-            status.width = need
-            if width <= 0 or declaredListWidth(own.columns) - base + name > width then
-                status.width = was
+        -- The form that says "updated" where the room holds it, else the age alone.
+        local was = status.width
+        for _, updated in ipairs({ true, false }) do
+            local widest = 0
+            for _, seconds in ipairs({ 59 * 60, 23 * 3600, 6 * 86400 }) do
+                probes.badge:SetUntrusted(surface.lowestAgedText(seconds, updated) or "")
+                widest = math.max(widest, UI.TextWidth(probes.badge, 0))
             end
+            local need = math.ceil((tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
+                + widest)
+            if need <= was then break end
+            status.width = need
+            if width > 0 and declaredListWidth(own.columns) - base + name <= width then break end
+            status.width = was
         end
     end
     -- The item's share starts at its widest name wherever the others' least leaves it, so
@@ -3527,9 +3897,13 @@ function queueProvider:hoverLines(_, index, write)
     -- A row the lock refuses for another locked stack keeps its sentence; the way past it is here.
     local model = self.rows[index]
     if type(model) == "table" and model.state == "blocked" and model.reason == "player_locked"
-        and model.sentence == label("ITEM_LOCK_OTHER_STACK", "A stack of this is locked.") then
+        and model.sentence == label("ITEM_LOCK_OTHER_STACK",
+            "Another stack is locked.") then
         write:Text(label("ITEM_LOCK_OTHER_STACK_TIP", "Bank the locked stack to post the rest."))
     end
+    -- A row under the player's min price names it here, never in the list.
+    local min = surface.underMinCopper(model)
+    if min ~= nil then write:Pair(label("AUC_RULES_FLOOR", "Min price"), surface.coins(min)) end
     if surface.soldListed(self) then return end
     if ask("Preference", "tooltip") == true then return end
     local text = surface.soldCell(self.rows[index], true)
@@ -3539,7 +3913,11 @@ end
 -- The unit and total a row's money cells render: the live figure where the row has
 -- one, else the estimate, else nothing.
 function queueProvider:figures(model)
-    -- A row skipped under the player's min price carries the estimate it measured, a
+    -- A bags row the player can still price under their min price shows the figure that
+    -- fell under it, which its Price from line names, and no total: nothing posts at it.
+    local under = underFloorFigure(model)
+    if under ~= nil then return under, nil end
+    -- Any other row skipped under its min price carries the estimate it measured, a
     -- price no press would post: its cells stay empty (figureSource says why).
     if model.state == "skipped" and model.reason == BBB.AH_SKIP_REASON_BELOW_MIN then
         return nil, nil
@@ -3578,7 +3956,7 @@ local function rowStateText(model, full)
         if low ~= nil and min ~= nil and type(age) == "string" and age ~= "" then
             if model.held.vendorSilver then
                 return BBB.FormatLabel("AUC_HELD_UNDER_VENDOR_SILVER",
-                    "min buyout %s · %s · vendor price in whole silver %s", low, age, min)
+                    "min buyout %s · %s · vendor price rounded up to %s", low, age, min)
             end
             return BBB.FormatLabel("AUC_HELD_UNDER_MIN",
                 "min buyout %s · %s · your min price %s", low, age, min)
@@ -3610,8 +3988,8 @@ local function rowStateText(model, full)
             local max = tonumber(skip.maxCopper) ~= nil and surface.coins(skip.maxCopper) or nil
             if max ~= nil and min ~= nil and skip.vendorSilver == true then
                 return BBB.FormatLabel("AUC_SOURCE_OVER_MAX_VENDOR_SILVER",
-                    "this house posts whole silver · vendor price after cut in whole silver %s"
-                        .. " · your max price %s", min, max)
+                    "this house posts whole silver · vendor price plus AH cut rounds up to %s,"
+                        .. " over your max price %s", min, max)
             end
             if max ~= nil and min ~= nil then
                 return BBB.FormatLabel("AUC_SKIP_OVER_MAX",
@@ -3636,10 +4014,16 @@ local function rowStateText(model, full)
                 and surface.coins(skip.nextCopper) or nil
             -- A min price that is the vendor's price in whole silver is named as that.
             local silver = skip.vendorSilver == true
+            -- A min price that is the posting rules' share of the min buyout says so, so it
+            -- never reads as a figure the player typed.
+            local share = tonumber(skip.minPercent)
+            if min ~= nil and share ~= nil and not silver then
+                min = BBB.FormatLabel("AUC_MIN_OF_BUYOUT", "%s (%d%% of min buyout)", min, share)
+            end
             if low ~= nil and min ~= nil and nextOver ~= nil then
                 if silver then
                     return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER_NEXT",
-                        "lowest listing %s · vendor price in whole silver %s · next listing %s",
+                        "lowest listing %s · vendor price rounded up to %s · next listing %s",
                         low, min, nextOver)
                 end
                 return BBB.FormatLabel("AUC_SKIP_NEXT",
@@ -3651,7 +4035,7 @@ local function rowStateText(model, full)
                 if tonumber(skip.ageSeconds) ~= nil then
                     if silver then
                         return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER_AGED",
-                            "lowest listing %s · %s · vendor price in whole silver %s", low,
+                            "lowest listing %s · %s · vendor price rounded up to %s", low,
                             (ageWords(skip.ageSeconds)), min)
                     end
                     return BBB.FormatLabel("AUC_SKIP_FIGURES_AGED",
@@ -3660,7 +4044,7 @@ local function rowStateText(model, full)
                 end
                 if silver then
                     return BBB.FormatLabel("AUC_SKIP_VENDOR_SILVER",
-                        "lowest listing %s · vendor price in whole silver %s", low, min)
+                        "lowest listing %s · vendor price rounded up to %s", low, min)
                 end
                 return BBB.FormatLabel("AUC_SKIP_FIGURES",
                     "lowest listing %s · your min price %s", low, min)
@@ -3806,8 +4190,7 @@ function surface.stateFloor(measure)
     if type(models) ~= "table" then return nil end
     local best, widest = nil, -1
     for _, model in ipairs(models) do
-        local badge = ROW_BADGE[rowBadgeKey(model, surface.postingOff, surface.queueRunning)]
-            or ROW_BADGE.deferred
+        local badge = surface.rowBadge(model)
         local word = badge[2]()
         local width = type(measure) == "function" and measure(word) or #word
         if width > widest then best, widest = word, width end
@@ -3820,7 +4203,7 @@ end
 -- sentence; then the seconds until the words move and the line's lead without the mark
 -- (nil for none). `wide`: every age at its widest (surface.wideAges).
 function surface.sourceForms(model, tag, wide)
-    local source, tick, short, age = figureSource(model, wide)
+    local source, tick, short, age, shortest = figureSource(model, wide)
     -- With posting switched off a row asking for the player's price would invite a price
     -- nothing can post: it says posting is paused instead.
     if surface.postingOff and model.state == "deferred" and model.reason == "needs_price" then
@@ -3831,7 +4214,7 @@ function surface.sourceForms(model, tag, wide)
     if tag ~= nil then line = bare ~= "" and metaText(tag, bare) or tag end
     local aged = age or short
     return line, (tag ~= nil and aged ~= nil) and metaText(tag, aged) or "", bare, short or "",
-        tick, source
+        tick, source, shortest or ""
 end
 
 local function refillQueue()
@@ -3850,6 +4233,7 @@ local function refillQueue()
     -- A run of searches is pricing the list: its waiting rows are queued for it.
     surface.queueRunning = sectionState == "building" or sectionState == "throttled"
         or sectionState == "waiting_coordinator"
+    surface.away = sectionState == "ah_closed"
     -- The player's filter, here so every per-row cache below follows the rows shown; the
     -- head still counts every row (queueProvider.allRows).
     queueProvider.allRows = rows
@@ -3874,8 +4258,9 @@ local function refillQueue()
         local hours = tonumber(model.durationHours)
         -- A plan row says so where the figure's source is named, in every shape.
         local tag = planTag(model)
-        local source, sourceTag, bare, short, tick, lead = surface.sourceForms(model, tag)
-        local wideLine, wideTag, wideBare, wideShort = surface.sourceForms(model, tag, wideAges)
+        local source, sourceTag, bare, short, tick, lead, shortest = surface.sourceForms(model, tag)
+        local wideLine, wideTag, wideBare, wideShort, _, _, wideShortest =
+            surface.sourceForms(model, tag, wideAges)
         if tick ~= nil and (ticking == nil or tick < ticking) then ticking = tick end
         -- The focused row's offer names its reading's age on the detail line (offerText),
         -- which no cell of the row shows.
@@ -3897,7 +4282,8 @@ local function refillQueue()
         local sold = surface.soldCell(model)
         local sub, subNoSold, sub2, sub3, sub4 = sublineParts(lead, model, stackSize, numStacks,
             hours, have, sold)
-        local wide = table.concat({ wideLine, wideTag, wideBare, wideShort }, "\1")
+        local wide = table.concat({ wideLine, wideTag, wideBare, wideShort, wideShortest,
+            shortest }, "\1")
         local held = queueProvider.memo[index]
         if held == nil or held.stackSize ~= stackSize or held.numStacks ~= numStacks
             or held.have ~= have or held.hours ~= hours or held.source ~= source
@@ -3927,10 +4313,12 @@ local function refillQueue()
             queueProvider.cache:Set(index, "sourceTag", sourceTag)
             queueProvider.cache:Set(index, "source2", bare)
             queueProvider.cache:Set(index, "source3", short)
+            queueProvider.cache:Set(index, "source4", shortest)
             queueProvider.cache:Set(index, "sourceWide", wideLine)
             queueProvider.cache:Set(index, "sourceTagWide", wideTag)
             queueProvider.cache:Set(index, "source2Wide", wideBare)
             queueProvider.cache:Set(index, "source3Wide", wideShort)
+            queueProvider.cache:Set(index, "source4Wide", wideShortest)
             queueProvider.cache:Set(index, "sub", sub)
             queueProvider.cache:Set(index, "subNoSold", subNoSold)
             queueProvider.cache:Set(index, "sold", sold)
@@ -4001,7 +4389,7 @@ end
 function surface.filterPasses(model)
     if not surface.filterActive() then return true end
     if surface.filterState ~= "all" and rowBadgeKey(model, surface.postingOff,
-        surface.queueRunning) ~= surface.filterState then
+        surface.queueRunning, surface.away) ~= surface.filterState then
         return false
     end
     if surface.filterQuery ~= "" then
@@ -4494,7 +4882,13 @@ local function commitPrice(box, editor, fromEnter)
     local taking = fromEnter == true and editor._offered ~= nil and copper == editor._offered
     if copper == box._painted and not taking then return end
     if surface.priceTaken(editor) then return end
-    if not commitTerms({ unitCopper = copper }, editor._uid) then return end
+    local uid = editor._uid
+    local was = uid ~= nil and surface.tookUnder[uid] or nil
+    if taking then surface.noteTook(uid, copper, editor._floorMin) end
+    if not commitTerms({ unitCopper = copper }, uid) then
+        if uid ~= nil then surface.tookUnder[uid] = was end
+        return
+    end
     -- A house that posts whole silver took the figure rounded down, which may be the one
     -- the box was last painted with: the box is painted again, with what the lane took.
     local grain = tonumber((ask("AHPostPriceGrain"))) or 1
@@ -4523,7 +4917,31 @@ function surface.takePrice(editor, terms)
             editor._draft = nil
         end
     end
-    return commitTerms(terms, editor._uid)
+    -- Noted before the commit, whose repaint reads it.
+    local uid = editor._uid
+    local was = uid ~= nil and surface.tookUnder[uid] or nil
+    if type(terms) == "table" and terms.unitCopper then
+        surface.noteTook(uid, terms.unitCopper, editor._floorMin)
+    end
+    local ok = commitTerms(terms, uid)
+    if not ok and uid ~= nil then surface.tookUnder[uid] = was end
+    return ok
+end
+
+-- BY ROW (the task's uid): the price a bag row under its min price took from the editor (its
+-- offer's press, a step, Enter over the offer) and that min price, on Retail and WoW Forever.
+-- While the row's price is that one, no step under the min price is offered beside it, and while
+-- its reading still lists the item under that min price, the min price has no suggested price to
+-- go back to.
+surface.tookUnder = {}
+
+function surface.noteTook(uid, copper, min)
+    local taken = tonumber(copper)
+    min = tonumber(min)
+    if uid == nil or min == nil or taken == nil or ask("AHPostRetailOrForever") ~= true then return end
+    local grain = tonumber((ask("AHPostPriceGrain"))) or 1
+    if grain > 1 then taken = math.floor(taken / grain) * grain end
+    surface.tookUnder[uid] = { copper = taken, min = min }
 end
 
 -- ── Hide: a bag row off the list for good (Retail and WoW Forever) ──────────
@@ -5286,7 +5704,8 @@ local RULE_TEXT = {
     atLeast = function() return label("AUC_RULES_AT_LEAST", "At least") end,
     vendor = function()
         if ask("AHPostRetailOrForever") == true then
-            return label("AUC_RULES_VENDOR_MORE", "Never post if a vendor pays more unless typed")
+            return label("AUC_RULES_VENDOR_MORE",
+                "Never post if a vendor pays more unless typed")
         end
         return label("AUC_RULES_VENDOR", "Never post below the vendor price unless typed")
     end,
@@ -7941,7 +8360,10 @@ local function buildView(container, host, kind)
     -- The stack re-flows itself on a size change; pane 1's height is decided from
     -- the size FIRST, in the same handler run, so that reflow places the new height.
     if type(stack.HookScript) == "function" then
-        pcall(stack.HookScript, stack, "OnSizeChanged", function() relayout(view) end)
+        pcall(stack.HookScript, stack, "OnSizeChanged", function()
+            relayout(view)
+            surface.paneRefit(view)
+        end)
     end
     -- A mount that was hidden while the data moved repaints the moment it shows
     -- (D11), and one that hides lets go of the task its armed press was holding, so
@@ -7984,6 +8406,12 @@ local function paintMyPane(view)
         pane._counts = nil
         clearLabel(pane.counts)
         local said = MY_STATE_TEXT[state]
+        -- Away from the house the window's own My auctions page lists them as last read
+        -- (MyAuctionsView.lua): no line here sends the player to the house for them.
+        if state == "ah_closed" and type(UI.SectionReachable) == "function"
+            and UI.SectionReachable("myauctions") then
+            said = nil
+        end
         -- In the auction house's pane a read in flight stands in the list's own well, at
         -- the list's floor of rows (relayout), so the bags list does not jump twice. On
         -- Retail and WoW Forever the pane keeps its head and its well whatever it holds
@@ -8006,9 +8434,13 @@ local function paintMyPane(view)
     call(pane.list, "Show")
     -- What is posted is what is still listed: a sold row is in the list until its
     -- money is mailed, and counting it said "2 posted" over one listing.
-    local counts = { undercut = 0, posted = 0, unchecked = 0, lowest = 0, expiring = 0,
-        sold = 0, unpriced = 0 }
     local current = ask("AHPostRetailOrForever") == true
+    local counts = { undercut = 0, posted = 0, unchecked = 0, lowest = 0, expiring = 0,
+        sold = 0, unpriced = 0, current = current }
+    -- A post's own read waits while the player keeps posting (OwnedAuctions.lua's rest): an
+    -- auction the client announced and no read lists yet is posted, and nothing checked it.
+    local unread = current and surface.myUnread(rows) or 0
+    counts.posted, counts.unchecked = unread, unread
     for _, model in ipairs(rows) do
         if model.status == "undercut" then counts.undercut = counts.undercut + 1 end
         if model.status == "lowest" then counts.lowest = counts.lowest + 1 end
@@ -8029,12 +8461,31 @@ local function paintMyPane(view)
             end
         end
     end
+    -- The rows' own word for a listing nothing checked, as this list lays its status column.
+    counts.notChecked = surface.holdsNotChecked(call(pane.list, "ColumnWidth", "status"))
     pane._counts = counts
     setResolver(pane.counts, function()
         return postedText(counts.posted, counts.undercut, counts.unchecked, counts.lowest,
-            counts.unpriced)
+            counts.unpriced, counts.notChecked)
     end)
     return true
+end
+
+-- How many auctions the client announced as created since the last read that no row of
+-- `rows` lists (OwnedAuctions.lua's createdUnread, a sale or a cancel left out).
+function surface.myUnread(rows)
+    local state = ask("OwnedAuctionsState")
+    local created = type(state) == "table" and state.createdUnread or nil
+    if type(created) ~= "table" then return 0 end
+    local listed = {}
+    for _, model in ipairs(rows) do
+        if model.auctionId ~= nil then listed[model.auctionId] = true end
+    end
+    local unread = 0
+    for id in pairs(created) do
+        if not listed[id] then unread = unread + 1 end
+    end
+    return unread
 end
 
 -- What the folded pane's rows would have said that cannot wait: the listings about to
@@ -8054,7 +8505,8 @@ end
 
 -- PANE 1 FOLDED KEEPS WHAT ITS ROWS WOULD HAVE TOLD: the head leads with the listings
 -- about to expire and the sales in the mail, then the posted and unchecked counts where
--- the head has room for them, else the posted count alone. Open, the rows say it.
+-- the head has room for them, else the posted count alone. Open, the rows say it; on
+-- Retail and WoW Forever the head still leads with the sales, so its counts sum to the rows.
 -- The folded head's forms, in the order it takes them: { gaps closed up, title plain }.
 -- `plainToo`: pane 2's head already needs the body face, which both titles then wear.
 -- Answers whether pane 1's title stands in it.
@@ -8068,8 +8520,13 @@ function surface.paintMyCounts(pane, folded, plainToo)
         return plainToo
     end
     local base = postedText(counts.posted, counts.undercut, counts.unchecked, counts.lowest,
-        counts.unpriced)
-    local alerts = folded and surface.myAlerts(counts) or nil
+        counts.unpriced, counts.notChecked)
+    local alerts = nil
+    if folded then
+        alerts = surface.myAlerts(counts)
+    elseif counts.current and counts.sold > 0 then
+        alerts = BBB.FormatLabel("AUC_STATUS_SOLD", "%d sold", counts.sold)
+    end
     local md = themeSpace("md", 8)
     if alerts == nil then
         surface.dressMyTitle(pane, plainToo)
@@ -8151,7 +8608,7 @@ function surface.lockLines()
         local name = surface.rowName({ itemId = item.itemId, link = item.link })
             or TEXT.itemFallback(item.itemId)
         out[#out + 1] = BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", name,
-            label("ITEM_LOCK_OTHER_STACK", "A stack of this is locked."))
+            label("ITEM_LOCK_OTHER_STACK", "Another stack is locked."))
     end
     if #items > 0 then
         out[#out + 1] = label("ITEM_LOCK_OTHER_STACK_TIP", "Bank the locked stack to post the rest.")
@@ -8204,8 +8661,6 @@ end
 local function paintQueueHead(pane, state, status, compact)
     if surface.rulesHead(pane) then return true end
     if not ROWLESS_STATES[state] then
-        local ready = tonumber(status.ready) or 0
-        local blocked = tonumber(status.blocked) or 0
         local items = tonumber(status.rows) or 0
         local counts
         if state == "ah_closed" then
@@ -8216,19 +8671,16 @@ local function paintQueueHead(pane, state, status, compact)
             local total = tonumber(status.toSearch) or tonumber(status.ceiling) or 0
             counts = function() return pricedText(done, total) end
         else
-            -- The rows the price quote makes Ready are counted off their models, which
-            -- have read the quote already; the lane's tally reads none and counts them
-            -- waiting.
-            local unpriced = 0
+            -- Every row by the word its badge says, off the models the list draws: the
+            -- lane's tally reads no quote and counts a row the quote makes Ready waiting.
+            local tally = {}
             for _, model in ipairs(queueProvider.allRows or queueProvider.rows) do
-                local word = rowBadgeKey(model, surface.postingOff, surface.queueRunning)
-                if word == "unpriced" then
-                    unpriced = unpriced + 1
-                elseif word == "ready" and model.quoted then
-                    ready = ready + 1
-                end
+                local word = rowBadgeKey(model, surface.postingOff, surface.queueRunning,
+                    surface.away)
+                if word == "armed_stale" then word = "checking" end
+                tally[word] = (tally[word] or 0) + 1
             end
-            counts = function() return queueText(ready, blocked, unpriced) end
+            counts = function() return queueText(tally) end
         end
         -- The counts are every row's; where the filter hides some, how many it shows.
         local all = queueProvider.allRows
@@ -8307,7 +8759,7 @@ local function clearEditor(editor)
             pcall(stepper.box.SetContents, stepper.box, "")
         end
     end
-    editor._uid, editor._offered = nil, nil
+    editor._uid, editor._offered, editor._floorMin = nil, nil, nil
     surface.boxTone(editor, false)
     call(editor.accept, "Hide")
     call(editor.hide, "Hide")
@@ -8487,7 +8939,8 @@ local function paintEditor(view, row)
     -- and never a figure no press posts: a row skipped under the min price OFFERS a
     -- price (the next listing less the undercut, else the min price), beside a press that
     -- takes it, save on a row that says a vendor pays more (the offer would be a post
-    -- against the row's own words).
+    -- against the row's own words). On Retail and WoW Forever the min price stays out of the
+    -- box until it is taken: the row's line names it, and a figure there read as set.
     local live = type(row.live) == "table" and row.live or nil
     local belowFloor = row.state == "skipped" and row.reason == BBB.AH_SKIP_REASON_BELOW_MIN
     local estimate = (not belowFloor and type(row.estimate) == "table") and row.estimate
@@ -8502,8 +8955,18 @@ local function paintEditor(view, row)
         offered = tonumber(row.skip.offerCopper) or tonumber(row.skip.minCopper)
         floorOffer = tonumber(row.skip.offerCopper) == nil
     end
+    local boxed = offered
+    if floorOffer and ask("AHPostRetailOrForever") == true then boxed = nil end
+    -- The min price a row under it fell under, and the one it keeps while the price it took
+    -- from the editor stands (surface.noteTook).
+    local took = surface.tookUnder[row.taskUid]
+    local tookHere = type(took) == "table" and row.fixedCopper ~= nil
+        and row.fixedCopper == took.copper
+    local floorMin = (belowFloor and type(row.skip) == "table" and tonumber(row.skip.minCopper))
+        or (tookHere and took.min) or nil
+    editor._floorMin = floorMin
     local shown = row.fixedCopper or (live and live.unitCopper)
-        or (estimate and estimate.unitCopper) or offered or nil
+        or (estimate and estimate.unitCopper) or boxed or nil
     local box = editor.price
     if type(box) == "table" then
         -- A house that posts whole silver takes no copper box.
@@ -8547,8 +9010,12 @@ local function paintEditor(view, row)
     if type(editor.duration) == "table" and row.durationCode ~= nil then
         pcall(editor.duration.Select, editor.duration, row.durationCode)
     end
-    -- "Use suggested" only where there is a typed price to take back.
-    call(editor.reset, row.fixedCopper ~= nil and "Show" or "Hide")
+    -- "Use suggested" only where there is a typed price to take back: the min price a row under
+    -- it took goes back to no suggested price, only to the same offer, while its reading still
+    -- lists the item under that min price.
+    local lowest = live and tonumber(live.lowestCopper) or nil
+    local stillUnder = tookHere and took.copper == took.min and lowest ~= nil and lowest < took.min
+    call(editor.reset, (row.fixedCopper ~= nil and not stillUnder) and "Show" or "Hide")
     surface.paintHide(editor)
     painting = false
     local width = type(detail.GetWidth) == "function" and tonumber(detail:GetWidth()) or nil
@@ -8570,7 +9037,7 @@ local function paintEditor(view, row)
     -- The price steps the row's own reading found, picked to post at (UI/PostSteps.lua).
     if UI.PostSteps ~= nil then
         UI.PostSteps.paint(editor, row, lines, width, surface.takePrice,
-            surface.priceLineWidth(editor))
+            surface.priceLineWidth(editor), floorMin)
     end
     return true
 end
@@ -8601,7 +9068,7 @@ local function offerText(offer)
     local passed = surface.baitPassed(offer.bait)
     if named ~= nil and passed then
         return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_LISTING",
-            "no market value to compare with · listing %s, less your %s undercut · %s",
+            "no market value to compare with · next listing %s, less your %s undercut · %s",
             listing, surface.coins(named) or "", age), offer.bait)
     elseif named ~= nil then
         return BBB.FormatLabel("AUC_OFFER_LINE",
@@ -8609,15 +9076,16 @@ local function offerText(offer)
             listing, surface.coins(named) or "", age)
     elseif listing ~= nil and offer.own then
         return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_OWN_AT",
-            "no market value to compare with · your listing %s · %s", listing, age), offer.bait)
+            "no market value to compare with · your listing %s · %s", listing, age),
+            offer.bait)
     elseif listing ~= nil and passed then
         return surface.passed(BBB.FormatLabel("AUC_SOURCE_OFFER_LISTING_AT",
-            "no market value to compare with · listing %s · %s", listing, age), offer.bait)
+            "no market value to compare with · next listing %s · %s", listing, age), offer.bait)
     elseif listing ~= nil then
         return BBB.FormatLabel("AUC_OFFER_LINE_AT",
             "no market value to compare with · lowest listing %s · %s", listing, age)
     end
-    return BBB.FormatLabel("AUC_OFFER_LINE_AGE", "no market value to compare with · %s", age)
+    return BBB.FormatLabel("AUC_OFFER_LINE_AGE", "no market value to compare with · listings read %s", age)
 end
 
 -- Why a focused row at the house waits for the player's price, without the
@@ -8627,7 +9095,7 @@ function surface.needsPriceWhy(row)
     if row.unread == true then
         return label("AUC_NEEDS_PRICE_UNREAD_WHY", "No listings could be read for this item yet.")
     end
-    return label("AUC_NEEDS_PRICE_WHY", "Nothing prices this item yet.")
+    return label("AUC_NEEDS_PRICE_WHY", "No price for this item yet.")
 end
 
 -- What a max price was measured off (AHPost.lua `steps.referenceOf`), as its age
@@ -8671,7 +9139,7 @@ function surface.asksText(asks, offer)
     local bait = surface.baitPassed(asks.bait) and asks.bait or nil
     if named ~= nil and bait ~= nil then
         text = BBB.FormatLabel("AUC_SOURCE_LIVE_UNDERCUT_BAIT",
-            "listing %s, less your %s undercut · skipped %s listed %s%% lower · %s", listing,
+            "next listing %s, less your %s undercut · skipped %s listed %s%% lower · read %s", listing,
             surface.coins(named) or "", tostring(bait.farUnits or bait.units),
             tostring(bait.percent), (ageWords(asks.ageSeconds)))
     elseif named ~= nil then
@@ -8756,7 +9224,7 @@ function surface.listingAt(listing, ageSeconds, own, passed)
     if own then
         return BBB.FormatLabel("AUC_SOURCE_LIVE_OWN_AT", "your listing %s · %s", listing, age)
     elseif passed then
-        return BBB.FormatLabel("AUC_SOURCE_LISTING_AT", "listing %s · %s", listing, age)
+        return BBB.FormatLabel("AUC_SOURCE_LISTING_AT", "next listing %s · %s", listing, age)
     end
     return BBB.FormatLabel("AUC_SOURCE_LIVE_AT", "lowest listing %s · %s", listing, age)
 end
@@ -8797,7 +9265,7 @@ function surface.undercutLine(live)
     if listing == nil or under == nil then return nil end
     if bait ~= nil and tonumber(bait.units) ~= nil and tonumber(bait.percent) ~= nil then
         return BBB.FormatLabel("AUC_SOURCE_LIVE_UNDERCUT_BAIT",
-            "listing %s, less your %s undercut · skipped %s listed %s%% lower · %s",
+            "next listing %s, less your %s undercut · skipped %s listed %s%% lower · read %s",
             listing, under, tostring(bait.farUnits or bait.units), tostring(bait.percent),
             (ageWords(live.ageSeconds)))
     end
@@ -8824,9 +9292,9 @@ function surface.heldLine(live)
     local from = type(live.maxFrom) == "table" and live.maxFrom or nil
     if from ~= nil and from.kind == "market" then
         return read, BBB.FormatLabel("AUC_SOURCE_CEILING_MARKET",
-            "held to your max price · from market value · %s", (surface.maxFromAge(from)))
+            "capped at your max price · from market value · %s", (surface.maxFromAge(from)))
     end
-    return read, label("AUC_SOURCE_CEILING_HELD", "held to your max price")
+    return read, label("AUC_SOURCE_CEILING_HELD", "capped at your max price")
 end
 
 -- The lane's sentence for a standing difference, its money in this surface's one
@@ -8881,10 +9349,24 @@ function surface.taskShortText(row)
         have, left)
 end
 
+-- What a typed price brings once the house takes its cut, beside what a vendor pays: the
+-- Sell tab's own two figures (AHSellSlot.lua). Nil where the cut cannot be read.
+function surface.typedVendorNets(unit, vendor)
+    unit, vendor = tonumber(unit), tonumber(vendor)
+    local bps = tonumber(ask("AHPostVendorCutBps"))
+    if unit == nil or vendor == nil or bps == nil or bps ~= bps or bps < 0 or bps >= 10000 then
+        return nil
+    end
+    -- Rounded down: the house cuts a whole sale, not each unit.
+    local net = math.floor(unit * (10000 - bps) / 10000)
+    return BBB.FormatLabel("AUC_TYPED_VENDOR_NETS", "nets %s after the cut · a vendor pays %s",
+        surface.coins(net), surface.coins(vendor))
+end
+
 -- What a price the player typed stands under by their rules, which it posts under all
 -- the same (AHPost.lua `estimateFor`): nil where it stands under neither. A price over the
--- vendor's that nets under it once the house takes its cut (`vendorMore`) says that a
--- vendor pays more after the cut.
+-- vendor's that nets under it once the house takes its cut (`vendorMore`) names what it
+-- nets and what a vendor pays.
 function surface.typedUnderText(row)
     local estimate = type(row) == "table" and row.fixedCopper ~= nil and row.estimate or nil
     local under = type(estimate) == "table" and type(estimate.under) == "table"
@@ -8893,7 +9375,8 @@ function surface.typedUnderText(row)
     local min = under.minCopper ~= nil and surface.coins(under.minCopper) or nil
     local vendor = under.vendorCopper ~= nil and surface.coins(under.vendorCopper) or nil
     if vendor == nil and under.vendorMore ~= nil then
-        local more = TEXT.vendorMore(estimate.unitCopper, under.vendorMore)
+        local more = surface.typedVendorNets(estimate.unitCopper, under.vendorMore)
+            or TEXT.vendorMore(estimate.unitCopper, under.vendorMore)
         if min == nil then return more end
         return metaText(BBB.FormatLabel("AUC_TYPED_UNDER_MIN", "under your min price %s", min),
             more)
@@ -8907,6 +9390,20 @@ function surface.typedUnderText(row)
         return BBB.FormatLabel("AUC_TYPED_UNDER_VENDOR", "under the vendor price %s", vendor)
     end
     return nil
+end
+
+-- The Low price bar's sentence for a typed `row`: what a vendor pays where that alone stands
+-- over the price (Retail and WoW Forever), else the posting rules.
+function surface.typedLowReason(row)
+    local estimate = type(row) == "table" and row.estimate or nil
+    local under = type(estimate) == "table" and type(estimate.under) == "table"
+        and estimate.under or nil
+    if under ~= nil and under.minCopper == nil
+        and (under.vendorMore ~= nil or under.vendorCopper ~= nil)
+        and ask("AHPostRetailOrForever") == true then
+        return TEXT.typedLowVendor
+    end
+    return TEXT.typedLow
 end
 
 -- FACTS BREAK BETWEEN THEMSELVES, never inside one ("stack 1 / of 3"): the parts joined
@@ -9343,7 +9840,7 @@ local function sectionLine(bar, state, row)
     -- typed (never overridden): the bar says so before the press, in the warn register.
     if row ~= nil and primary ~= nil and phase == "armed" and surface.typedUnderText(row) ~= nil then
         bar:SetState("disarmed", { titleResolver = TEXT.typedLowTitle,
-            becauseResolver = TEXT.typedLow, tone = "warn" })
+            becauseResolver = surface.typedLowReason(row), tone = "warn" })
         return true
     end
     -- A focused bag row skipped under the player's lowest price: the one way past it,
@@ -9364,9 +9861,11 @@ local function sectionLine(bar, state, row)
         local offer = not overMax and type(row.skip) == "table"
             and tonumber(row.skip.offerCopper) ~= nil
         local silver = type(row.skip) == "table" and row.skip.vendorSilver == true
+        local floor = ask("AHPostRetailOrForever") == true and STATE_TEXT.below_floor_rules
+            or STATE_TEXT.below_floor
         bar:SetState("guided", { becauseResolver = offer and STATE_TEXT.needs_price
             or silver and STATE_TEXT.vendor_min or overMax and STATE_TEXT.over_max
-            or STATE_TEXT.below_floor })
+            or floor })
         return true
     end
     -- A focused task the search cannot address: the way past it on the bar, in the
@@ -10306,6 +10805,24 @@ local function mirrorSelection(view)
     end
 end
 
+-- EACH VISIT'S FIRST PAINT TAKES THE FIT A REPAINT TAKES: the stack gives the pane's bags list
+-- its width only in the relayout after its set was handed over, so a set worked out with no
+-- width (the names at the item column's floor, Price from given the room) is worked out again.
+-- The visit's hold and its sold per day decision still start at the next paint, as they did
+-- when this paint had no width: rows read before their prices land decide nothing for the visit.
+function surface.paneRefit(view)
+    if not view.paneUnlaid or not surface.inPane(view) or listShape(view) ~= "wide" then
+        return false
+    end
+    local list = view.queuePane and view.queuePane.list
+    if (tonumber(call(list, "LaidWidth")) or widthOf(list)) <= 0 then return false end
+    call(list, "SetProvider", surface.paneQueueFor(view))
+    surface.paneHold = nil
+    local sold = surface.sold.state
+    if type(sold) == "table" and type(sold.decided) == "table" then sold.decided.pane = nil end
+    return true
+end
+
 local function paintView(view)
     if not viewIsVisible(view) then
         view.dirty = true
@@ -10336,6 +10853,7 @@ local function paintView(view)
     surface.paintRulesBack(view)
     view.barPaint = nil
     relayout(view)
+    surface.paneRefit(view)
     -- The focus is drawn and scrolled into view AFTER the stack has placed the list:
     -- a list whose rows just grew a second line (or whose height the relayout moved)
     -- answers its visible range for the size it now has.
@@ -10508,6 +11026,7 @@ local entry = {
             if view.header ~= nil then call(view.header, mode == nil and "Show" or "Hide") end
         end
         relayout(view)
+        surface.paneRefit(view)
         return true
     end,
     activate = function()

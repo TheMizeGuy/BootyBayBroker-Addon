@@ -428,10 +428,10 @@ local function payloadLanesClosedText(self)
         local localOpen = self:LocalGoldCaptureAllowed(region)
         localOnly = localOpen
             and BBB.LocaleLabel("CMD_CHAR_LOCAL_ONLY_REGION",
-                " This realm's region keeps gold locally and uploads nothing.")
+                " In this region, only gold is tracked, and it stays on this computer.")
             or BBB.LocaleLabel("CMD_CHAR_LOCAL_SHUT_REGION",
-                " This realm's region uploads nothing, and local gold capture is"
-                .. " off in the desktop app.")
+                " In this region, not even gold is tracked while \"Track gold on this computer\""
+                .. " is off in the desktop app.")
     end
     -- Rung 1: capability closed over a consent the player GRANTED. Read through the raw
     -- consent bit: CharacterCollectionAllowed folds capability in, so it would blame a
@@ -652,7 +652,8 @@ function BBB:PrintCharacterStatus()
         and type(self.ForeverRulesetUnreadable) == "function" and self:ForeverRulesetUnreadable()
     if rulesetUnreadable then
         self:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-            "WoW Forever ruleset unreadable: no capture") .. ".")
+            "Collection is off because the game does not say whether this WoW Forever realm"
+            .. " is hardcore") .. ".")
     elseif not region then
         self:Print(BBB.LocaleLabel("CMD_CHAR_REGION_UNKNOWN",
             "Couldn't tell this realm's region, so no character data can be collected."))

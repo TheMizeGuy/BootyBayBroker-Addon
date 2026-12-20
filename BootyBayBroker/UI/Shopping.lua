@@ -350,8 +350,8 @@ end
 -- An add of an item the list already holds raises that line rather than adding one,
 -- and says so with the line's new quantity.
 function TEXT.raised(itemName, listName, qty)
-    return BBB.FormatLabel("SHOP_ITEM_RAISED", "Raised %s on %s to %d.", itemName,
-        listName, qty)
+    return BBB.FormatLabel("SHOP_ITEM_RAISED", "Added more %s to %s, making %d.",
+        itemName, listName, qty)
 end
 
 function TEXT.copied(count, listName)
@@ -489,7 +489,8 @@ TEXT.idle = {
         return label("SHOP_BUY_NONE_AT_MAX", "Nothing is listed at your max price.")
     end,
     partial = function()
-        return label("SHOP_BUY_PARTIAL", "Only part of the listings was checked.")
+        return label("SHOP_BUY_PARTIAL", "The search read only part of the listings and found"
+            .. " nothing to buy. Search again.")
     end,
     -- The whole-purchase ceiling ruled every stack out: the pane's own sentence says it
     -- with the figure, which the cap line above also shows.
@@ -526,7 +527,7 @@ end
 -- The bar's sentence while the lane observes a purchase it sent: the game's bound.
 function TEXT.buyPending(seconds)
     return BBB.FormatLabel("SHOP_BUY_PENDING", "the game has up to %d seconds to confirm"
-        .. " the purchase; nothing else will be pressed.", seconds)
+        .. " the purchase. Buy next waits until then.", seconds)
 end
 
 -- The bar's Done sentence after a confirmed purchase: how many of what, for how much,
@@ -767,7 +768,7 @@ function TEXT.listQuantity(done, wanted)
 end
 
 function TEXT.stock(count)
-    return BBB.FormatLabel("SHOP_STOCK_HAVE", "you already have %d here", count)
+    return BBB.FormatLabel("SHOP_STOCK_HAVE", "%d in your bags and bank", count)
 end
 
 -- Units bought and not yet received (Bought.lua): display beside the stock, never a count
@@ -880,9 +881,18 @@ function TEXT.quoteServer(quantity, total, seconds)
     if seconds == nil then
         -- A client that publishes no `GetQuoteDurationRemaining` has a deadline it
         -- will not state. Saying "0s left" there would be inventing one.
+        if quantity == 1 then
+            return BBB.FormatLabel("SHOP_QUOTE_NO_CLOCK_ONE",
+                "%d unit · the auction house quoted %s · the game does not say for how long",
+                quantity, money)
+        end
         return BBB.FormatLabel("SHOP_QUOTE_NO_CLOCK",
             "%d units · the auction house quoted %s · the game does not say for how long",
             quantity, money)
+    end
+    if quantity == 1 then
+        return BBB.FormatLabel("SHOP_QUOTE_SERVER_ONE",
+            "%d unit · the auction house quoted %s · %d s left", quantity, money, seconds)
     end
     return BBB.FormatLabel("SHOP_QUOTE_SERVER",
         "%d units · the auction house quoted %s · %d s left", quantity, money, seconds)
@@ -891,12 +901,22 @@ end
 -- A quote past its deadline: the bar still shows its total, so the line keeps saying whose
 -- figure that is, and that it ran out, with no countdown.
 function TEXT.quoteRanOut(quantity, total)
+    if quantity == 1 then
+        return BBB.FormatLabel("SHOP_QUOTE_RAN_OUT_ONE",
+            "%d unit · the auction house quoted %s · that quote ran out",
+            quantity, moneyText(total) or "")
+    end
     return BBB.FormatLabel("SHOP_QUOTE_RAN_OUT",
         "%d units · the auction house quoted %s · that quote ran out",
         quantity, moneyText(total) or "")
 end
 
 function TEXT.quoteEstimate(quantity, estimate)
+    if quantity == 1 then
+        return BBB.FormatLabel("SHOP_QUOTE_ESTIMATE_ONE",
+            "%d unit · estimated %s · the auction house has not quoted yet",
+            quantity, moneyText(estimate) or "")
+    end
     return BBB.FormatLabel("SHOP_QUOTE_ESTIMATE",
         "%d units · estimated %s · the auction house has not quoted yet",
         quantity, moneyText(estimate) or "")
@@ -4012,7 +4032,7 @@ function BBB:ShoppingIsSkipped(taskUid)
     return type(marks) == "table" and rowValue(marks[markKey(task)], "mark") == "skipped"
 end
 
---- The player's "I checked my bags and mail — try again" press: state (d)'s only
+--- The player's "I checked my mail, start over" press: state (d)'s only
 --- affordance, and the ONLY way out of it from this surface. The other way is the
 --- buyer-invoice match, which retires the attempt without the player saying anything.
 --- Only THIS character's attempts at this market: an alt's press must never retire
@@ -6700,7 +6720,7 @@ local function paintIdentity(detail, task, action, itemId)
     end
     -- The player's own bags and bank, read at paint time: display, and NEVER an
     -- automatic reduction — the server owns `requestedQty`.
-    -- None in the bags says nothing: "you already have 0" beside a bought count read
+    -- None in the bags says nothing: "0 in your bags and bank" beside a bought count reads
     -- as a second, contradicting progress figure.
     figures.stock = stockCount(task)
     figures.coming = task.suffix == nil and tonumber(ask("BoughtComing", itemId)) or 0
@@ -7836,10 +7856,12 @@ function own.paintBody(view)
                 if not watching then own.standDownTry(primary, key, fallback) end
             else
                 local primary = paintIdlePress(detail, bar, "SHOP_BUY_PARTIAL",
-                    "Only part of the listings was checked.")
+                    "The search read only part of the listings and found nothing to buy."
+                    .. " Search again.")
                 if not watching then
                     own.standDownTry(primary, "SHOP_BUY_PARTIAL",
-                        "Only part of the listings was checked.")
+                        "The search read only part of the listings and found nothing to buy."
+                        .. " Search again.")
                 end
             end
             bar:SetState("idle")
@@ -8860,7 +8882,8 @@ own.WATCH_REASONS = {
     needs_typed = { "SHOP_WATCH_MARK_NEEDS_TYPED", "Type your own max price to watch this item." },
     done = { "SHOP_WATCH_MARK_DONE", "Nothing left to buy: raise its quantity or press Reset"
         .. " bought." },
-    ambiguous = { "SHOP_WATCH_MARK_AMBIGUOUS", "Watch cannot tell pets apart." },
+    ambiguous = { "SHOP_WATCH_MARK_AMBIGUOUS", "Pets cannot be watched because Watch cannot tell"
+        .. " them apart." },
     needs_version = { "SHOP_WATCH_MARK_NEEDS_VARIANT", "Remove it and add a variant." },
     version_unknown = { "SHOP_WATCH_VARIANT_UNKNOWN", "This addon does not know that variant." },
     versions_many = { "SHOP_WATCH_VARIANTS_MANY", "That link names more than one variant." },

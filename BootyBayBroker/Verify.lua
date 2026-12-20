@@ -548,8 +548,7 @@ local function printRecord(self, record)
     -- every family, uniform for diffing.
     if record.loadedAdapters == 0 then
         emit(self, "  " .. BBB.LocaleLabel("VERIFY_NO_ADAPTERS",
-            "No action adapter has registered on this"
-            .. " client; every family reads as absent."))
+            "None of the addon's actions loaded, so none of them can run. Reinstall the addon."))
     else
         local families = {}
         for family in pairs(record.adapters) do families[#families + 1] = family end
@@ -634,8 +633,7 @@ function BBB:RunActionVerify()
     -- the record on disk.
     emit(self, stored
         and BBB.LocaleLabel("VERIFY_RECORDED",
-            "Copy the lines above into the in-client checklist; /reload"
-            .. " or log out also writes them to SavedVariables.")
+            "/reload or logging out saves the lines above to SavedVariables.")
         or BBB.LocaleLabel("VERIFY_NOT_RECORDED",
             "Copy the lines above into the in-client checklist."
             .. " This client could not store the record."))
@@ -726,11 +724,11 @@ function BBB:PrintWorkflowAdapters()
     local families = BBB.ACTION_FAMILIES
     if type(families) ~= "table" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_ADAPTERS_NONE",
-            "No action family is loaded at all."))
+            "No task action can run this session."))
         return
     end
     self:Print(BBB.LocaleLabel("CMD_TASKS_ADAPTER_HEADER",
-        "Action families here:"))
+        "Task actions on this game version:"))
     -- Knock on every lazily registered family first, as /bbb verify and /bbb probe do,
     -- so the readout answers for the client rather than for the windows this session
     -- opened.
@@ -797,7 +795,8 @@ function BBB:PrintWorkflowQueues()
             if published and published > 0 then cap = published end
         end
         self:Print(indent .. BBB.FormatLabel("CMD_TASKS_RECEIPT_QUEUE",
-            "task receipts: %d of %d", rows, cap))
+            "task results waiting for the desktop app: %d (limit %d)",
+            rows, cap))
         -- The ceiling is said on its own line where it differs: protected rows (the
         -- player's answer, a refusal, an observed outcome) are kept past the cap up to it.
         if cap < ceiling then
@@ -860,7 +859,7 @@ function BBB:PrintWorkflowQueues()
         end
     elseif ledger then
         self:Print(indent .. BBB.FormatLabel("CMD_TASKS_LEDGER_QUEUE",
-            "your own transaction evidence: %d of %d", tonumber(ledger.rows) or 0,
+            "your transactions: %d kept (limit %d)", tonumber(ledger.rows) or 0,
             tonumber(ledger.capacity) or 0))
         local lost = tonumber(ledger.overflowLost) or 0
         if lost > 0 then
@@ -918,11 +917,11 @@ function BBB:PrintWorkflowSupport()
     end
     if changed == nil then
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_UNWRITTEN",
-            "The declaration for the desktop app could not be stored."))
+            "This addon could not tell the desktop app what it reads."))
     elseif declarationRewritten and not standalone then
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_STALE",
-            "The desktop app is still reading an older"
-            .. " declaration. /reload or log out to publish this one."))
+            "The desktop app still has older details about what this addon can read."
+            .. " /reload or log out to update them."))
     end
 end
 
@@ -959,7 +958,7 @@ function BBB:PrintWorkflowSearchBudget()
     local coordinator = guardedTable(self, "AHCoordinatorState")
     if not coordinator then
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SEARCH_SLOT_UNREADABLE",
-            "and who holds the auction house query slot cannot be read"))
+            "who is using the auction house search: unknown"))
         return
     end
     -- Who holds the slot, as the coordinator reports it (an item key names what is

@@ -2029,12 +2029,12 @@ local function runEndSentence(self, state)
         local name = id and itemName(id) or nil
         if field and field.key == "qty" and name ~= nil then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED_NAMED",
-                "your %s changed during the moves (%s planned, now %s); press Move all to continue.",
+                "the amount of %s to move changed from %s to %s. Press Move all to continue.",
                 BBB.SafeEcho(name, 64), tostring(field.was), tostring(field.now))
         end
         if field and field.key == "qty" then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED",
-                "your bags changed during the moves (%s planned, now %s); press Move all to continue.",
+                "the amount to move changed from %s to %s. Press Move all to continue.",
                 tostring(field.was), tostring(field.now))
         end
         return label("WAREHOUSE_RUN_CHANGED_ITEM",

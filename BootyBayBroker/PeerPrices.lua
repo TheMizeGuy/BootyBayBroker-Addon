@@ -1399,8 +1399,8 @@ local function onData(self, text, channel, sender)
         if job.round and job.round.manual and seconds >= PEER_GETTING_MIN_SECONDS then
             local span = seconds < 60 and BBB.DurationUnitText("second", seconds)
                 or BBB.DurationUnitText("minute", math.ceil(seconds / 60))
-            say(self, BBB.FormatLabel("PEER_GETTING", "Getting %s's scan, about %s.", job.from,
-                span))
+            say(self, BBB.FormatLabel("PEER_GETTING", "Getting %s's scan, which takes about %s.",
+                job.from, span))
         end
     elseif job.n ~= n or job.id ~= id then
         return giveUp(self, job, "refused")
@@ -1651,7 +1651,7 @@ end
 local function unavailableText(self)
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then
         return BBB.LocaleLabel("PEER_UNAVAILABLE_OFF",
-            "No in-game prices are drawn, so auction scans are not shared.")
+            "This addon version shows no prices, so auction scans are not shared.")
     end
     if lane.live and capable(self) and not poolOpen(self) then
         return BBB.LocaleLabel("PEER_UNAVAILABLE_NO_POOL",

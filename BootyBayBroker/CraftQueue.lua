@@ -1838,11 +1838,11 @@ function BBB:IdentityNoFiguresText()
         end
         if ok and realm ~= nil and not (okShut and shut == "realm") then
             return label("CRAFT_NO_PRICES_IDENTITY_PARTIAL",
-                "This character is not fully readable, so no prices load.")
+                "No prices until the game gives this character's full details.")
         end
     end
     return label("CRAFT_NO_PRICES_IDENTITY",
-        "This character's realm is unreadable, so no prices load.")
+        "No prices load until the game names this character's realm.")
 end
 
 --- The short sentence for a surface whose figures are absent for a reason no scan of its

@@ -1,8 +1,9 @@
 -- UI/CancelScan.lua — the cancel-scan section: the player's own listings a sweep has
 -- judged, ranked by what is at risk, cancelled one confirmation at a time. Every row is
 -- its OWN validated cancel task (a plan's, or the lane's `local:cancel`), so it may show
--- the player's own price, and the two rows the model licenses the live lowest with its
--- age; `riskCopper` is never rendered, so no other row's lowest can be reconstructed.
+-- the player's own price, and the rows the model licenses the live lowest with its age
+-- (two; on Retail and WoW Forever every proposal besides); `riskCopper` is never
+-- rendered, so no other row's lowest can be reconstructed.
 -- Selection is selection, never a batch; no timer advances anything; every value region
 -- is CLEARED, not merely hidden; only the visible mount arms; no Blizzard frame is
 -- touched; one measured UI.Stack and one action bar.
@@ -103,7 +104,7 @@ end
 
 function TEXT.noListingsNext()
     return label("AUC_CANCEL_NO_LISTINGS_NEXT",
-        "Post from your bags on the Auctioning tab, then scan them here.")
+        "You have no auctions up. Post some on the Auctioning tab.")
 end
 
 function TEXT.wrongScopeTitle()
@@ -216,6 +217,26 @@ function TEXT.doneNamed(name, count)
         "cancelled %s ×%d, which comes back to you in the mail.", name, count)
 end
 
+-- The same where the cancel cost a fee (a bid's, on Retail and WoW Forever): the fee the
+-- lane booked for it.
+function TEXT.doneFee(name, count, coins)
+    return BBB.FormatLabel("AUC_CANCEL_DONE_NAMED_FEE",
+        "Cancelled %s ×%d, which comes back to you in the mail. The cancel fee was %s.",
+        name, count, coins)
+end
+
+-- The bar's line over a listing the player picked that the head does not count, after its
+-- Reason word as the title: the press beside it cancels that listing.
+function TEXT.anyway(name, count)
+    return BBB.FormatLabel("AUC_CANCEL_ANYWAY", "cancel %s ×%d anyway?", name, count)
+end
+
+-- The same over a listing with a bid, naming the fee the game quotes for cancelling it.
+function TEXT.feeNamed(name, count, coins)
+    return BBB.FormatLabel("AUC_CANCEL_FEE_NAMED", "cancelling %s ×%d will cost %s.", name, count,
+        coins)
+end
+
 -- An item the client has not named yet, in the sentence above.
 function TEXT.itemFallback(itemId)
     return BBB.FormatLabel("AUC_CANCEL_ITEM_FALLBACK", "Item %d", itemId)
@@ -271,6 +292,36 @@ function TEXT.guidedAged()
         "press Check the price before you cancel this listing.")
 end
 
+-- The guided row's move while its Enable Cancel next stands offered (Retail and WoW
+-- Forever): that press and then Cancel next, by their own captions, and not the house's tab
+-- beside them.
+function TEXT.guidedTry()
+    local cancel = UI.ConfirmCaption("CANCEL_NEXT")
+    return BBB.FormatLabel("AUC_CANCEL_GUIDED_TRY",
+        "to cancel this listing, press \"%s\", then \"%s\".", UI.TryButtonText(cancel), cancel)
+end
+
+-- Under "Lowest each" on a row marked Lowest: the lowest is the player's own. A next
+-- seller's price the row may show is named the next lowest on its hover.
+function TEXT.lowestYours()
+    return label("AUC_CANCEL_LOWEST_YOURS", "yours")
+end
+
+function TEXT.nextLowest()
+    return label("AUC_CANCEL_NEXT_LOWEST", "Next lowest")
+end
+
+-- What a reading's bait rule skipped (AHCancel.lua passedNote), in the words the Sell tab
+-- and Auctioning say it in; nil off Retail and WoW Forever and where it skipped none.
+function TEXT.passed(model)
+    local note = BBB.FIRST_OPEN == true and type(model) == "table" and model.passed or nil
+    if type(note) ~= "table" or tonumber(note.units) == nil or tonumber(note.percent) == nil then
+        return nil
+    end
+    return BBB.FormatLabel("AUC_BAIT_PASSED", "skipped %s listed %s%% lower",
+        tostring(note.units), tostring(note.percent))
+end
+
 -- A re-read that took the listing out of the proposals, after the title "Left alone",
 -- naming the listing: the bar's context already shows the next one.
 function TEXT.leftAloneTitle()
@@ -324,22 +375,32 @@ local VERDICT_BADGE = {
     above_min = { "muted", function() return label("AUC_VERDICT_AT_FLOOR", "At min price") end },
     not_expiring = { "muted",
         function() return label("AUC_VERDICT_NOT_EXPIRING", "Not expiring") end },
-    -- MUTED, as pane 1 of the Auctioning section draws the same word: a listing the
-    -- sweep could not check is a gap in the reading, not a fault the player caused.
+    -- MUTED, the tone pane 1 of the Auctioning section gives a listing nothing checked (in a
+    -- word of its own): a listing the sweep could not check is a gap in the reading, not a
+    -- fault the player caused.
     unavailable = { "muted", function() return label("AUC_VERDICT_UNCHECKED", "Unchecked") end },
     skipped = { "muted", function() return label("AUC_CANCEL_SKIPPED", "Left alone") end },
     moved = { "muted", function() return label("AUC_CANCEL_MOVED", "Moved") end },
+    has_bid = { "muted", function() return label("AUC_VERDICT_HAS_BID", "Has a bid") end },
 }
 
 -- The verdict words alone, for the column's width sample.
 local VERDICT_WORD = {}
 for verdict, badge in pairs(VERDICT_BADGE) do VERDICT_WORD[verdict] = badge[2] end
 
+-- A proposal whose listing carries a bid, on Retail and WoW Forever: cancelling it costs a
+-- fee and it may still sell, so it is armed only where the player picks it.
+local function bidHeld(model)
+    return BBB.FIRST_OPEN == true and type(model) == "table" and model.bid == true
+        and model.verdict == "propose"
+end
+
 -- The verdict column's token for one queue row. A proposal the `expiring` rule made
 -- reads "expiring", the word pane 1 gives the same listing; "undercut" there would say
 -- the market moved when the listing is only running out of time.
 local function verdictToken(model)
     if model.moved then return "moved" end
+    if bidHeld(model) then return "has_bid" end
     if model.verdict == "propose" and model.ruleKind == "expiring" then return "expiring" end
     return model.verdict
 end
@@ -401,6 +462,18 @@ end
 
 local function metaText(first, second)
     return BBB.FormatLabel("AUC_STATUS_JOIN", "%s · %s", first, second)
+end
+
+-- A figure inside a bar sentence: the client's coins at the small face's own size.
+local function coinsText(copper)
+    local ok, coins = pcall(BBB.FormatMoneyIcons, BBB, copper)
+    if not ok or type(coins) ~= "string" then return nil end
+    if type(UI.CompactMoney) == "function" then
+        local fine, face = pcall(function() return UI.Theme.font("small") end)
+        coins = UI.CompactMoney(coins, fine and type(face) == "table" and tonumber(face.size)
+            or nil) or coins
+    end
+    return coins
 end
 
 -- The FRAME clock, in AHCoordinator.lua's feature-detection order, nil where neither
@@ -1098,6 +1171,25 @@ local function versionLink(itemId, houseSuffix)
     return type(link) == "string" and link or nil
 end
 
+-- Whether a row's Reason reads Lowest, on Retail and WoW Forever: its Lowest each then
+-- says the lowest is the player's own, never a dash and never a next seller's higher price.
+local function leadsRow(model)
+    return BBB.FIRST_OPEN == true and type(model) == "table" and not skipped[model.index]
+        and verdictToken(model) == "top_listed"
+end
+
+-- One listing's Lowest each, in the list's cell or the detail's: the lowest it was judged by,
+-- the muted glyph where the lane licenses none, and on a row marked Lowest the word.
+local function paintLowest(region, model)
+    if leadsRow(model) and type(region.SetResolver) == "function" then
+        -- The glyph first, so the word wears the muted ink a cell with no figure wears.
+        region:SetCopper(nil)
+        region:SetResolver(TEXT.lowestYours)
+        return
+    end
+    region:SetCopper(model.lowestCopper)
+end
+
 function provider:bind(row, index)
     local cells = row.cells
     local model = self.rows[index]
@@ -1125,11 +1217,11 @@ function provider:bind(row, index)
         end
         paintRowCount(row, cells.item, count, list:ColumnWidth("item"), free)
     end
-    -- RULE 2. `lowestCopper` is nil on every row outside the two the lane licenses,
+    -- RULE 2. `lowestCopper` is nil on every row outside the ones the lane licenses,
     -- so this cell renders the muted glyph there — and `riskCopper` is not read at
     -- all, on any row, because it and the own price together are the market lowest.
     if cells.lowest ~= nil and type(cells.lowest.SetCopper) == "function" then
-        cells.lowest:SetCopper(model.lowestCopper)
+        paintLowest(cells.lowest, model)
     end
     -- Written even while the column is dropped, so the word is current the moment
     -- the width brings it back.
@@ -1144,11 +1236,40 @@ function provider:bind(row, index)
     end
 end
 
--- A proposal past the two listings the lane licenses reads its verdict with no lowest
--- beside it: its hover says how to read that figure.
+-- A reading's words as a line of their own, on a capital.
+local function onCapital(words)
+    if type(words) ~= "string" or type(UI.OpenOnCapital) ~= "function" then return words end
+    local ok, raised = pcall(UI.OpenOnCapital, words)
+    return ok and type(raised) == "string" and raised or words
+end
+
+-- A row's lowest says when it was read, on Retail and WoW Forever; a proposal past the
+-- listings the lane licenses reads its verdict with no lowest beside it, and its hover
+-- says how to read that figure. A row marked Lowest names a next seller's price the next
+-- lowest, and a reading held past a bait says what it skipped.
 function provider:hoverLines(_, index, write)
     local model = self.rows[index]
-    if type(model) ~= "table" or model.lowestCopper ~= nil then return end
+    if type(model) ~= "table" then return end
+    local passed = TEXT.passed(model)
+    if model.lowestCopper ~= nil then
+        local seconds = BBB.FIRST_OPEN == true and BBB:CancelScanLowestAge(model.index) or nil
+        local ok, coins = pcall(BBB.FormatMoneyIcons, BBB, model.lowestCopper)
+        if seconds == nil or not ok or type(coins) ~= "string" then return end
+        -- Spelled as the cell spells it, at the tooltip line's size.
+        if type(UI.CompactMoney) == "function" then
+            local fine, face = pcall(function() return UI.Theme.font("small") end)
+            coins = UI.CompactMoney(coins, fine and type(face) == "table"
+                and tonumber(face.size) or nil) or coins
+        end
+        write:Pair(leadsRow(model) and TEXT.nextLowest() or COLUMN_TEXT.lowest(), coins)
+        write:Age(lowestAgeText(seconds))
+        if passed ~= nil then write:Text(onCapital(passed)) end
+        return
+    end
+    if passed ~= nil then
+        write:Text(onCapital(passed))
+        return
+    end
     if model.verdict ~= "propose" or model.moved then return end
     write:Text(label("AUC_CANCEL_PICK_FOR_LOWEST", "Pick this listing to read its lowest price."))
 end
@@ -1193,10 +1314,17 @@ local function refill()
     return provider
 end
 
+-- Whether the head counts this row: a proposal nobody left alone, with no bid held back.
+-- Only such a row is armed without the player's pick.
+local function headCounts(model)
+    return model.verdict == "propose" and not model.moved
+        and not BBB:CancelScanIsSkipped(model.index) and not bidHeld(model)
+end
+
 -- The row the surface would arm: the player's selection where they made one, else
--- the highest-ranked proposal nobody has skipped. Ranking is the lane's — margin at
--- risk descending, out of its own private array — and this only picks the first
--- row of it that is still a proposal.
+-- the highest-ranked row the head counts. Ranking is the lane's — margin at risk
+-- descending, out of its own private array — and this only picks the first row of it
+-- that is still counted.
 local function armableRow()
     local rows = provider.rows
     if selected ~= nil then
@@ -1208,12 +1336,35 @@ local function armableRow()
         return nil
     end
     for _, model in ipairs(rows) do
-        if model.verdict == "propose" and not model.moved
-            and not BBB:CancelScanIsSkipped(model.index) then
-            return model
-        end
+        if headCounts(model) then return model end
     end
     return nil
+end
+
+-- A PRESS CANCELS A ROW THE HEAD DOES NOT COUNT ONLY AFTER THE BAR NAMED IT: the player's
+-- pick arms the press on any row, so over such a row the bar's line, titled with the row's
+-- Reason word, names the listing, and over a bid the fee the game quotes for it. Answers
+-- that line's model and whether it names the fee, or nil.
+local function caution(model, notice)
+    if type(model) ~= "table" or headCounts(model) then return nil end
+    local token = skipped[model.index] and "skipped" or verdictToken(model)
+    local badge = VERDICT_BADGE[token] or VERDICT_BADGE.unavailable
+    local itemId, count = tonumber(model.itemId), math.floor(tonumber(model.count) or 0)
+    local fee = BBB.FIRST_OPEN == true and type(notice) == "table" and notice.kind == "cost"
+        and tonumber(notice.copper) or nil
+    local coins = fee ~= nil and fee > 0 and coinsText(fee) or nil
+    local function name()
+        local text = itemId ~= nil and type(UI.ItemName) == "function"
+            and UI.ItemName(itemId, scheduleRefresh) or nil
+        if type(text) ~= "string" or text == "" then
+            text = itemId ~= nil and TEXT.itemFallback(itemId) or ""
+        end
+        return text
+    end
+    return { titleResolver = badge[2], tone = "warn", becauseResolver = function()
+        if coins ~= nil then return TEXT.feeNamed(name(), count, coins) end
+        return TEXT.anyway(name(), count)
+    end }, coins ~= nil
 end
 
 -- Whether the player's selection is a row the lane could not find again.
@@ -1280,7 +1431,16 @@ function rereads.ledText()
     if type(name) ~= "string" or name == "" then
         name = itemId ~= nil and TEXT.itemFallback(itemId) or ""
     end
-    return TEXT.recheckLed(current.led, name)
+    local said = TEXT.recheckLed(current.led, name)
+    -- A reading held past a bait says what it skipped, as a sentence of its own.
+    for _, model in ipairs(provider.rows) do
+        if model.index == current.index then
+            local passed = TEXT.passed(model)
+            if passed ~= nil then said = said .. " " .. onCapital(passed) .. "." end
+            break
+        end
+    end
+    return said
 end
 
 -- THE GUIDED ROW IS NEVER AN INSTRUCTION TO CANCEL OVER A READING PAST THE PRESS'S
@@ -1507,6 +1667,11 @@ end
 -- Auctioning's do.
 local TRY_REFUSED = { key = "AUC_CANCEL_TRY_REFUSED", fallback = "The game refused Cancel next"
     .. " on this visit; cancel in the auction house's own window." }
+-- Enable Cancel next's hover on Retail and WoW Forever: what the press turns on, before what
+-- a refusal looks like.
+local TRY_TIP = { key = "AUC_CANCEL_TRY_TIP", fallback = "This turns on Cancel next, which"
+    .. " cancels the highlighted listing in one click. If the game blocks Cancel next, you get a"
+    .. " blocked-action message and nothing is cancelled." }
 
 -- A failed press in the lane's own words (AHCancelBlockText), asked before the arm
 -- registry's, which has none for the lane's refusals. A refusal that leaves the listing
@@ -1591,7 +1756,8 @@ function readiness.figuresKey(model, shownCost)
     if not readiness.on() then return nil end
     return table.concat({ tostring(model.index), tostring(model.auctionId),
         tostring(model.itemId), tostring(model.houseSuffix), tostring(model.count),
-        tostring(model.ownUnitCopper), tostring(model.verdict), tostring(shownCost) }, "\1")
+        tostring(model.ownUnitCopper), tostring(model.verdict), tostring(shownCost),
+        tostring(model.bid) }, "\1")
 end
 
 function readiness.gateShut()
@@ -1708,9 +1874,12 @@ local function mountCancelConfirm(view)
         -- Deliberately NO `secure` block: the only forward this family could name clicks
         -- Blizzard's own cancel button, which acts on the owner-list SELECTION this addon
         -- never writes, bypassing `AHCancelConfirm`. The catalog's generic instruction,
-        -- since `UI.GuidedText` owns the shipped instruction keys.
-        guided = { instructionId = "GENERIC" },
+        -- since `UI.GuidedText` owns the shipped instruction keys; on Retail and WoW Forever
+        -- Enable Cancel next, while it stands offered, is the move named instead.
+        guided = { instructionId = "GENERIC",
+            tryInstruction = BBB.FIRST_OPEN == true and TEXT.guidedTry or nil },
         tryRefused = TRY_REFUSED,
+        tryTip = BBB.FIRST_OPEN == true and TRY_TIP or nil,
         failureSentence = failureWords,
         -- The dwell is drawn on the press that cancels; a stop's own click takes numbers and
         -- is not held (UI/Confirm.lua enterReview).
@@ -2128,21 +2297,28 @@ local function paintState(view, state, lane)
     end
     view.stateShown = state
     -- In the pane the head says the title; the read before any press says it nowhere,
-    -- since the bar's line already names the read.
+    -- since the bar's line already names the read. On Retail and WoW Forever the head says
+    -- "Not checked yet" over it, as once the list lands: only the press starts the check.
     if paneMount.on(view) then
-        if key ~= "read" then view.stateTitle = model.titleResolver end
+        if key ~= "read" then
+            view.stateTitle = model.titleResolver
+        elseif BBB.FIRST_OPEN == true then
+            view.stateTitle = STATE_MODELS.unscanned[2].titleResolver
+        end
         model = paneMount.model(key, model)
     end
     list:SetState(variant, model)
     return true
 end
 
--- The rows with this verdict (a proposal by default) the player has not left alone: the
--- head's counts.
+-- The rows with this verdict the player has not left alone, or by default the rows the
+-- head counts to cancel: the head's counts.
 local function proposalCount(verdict)
     local count = 0
     for _, row in ipairs(provider.rows) do
-        if row.verdict == (verdict or "propose") and not row.moved
+        if verdict == nil then
+            if headCounts(row) then count = count + 1 end
+        elseif row.verdict == verdict and not row.moved
             and not BBB:CancelScanIsSkipped(row.index) then
             count = count + 1
         end
@@ -2730,13 +2906,19 @@ local function paintDetail(view, model, notice, gone)
     -- the rows the lane licenses (AHCancel.lua rebuildQueue, the focus the surface
     -- tells it in `BBB:CancelScanRefresh`).
     setResolver(detail.lowestLabel, COLUMN_TEXT.lowest)
-    if type(detail.lowest) == "table" then detail.lowest:SetCopper(model.lowestCopper) end
+    if type(detail.lowest) == "table" and type(detail.lowest.SetCopper) == "function" then
+        paintLowest(detail.lowest, model)
+    end
     local seconds = BBB:CancelScanLowestAge(model.index)
-    local ageText = seconds ~= nil and lowestAgeText(seconds) or ""
-    setResolver(detail.age, function()
+    -- The age, then what a reading held past a bait skipped.
+    local function ageLine()
         if seconds == nil then return "" end
-        return lowestAgeText(seconds)
-    end)
+        local passed = TEXT.passed(model)
+        if passed == nil then return lowestAgeText(seconds) end
+        return metaText(lowestAgeText(seconds), passed)
+    end
+    local ageText = ageLine()
+    setResolver(detail.age, ageLine)
     -- The price row, measured: the two prices, then the age where it fits after them.
     local sm, md = themeSpace("sm", 4), themeSpace("md", 8)
     local ageWidth = textWidthIn("small", ageText)
@@ -2909,14 +3091,19 @@ local function doneText()
     if itemId == nil or count == nil then return TEXT.done() end
     local name = type(UI.ItemName) == "function" and UI.ItemName(itemId, scheduleRefresh) or nil
     if type(name) ~= "string" or name == "" then name = TEXT.itemFallback(itemId) end
+    local fee = BBB.FIRST_OPEN == true and tonumber(ending.fee) or nil
+    local feeCoins = fee ~= nil and fee > 0 and coinsText(fee) or nil
+    if feeCoins ~= nil then return TEXT.doneFee(name, math.floor(count), feeCoins) end
     return TEXT.doneNamed(name, math.floor(count))
 end
 
--- Remember what a confirmed cancel took off the list, for `doneText`.
+-- Remember what a confirmed cancel took off the list and the fee the lane booked for it,
+-- for `doneText`.
 local function noteDone(press, outcome)
     lastEnding = { press = press, result = "confirmed",
         itemId = type(outcome) == "table" and outcome.itemId or nil,
-        count = type(outcome) == "table" and outcome.count or nil }
+        count = type(outcome) == "table" and outcome.count or nil,
+        fee = type(outcome) == "table" and outcome.cancelCostCopper or nil }
 end
 
 endingState = function(ending)
@@ -3008,6 +3195,9 @@ local function reconcileCancel()
 end
 
 local WAIT_STATES = { reading = true, scanning = true, throttled = true }
+
+-- The detail's cost notice where the bar's own line names the fee.
+local NO_COST = { kind = "none" }
 
 -- The head's words for this paint: the title (the section's name in the window, the
 -- scan's result where the host names the section) and the meta (how far the sweep got,
@@ -3303,6 +3493,20 @@ local function paintView(view)
     if primary ~= nil and now == "armed" and call(press, "Mechanism") == "player-executes" then
         speaking = true
     end
+    local warned, warnsFee, feeOnBar = nil, false, false
+    if not speaking and rowBearing and primary == press and now == "armed" and not reviewing
+        and call(press, "Mechanism") == "insecure-call" then
+        warned, warnsFee = caution(model, notice)
+    end
+    -- Over a reading too old to cancel on, a press only asks for a re-read
+    -- (AHCancelConfirm check 3b): a refused re-read says why instead. A refused Rescan says
+    -- why over any reading, until the next pick or press clears it.
+    if warned ~= nil and ((ask("AHCancelReadingAged", currentTaskUid(), model.index) == true
+            and rereads.current ~= nil and rereads.current.index == model.index
+            and rereads.current.refusal ~= nil)
+        or (rescanRefused and startRefusalText() ~= nil)) then
+        warned, warnsFee = nil, false
+    end
     if not speaking then
         local why = lane.reason
         if WAIT_STATES[state] then
@@ -3318,6 +3522,9 @@ local function paintView(view)
             -- The posting surface's own register for the same stop (UI/Auctioning.lua's
             -- `armed_stale`).
             bar:SetState("stale", { becauseResolver = TEXT.repricing })
+        elseif warned ~= nil then
+            bar:SetState("disarmed", warned)
+            feeOnBar = warnsFee
         elseif rowBearing and model ~= nil and rereads.current ~= nil
             and rereads.current.index == model.index and rereads.current.refusal ~= nil then
             -- The re-read did not go out or read nothing: the press is the player's way to
@@ -3376,6 +3583,7 @@ local function paintView(view)
         -- The plain press greyed for the fight over the kept list says the fight too,
         -- as Shopping's and Auctioning's bars do.
         bar:SetState("combat", {})
+        feeOnBar = false
     end
     -- Check the price stands where it stood through its re-read, greyed while one is out
     -- and through a fight.
@@ -3403,7 +3611,8 @@ local function paintView(view)
     view.stack:Reflow()
     local moved = paintHead(view, headWords(view, state, lane))
     if model ~= nil and type(notice) == "table" then
-        paintDetail(view, model, notice, nil)
+        -- A fee the bar's line names is not said again beside the prices.
+        paintDetail(view, model, feeOnBar and NO_COST or notice, nil)
         if applyDetailHeight(view) then moved = true end
     end
     if paintBarContext(view, model or gone) then moved = true end
@@ -3418,10 +3627,7 @@ end
 -- whether the licence moved. Nothing here reads `riskCopper` or reconstructs a lowest.
 local function nextProposal(except)
     for _, model in ipairs(provider.rows) do
-        if model.index ~= except and model.verdict == "propose" and not model.moved
-            and not BBB:CancelScanIsSkipped(model.index) then
-            return model
-        end
+        if model.index ~= except and headCounts(model) then return model end
     end
     return nil
 end
@@ -3688,6 +3894,12 @@ local function ensureListener()
             -- The fight's own edge, ahead of the lockdown: the guided bar says it.
             fighting = event == "PLAYER_REGEN_DISABLED"
             if not visitOpen then return end
+            -- At the fight's end the kit offers Cancel next again in this same event: the bar
+            -- names what it stands on before a click can land.
+            if not fighting then
+                pcall(BBB.CancelScanRefresh, BBB)
+                return
+            end
         elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" then
             -- Drawn not ready in this very event, so no click lands on it before the repaint.
             readiness.gateSent()

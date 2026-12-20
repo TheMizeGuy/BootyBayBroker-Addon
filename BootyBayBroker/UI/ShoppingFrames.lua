@@ -69,12 +69,12 @@ end
 local CAPTION = {
     SEARCH = function() return label("SHOP_SEARCH", "Search this item") end,
     TRY_AGAIN = function()
-        return label("AH_BUY_TRY_AGAIN", "Checked bags and mail: try again")
+        return label("AH_BUY_TRY_AGAIN", "I checked my mail, start over")
     end,
     RUN_START = function() return label("SHOP_RUN_START", "Run the list") end,
     RUN_STOP = function() return label("SHOP_RUN_STOP", "Stop") end,
     REDUCE = function()
-        return label("SHOP_REDUCE_REMAINING", "Reduce remaining to what I have")
+        return label("SHOP_REDUCE_REMAINING", "Subtract what I already have")
     end,
     ALREADY_STOCKED = function()
         return label("SHOP_ALREADY_STOCKED", "I have enough")
@@ -1342,8 +1342,8 @@ function own.buildDealBlock(view, detail, block)
         end
         if row.unprovenHover ~= nil then
             UI.AttachTooltip(row.unprovenHover, { bodyFn = function()
-                return label("SHOP_DEALS_UNPROVEN_HINT",
-                    "One such item a visit. Sell it to confirm its price.")
+                return label("SHOP_DEALS_UNPROVEN_HINT", "You can buy one unconfirmed deal per visit."
+                    .. " Sell it to a merchant to confirm its vendor price.")
             end })
         end
     end
@@ -1503,7 +1503,7 @@ local function buildDetail(view, root)
     offers:Add(stockRow, { measure = true })
     stockRow.reduce = UI.Button(stockRow, {
         kind = "ghost", width = 200, height = view.press,
-        key = "SHOP_REDUCE_REMAINING", fallback = "Reduce remaining to what I have",
+        key = "SHOP_REDUCE_REMAINING", fallback = "Subtract what I already have",
         onClick = function() BBB:ShoppingReduceRemaining() end,
     })
     fitPress(stockRow.reduce, 120, 260)
@@ -1526,7 +1526,7 @@ local function buildDetail(view, root)
     tryRow.tryAgain = UI.Button(tryRow, {
         kind = "secondary", width = 260, height = view.press,
         -- AHBuy.lua's own key, resolved a second time rather than re-minted.
-        key = "AH_BUY_TRY_AGAIN", fallback = "Checked bags and mail: try again",
+        key = "AH_BUY_TRY_AGAIN", fallback = "I checked my mail, start over",
         onClick = function() BBB:ShoppingAcknowledge() end,
     })
     fitPress(tryRow.tryAgain, 160, 356)
@@ -3791,10 +3791,12 @@ function own.shopNamesRoom(view)
     return math.max(floor, width - whole + floor)
 end
 
--- A name added after the pane opened cannot widen the list under the pointer.
-local function splitPlainName(probe, name, room)
+-- A name added after the pane opened cannot widen the list under the pointer. One the names'
+-- column holds whole as laid (`laid`) keeps its one line; a longer one is cut where `room`, the
+-- least that column gets, holds its head.
+local function splitPlainName(probe, name, room, laid)
     probe:SetUntrusted(name)
-    if textWidth(probe) <= room then return false end
+    if textWidth(probe) <= math.max(room, laid) then return false end
     local cut
     for space in name:gmatch("()%s+") do
         probe:SetUntrusted(name:sub(1, space - 1))
@@ -3814,11 +3816,26 @@ function own.shopNamesFold(view)
     local width = own.shopNamesRoom(view)
     local probe = own.nameProbe(view)
     if width == nil or width <= 0 or not probe then return false end
-    local room = width - (tonumber(call(cell, "NameInset")) or themeRow(nil, 20))
+    local inset = tonumber(call(cell, "NameInset")) or themeRow(nil, 20)
+    local room = width - inset
+    local laid = (tonumber(call(list, "ColumnWidth", "item")) or 0) - inset
+    local uids = {}
+    for index, task in ipairs(rows) do uids[index] = tostring(task.taskUid) end
+    local lines = table.concat(uids, "\1")
     local changed = view._foldRoom ~= room or not view._nameFolds
     if changed then
-        view._foldRoom, view._nameFolds = room, {}
+        view._foldRoom, view._nameFolds, view._foldLaid = room, {}, laid
+    elseif lines ~= view._foldLines and laid < (view._foldLaid or laid) then
+        -- A line added or removed narrowed the names' column under the widest it was laid since
+        -- the names were read (`_foldLaid`): a name read as fitting is read again, and a folded
+        -- one stays folded. A count or a status changing alone re-reads nothing.
+        for itemId, split in pairs(view._nameFolds) do
+            if split == false then view._nameFolds[itemId] = nil end
+        end
+        view._foldLaid = laid
     end
+    view._foldLaid = math.max(view._foldLaid or laid, laid)
+    view._foldLines = lines
     provider.nameFolds = view._nameFolds
     local folds = false
     for index, task in ipairs(rows) do
@@ -3829,7 +3846,7 @@ function own.shopNamesFold(view)
             if split == nil then
                 -- BindItem draws a trusted string. Saved names must stay on the normal SetItem path.
                 local name = ask("AHSearchItemName", itemId)
-                split = type(name) == "string" and splitPlainName(probe, name, room) or false
+                split = type(name) == "string" and splitPlainName(probe, name, room, laid) or false
                 provider.nameFolds[itemId] = split
                 if split then changed = true end
             end

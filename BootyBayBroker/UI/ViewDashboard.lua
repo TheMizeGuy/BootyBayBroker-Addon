@@ -144,23 +144,23 @@ local TEXT = {
     -- The hover's words on a bucket where a character comes into the total or leaves it.
     goldJoins = function(name, more)
         if more > 0 then
-            return BBB.FormatLabel("UI_DASH_GOLD_JOINS_MANY", "Gold added for %s and %d more",
+            return BBB.FormatLabel("UI_DASH_GOLD_JOINS_MANY", "%s and %d more joined the total",
                 name, more)
         end
-        return BBB.FormatLabel("UI_DASH_GOLD_JOINS_ONE", "%s's gold added", name)
+        return BBB.FormatLabel("UI_DASH_GOLD_JOINS_ONE", "%s joined the total", name)
     end,
     goldLeaves = function(name, more)
         if more > 0 then
             return BBB.FormatLabel("UI_DASH_GOLD_LEAVES_MANY",
-                "Gold dropped for %s and %d more (too old)",
+                "%s and %d more have gold too old to count",
                 name, more)
         end
-        return BBB.FormatLabel("UI_DASH_GOLD_LEAVES_ONE", "%s's gold dropped (too old)", name)
+        return BBB.FormatLabel("UI_DASH_GOLD_LEAVES_ONE", "%s's gold is too old to count", name)
     end,
     -- Under the chart wherever a roster rule is drawn: what the vertical line means.
     goldRules = function()
         return label("UI_DASH_GOLD_RULES",
-            "A vertical line marks where a character's gold is added or dropped.")
+            "A vertical line marks where a character joins or leaves the total.")
     end,
     -- Where every bucket of the range is past that horizon: why the chart is empty.
     goldPastHorizon = function(days)
@@ -220,7 +220,7 @@ local TEXT = {
     end,
     topPartial = function()
         return label("UI_DASH_TOP_PARTIAL",
-            "Another character's oldest rows are not in this list.")
+            "Some of the oldest sales and purchases are not in this list.")
     end,
     recentTitle = function() return label("UI_DASH_RECENT_TITLE", "Recent sales and purchases") end,
     openLedger = function() return label("UI_DASH_OPEN_LEDGER", "Open ledger") end,
@@ -294,10 +294,10 @@ local TEXT = {
         return label("UI_DASH_STATUS_CHARACTER_PARTLY", "Character partly read")
     end,
     valueIdentity = function()
-        return label("UI_DASH_VALUE_IDENTITY", "No prices: this character's realm is unreadable")
+        return label("UI_DASH_VALUE_IDENTITY", "No prices: realm not read yet")
     end,
     valueIdentityPartly = function()
-        return label("UI_DASH_VALUE_IDENTITY_PARTLY", "No prices: this character is not fully readable")
+        return label("UI_DASH_VALUE_IDENTITY_PARTLY", "No prices: character details not read yet")
     end,
     taskExpired = function()
         return label("UI_DASH_STATUS_TASKS_EXPIRED", "Task list expired")
@@ -354,6 +354,10 @@ local TEXT = {
     startRules = function()
         return label("UI_DASH_START_RULES",
             "Set warehouse rules for what stays in your bags and what goes to the bank.")
+    end,
+    startSell = function()
+        return label("UI_DASH_START_SELL",
+            "Price your bag items anywhere, then post them at the auction house.")
     end,
     partBags = function() return label("UI_DASH_PART_BAGS", "Bags") end,
     partBank = function() return label("UI_DASH_PART_BANK", "Bank") end,
@@ -1947,8 +1951,9 @@ end
 -- ── The first steps ─────────────────────────────────────────────────────────
 
 -- An account with nothing on this page yet: in the Top items card's place, three steps,
--- each in game (the auction house as a sentence, and the two sections a player sets up
--- before trading, each with its press). No site, no price.
+-- each in game (the auction house as a sentence, and two sections, each with its press:
+-- the shopping list, then the warehouse rules, or on Retail and WoW Forever where to
+-- sell). No site, no price.
 local function buildStartCard(surface)
     local card = newCard(surface, TEXT.startTitle)
     if card == nil then return nil end
@@ -3211,6 +3216,15 @@ local function paintStatus(model)
         -- claim this row makes. The item value tile beside it says, in full, whether
         -- the prices differ in age or source.
         prices = quoteAge(items.quote)
+        -- Nothing held dates a price: the realm's own state, as /bbb status answers it, on
+        -- Retail and WoW Forever (Dashboard.lua priceState).
+        if prices == nil and BBB.FIRST_OPEN == true then
+            if status.priced == false then
+                prices = status.noMarket and TEXT.valueNoPool() or TEXT.noneOpen()
+            else
+                prices = quoteAge(status.newest)
+            end
+        end
     end
     local i = 1
     paintLine(card, i, TEXT.prices, prices or TEXT.dash())
@@ -3339,25 +3353,20 @@ do
 -- computer, a ledger that records and holds no trade in the range, no listings read and
 -- no scan. Any of them ends it. A gold history does not: the balance read at login
 -- starts one seconds into the first session. A ledger that records nothing here keeps
--- its own sentence instead.
+-- its own sentence instead. The model decides it (Dashboard.lua firstOpen).
 local function firstRun(model)
-    if (tonumber(model.allCharacters) or 1) > 1 then return false end
-    local ledger = type(model.ledger) == "table" and model.ledger or {}
-    if ledgerReason(ledger) ~= nil then return false end
-    if (tonumber(ledger.trades) or 0) > 0 or #(ledger.top or {}) > 0 then return false end
-    local auctions = type(model.auctions) == "table" and model.auctions or {}
-    if auctions.state == "numbers" then return false end
-    local status = type(model.status) == "table" and model.status or {}
-    return status.lastScanAt == nil
+    return model.firstOpen == true
 end
 
 -- The steps, in order: where a price comes from on this client (its own scan, or,
 -- where a scan prices nothing, the listings the auction house shows), then the two
--- sections a player sets up before trading.
+-- sections a player sets up before trading. Retail and WoW Forever end instead on where
+-- a player sells (`sell`, in place of the last).
 local START_PLAN = {
     { scan = true },
     { text = TEXT.startLists, section = "shopping" },
     { text = TEXT.startRules, section = "warehouse" },
+    sell = { text = TEXT.startSell, section = "auctioning" },
 }
 
 paintStart = function(model)
@@ -3398,6 +3407,7 @@ paintStart = function(model)
         or first == TEXT.startVisitNoPool or first == TEXT.startScanOpens
         or first == TEXT.startScanPress
     for i, spec in ipairs(START_PLAN) do
+        if BBB.FIRST_OPEN and i == #START_PLAN then spec = START_PLAN.sell end
         local step = card.steps[i]
         if step ~= nil then
             local words = spec.text
@@ -5312,8 +5322,10 @@ local function paintAll(model)
     if lay.goldMoved() then paintGold(model) end
 end
 
--- The model's item value by hour and day, read only while the chart shows it.
-lay.VALUE_MODEL = { value = true }
+-- The model's item value by hour and day, read only while the chart shows it; the realm's own
+-- price state for the Price data line, read for the page alone.
+lay.PAGE_MODEL = { prices = true }
+lay.VALUE_MODEL = { value = true, prices = true }
 
 -- Whether no price window the page can draw is open that can close: only open-ended
 -- sources (WoW Forever's continuous delivery and scan) are left.
@@ -5388,7 +5400,7 @@ function BBB:RefreshDashboardView()
     if view.container == nil then return false end
     if type(self.DashboardModel) ~= "function" then return false end
     local ok, model = pcall(self.DashboardModel, self, view.range, view.scope,
-        view.chartId == "value" and lay.VALUE_MODEL or nil)
+        view.chartId == "value" and lay.VALUE_MODEL or lay.PAGE_MODEL)
     if not ok or type(model) ~= "table" then
         view.mark = nil
         return false
@@ -5496,7 +5508,7 @@ function lay.reading(model, out)
     if out.pricesOn and type(items) == "table" and items.state == "ok" then
         out.deadline, out.openEnded = ask("PriceSurfaceExpiresAt")
     end
-    out.scanAt = ask("GetLastScanAt")
+    out.scanAt = ask("LastScanSavedAt")
     out.autoscan = ask("AutoscanEnabled")
     out.sweeps = ask("ScanSweepAllowed")
     out.unwritten = ask("CollectionPolicyUnwritten")

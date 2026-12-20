@@ -433,10 +433,11 @@ function W.trainerWait(vm)
     local out = vm.leftOut
     local trainer = type(out) == "table" and whole(out.trainer) or 0
     if trainer == 1 then
-        return label("CRAFT_LEVEL_LEFT_OUT_TRAINER_ONE", "1 recipe is left out until a trainer lists it.")
+        return label("CRAFT_LEVEL_LEFT_OUT_TRAINER_ONE",
+            "1 recipe is left out until you see it at a trainer.")
     elseif trainer > 1 then
         return BBB.FormatLabel("CRAFT_LEVEL_LEFT_OUT_TRAINER",
-            "%s recipes are left out until a trainer lists them.", count(trainer))
+            "%s recipes are left out until you see them at a trainer.", count(trainer))
     end
     return nil
 end
@@ -482,7 +483,8 @@ function W.state(vm, state)
         -- "None" restates the title; veins, a missing price and a recipe left out say why.
         local gap = vm.firstGap
         local why = type(gap) == "table" and (gap.why or gap.gapWhy) or nil
-        return BBB.FormatLabel("CRAFT_LEVEL_GAP_TITLE", "Nothing to craft from %d", whole(vm.skill)),
+        return BBB.FormatLabel("CRAFT_LEVEL_GAP_TITLE", "Nothing to craft from %d",
+            whole(vm.skill)),
             (why == "veins" or why == "unpriced" or why == "left_out" or why == "standing")
                 and W.gap(gap) or nil
     elseif state == "at_cap" then
@@ -1243,7 +1245,7 @@ function V.matHover(row)
     end
     if whole(row.spare) > 0 then
         put("text", BBB.FormatLabel("CRAFT_LEVEL_SPARE_HOVER",
-            "%s spare for bad luck: enough in nine runs in ten.", count(row.spare)))
+            "%s spare for bad luck, enough 9 times out of 10.", count(row.spare)))
     end
     -- The units in carried stacks the player locked: held, so counted in Have, but no stock
     -- the Craft press takes.
@@ -3274,7 +3276,7 @@ local function detailLines(vm, step)
             local source
             if later > 0 then
                 source = BBB.FormatLabel("CRAFT_LEVEL_SOLD_BACK_USED",
-                    "a vendor pays this for %d; %d go into later steps", left, later)
+                    "selling %d to a vendor, %d for later steps", left, later)
             elseif left == 1 then
                 source = label("CRAFT_LEVEL_SOLD_BACK_ONE", "a vendor pays this for 1")
             else
@@ -3572,13 +3574,13 @@ function V.shopWhy(vm, listName)
             .. " list '%s' to what is still needed.", listName)
     elseif shop.span == "step" then
         hint = BBB.FormatLabel("CRAFT_LEVEL_SHOP_HINT_STEP", "Adds what this step still needs"
-            .. " to your list '%s', with a margin on each material.", listName)
+            .. " to your list '%s', plus spares for bad luck.", listName)
     elseif shop.span == "rank" then
-        hint = BBB.FormatLabel("CRAFT_LEVEL_SHOP_HINT_RANK", "Adds what the route still needs"
-            .. " to the next rank to your list '%s', with a margin on each material.", listName)
+        hint = BBB.FormatLabel("CRAFT_LEVEL_SHOP_HINT_RANK", "Adds to your list '%s' what the route"
+            .. " still needs up to the next rank, plus spares for bad luck.", listName)
     else
         hint = BBB.FormatLabel("CRAFT_LEVEL_SHOP_HINT", "Adds what the route still needs to your"
-            .. " list '%s', with a margin on each material.", listName)
+            .. " list '%s', plus spares for bad luck.", listName)
     end
     return shopWhy, lowers, needsPrices, hint
 end
@@ -3595,7 +3597,7 @@ function V.shopStepFor(vm, step)
     local listName = V.listName(vm)
     if whole(ask("LevelingShopStepAdds", vm.line, listName)) <= 0 then return false, nil end
     return true, BBB.FormatLabel("CRAFT_LEVEL_SHOP_HINT_STEP", "Adds what this step still needs"
-        .. " to your list '%s', with a margin on each material.", listName)
+        .. " to your list '%s', plus spares for bad luck.", listName)
 end
 
 local function paintBar(vm, current, shown)
@@ -3678,12 +3680,12 @@ local function paintBar(vm, current, shown)
         if note == nil and total ~= nil and shop.span ~= nil then note = led .. W.spanNote(shop.span, merchant) end
         if note == nil and total ~= nil and merchant == 1 then
             note = led .. label("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT_ONE",
-                "to buy, with a margin; 1 of them from a merchant")
+                "to buy, with spares and 1 merchant material")
         elseif note == nil and total ~= nil and merchant > 1 then
             note = led .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_NOTE_FROM_MERCHANT",
-                "to buy, with a margin; %s of them from a merchant", count(merchant))
+                "to buy, with spares and %s merchant materials", count(merchant))
         elseif note == nil and total ~= nil then
-            note = led .. label("CRAFT_LEVEL_SHOP_NOTE", "to buy, with a margin")
+            note = led .. label("CRAFT_LEVEL_SHOP_NOTE", "to buy, incl. spares")
         end
         V.setContext(bar, total, note)
     end)
@@ -3705,12 +3707,13 @@ function W.spanNote(span, merchant)
     end
     if merchant == 1 then
         return label("CRAFT_LEVEL_SHOP_NOTE_RANK_MERCHANT_ONE",
-            "to buy to the next rank, with a margin; 1 of them from a merchant")
+            "to buy up to the next rank, incl. spares; 1 material from a merchant")
     elseif merchant > 1 then
         return BBB.FormatLabel("CRAFT_LEVEL_SHOP_NOTE_RANK_MERCHANT",
-            "to buy to the next rank, with a margin; %s of them from a merchant", count(merchant))
+            "to buy up to the next rank, incl. spares; %s materials from a merchant",
+            count(merchant))
     end
-    return label("CRAFT_LEVEL_SHOP_NOTE_RANK", "to buy to the next rank, with a margin")
+    return label("CRAFT_LEVEL_SHOP_NOTE_RANK", "to buy up to the next rank, incl. spares")
 end
 
 -- The profession's own list name ("Tailoring route"), within the list's bytes.
@@ -4683,10 +4686,11 @@ function V.shopMissingOn(vm, listName, quietOnly, span)
         said = said .. " " .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_REMOVED_MORE", "%s removed.", count(removed))
     end
     if merchant == 1 then
-        said = said .. " " .. label("CRAFT_LEVEL_SHOP_MERCHANT_MORE_ONE", "1 more from a merchant.")
+        said = said .. " " .. label("CRAFT_LEVEL_SHOP_MERCHANT_MORE_ONE",
+            "Buy 1 more material from a merchant.")
     elseif merchant > 1 then
         said = said .. " " .. BBB.FormatLabel("CRAFT_LEVEL_SHOP_MERCHANT_MORE",
-            "%s more from a merchant.", count(merchant))
+            "Buy %s other materials from merchants.", count(merchant))
     end
     return listId, added, said
 end

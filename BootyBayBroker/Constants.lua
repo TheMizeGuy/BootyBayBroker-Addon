@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.94.4"
+BBB.PACKAGE_VERSION = "0.95.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1888,19 +1888,25 @@ _G.BBB_OnAddonCompartmentClick = function(_, button)
 end
 
 -- The compartment row's hover, named by `## AddonCompartmentFuncOnEnter/OnLeave` in every
--- TOC: the addon's name and what each click does, in the minimap button's own words.
--- Called as (addonName, row); pcall'd like the click.
+-- TOC: the minimap button's own hover where UI/Window.lua loaded (UI.LauncherTooltip: its
+-- inks, any gold on its way), else the addon's name and what each click does. Called as
+-- (addonName, row); pcall'd like the click.
 _G.BBB_OnAddonCompartmentEnter = function(_, row)
     pcall(function()
         local tip = rawget(_G, "GameTooltip")
         if type(tip) ~= "table" then return end
         tip:SetOwner(row or rawget(_G, "UIParent"), "ANCHOR_LEFT")
-        tip:AddLine("BootyBayBroker")
-        local label = BBB.LocaleLabel
-        tip:AddLine(label and label("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
-            or "Left-click: open or close the window", 1, 1, 1)
-        tip:AddLine(label and label("UI_LAUNCHER_HINT_MORE", "Right-click: open the settings")
-            or "Right-click: open the settings", 1, 1, 1)
+        local UI = BBB.UI
+        if type(UI) == "table" and type(UI.LauncherTooltip) == "function" then
+            pcall(UI.LauncherTooltip, tip)
+        else
+            tip:AddLine("BootyBayBroker")
+            local label = BBB.LocaleLabel
+            tip:AddLine(label and label("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
+                or "Left-click: open or close the window", 1, 1, 1)
+            tip:AddLine(label and label("UI_LAUNCHER_HINT_MORE", "Right-click: open the settings")
+                or "Right-click: open the settings", 1, 1, 1)
+        end
         tip:Show()
     end)
 end
@@ -2189,11 +2195,11 @@ function BBB:WorkflowUndisplayableText(state)
     if blocked > 0 then
         lines[#lines + 1] = blocked == 1
             and BBB.FormatLabel("CMD_TASKS_BLOCKED_ONE",
-                "%d task carries an action this addon version could not verify, so it"
-                    .. " is not shown", blocked)
+                "%d task is not shown because this addon could not verify its action",
+                blocked)
             or BBB.FormatLabel("CMD_TASKS_BLOCKED",
-                "%d tasks carry an action this addon version could not verify, so they"
-                    .. " are not shown", blocked)
+                "%d tasks are not shown because this addon could not verify their actions",
+                blocked)
     end
     return lines
 end

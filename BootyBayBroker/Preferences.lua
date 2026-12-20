@@ -587,19 +587,11 @@ for index, tier in ipairs(SOLD_TIERS) do
     }, cell("tooltip", tier.field))
 end
 
--- The line the range and Seen stand on: the confidence line where its switches are offered,
--- else the range's own in its place. The page reads `beside` as declared, so it is the
--- client's at load.
-local TIER_LINE = (function()
-    local ok, version = pcall(BBB.GetGameVersion, BBB)
-    return ok and version == "forever"
-end)() and "tooltip.sold." .. SOLD_TIERS[1].id or nil
-
--- The estimate's range beside it ("120 (80-200)"), off until asked for, on the confidence
--- line after its three switches, or on Retail on a row of its own in that line's place.
+-- The estimate's range beside it ("120 (80-200)"), off until asked for, on the sold per day
+-- switch's line, so that line holds the estimate's switches alone.
 declare({
     id = "tooltip.sold.range", page = "game", group = "tooltip", kind = "toggle",
-    default = false, needs = "tooltip.sold", beside = TIER_LINE,
+    default = false, needs = "tooltip.sold", beside = "tooltip.sold",
     apply = refillPinned,
     offered = function(self) return self:PreferenceOffered("tooltip.sold") end,
     label = function() return label("PREF_TOOLTIP_SOLD_RANGE_LABEL", "Range") end,
@@ -609,12 +601,12 @@ declare({
     end,
 }, cell("tooltip", "soldRange", true))
 
--- The delivered row's price change, drawn on the sold per day switch's line, or under the
--- confidence row where that line has no room for it. A write first settles a `sold` cell
--- still following this one, so the two part for good.
+-- The delivered row's price change, a row of its own right above Change over, the period it
+-- is measured over. A write first settles a `sold` cell still following this one, so the two
+-- part for good.
 declare({
     id = "tooltip.trend", page = "game", group = "tooltip", kind = "toggle", default = true,
-    needs = "tooltip", beside = "tooltip.sold", apply = refillPinned,
+    needs = "tooltip", apply = refillPinned,
     offered = function(self)
         return self:PreferenceOffered("tooltip") and answers(self, "TooltipTrendOffered")
     end,
@@ -688,22 +680,20 @@ declare({
     text = function() return label("PREF_TOOLTIP_SELL", "Show where to sell") end,
     hint = function()
         return label("PREF_TOOLTIP_SELL_HINT",
-            "On a stack in your bags: \"Auction it\" when your Bag highlight rule would mark"
-            .. " it; \"Vendor it\" when a vendor pays more than its auction figures bring"
-            .. " after the house's cut. Also shows how many auctions are up. Change the rule"
-            .. " under Bag highlight, on the Auction house tab.")
+            "Tooltips of items in your bags say \"Auction it\" or \"Vendor it\", and how many"
+            .. " auctions are listed. \"Auction it\" uses your Bag highlight rule from the"
+            .. " Auction house tab.")
     end,
 }, cell("tooltip", "sell"))
 
 -- The tooltip's row for what the auction house showed the player this session or a
 -- page-by-page scan read (Tooltip.lua TooltipSeenOffered: Retail and WoW Forever), on until
--- switched off, under the min buyout's switch: the row is a min buyout and hides with it. Drawn on the confidence line,
--- after its range, or on Retail on the range's line, where a line that holds one other switch
--- keeps it in the tab's one second column. The cell declares no AceDB default, so Restore
--- defaults clears it rather than writing one.
+-- switched off, under the min buyout's switch: the row is a min buyout and hides with it. A row
+-- of its own after Change over, so it is never read as one of the estimate's switches. The cell
+-- declares no AceDB default, so Restore defaults clears it rather than writing one.
 declare({
     id = "tooltip.seen", page = "game", group = "tooltip", kind = "toggle", default = true,
-    needs = "tooltip.buyout", beside = TIER_LINE or "tooltip.sold.range", apply = refillPinned,
+    needs = "tooltip.buyout", apply = refillPinned,
     offered = function(self)
         return self:PreferenceOffered("tooltip.buyout") and answers(self, "TooltipSeenOffered")
     end,
@@ -723,7 +713,7 @@ declare({
 }, cell("tooltip", "seen"))
 
 -- A recipe item's tooltip rows for the craft it teaches (CraftLearn.lua), WoW Forever only,
--- on until switched off: a row of its own after Change over, as the rows hang under the price
+-- on until switched off: a row of its own after Seen prices, as the rows hang under the price
 -- block. The cell declares no AceDB default, so Restore defaults clears it rather than writing one.
 declare({
     id = "tooltip.recipe", page = "game", group = "tooltip", kind = "toggle",
@@ -742,8 +732,7 @@ declare({
     text = function() return label("PREF_TOOLTIP_RECIPE", "On recipe items") end,
     hint = function()
         return label("PREF_TOOLTIP_RECIPE_HINT",
-            "A recipe's tooltip shows the profit of the craft it teaches and the crafts that"
-            .. " pay for it.")
+            "Shows the profit per craft and how many crafts pay for the recipe.")
     end,
 }, cell("tooltip", "recipe"))
 
@@ -825,7 +814,8 @@ declare({
             "The same switch as the tickbox beside the bag value. Choose what is marked under"
             .. " Bag highlight, on the Auction house tab.")
         if bagAddonsSay("notReached", "mark") then
-            text = text .. " " .. label("BAG_HIGHLIGHT_NOT_REACHED", "Your bag addon shows no marks.")
+            text = text .. " " .. label("BAG_HIGHLIGHT_NOT_REACHED",
+                "Your bag addon shows no marks.")
         end
         return text
     end,
@@ -940,7 +930,7 @@ declare({
 -- tab away; on brings them back at once where that window is open.
 -- On Retail and WoW Forever they stand on the Sections tab, with the vendor's minimum profit
 -- (UI/Window.lua), so the In game tab holds every tooltip switch; on the Classic manifests on
--- In game. Read once at load, as TIER_LINE is.
+-- In game. Read once at load.
 local PANELS_PAGE = (function()
     local ok, version = pcall(BBB.GetGameVersion, BBB)
     return ok and (version == "retail" or version == "forever")
@@ -970,9 +960,9 @@ local PANELS = {
           text = function() return label("PREF_PANEL_VENDOR_BOUND", "Offer bound gear") end,
           hint = function()
               return label("PREF_PANEL_VENDOR_BOUND_HINT",
-                  "Lists soulbound white and green weapons and armor under the item level you"
-                  .. " wear in that slot, at vendor price. Never gear with a use, in one of the"
-                  .. " game's equipment sets, or a profession tool.")
+                  "Lists soulbound white and green weapons and armor below the item level you"
+                  .. " wear in that slot, at vendor price. Never lists gear with a Use effect, gear"
+                  .. " in an equipment set, or profession tools.")
           end } } },
     { id = "bank", section = "bankdock",
       label = function() return label("PREF_PANEL_BANK_LABEL", "Bank") end,
@@ -1030,8 +1020,8 @@ declare({
     text = function() return label("PREF_LEVELING_KEEP", "Keep route items") end,
     hint = function()
         return label("PREF_LEVELING_KEEP_HINT",
-            "What your leveling routes still need is never marked or offered for sale, only"
-            .. " what you carry beyond it.")
+            "Items your leveling routes still need are never marked or offered for sale, but"
+            .. " extras can be.")
     end,
 }, cell("bags", "keepLeveling"))
 

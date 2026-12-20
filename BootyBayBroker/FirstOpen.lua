@@ -17,9 +17,8 @@ local REWORDED = {
     -- The panel beside a vendor lists what to sell unless the player picks the worth-more
     -- list, so the minimum governs the worth-more list and the warning, not the panel.
     UI_SETTINGS_VENDOR_NOTE = function()
-        return label("UI_SETTINGS_VENDOR_NOTE_WORTH_MORE", "A carried item is named as worth"
-            .. " more only when the auction house would pay at least this much more for it,"
-            .. " after its cut.")
+        return label("UI_SETTINGS_VENDOR_NOTE_WORTH_MORE", "An item is worth more at auction if"
+            .. " it sells for at least this much above the vendor price, after the cut.")
     end,
     UI_NAV_CANCEL = function() return label("UI_NAV_UNDERCUTS", "Undercuts") end,
     UI_DOCK_TAB_CANCEL = function() return label("UI_DOCK_TAB_UNDERCUTS", "Undercuts") end,
@@ -42,6 +41,26 @@ local REWORDED = {
     end,
     UI_DASH_STATUS_APP_ON = function()
         return label("UI_DASH_STATUS_APP_CONNECTED", "Connected")
+    end,
+    SCANMSG_CHAT_SAVE = function()
+        return label("SCANMSG_CHAT_SAVE_LOGOUT", "/reload or log out to save.")
+    end,
+    SCANMSG_CAPTURE_ITEMS_UNREAD = function()
+        return label("SCANMSG_CAPTURE_ITEMS_UNLOADED", "Scan read %s; %s the game did not load. %s")
+    end,
+    -- The Scan tab's press says what it does first; its hover then repeats none of it.
+    UI_DOCK_SCAN_SAVE = function()
+        return label("UI_DOCK_SCAN_SAVE_NOW", "Save now (reload)")
+    end,
+    -- A scan the close cut short is over: the advice under it is for the next one.
+    UI_DOCK_SCAN_CUT_SHORT = function()
+        return label("UI_DOCK_SCAN_CUT_SHORT_NEXT_TIME", "The auction house closed after %s of"
+            .. " %s were read, so this scan priced nothing. Next time, keep it open.")
+    end,
+    -- The last line under a readout of several (/bbb characters, /bbb bmah) where nothing
+    -- syncs: "to keep it" pointed at nothing there.
+    SCANMSG_SAVE_HINT_STANDALONE = function()
+        return label("SCANMSG_SAVE_HINT_JUST_READ", "/reload or log out to save.")
     end,
 }
 

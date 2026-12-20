@@ -66,8 +66,9 @@ BBB.AH_CANCEL_READING_REUSE = BBB.AH_CANCEL_READING_REUSE or 300
 BBB.AH_CANCEL_SEARCH_STALL = BBB.AH_CANCEL_SEARCH_STALL or 10
 
 -- How many queue rows may carry a live market figure. Two: the row in flight and
--- the row next to confirm. Declared with the shipped `or` idiom so the surface story
--- that renders them consumes this value rather than minting a second one.
+-- the row next to confirm; on Retail and WoW Forever every proposal besides (applyLicence).
+-- Declared with the shipped `or` idiom so the surface story that renders them consumes
+-- this value rather than minting a second one.
 BBB.AH_LOWEST_VISIBLE_ROWS = BBB.AH_LOWEST_VISIBLE_ROWS or 2
 
 -- The four rule kinds, spec 02's closed set, published as an ARRAY because the
@@ -591,6 +592,22 @@ local function ownedPending(self, rows)
     return false, false
 end
 
+-- Whether the client announced an auction since the last read that `rows` does not list
+-- (the modern house's asker, `createdUnread`).
+local function announcedUnread(self, rows)
+    local asker = modernAsker(self)
+    local unread = asker and asker.createdUnread
+    if type(unread) ~= "table" then return false end
+    local held = {}
+    for _, row in ipairs(rows) do
+        if row.auctionId ~= nil then held[row.auctionId] = true end
+    end
+    for id in pairs(unread) do
+        if not held[id] then return true end
+    end
+    return false
+end
+
 --- What the lane last read, as a fresh per-call copy so no caller can reach the
 --- lane's own table, or nil where nothing has been read this session. `current` says it
 --- was read on this visit; `pending` that a fresher read is coming (ownedPending), and
@@ -1039,7 +1056,9 @@ end
 -- The licence follows the press: at most `AH_LOWEST_VISIBLE_ROWS` rows carry a
 -- market-derived figure (`lowestCopper`, `lowestAt`, `riskCopper`): the listing the
 -- surface's press stands on and the one it would hand on to (`BBB:AHCancelFocus`), then
--- the queue's first ranks. Rewritten in place, so moving it is not a rebuild. Answers
+-- the queue's first ranks. On Retail and WoW Forever every proposal carries its own as
+-- well, so no row called Undercut stands without the lowest it is undercut by; the rows
+-- left alone keep the bound. Rewritten in place, so moving it is not a rebuild. Answers
 -- whether any row's figures changed.
 local function applyLicence()
     local bound = math.max(0, math.floor(tonumber(BBB.AH_LOWEST_VISIBLE_ROWS) or 2))
@@ -1051,6 +1070,14 @@ local function applyLicence()
         if position ~= nil and not chosen[position] and count < bound then
             chosen[position] = true
             count = count + 1
+        end
+    end
+    if BBB.FIRST_OPEN == true then
+        for position, entry in ipairs(ranked) do
+            if entry.verdict == "propose" and not chosen[position] then
+                chosen[position] = true
+                count = count + 1
+            end
         end
     end
     for position = 1, #ranked do
@@ -1078,17 +1105,29 @@ local function applyLicence()
     return changed
 end
 
+-- Whether the listing a resolved record was proven against carries a bid: cancelling it
+-- costs a fee, and it may still sell at that bid.
+local function carriesBid(entry)
+    return type(entry.fingerprint) == "table" and copperOf(entry.fingerprint.bidCopper) > 0
+end
+
 -- The queue, rebuilt from what the sweep has resolved: proposals first, each tier by
 -- margin at risk descending. Only the licensed rows (applyLicence) carry a market-derived
 -- figure, and proposals lead because the licence goes to "the row in flight and the row
--- next to confirm", and only a proposal is ever confirmed.
+-- next to confirm", and only a proposal is ever confirmed. On Retail and WoW Forever a
+-- proposal with a bid follows the others: the surface never arms it by itself.
 local function rebuildQueue()
     lane.queueBuilds = lane.queueBuilds + 1
     local rows = {}
     for index, entry in ipairs(scan and scan.resolved or {}) do rows[index] = entry end
+    local bidsLast = BBB.FIRST_OPEN == true
     table.sort(rows, function(a, b)
         local aProposes, bProposes = a.verdict == "propose", b.verdict == "propose"
         if aProposes ~= bProposes then return aProposes end
+        if bidsLast and aProposes then
+            local aBid, bBid = carriesBid(a), carriesBid(b)
+            if aBid ~= bBid then return bBid end
+        end
         if a.riskCopper ~= b.riskCopper then return a.riskCopper > b.riskCopper end
         return a.order < b.order
     end)
@@ -1109,6 +1148,9 @@ local function rebuildQueue()
             -- The bait setting the verdict was reached under (false: none), so a pane
             -- can tell a verdict another setting reached from its own.
             bait = entry.bait,
+            -- What that reading's bait rule skipped (a count and a percent, no price), so a
+            -- pane names the bait beside a verdict held past it.
+            passed = entry.verdict ~= "unavailable" and entry.passed or nil,
             timeLeftBand = entry.timeLeftBand,
             -- A legacy row the owner list no longer accounts for, after the player
             -- asked to check its new numbers: it is never pointed at another listing,
@@ -1126,6 +1168,9 @@ local function rebuildQueue()
             -- The version the listing is (WoW Forever's house suffix), so a pane's hover
             -- shows that version and not the base item.
             houseSuffix = entry.houseSuffix,
+            -- The listing carries a bid (no figure): a pane leaves it out of what it
+            -- proposes until the player picks it.
+            bid = carriesBid(entry) or nil,
         }
         queue[index] = model
     end
@@ -1211,8 +1256,10 @@ end
 -- lowest listing whose owner the client named. A proposal only a cold row makes is not
 -- made: an uncached owner may be this account's own alt (spec 03 `owner_unknown`), so the
 -- listing reads "could not be checked". `batch` marks a listing resolved inside a run of
--- this visit's readings, whose queue build waits for the run's end.
-local function resolveItem(self, work, lowest, lowestAt, unavailable, known, batch, checkedAt)
+-- this visit's readings, whose queue build waits for the run's end. `passed` is what the
+-- reading's bait rule skipped (passedNote).
+local function resolveItem(self, work, lowest, lowestAt, unavailable, known, batch, checkedAt,
+    passed)
     local verdict
     if unavailable then
         verdict = "unavailable"
@@ -1234,6 +1281,7 @@ local function resolveItem(self, work, lowest, lowestAt, unavailable, known, bat
         lowestAt = lowestAt,
         -- The bait setting the lowest was judged under (readingStale).
         bait = baitSetting(),
+        passed = not unavailable and passed or nil,
         verdict = verdict,
         ruleKind = type(scan.rule) == "table" and scan.rule.kind or nil,
         riskCopper = riskOf(work.row, lowest),
@@ -1316,10 +1364,10 @@ local function freshReading(work)
     return reading
 end
 
-local function keepReading(work, lowest, known, at, checkedAt)
+local function keepReading(work, lowest, known, at, checkedAt, passed)
     if at == nil then return end
     lane.readings[readingKey(work)] = { lowest = lowest, known = known, at = at,
-        checkedAt = checkedAt, visit = lane.visit, bait = baitSetting() }
+        checkedAt = checkedAt, visit = lane.visit, bait = baitSetting(), passed = passed }
 end
 
 -- One listing's per-unit price, or nil for one that states no usable figure.
@@ -1331,12 +1379,22 @@ local function unitOf(row)
     return math.floor(buyout / count)
 end
 
+-- What a reading passed under the bait rule, for the surfaces to say beside a lowest held
+-- past it: how many units it skipped and how far under that price they stand. A count and
+-- a percent, never a price. nil where it passed none.
+local function passedNote(bait)
+    if type(bait) ~= "table" then return nil end
+    local units, percent = tonumber(bait.farUnits or bait.units), tonumber(bait.percent)
+    if units == nil or percent == nil then return nil end
+    return { units = units, percent = percent }
+end
+
 -- The per-unit minimum of the competing listings the search returned, and the lowest
 -- of those whose owner the client named. `rows` is already own-excluded,
 -- bid-only-excluded and ranked by unit price, so the head IS the minimum and the first
 -- row with its owner read is the named minimum; nothing here re-ranks them. A row with
 -- `hasAllInfo` false (the legacy read's cold row) is the one the exclusion could not
--- judge (resolveItem).
+-- judge (resolveItem). Third, what a bait the minimum was held past skipped (passedNote).
 local function lowestOf(result)
     if type(result) ~= "table" or type(result.rows) ~= "table" then return nil, nil end
     local lowest = unitOf(result.rows[1])
@@ -1347,15 +1405,16 @@ local function lowestOf(result)
         local ok, bait = pcall(BBB.BaitOfSearchResult, BBB, result)
         local wall = ok and type(bait) == "table" and tonumber(bait.wallCopper) or nil
         if wall ~= nil and wall > lowest then
-            if not bait.wallUnread then return wall, wall end
+            local note = passedNote(bait)
+            if not bait.wallUnread then return wall, wall, note end
             -- That price stands on a tier whose owner went unread: the named lowest is
             -- the first listing at or over it whose owner the client named.
             for _, row in ipairs(result.rows) do
                 local unit = type(row) == "table" and row.hasAllInfo ~= false and unitOf(row)
                     or nil
-                if unit ~= nil and unit >= wall then return wall, unit end
+                if unit ~= nil and unit >= wall then return wall, unit, note end
             end
-            return wall, nil
+            return wall, nil, note
         end
         -- Past a run of cheap units nobody but the player sells near their price
         -- (BBB.BaitSoleVerdict): a listing is held against the first price another seller
@@ -1365,14 +1424,14 @@ local function lowestOf(result)
             okSole, sole = pcall(BBB.BaitSoleOfSearchResult, BBB, result)
         end
         if okSole and type(sole) == "table" then
-            local past = tonumber(sole.nextCopper)
-            if past == nil then return nil, nil end
+            local past, note = tonumber(sole.nextCopper), passedNote(sole)
+            if past == nil then return nil, nil, note end
             for _, row in ipairs(result.rows) do
                 local unit = type(row) == "table" and row.hasAllInfo ~= false and unitOf(row)
                     or nil
-                if unit ~= nil and unit >= past then return past, unit end
+                if unit ~= nil and unit >= past then return past, unit, note end
             end
-            return past, nil
+            return past, nil, note
         end
     end
     for _, row in ipairs(result.rows) do
@@ -1465,7 +1524,7 @@ local function sweepStep(self, chained)
         local reading = work ~= nil and freshReading(work) or nil
         if reading == nil then break end
         resolveItem(self, work, reading.lowest, reading.at, false, reading.known, true,
-            reading.checkedAt)
+            reading.checkedAt, reading.passed)
         reused = true
         scan.index = scan.index + 1
     end
@@ -1577,10 +1636,10 @@ local function sweepStep(self, chained)
             if ok and work.version ~= nil and setAsideOnly(result) then
                 resolveItem(self, work, nil, nil, true)
             elseif ok then
-                local lowest, known = lowestOf(result)
+                local lowest, known, passed = lowestOf(result)
                 local at, checkedAt = frameClock(), serverSecond(self)
-                keepReading(work, lowest, known, at, checkedAt)
-                resolveItem(self, work, lowest, at, false, known, false, checkedAt)
+                keepReading(work, lowest, known, at, checkedAt, passed)
+                resolveItem(self, work, lowest, at, false, known, false, checkedAt, passed)
             else
                 -- A refused query is not an empty market, and `own_auction_only` is
                 -- not a refusal at all in this lane's terms: it means every listing
@@ -1757,6 +1816,12 @@ startScan = function(self, taskUid, chained)
         return refuseStart(reason or "validation_failed")
     end
     if type(action.rule) ~= "table" then return refuseStart("validation_failed") end
+    -- An auction the client announced since the read was taken is missing from it (a
+    -- posting run's rest holds that read back, OwnedAuctions.lua): the press waits for the
+    -- next read, once.
+    if not chained and announcedUnread(self, snapshot.rows) then
+        return awaitOwnedList(self, taskUid)
+    end
 
     local work = buildWorklist(action, snapshot.rows)
     if #work == 0 then return refuseStart("no_items") end
@@ -1891,7 +1956,8 @@ end
 --- Tell the lane which listing the surface's cancel press stands on (`index`, the
 --- queue row's owned-list index) and which it would hand on to (`nextIndex`), either
 --- nil for none. Those two carry the market lowest (applyLicence), still at most
---- `AH_LOWEST_VISIBLE_ROWS` rows; with no focus the queue's first ranks do. The same
+--- `AH_LOWEST_VISIBLE_ROWS` rows past the proposals Retail and WoW Forever price; with no
+--- focus the queue's first ranks do. The same
 --- pair told again changes nothing. Answers whether the queue's figures moved, so the
 --- surface reads the queue again only then.
 function BBB:AHCancelFocus(index, nextIndex)
@@ -2758,8 +2824,8 @@ end
 -- search that read nothing leaves the old reading in place, still stale. `settled` is the
 -- asker's own callback, handed whether a reading landed and the listings it took out of
 -- the proposals (owned-list index to new verdict): an answer ended by a timer raises no
--- event the surface repaints on.
-local function settleRecheck(self, sweep, key, fine, lowest, known, at, settled)
+-- event the surface repaints on. `passed` is what the new reading's bait rule skipped.
+local function settleRecheck(self, sweep, key, fine, lowest, known, at, settled, passed)
     local flipped = {}
     if scan ~= sweep then
         if callable(settled) then pcall(settled, false, flipped) end
@@ -2775,6 +2841,7 @@ local function settleRecheck(self, sweep, key, fine, lowest, known, at, settled)
                 entry.lowestCopper, entry.knownCopper = lowest, known
                 entry.lowestAt, entry.unchecked = at, nil
                 entry.bait = baitSetting()
+                entry.passed = passed
                 entry.checkedAt = type(scan.rule) == "table" and scan.rule.kind == "undercut"
                     and checkedAt or nil
                 local was = entry.verdict
@@ -2791,7 +2858,7 @@ local function settleRecheck(self, sweep, key, fine, lowest, known, at, settled)
     end
     if fine and at ~= nil then
         lane.readings[key] = { lowest = lowest, known = known, at = at, checkedAt = checkedAt,
-            visit = lane.visit, bait = baitSetting() }
+            visit = lane.visit, bait = baitSetting(), passed = passed }
     end
     rebuildQueue()
     if callable(settled) then pcall(settled, fine and true or false, flipped) end
@@ -2848,8 +2915,9 @@ function BBB:AHCancelRecheck(taskUid, index, settled)
             if ok and (tonumber(type(result) == "table" and result.pagesRead) or 0) > 0
                 and not (built.version ~= nil and setAsideOnly(result)) then
                 read = true
-                local lowest, known = lowestOf(result)
-                return settleRecheck(self, sweep, key, true, lowest, known, frameClock(), settled)
+                local lowest, known, passed = lowestOf(result)
+                return settleRecheck(self, sweep, key, true, lowest, known, frameClock(), settled,
+                    passed)
             end
             -- Every listing of the item is the player's own: nobody else is selling.
             if why2 == "own_auction_only" then

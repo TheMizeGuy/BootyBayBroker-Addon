@@ -2532,8 +2532,16 @@ end
 local function saleRefusal(prepared, reason, diff)
     local shaped = diff or diffFor(reason)
     shaped = { reason = shaped.reason, fields = shaped.fields or {}, sale = true,
-        held = shaped.held }
+        held = shaped.held, where = shaped.where }
     return ActionKit.commitRefusal(prepared, reason, shaped, "sold", saleLatched)
+end
+
+-- A sale the merchant window stopped: `where` is the state of it that did ("buyback",
+-- "repair"), so the sentence names that one alone; nil where the window says nothing.
+local function sessionRefusal(prepared, reason, where)
+    local diff = diffFor(reason)
+    diff.where = where
+    return saleRefusal(prepared, reason, diff)
 end
 
 local function fieldOf(holder, key)
@@ -2566,12 +2574,14 @@ local function saleGate(self, prepared, batch)
 end
 
 -- The merchant session (step 3) and nothing else taking the container use (step 4). A
--- hazard read that is absent or raises refuses.
+-- hazard read that is absent or raises refuses. A refusal by the merchant window's own
+-- Buyback tab or repair mode answers which, second.
 local function saleSession()
     if not merchantOpen() then return "house_closed" end
     local okTab, tab = pcall(fieldOf, _G.MerchantFrame, "selectedTab")
     -- Blizzard's own frame field: a secret there is no tab at all.
     tab = BBB.PlainValue(tab)
+    if okTab and tab == 2 then return "house_closed", "buyback" end
     if not okTab or tab ~= 1 then return "house_closed" end
     local manager, enum = _G.C_PlayerInteractionManager, _G.Enum
     local kinds = type(enum) == "table" and enum.PlayerInteractionType or nil
@@ -2584,7 +2594,7 @@ local function saleSession()
     if atMerchant ~= true then return "house_closed" end
     local okRepair, repairing = guarded(_G.InRepairMode)
     if not okRepair then return "adapter_unsupported" end
-    if repairing then return "house_closed" end
+    if repairing then return "house_closed", "repair" end
 
     -- A frame this client never loaded passes; one it cannot ask refuses.
     for _, name in ipairs(SALE_HAZARD_FRAMES) do
@@ -2659,8 +2669,9 @@ local function commit(self, prepared, batch)
     if type(prepared) ~= "table" then return saleRefusal(nil, "validation_failed") end
     local reason = saleGate(self, prepared, batch)
     if reason ~= nil then return saleRefusal(prepared, reason) end
-    reason = saleSession()
-    if reason ~= nil then return saleRefusal(prepared, reason) end
+    local where
+    reason, where = saleSession()
+    if reason ~= nil then return sessionRefusal(prepared, reason, where) end
 
     local live, why = self:VendorSaleRead(prepared.bag, prepared.slot)
     if live == nil and why ~= "item_absent" then return saleRefusal(prepared, why) end
@@ -2763,8 +2774,11 @@ local function sellBatch(self, list)
     -- The switches and the merchant first, then every stack read against what the press
     -- showed before the first sale: one that moved, cannot sell or is held stops the whole
     -- press in the one-stack sale's own words.
-    local gate = saleGate(self, list[1]) or saleSession()
+    local gate = saleGate(self, list[1])
     if gate ~= nil then return saleRefusal(list[1], gate) end
+    local where
+    gate, where = saleSession()
+    if gate ~= nil then return sessionRefusal(list[1], gate, where) end
     for index, entry in ipairs(list) do
         local okRead, live, why = pcall(self.VendorSaleRead, self, entry.bag, entry.slot)
         local reason, fields, diff
@@ -3052,7 +3066,16 @@ local SALE_TEXT = {
         return label("VENDOR_REFUSAL_SALE_UNSUPPORTED",
             "not available here; right-click the item in your bags.")
     end,
-    house_closed = function()
+    -- `diff.where` names the state of the merchant window that stopped the sale.
+    house_closed = function(_, diff)
+        local where = type(diff) == "table" and diff.where or nil
+        if where == "buyback" then
+            return label("VENDOR_REFUSAL_SALE_BUYBACK_TAB",
+                "the merchant window is on its Buyback tab. Click its Merchant tab first.")
+        elseif where == "repair" then
+            return label("VENDOR_REFUSAL_SALE_REPAIR_MODE",
+                "repair mode is on. Turn repair mode off first.")
+        end
         return label("VENDOR_REFUSAL_SALE_HOUSE_CLOSED",
             "selling works only on the merchant's Merchant tab, with repair mode off.")
     end,
@@ -3086,7 +3109,8 @@ local SALE_TEXT = {
             "the game did nothing; right-click the item in your bags.")
     end,
     client_refused = function()
-        return label("VENDOR_REFUSAL_SALE_FAILED", "it is still in your bags.")
+        return label("VENDOR_REFUSAL_SALE_FAILED",
+            "the game did not sell this stack. Right-click it in your bags.")
     end,
 }
 
@@ -3112,7 +3136,7 @@ function BBB:VendorRefusalText(reason, diff, family)
     if type(diff) == "table" and diff.sale == true and SALE_TEXT[reason] then
         entry = SALE_TEXT[reason]
     end
-    return entry(family)
+    return entry(family, diff)
 end
 
 --- The sentence for a pressed sale's outcome that the visit line does not say: `failed`

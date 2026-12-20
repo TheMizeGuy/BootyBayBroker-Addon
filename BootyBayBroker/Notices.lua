@@ -157,7 +157,7 @@ end
 local SENTENCE = {
     unresolved = function()
         return BBB.LocaleLabel("IDENTITY_CHAT_UNRESOLVED",
-            "Your realm is unreadable, so prices and sync are paused.")
+            "Prices and sync are paused until the game names your realm.")
     end,
     unconfirmed = function()
         return BBB.LocaleLabel("IDENTITY_CHAT_UNCONFIRMED",
@@ -165,19 +165,19 @@ local SENTENCE = {
     end,
     partial = function()
         return BBB.LocaleLabel("IDENTITY_CHAT_PARTIAL",
-            "Your character is not fully readable, so sync is paused.")
+            "Sync is paused until the game gives your character's details.")
     end,
     partialPrices = function()
         return BBB.LocaleLabel("IDENTITY_CHAT_PARTIAL_PRICES",
-            "Your character is not fully readable, so prices and sync are paused.")
+            "Prices and sync are paused until the game gives your character's details.")
     end,
     unresolvedStandalone = function()
         return BBB.LocaleLabel("IDENTITY_CHAT_UNRESOLVED_STANDALONE",
-            "Your realm is unreadable, so prices are paused.")
+            "Prices are paused until the game names your realm.")
     end,
     partialPricesStandalone = function()
         return BBB.LocaleLabel("IDENTITY_CHAT_PARTIAL_PRICES_STANDALONE",
-            "Your character is not fully readable, so prices are paused.")
+            "Prices are paused until the game gives your character's details.")
     end,
 }
 

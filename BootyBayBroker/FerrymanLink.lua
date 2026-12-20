@@ -372,7 +372,7 @@ function BBB:PlaceWhereText(place, form)
     if place.teaches == true then
         text = BBB.FormatLabel("TRAVEL_TEACHES", "Teaches it: %s", text)
     elseif place.teaches == false then
-        text = BBB.FormatLabel("TRAVEL_NEAREST", "Nearest trainer, not checked: %s", text)
+        text = BBB.FormatLabel("TRAVEL_NEAREST", "Might teach it: %s", text)
     end
     return text
 end

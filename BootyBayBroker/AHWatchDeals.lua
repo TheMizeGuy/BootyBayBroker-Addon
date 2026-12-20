@@ -970,11 +970,13 @@ function MODE.readout(_, s, state)
         and label("CMD_WATCH_DEALS_RUNNING_ONE", "Watching for deals in 1 category.")
         or BBB.FormatLabel("CMD_WATCH_DEALS_RUNNING", "Watching for deals in %d categories.", #d.cats)
     out[2] = BBB.FormatLabel("CMD_WATCH_DEALS_COUNTS",
-        "Pages read: %d. Categories read whole: %d of %d. Leads searched: %d. Deals found: %d.",
+        "Pages read: %d. Times a category was read to its last page: %d of %d. Possible deals"
+            .. " checked: %d. Deals found: %d.",
         stats.pages, stats.whole, stats.read, stats.searched, stats.found)
     if stats.notCached > 0 or stats.unprovenLeft > 0 then
         out[#out + 1] = BBB.FormatLabel("CMD_WATCH_DEALS_PASSED",
-            "Leads passed over: %d not cached yet, %d unconfirmed after this visit's one.",
+            "Items skipped: %d not loaded yet, and %d with an unconfirmed vendor price, since you"
+                .. " can buy only one per visit.",
             stats.notCached, stats.unprovenLeft)
     end
     out[#out + 1] = BBB.FormatLabel("CMD_WATCH_DEALS_ASKS",

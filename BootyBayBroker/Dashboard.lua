@@ -2746,10 +2746,13 @@ end
 
 -- ── Your auctions ───────────────────────────────────────────────────────────
 
+-- The card is dated by the oldest reading among the characters whose listings it counts: a
+-- character that lists nothing adds no figure, so its reading cannot age them. Where none
+-- lists anything, the newest reading says the nothing.
 local function auctionsBlock(chars, ledger)
     local block = { count = 0, asked = 0, short = 0, characters = 0 }
     if type(ledger) == "table" then block.sold = ledger.soldAuctions end
-    local read = false
+    local read, newest = false, nil
     for _, c in ipairs(chars) do
         local parts = characterParts(c)
         local reading = parts.auctions
@@ -2765,13 +2768,15 @@ local function auctionsBlock(chars, ledger)
                 mine = mine + 1
             end
             if mine > 0 then block.characters = block.characters + 1 end
-            if reading.at ~= nil and (block.at == nil or reading.at < block.at) then
+            if mine > 0 and reading.at ~= nil and (block.at == nil or reading.at < block.at) then
                 block.at = reading.at
             end
+            if reading.at ~= nil and (newest == nil or reading.at > newest) then newest = reading.at end
             -- A reading that may be short of the whole list says so beside its count.
             if reading.partial then block.partial = true end
         end
     end
+    if block.count == 0 then block.at = newest end
     -- A listing the client's own events announced and no read has shown yet: the count
     -- may be short while the asker is still chasing it, on every install.
     if type(BBB.OwnedAuctionsState) == "function" then
@@ -2848,7 +2853,9 @@ local function statusBlock()
         -- either. Read off the lane matrix, not the price surface, since every
         -- surface's model asks this.
         block.noMarket = answer("HasSweepLane") == false
-        local at = answer("GetLastScanAt")
+        -- Dated as /bbb status dates it (ScanStore.lua LastScanSavedAt): a scan the desktop
+        -- app has taken away keeps its age.
+        local at = answer("LastScanSavedAt")
         if type(at) == "number" then block.lastScanAt = at end
         -- Whether a sweep can run here (Bridge.lua ScanSweepAllowed: a market with no
         -- lane and a shut one run none): "Your own scan: never" and the first step's
@@ -2900,9 +2907,38 @@ local function guarded(fn, ...)
     return { state = "error" }
 end
 
+-- An account's first visit to the page: one character, no trade, listing or scan on record,
+-- and a ledger that reads. The page shows its first steps then (UI/ViewDashboard.lua).
+local function firstOpen(model)
+    if (tonumber(model.allCharacters) or 1) > 1 then return false end
+    local ledger = type(model.ledger) == "table" and model.ledger or { state = "error" }
+    if ledger.state == "error" then return false end
+    if ledger.status ~= nil and ledger.status ~= "ok" and ledger.status ~= "full" then return false end
+    if (tonumber(ledger.trades) or 0) > 0 or #(ledger.top or {}) > 0 then return false end
+    if type(model.auctions) == "table" and model.auctions.state == "numbers" then return false end
+    return type(model.status) == "table" and model.status.lastScanAt == nil
+end
+
+-- Whether any source prices this realm now, and its newest price (Core.lua NewestPriceQuote),
+-- for the Price data line where nothing held dates a price. Asked only where the model already
+-- asked the price surface for what is held, or on a first open, whose card must say whether any
+-- price is in; never under the price switch. The page's own (`opts.prices`): a read-out prints
+-- no such line. Retail and WoW Forever only: the Classic manifests keep the released dash.
+local function priceState(model, opts)
+    if BBB.FIRST_OPEN ~= true then return end
+    if not (type(opts) == "table" and opts.prices == true) then return end
+    local status = model.status
+    if type(status) ~= "table" or status.state == "error" or status.pricesOff then return end
+    local items = type(model.items) == "table" and model.items or {}
+    if items.state ~= "ok" and not model.firstOpen then return end
+    status.priced = answer("HasPrices") == true
+    if status.priced then status.newest = answer("NewestPriceQuote") end
+end
+
 --- The dashboard for one range and scope. `scope` is "all" or a character key on
 --- this game version; a key this computer does not hold reads as "all". `opts.value` adds
---- the item value by hour and day (`model.value`) on Retail and WoW Forever.
+--- the item value by hour and day (`model.value`) on Retail and WoW Forever; `opts.prices` the
+--- realm's own price state for the page's Price data line (`model.status.priced`, `.newest`).
 function BBB:DashboardModel(rangeId, scope, opts)
     local now = serverNow() or math.floor(tonumber(BBB.ClientCall(_G.time)) or 0)
     local range = rangeSpec(type(rangeId) == "string" and rangeId or DEFAULT_RANGE, now)
@@ -2948,6 +2984,8 @@ function BBB:DashboardModel(rangeId, scope, opts)
     model.auctions = guarded(auctionsBlock, chars, model.ledger)
     model.todo = guarded(todoBlock)
     model.status = guarded(statusBlock)
+    model.firstOpen = firstOpen(model)
+    priceState(model, opts)
     -- Sale gold on its way is the character playing's alone.
     if chosen == "all" or chosen == currentKey() then model.coming = answer("SaleNoticesComing") end
     model.itemsGeneration = itemsGeneration

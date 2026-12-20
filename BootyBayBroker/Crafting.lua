@@ -3028,7 +3028,7 @@ do
             return label("CRAFT_GATHER_NO_TASKS", "Your task list has nothing to gather.")
         elseif state == "blocked" then
             return BBB.FormatLabel("CRAFT_GATHER_BLOCKED",
-                "%d of %d cannot be read in this version of WoW.",
+                "%d of %d gather tasks are blocked. Select one to see why.",
                 tonumber(detail) or 0, tonumber(total) or 0)
         elseif state == "gathering" then
             return BBB.FormatLabel("CRAFT_GATHER_PROGRESS", "%d of %d gathered.",
@@ -3865,7 +3865,7 @@ end
 local BOM_CAPTION = {
     SHOP = function() return label("CRAFT_BOM_SHOP", "Shop this") end,
     NONE = function()
-        return label("CRAFT_RECIPE_SHOP_NONE", "select a recipe that is short of something.")
+        return label("CRAFT_RECIPE_SHOP_NONE", "select a recipe with missing materials.")
     end,
     QUEUE = function() return label("CRAFT_RECIPE_QUEUE", "Queue") end,
     QUEUE_NONE = function()
@@ -6168,7 +6168,7 @@ local function greyRecipePresses()
     local shop, queue = view.bomShop, view.bomQueue
     if shop ~= nil then
         shop:SetKey("CRAFT_BOM_SHOP", "Shop this")
-        shop:SetReason("CRAFT_RECIPE_SHOP_NONE", "select a recipe that is short of something.")
+        shop:SetReason("CRAFT_RECIPE_SHOP_NONE", "select a recipe with missing materials.")
     end
     if queue ~= nil then
         queue:SetKey("CRAFT_RECIPE_QUEUE", "Queue")
@@ -6383,7 +6383,8 @@ function view.flipBody(self, button)
     if type(part) ~= "table" or part.made == nil then return nil end
     local said = {}
     if part.way == "made" then
-        said[1] = label("CRAFT_MAKE_TIP_MADE", "Made from its own materials, which Shop this lists.")
+        said[1] = label("CRAFT_MAKE_TIP_MADE",
+            "Counted as made. \"Shop this\" lists its materials.")
     end
     if part.flip ~= true then return said[1] end
     if part.way ~= part.cheaper then
@@ -6409,7 +6410,7 @@ end
 -- press with no word of its own over the line's figure opens one shared money box there,
 -- Enter keeps what it holds (an empty box clears that price) and leaving the box keeps
 -- nothing. A typed price is that recipe's alone, on this character (CraftQueue.lua's
--- `craftTyped`), and "Use held prices" clears all of the recipe's. `view.typeEdit` is the
+-- `craftTyped`), and "Clear typed prices" clears all of the recipe's. `view.typeEdit` is the
 -- price being typed: `{ key, which, start, had }`.
 
 function view.buildTypes(panel, host)
@@ -6440,7 +6441,7 @@ function view.buildTypes(panel, host)
     local clear = UI.Frame(host, { height = PANE.MONEY_HEIGHT + 2 })
     if clear ~= nil then
         clear.press = UI.Button(clear, { kind = "ghost", size = "sm", font = "small", fit = true,
-            key = "CRAFT_TYPED_CLEAR", fallback = "Use held prices",
+            key = "CRAFT_TYPED_CLEAR", fallback = "Clear typed prices",
             point = { "RIGHT", clear, "RIGHT", 0, 0 },
             onClick = function() view.clearTyped(BBB) end })
         setShown(clear, false)
@@ -6557,7 +6558,7 @@ function view.typeCancel()
     if view.typeBox ~= nil then setShown(view.typeBox, false) end
 end
 
--- "Use held prices", on the first free figure row, over a known recipe with a typed price.
+-- "Clear typed prices", on the first free figure row, over a known recipe with a typed price.
 function view.paintTypedRow(self, panel, row)
     local frame = view.typedClear
     if frame == nil or row.learnRow or not row.figures or not callable(self.CraftTypedCount)

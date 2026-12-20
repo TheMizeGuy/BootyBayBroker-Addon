@@ -89,7 +89,7 @@ F.WHY = {
     equip = function() return label("DESTROY_WHY_EQUIP", "Equip effect") end,
     enchant = function() return label("DESTROY_WHY_ENCHANT", "Enchanted or gemmed") end,
     item_set = function() return label("DESTROY_WHY_ITEM_SET", "Set piece") end,
-    worn = function() return label("DESTROY_WHY_WORN", "Not under what you wear") end,
+    worn = function() return label("DESTROY_WHY_WORN", "Could be an upgrade") end,
 }
 
 -- Each left-out reason's words for `n` stacks, in the order a tie is listed.

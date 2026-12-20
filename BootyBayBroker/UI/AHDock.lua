@@ -536,6 +536,12 @@ local SCAN_TEXT = {
         return label("UI_DOCK_SCAN_TIP", "Asks this auction house for every listing"
             .. " at once. Leave the window open until it finishes.")
     end,
+    -- What a live press spends, after its hover on Retail and WoW Forever: the account's
+    -- allowance (`allowanceWait`). A greyed press's reason says the rule instead.
+    allowance = function()
+        return label("UI_DOCK_SCAN_TIP_ALLOWANCE",
+            "Your account can run one whole-market scan every 15 minutes.")
+    end,
     -- The press that keeps a scan this session reached (`scanCaptured`), and its hover:
     -- `BBB:RequestSync`, the legacy panel's own Sync now, which reloads the interface
     -- from the player's own click. Its caption and hover say what it does, so no line
@@ -567,18 +573,18 @@ local SCAN_TEXT = {
             "One whole-market scan every 15 min: the next in %d min.", waitMinutes(wait))
     end,
     -- The same countdown where Scan now reads the house page by page instead
-    -- (`BBB:BrowseWalkOffered`), and the press's hover then.
+    -- (`BBB:BrowseWalkOffered`), and the press's hover then. Under the ready title the line
+    -- names what the live press does before the wait.
     waitWalk = function()
         local wait = replicateWait()
         if wait == nil then return nil end
-        return BBB.FormatLabel("UI_DOCK_SCAN_WAIT_WALK",
-            "Whole-market scan in %d min; Scan now reads page by page.", waitMinutes(wait))
+        return BBB.FormatLabel("UI_DOCK_SCAN_WAIT_WALK", "\"Scan now\" reads page by page. A"
+            .. " whole-market scan is available in %d min.", waitMinutes(wait))
     end,
     tipWalk = function()
-        return label("UI_DOCK_SCAN_TIP_WALK", "Reads each item's min buyout page by page"
-            .. " and keeps it on this computer. Your tooltips show it beside your prices; it"
-            .. " has no depth to price your bags or posts. It waits while you post, buy or"
-            .. " search.")
+        return label("UI_DOCK_SCAN_TIP_WALK", "Reads every item's min buyout page by page, pausing"
+            .. " on other tabs. Tooltips add the min buyout only for items already priced. A new"
+            .. " search ends the scan and keeps nothing.")
     end,
     -- A count of items, as the walk counts them.
     items = function(n)
@@ -650,6 +656,8 @@ local SCAN_PAIR = {
 -- scanner reads it; `scanVerdict` hands back the one that applies.
 local SCAN_STATE = {
     ready = function() return label("UI_DOCK_SCAN_STATE_READY", "Ready to scan") end,
+    -- Over the delivered prices' line, which says no scan is needed (Retail and WoW Forever).
+    loaded = function() return label("UI_DOCK_SCAN_STATE_LOADED", "Prices loaded") end,
     running = function() return label("UI_DOCK_SCAN_STATE_RUNNING", "Scanning") end,
     walking = function()
         return label("UI_DOCK_SCAN_STATE_WALKING", "Reading page by page")
@@ -992,7 +1000,7 @@ local function scanVerdict()
             return label("UI_DOCK_SCAN_WALK_HELD", "Paused while the auction house is busy."),
                 "info", SCAN_STATE.walking
         end
-        return BBB.FormatLabel("UI_DOCK_SCAN_WALK_READING", "Read %s page by page.",
+        return BBB.FormatLabel("UI_DOCK_SCAN_WALK_READING", "Read %s so far.",
             SCAN_TEXT.items(walk.keys)), "info", SCAN_STATE.walking
     end
     -- AHEAD OF THE LAST VERDICT: that verdict belongs to another house the player
@@ -1000,30 +1008,37 @@ local function scanVerdict()
     if neutralHouse() then return neutralText(), "muted", SCAN_STATE.neutral end
     if unnamedHouse() then
         return label("SCANMSG_UNIDENTIFIED_HOUSE",
-            "Can't tell which auction house this is, so it is not scanned."), "muted",
-            SCAN_STATE.unavailable
+            "Can't tell which auction house this is. Use your faction's."),
+            "muted", SCAN_STATE.unavailable
     end
     local last = ask("ReplicateLastVisit")
     -- How this visit's walk ended here: read to the end, handed back to the whole-market
     -- scan by the allowance refilling (BrowseWalk.lua's "free"), stopped with what it read
-    -- kept, or stopped with nothing kept (its `kept`); unless a whole-market scan began here
-    -- after it ended, whose verdict is the newer.
+    -- kept, or stopped with nothing kept (its `kept`), named as a new search's doing where a
+    -- browse call it did not send ended it ("replaced"); unless a whole-market scan began here
+    -- after it ended, whose verdict is the newer. A page figure draws only beside a figure the
+    -- item already has (Tooltip.lua), and the lines say so.
     local walked = ask("BrowseWalkLastVerdict")
     local superseded = type(walked) == "table" and recordIsThisHouses(last)
         and (tonumber(last.visitStartedAt) or 0) >= (tonumber(walked.at) or math.huge)
     if type(walked) == "table" and walked.key ~= nil and walked.key == thisHouseKey()
         and not superseded then
         if walked.complete == true then
-            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_DONE", "%s, shown on your tooltips.",
+            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_DONE", "Read %s. Your tooltips show their"
+                .. " min buyout beside the prices you already have.",
                 SCAN_TEXT.items(walked.keys)), "ok", SCAN_STATE.walked
         elseif walked.kept == true and walked.reason == "free" then
-            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_HANDED_BACK",
-                "%s, shown on your tooltips. Scan now reads the whole market again.",
+            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_HANDED_BACK", "Read %s. Your tooltips"
+                .. " show their min buyout beside the prices you already have. You can scan the"
+                .. " whole market again.",
                 SCAN_TEXT.items(walked.keys)), "info", SCAN_STATE.walked
         elseif walked.kept == true then
-            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_STOPPED",
-                "Stopped after %s; your tooltips show what it read.",
+            return BBB.FormatLabel("UI_DOCK_SCAN_WALK_STOPPED", "Stopped after %s. Your tooltips"
+                .. " show their min buyout beside the prices you already have.",
                 SCAN_TEXT.items(walked.keys)), "warn", SCAN_STATE.stopped
+        elseif walked.reason == "replaced" then
+            return label("UI_DOCK_SCAN_WALK_STOPPED_SEARCH", "Stopped by a new search. Nothing"
+                .. " from this scan was kept."), "warn", SCAN_STATE.stopped
         end
         return label("UI_DOCK_SCAN_WALK_STOPPED_NONE", "Stopped early; nothing was kept."),
             "warn", SCAN_STATE.stopped
@@ -1132,18 +1147,22 @@ local function scanVerdict()
     end
     -- Nothing to report and nothing to press: inside the allowance window the lane
     -- will not ask, so the prompt to press would contradict the greyed button. The
-    -- countdown row under the title carries the minutes.
-    if replicateWait() ~= nil then return nil, "warn", SCAN_STATE.waiting end
+    -- countdown row under the title carries the minutes. Where Scan now reads page by
+    -- page instead (`BBB:BrowseWalkOffered`) the press is live, and so is the title over it.
+    if replicateWait() ~= nil then
+        if ask("BrowseWalkOffered") == true then return nil, "info", SCAN_STATE.ready end
+        return nil, "warn", SCAN_STATE.waiting
+    end
     -- No automatic request comes (Bridge.lua AutoscanEnabled: the install's default or
     -- the player's off), so the line says so over Scan now.
     if ask("AutoscanEnabled") == false then
         -- Where delivered prices already price this house, the line says how fresh they
-        -- are instead of asking for a scan the player does not need.
+        -- are and that the scan Scan now offers is not needed, under a title that agrees.
         local delivered = deliveredAgeText()
         if delivered ~= nil then
             return BBB.FormatLabel("UI_DOCK_SCAN_IDLE_DELIVERED",
                 "Prices are loaded, last updated %s.",
-                delivered), "info", SCAN_STATE.ready, true
+                delivered), "info", SCAN_STATE.loaded, true
         end
         return label("UI_DOCK_SCAN_IDLE_MANUAL", "The automatic scan is off."), "info",
             SCAN_STATE.ready
@@ -1167,6 +1186,25 @@ local function scanLastText()
     local phrase = BBB.ListingPhrase and BBB:ListingPhrase(rows)
     if type(age) ~= "string" or not phrase then return nil end
     return BBB.FormatLabel("UI_DOCK_SCAN_LAST", "Last scan: %s, %s", age, phrase), true
+end
+
+-- Reload to save's hover. Under any title but "Scan complete" (a stop, a wait, a later visit)
+-- the scan it keeps is not the one the state line describes, so on Retail and WoW Forever the
+-- hover names it by its age (the scan under the key the press is shown for, a goblin house's
+-- own where the lane keys it), and says nothing else: the caption there, "Save now (reload)",
+-- already says what the press does. Elsewhere, and where that scan has no age, the shared
+-- sentence.
+local function saveTipText(view)
+    if BBB.FIRST_OPEN ~= true then return SCAN_TEXT.saveTip() end
+    if type(view) == "table" and view.saveNamesAge == true then
+        local age = ask("AgeSinceText", ask("GetLastScanAt", thisHouseKey()))
+        if type(age) == "string" and age ~= "" then
+            return BBB.FormatLabel("UI_DOCK_SCAN_SAVE_TIP_AGO",
+                "Reload or log out to save your scan from %s.", age)
+        end
+        return SCAN_TEXT.saveTip()
+    end
+    return nil
 end
 
 -- ── The section's layout: one heading, one state line, the facts, one foot ──
@@ -1646,13 +1684,14 @@ local function paintScan(view)
     -- finished scan: once the player has scanned here it explains nothing new.
     local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not standDown
         and not keyed and not live and title == SCAN_STATE.ready and not delivered
-        and not finished
+        and not finished and wait == nil
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
         earns and true or false)
     -- RELOAD TO SAVE, only over a sweep this session reached and has not written out yet
     -- (`scanCaptured`): before the first scan, with the lane shut or at a neutral house
     -- there is nothing a reload would keep.
     local captured = shutKey == nil and not live and not standDown and scanCaptured()
+    view.saveNamesAge = title ~= SCAN_STATE.done
     -- In a fight the reload press greys (below): its line says so, and when it comes
     -- back, as Cancel scan's and Auctioning's do. In the companion it stands in the row
     -- the stack holds while the press stands (`stackScan`): the dock does not refit in a
@@ -1690,6 +1729,10 @@ local function paintScan(view)
     if type(button) == "table" and type(button.Refresh) == "function" then
         pcall(button.Refresh, button)
     end
+    -- Beside a line that says no scan is needed, Scan now stays as the plain press.
+    if type(button) == "table" and type(button.SetKind) == "function" then
+        pcall(button.SetKind, button, delivered and "secondary" or "primary")
+    end
     if type(button) == "table" and type(button.SetReason) == "function" then
         -- DISABLED WITH A REASON, never disabled in silence: the widget catalog's rule
         -- 9, and the reason is the sentence `/bbb scan` would print in the same state.
@@ -1702,7 +1745,7 @@ local function paintScan(view)
             pcall(button.SetReason, button, neutralPair())
         elseif unnamed then
             pcall(button.SetReason, button, "SCANMSG_UNIDENTIFIED_HOUSE",
-                "Can't tell which auction house this is, so it is not scanned.")
+                "Can't tell which auction house this is. Use your faction's.")
         elseif wait and not walkable then
             pcall(button.SetReason, button, SCAN_PAIR.waitReason[1],
                 SCAN_PAIR.waitReason[2])
@@ -2019,13 +2062,17 @@ local SCAN_SURFACE = {
         })
         -- Where the press reads the house page by page (`view.walkable`), its hover says
         -- so: a hover of its own after the press's (its SetOwner wipes those lines), with
-        -- the caption and a greyed press's reason.
+        -- the caption and a greyed press's reason. On Retail and WoW Forever a live press
+        -- that asks for the whole market also says what it spends.
         if view.button and type(UI.AttachTooltip) == "function" then
             local press = view.button
             UI.AttachTooltip(press, {
                 captionFn = function() return press:GetText() end,
                 bodyFn = function()
                     if view.walkable then return SCAN_TEXT.tipWalk() end
+                    if BBB.FIRST_OPEN == true and press:Reason() == nil then
+                        return SCAN_TEXT.tip() .. " " .. SCAN_TEXT.allowance()
+                    end
                     return SCAN_TEXT.tip()
                 end,
                 reasonFn = function() return press:Reason() end,
@@ -2035,11 +2082,13 @@ local SCAN_SURFACE = {
         -- SAVE NOW: `BBB:RequestSync` reloads straight from the player's click (ReloadUI
         -- is restricted, so never deferred) and refuses in combat. Built hidden, shown
         -- over a sweep a reload would keep. The click re-checks the fight, so a press
-        -- reached in combat greys under its reason.
+        -- reached in combat greys under its reason. On Retail and WoW Forever its caption
+        -- says what it does, so its hover opens only on a reason or an earlier scan's age.
         view.save = UI.Button(container, {
             kind = "secondary", fit = true,
             key = SCAN_PAIR.save[1], fallback = SCAN_PAIR.save[2],
-            tooltipKey = SCAN_PAIR.saveTip[1], tooltipFallback = SCAN_PAIR.saveTip[2],
+            tooltipKey = BBB.FIRST_OPEN ~= true and SCAN_PAIR.saveTip[1] or nil,
+            tooltipFallback = BBB.FIRST_OPEN ~= true and SCAN_PAIR.saveTip[2] or nil,
             point = anchorTop,
             onClick = function()
                 if inCombat() then
@@ -2055,6 +2104,19 @@ local SCAN_SURFACE = {
             end,
         })
         if view.save then call(view.save, "Hide") end
+        -- Its hover names the scan it keeps where another state stands over it
+        -- (`saveTipText`): the kit's own hover's body where the hover is quiet, else a
+        -- hover of its own after the press's, as Scan now's.
+        if view.save and BBB.FIRST_OPEN == true then
+            view.save._hintFn = function() return saveTipText(view) end
+        elseif view.save and type(UI.AttachTooltip) == "function" then
+            local press = view.save
+            UI.AttachTooltip(press, {
+                captionFn = function() return press:GetText() end,
+                bodyFn = function() return saveTipText(view) end,
+                reasonFn = function() return press:Reason() end,
+            })
+        end
 
         -- RELOAD, beside a shut lane whose sentence names it: the same reload, from the
         -- player's own click, refused in a fight.

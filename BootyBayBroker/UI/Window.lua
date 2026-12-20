@@ -291,6 +291,7 @@ local TEXT = {
     end,
     minimapLabel = function() return label("UI_SETTINGS_MINIMAP_LABEL", "Minimap") end,
     minimap = function() return label("UI_SETTINGS_MINIMAP", "Show the button") end,
+    minimapLock = function() return label("UI_SETTINGS_MINIMAP_LOCK", "Lock the button") end,
     dock = function() return label("UI_SETTINGS_DOCK", "Place") end,
     dockAuto = function()
         return label("UI_SETTINGS_DOCK_AUTO", "Dock into the auction house")
@@ -314,7 +315,7 @@ local TEXT = {
     slashHelp = function() return label("UI_SETTINGS_SLASH_HELP", "List the commands") end,
     status = function()
         return label("UI_SETTINGS_STATUS",
-            "What the addon is doing on this realm, and anything switched off")
+            "Whether this realm has prices yet, and anything switched off")
     end,
     -- The help rows of the commands that also have a control on the page.
     tooltip = function()
@@ -404,7 +405,7 @@ local TEXT = {
     dealGain = function() return label("UI_SETTINGS_DEALS_GAIN", "Minimum profit") end,
     dealNote = function()
         return label("UI_SETTINGS_DEALS_NOTE",
-            "A deal is a listing a vendor pays at least this much more for than it costs.")
+            "A listing is a deal if a vendor pays at least this much more than it costs.")
     end,
     -- The Bag highlight group: the player's profiles for the marks on carried items
     -- (BagHighlight.lua), each a name and two amounts typed as money.
@@ -864,8 +865,9 @@ function UI.WindowState()
         dockX = dockX,
         dockY = dockY,
         minimapHide = future and false or boolField(storedField("minimapHide"), false),
-        minimapAngle = future and 220 or (function()
-            local angle = boundedNumber(storedField("minimapAngle"), 220)
+        minimapLock = future and false or boolField(storedField("minimapLock"), false),
+        minimapAngle = future and UI.LauncherDefaultAngle() or (function()
+            local angle = boundedNumber(storedField("minimapAngle"), UI.LauncherDefaultAngle())
             angle = angle % 360
             if angle < 0 then angle = angle + 360 end
             return angle
@@ -1761,7 +1763,7 @@ local function refusedTitle()
         local ok, text = pcall(fn)
         if ok and type(text) == "string" then return text end
     end
-    return label("UI_STATE_ERROR_TITLE", "That could not be read")
+    return label("UI_STATE_ERROR_TITLE", "This section could not be read")
 end
 
 -- WHY, when the section that pinned the state names no reason: the game blocked the
@@ -1836,7 +1838,7 @@ local STATE_TEXT = {
         end,
     },
     error = {
-        title = function() return label("UI_STATE_ERROR_TITLE", "That could not be read") end,
+        title = function() return label("UI_STATE_ERROR_TITLE", "This section could not be read") end,
         because = function()
             return label("UI_STATE_ERROR_BECAUSE", "The addon could not read what it needed.")
         end,
@@ -1891,7 +1893,7 @@ local SECTION_EMPTY = {
     end,
     mail = function()
         return label("UI_SECTION_EMPTY_MAIL",
-            "Your mailbox has nothing this list is waiting for.")
+            "Your task list has no mail to send.")
     end,
     vendor = function()
         return label("UI_SECTION_EMPTY_VENDOR", "Nothing is queued for a vendor.")
@@ -4079,7 +4081,7 @@ local function layoutDockRow(section, column, right, y)
 end
 
 -- The Window group: the scale with its reset on the same row, the sidebar and the
--- minimap button. Answers its height.
+-- minimap button's two switches. Answers its height.
 local function layoutWindowPanel(section, width)
     local panel = section.window
     local gapY = themeSpace("sm", 4)
@@ -4107,6 +4109,20 @@ local function layoutWindowPanel(section, width)
     end
     if section.minimap then
         y = layoutCheck(panel, section.minimapLabel, section.minimap, column, width, y + gapY)
+    end
+    -- The lock beside "Show the button" where the row has room, so the tab grows no taller
+    -- (at the shipped window no tab scrolls); under it, in the control column, where not.
+    local lock = section.minimapLock
+    if lock then
+        local w = lock:Measure()
+        local x = section.minimap
+            and column + (tonumber(call(section.minimap, "GetWidth")) or 0) + themeSpace("lg", 12)
+        if x and x + w <= width then
+            call(lock, "SetWidth", w)
+            placeAt(lock, "LEFT", panel, x, y - rowH / 2)
+        else
+            y = layoutCheck(panel, nil, lock, column, width, y + gapY)
+        end
     end
     return y
 end
@@ -6076,8 +6092,9 @@ function grid.buildReportRow(help)
     help.reportLabel = rowLabel(help, TEXT.report)
 end
 
--- WHAT'S NEW, on the Help tab (Retail and WoW Forever): the newest release's lines, as
--- /bbb new prints them (Core.lua BBB:WhatsNew), each resolved when it is drawn.
+-- WHAT'S NEW, on the Help tab (Retail and WoW Forever): the newest releases' lines, each
+-- under the version it came in, as /bbb new prints them (Core.lua BBB:WhatsNew), each
+-- resolved when it is drawn. The heading names no version: the lines come from several.
 grid.news = {}
 
 function grid.news.build(section, canvas)
@@ -6085,14 +6102,13 @@ function grid.news.build(section, canvas)
     local ok, version, lines = pcall(BBB.WhatsNew, BBB)
     if not ok or version == nil then return nil end
     local panel = titledPanel(canvas, function()
-        return BBB.FormatLabel("UI_SETTINGS_NEWS", "What's new in %s", version)
+        return BBB.LocaleLabel("UI_SETTINGS_NEWS", "What's new")
     end)
     if panel == nil then return nil end
     panel.lines = {}
     for i = 1, #lines do
         panel.lines[i] = sentence(panel, function()
-            local _, now = BBB:WhatsNew()
-            return now and now[i] or ""
+            return BBB:WhatsNewLine(i) or ""
         end, "text.mid", "body")
     end
     function panel:ContentHeight()
@@ -6222,6 +6238,14 @@ function grid.prefs.minimap(_, shown)
     UI.SaveWindowState({ minimapHide = hide }, true)
     UI.ApplyLauncherVisibility()
     return not hide
+end
+
+-- The launcher's drag, held or let go at once (UI.ApplyLauncherLock).
+function grid.prefs.minimapLock(_, locked)
+    locked = locked and true or false
+    UI.SaveWindowState({ minimapLock = locked }, true)
+    UI.ApplyLauncherLock()
+    return locked
 end
 
 -- ── The registry's rows ─────────────────────────────────────────────────────
@@ -6832,6 +6856,7 @@ grid.prefs.OWN = {
     ["window.scale"] = function(section) return section.scale end,
     ["window.sidebar"] = function(section) return section.sidebar end,
     ["window.minimap"] = function(section) return section.minimap end,
+    ["window.minimapLock"] = function(section) return section.minimapLock end,
     ["window.density"] = function(section) return section.density and section.density.group end,
     ["window.colour"] = function(section) return section.colour and section.colour.group end,
     ["window.dock"] = function(section) return section.dock and section.dock.group end,
@@ -6890,8 +6915,18 @@ function grid.prefs.register()
     BBB:RegisterPreference({
         id = "window.minimap", page = "general", group = "window", kind = "toggle",
         default = true, label = TEXT.minimapLabel, text = TEXT.minimap,
+        command = "/bbb minimap",
         read = function() return not UI.WindowState().minimapHide end,
         write = function(_, on) grid.prefs.minimap(window, on) return true end,
+    })
+    BBB:RegisterPreference({
+        id = "window.minimapLock", page = "general", group = "window", kind = "toggle",
+        default = false, label = TEXT.minimapLabel, text = TEXT.minimapLock, beside = "window.minimap",
+        read = function()
+            if type(UI.KeepLauncherLock) == "function" then UI.KeepLauncherLock() end
+            return UI.WindowState().minimapLock
+        end,
+        write = function(_, on) grid.prefs.minimapLock(window, on) return true end,
     })
     BBB:RegisterPreference({
         id = "window.density", page = "general", group = "display", kind = "choice",
@@ -7098,6 +7133,11 @@ local function buildSettings(win, host)
     section.minimapLabel = rowLabel(panel, TEXT.minimapLabel)
     section.minimap = checkRow(panel, TEXT.minimap, not state.minimapHide,
         function(on) win:SetMinimapShown(on) end)
+    -- The switch's hover names the command that sets it, as a registry row's does.
+    local minimapDef = grid.prefs.ask("PreferenceInfo", "window.minimap")
+    if type(minimapDef) == "table" then grid.prefs.tip({ def = minimapDef }, section.minimap) end
+    section.minimapLock = checkRow(panel, TEXT.minimapLock, state.minimapLock,
+        function(on) win:SetMinimapLocked(on) end)
     grid.prefs.addLabel(section, "general", section.scaleLabel)
     grid.prefs.addLabel(section, "general", section.sidebarLabel)
     grid.prefs.addLabel(section, "general", section.minimapLabel)
@@ -7360,6 +7400,9 @@ holdSection("settings", {
         local panel = window and window._sections and window._sections.settings
         if type(panel) ~= "table" then return false end
         refreshHelp(panel)
+        -- The lock is the page's own control, not a registry row: another addon's lock is read here.
+        if type(UI.KeepLauncherLock) == "function" then UI.KeepLauncherLock() end
+        if panel.minimapLock then panel.minimapLock:SetChecked(UI.WindowState().minimapLock) end
         if type(panel.prefRows) == "table" then
             for i = 1, #panel.prefRows do panel.prefRows[i].refusal = nil end
             panel.restoreHeld = nil
@@ -7740,6 +7783,12 @@ local function buildWindow()
         return shown
     end
 
+    function win:SetMinimapLocked(locked)
+        locked = grid.prefs.minimapLock(self, locked)
+        grid.prefs.changed(self, "window.minimapLock")
+        return locked
+    end
+
     function win:ResetPosition()
         UI.SaveWindowState({
             point = UI.WINDOW_DEFAULT_POINT, relPoint = UI.WINDOW_DEFAULT_POINT, x = 0, y = 0,
@@ -7760,10 +7809,12 @@ local function buildWindow()
     function win:RefreshSettings()
         local panel = self._sections and self._sections.settings
         if type(panel) ~= "table" then return false end
+        if type(UI.KeepLauncherLock) == "function" then UI.KeepLauncherLock() end
         local st = UI.WindowState()
         if panel.scale then panel.scale:SetValue(math.floor(st.scale * 100 + 0.5), true) end
         if panel.sidebar then panel.sidebar:SetChecked(sidebarExpanded(self)) end
         if panel.minimap then panel.minimap:SetChecked(not st.minimapHide) end
+        if panel.minimapLock then panel.minimapLock:SetChecked(st.minimapLock) end
         if panel.density then panel.density:Choose(st.density) end
         if panel.colour then panel.colour:Choose(st.colorblind) end
         if panel.dock then panel.dock:Choose(st.dockMount) end
@@ -8025,7 +8076,7 @@ function BBB:InitUIWindow()
     if not UI.ShellEnabled() then return false end
     -- The minimap button is a way IN to the window, so it is built HERE rather than
     -- by the window itself: a player who has never typed /bbb still needs a door,
-    -- and the window's own tree stays lazy. One frame, no timer, no event.
+    -- and the window's own tree stays lazy. One frame, no timer; its events are below.
     UI.BuildLauncher()
     -- And the door in the game's own options list, beside it; a raise there must not
     -- cost the window the events below.
@@ -8038,9 +8089,13 @@ function BBB:InitUIWindow()
     for i = 1, #SHELL_EVENTS do
         pcall(self.AddEventListener, self, SHELL_EVENTS[i][1], SHELL_EVENTS[i][2])
     end
-    -- Only while LibDBIcon holds the button: the native button persists its own drag.
+    -- The logout only while LibDBIcon holds the button, since the native button persists its
+    -- own drag; the entering of the world only for the native button, since LibDBIcon follows
+    -- the map's shape itself.
     if UI.LauncherBorrowed() then
         pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnUIWindowLogout")
+    elseif UI.LauncherFrame() ~= nil then
+        pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnUIWindowEnteringWorld")
     end
     return true
 end
@@ -8132,15 +8187,21 @@ end
 --      and Settings names the difference; `/bbb`, the binding and the compartment remain.
 --   3. The ring centre is DERIVED (`cursor - offset`, the grab point kept), never read
 --      off `Minimap:GetCenter()`.
---   4. ONE OnUpdate, installed in OnDragStart and cleared in OnDragStop, never armed where
---      GetCursorPosition cannot answer.
+--   4. ONE OnUpdate, installed in OnDragStart and cleared in OnDragStop, OnHide or a tick
+--      that finds the drag lost, never armed where GetCursorPosition cannot answer.
 --   5. The angle is the only persisted cell (`db.profile.ui.minimapAngle`, bounded on
 --      read), written on the drag's END by either kind of button.
 --   6. Every call into another addon's library is pcall'd, and a refusal (a taken name,
 --      a registration that raises) leaves the native button.
 --   7. The native button stands off the map's edge for the shape a minimap addon
---      publishes (`GetMinimapShape`), and is placed again when the map's size changes or
---      a mask set on it brings another shape.
+--      publishes (`GetMinimapShape`), and is placed again when the map's size changes, or
+--      when a mask set on it or the first entering of the world brings another shape.
+--   8. It STANDS only while it is the map's child with one CENTER anchor at the offsets of
+--      its own last placement. A button another addon took is never placed again, drags
+--      nowhere and offers no drag on its hover.
+--   9. Its strata and level are fixed: a minimap addon that moves the map's moves neither.
+--  10. A lock (`minimapLock`) refuses the native drag and locks LibDBIcon's button while it
+--      is the map's; a lock another addon set through LibDBIcon is kept at logout.
 -- Each is pinned by a case in test_ui_launcher.lua.
 
 -- 31 x 31 is the footprint the client's own minimap buttons occupy, so ours does not read
@@ -8153,6 +8214,10 @@ UI.LAUNCHER_SIZE = 31
 -- width at all.
 UI.LAUNCHER_RING_MARGIN = 5
 UI.LAUNCHER_FALLBACK_RADIUS = 80
+
+-- Where a button nobody moved starts, read with the state: 220 degrees, low on the map's
+-- left; 250 on Retail, whose expansion button stands at 217. A stored angle never moves.
+function UI.LauncherDefaultAngle() return BBB.IS_RETAIL == true and 250 or 220 end
 
 UI.LAUNCHER_FRAME_NAME = "BootyBayBrokerMinimapButton"
 -- The data-broker object's name; LibDBIcon names its button `LibDBIcon10_` .. this.
@@ -8321,12 +8386,16 @@ local function placeLauncher(button, angle)
     local shape = ring.shape()
     local x, y = ringOffset(angle, radius, shape)
     button._angle, button._radius, button._shape = angle, radius, shape
+    button._x, button._y = x, y
     call(button, "ClearAllPoints")
     return (call(button, "SetPoint", "CENTER", button._ring, "CENTER", x, y))
 end
 
--- Whether the button still stands where the launcher put it: the map's child, anchored by
--- its centre to the map's. A collector that took it into a bar of its own keeps it.
+-- Rule 8: the map's child, with one anchor, its centre to the map's at the offsets the
+-- launcher last placed it at. A collector that took it into a bar of its own keeps it, and
+-- so does a frame mover that anchored it to the map's centre somewhere else.
+ring.OFFSET_SLACK = 0.01
+
 function ring.standing(button)
     local map = button._ring
     if type(button.GetParent) ~= "function" or type(button.GetPoint) ~= "function" then
@@ -8334,10 +8403,19 @@ function ring.standing(button)
     end
     local okParent, parent = pcall(button.GetParent, button)
     if not okParent or BBB.PlainValue(parent) ~= map then return false end
-    local okPoint, point, relativeTo, relativePoint = pcall(button.GetPoint, button, 1)
-    if not okPoint then return false end
-    return BBB.PlainValue(point) == "CENTER" and BBB.PlainValue(relativeTo) == map
-        and BBB.PlainValue(relativePoint) == "CENTER"
+    if type(button.GetNumPoints) == "function" then
+        local okCount, count = pcall(button.GetNumPoints, button)
+        if not okCount or BBB.PlainValue(count) ~= 1 then return false end
+    end
+    local okPoint, point, relativeTo, relativePoint, x, y = pcall(button.GetPoint, button, 1)
+    if not okPoint or BBB.PlainValue(point) ~= "CENTER" or BBB.PlainValue(relativeTo) ~= map
+        or BBB.PlainValue(relativePoint) ~= "CENTER" then
+        return false
+    end
+    x, y = BBB.PlainValue(x), BBB.PlainValue(y)
+    return type(x) == "number" and type(y) == "number" and type(button._x) == "number"
+        and math.abs(x - button._x) <= ring.OFFSET_SLACK
+        and math.abs(y - button._y) <= ring.OFFSET_SLACK
 end
 
 -- Placed again whenever the map's size changes, which moves the edge the button stands off,
@@ -8364,6 +8442,14 @@ function ring.follow(button)
     end))
 end
 
+-- A shape published after the mask, or in another addon's login handler after ours, comes with
+-- no mask or resize to follow: the native button is checked once more as the world is entered.
+function BBB:OnUIWindowEnteringWorld()
+    if broker.entered or launcher == nil or broker.icon ~= nil then return end
+    broker.entered = true
+    pcall(ring.reshape, launcher)
+end
+
 local function effectiveScale(parent)
     if type(parent) ~= "table" or type(parent.GetEffectiveScale) ~= "function" then
         return 1
@@ -8385,6 +8471,13 @@ local function cursorPoint(map)
 end
 
 local function dragTick(self)
+    -- Taken, locked or out of sight mid-drag: the drag ends here, and its end writes nothing.
+    if not ring.standing(self) or broker.locked() or not call(self, "IsVisible") then
+        call(self, "SetScript", "OnUpdate", nil)
+        self._ringX, self._ringY = nil, nil
+        broker.press(self, false)
+        return
+    end
     local cx, cy = cursorPoint(self._ring)
     if cx == nil then return end
     local dx, dy = cx - self._ringX, cy - self._ringY
@@ -8397,6 +8490,7 @@ local function dragTick(self)
 end
 
 local function dragStart(self)
+    if not ring.standing(self) or broker.locked() then return false end
     local cx, cy = cursorPoint(self._ring)
     if cx == nil then return false end
     -- `_angle` and `_radius` are whatever the last placement put there, and the
@@ -8493,8 +8587,10 @@ local function buildLauncherButton(map)
     -- it back by the few units the ring overhangs and leaves every other angle alone.
     call(button, "SetClampedToScreen", true)
     call(button, "SetFrameStrata", "MEDIUM")
+    call(button, "SetFixedFrameStrata", true)
     -- Above the minimap's own overlay children, which sit at its level plus one.
     call(button, "SetFrameLevel", 8)
+    call(button, "SetFixedFrameLevel", true)
     -- Both buttons, because the right one opens Settings. A client whose Button
     -- surface has no RegisterForClicks keeps the left click, which is its default.
     call(button, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
@@ -8528,25 +8624,79 @@ local function buildLauncherButton(map)
     -- the icon darkening while the button is held (broker.press).
     call(button, "SetHighlightTexture", "Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight",
         "ADD")
-    call(button, "SetScript", "OnMouseDown", function(self) broker.press(self, true) end)
-    call(button, "SetScript", "OnMouseUp", function(self) broker.press(self, false) end)
+    local function clicks(which) return which == "LeftButton" or which == "RightButton" end
+    call(button, "SetScript", "OnMouseDown", function(self, which)
+        if clicks(which) then broker.press(self, true) end
+    end)
+    call(button, "SetScript", "OnMouseUp", function(self, which)
+        if clicks(which) then broker.press(self, false) end
+    end)
 
     call(button, "SetScript", "OnClick", launcherClick)
     call(button, "SetScript", "OnDragStart", dragStart)
     call(button, "SetScript", "OnDragStop", dragStop)
+    -- Hidden while held or mid-drag, the button hears neither the release nor the drag's end.
+    call(button, "SetScript", "OnHide", dragStop)
     -- The one widget-catalog call the launcher makes, and it is callability-checked
     -- like every other cross-file read here: a build whose UI files failed to load
     -- keeps the button and the two clicks, and loses only the hover.
     if type(UI.AttachTooltip) == "function" then
-        UI.AttachTooltip(button, { captionFn = TEXT.title,
+        UI.AttachTooltip(button, { captionFn = TEXT.title, anchorFn = broker.tipAnchor,
             bodyFn = function() return launcherHints(not broker.canDrag(button)) end })
     end
+    -- A collector that cleared the drag scripts and kept the drag registration swallows the
+    -- release of a press that moved: a leave with no drag of ours armed lets the press go.
+    call(button, "HookScript", "OnLeave", function(self)
+        if self._ringX == nil then broker.press(self, false) end
+    end)
     return button
 end
 
--- A collector that adopts the button clears its drag scripts; the hint follows them.
+-- Whether a drag would move the button now, which is when its hover offers one. A collector
+-- clears the drag scripts, or keeps them and takes the button off the ring (rule 8).
+-- LibDBIcon's button drags while it is the map's child and its db is not locked.
 function broker.canDrag(button)
-    return type(call(button, "GetScript", "OnDragStart")) == "function"
+    if type(call(button, "GetScript", "OnDragStart")) ~= "function" then return false end
+    if broker.icon == nil then return ring.standing(button) and not broker.locked() end
+    local db = broker.db
+    return broker.onMap(button) and not (type(db) == "table" and db.lock)
+end
+
+-- Whether LibDBIcon's button is still the child of a map that exists.
+function broker.onMap(button)
+    local map = minimapFrame()
+    return map ~= nil and BBB.PlainValue(call(button, "GetParent")) == map
+end
+
+-- The player's lock, re-read (Settings, `minimapLock`).
+function broker.locked() return UI.WindowState().minimapLock == true end
+
+-- Where the hover opens: away from the screen edges the button is near, as LibDBIcon opens
+-- its own. Under the button in the screen's top half and over it in the bottom half; by its
+-- right edge in the right third, its left edge in the left third, centred between. False
+-- where the button's place on the screen cannot be read: the hover opens to its right.
+function broker.tipAnchor(tip, owner)
+    local screen = _G.UIParent
+    if type(owner) ~= "table" or type(owner.GetCenter) ~= "function" or type(screen) ~= "table"
+        or type(screen.GetHeight) ~= "function" then
+        return false
+    end
+    local ok, x, y = pcall(owner.GetCenter, owner)
+    local okHeight, height = pcall(screen.GetHeight, screen)
+    local width = readWidth(screen)
+    x, y, height = BBB.PlainValue(x), BBB.PlainValue(y), BBB.PlainValue(height)
+    if not (ok and okHeight) or type(x) ~= "number" or type(y) ~= "number" or x ~= x or y ~= y
+        or type(height) ~= "number" or height <= 0 or width == nil then
+        return false
+    end
+    local scale = effectiveScale(owner) / effectiveScale(screen)
+    x, y = x * scale, y * scale
+    local vertical = y > height / 2 and "TOP" or "BOTTOM"
+    local side = x > width * 2 / 3 and "RIGHT" or (x < width / 3 and "LEFT" or "")
+    tip:SetOwner(owner, "ANCHOR_NONE")
+    call(tip, "ClearAllPoints")
+    call(tip, "SetPoint", vertical .. side, owner, (vertical == "TOP" and "BOTTOM" or "TOP") .. side)
+    return true
 end
 
 -- A copy of a library another addon loaded, or nil. Only the `LibStub(name, true)` form:
@@ -8590,11 +8740,42 @@ function broker.dragStop()
     if UI.SaveWindowState({ minimapAngle = angle }, true) then broker.angle = angle end
 end
 
+-- A lock any addon set or cleared through LibDBIcon is the player's lock: kept.
+function broker.keepLock()
+    local db = broker.db
+    if type(db) ~= "table" then return end
+    local locked = db.lock == true
+    if locked ~= broker.locked() then UI.SaveWindowState({ minimapLock = locked }, true) end
+end
+
+-- For Settings and the setting's read, which stand before `broker` is declared.
+UI.KeepLauncherLock = broker.keepLock
+
 -- Another addon's Lock, Unlock or Refresh re-sets the drag scripts and drops the hook
 -- above, so the angle is taken once more before SavedVariables are written.
 function BBB:OnUIWindowLogout()
     broker.dragStop()
+    broker.keepLock()
 end
+
+-- The lock applied where it lives (rule 10): the native drag start and tick read it;
+-- LibDBIcon's Lock and Unlock keep `db.lock` and set the drag scripts. Both are asked only
+-- while the button is the map's: a collector that took it keeps the drag scripts it took or
+-- set. The scripts Unlock gives back carry no hook of ours, so the drag's end is hooked again.
+function UI.ApplyLauncherLock()
+    local locked = broker.locked()
+    if broker.icon == nil or launcher == nil then return locked end
+    if broker.onMap(launcher) then
+        call(broker.icon, locked and "Lock" or "Unlock", UI.LAUNCHER_BROKER_NAME)
+        if not locked then call(launcher, "HookScript", "OnDragStop", broker.dragStop) end
+    end
+    if type(broker.db) == "table" then broker.db.lock = locked or nil end
+    return locked
+end
+
+-- The button's hover for the compartment row (Constants.lua): the title, any gold on its
+-- way and the click hints, in the same inks; no drag hint, since the row does not drag.
+function UI.LauncherTooltip(tip) return broker.tooltip(tip) end
 
 -- LibDBIcon's button for our broker object, or nil. Register RAISES on a name already
 -- registered and on an object without an icon.
@@ -8602,7 +8783,8 @@ function broker.register(object)
     local icon = broker.library("LibDBIcon-1.0")
     if icon == nil then return nil end
     local state = UI.WindowState()
-    local db = { hide = state.minimapHide == true, minimapPos = state.minimapAngle }
+    local db = { hide = state.minimapHide == true, minimapPos = state.minimapAngle,
+        lock = state.minimapLock or nil }
     if not pcall(icon.Register, icon, UI.LAUNCHER_BROKER_NAME, object, db) then return nil end
     local button = call(icon, "GetMinimapButton", UI.LAUNCHER_BROKER_NAME)
     if type(button) ~= "table" then return nil end

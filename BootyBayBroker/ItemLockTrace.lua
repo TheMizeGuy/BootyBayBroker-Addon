@@ -1478,13 +1478,15 @@ function P.say(store, word)
     local held = #store.rows + #store.sorts
     local line
     if word == "off" or store.off == true then
-        line = BBB.FormatLabel("ITEM_LOCK_TRACE_OFF", "Lock trace off: %d rows held.", held)
+        line = BBB.FormatLabel("ITEM_LOCK_TRACE_OFF", "Lock trace is off, with %d entries kept.",
+            held)
     elseif not P.lockOn() then
         line = BBB.FormatLabel("ITEM_LOCK_TRACE_PAUSED",
-            "Lock trace paused while the item lock is off: %d rows held.", held)
+            "Lock trace is paused while the item lock is off, with %d entries kept.", held)
     else
         line = BBB.FormatLabel("ITEM_LOCK_TRACE_ON",
-            "Lock trace on: %d rows held, the next %d sorts recorded.", held, P.whole(store.armed))
+            "Lock trace is on, with %d entries kept. It will record the next %d bag sorts.",
+            held, P.whole(store.armed))
     end
     if type(BBB.Print) == "function" then pcall(BBB.Print, BBB, line) end
 end

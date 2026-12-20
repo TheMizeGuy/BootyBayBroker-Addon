@@ -765,7 +765,7 @@ if callable(BBB.RegisterPreference) then
         end,
         hint = function()
             return BBB.LocaleLabel("PREF_CHAT_SALES_HINT",
-                "Only where your own listings settle the count and price.")
+                "Only when the addon can tell how many sold and at what price.")
         end,
     })
 end

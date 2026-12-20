@@ -118,7 +118,7 @@ local BLOCKED_TEXT = {
     end,
     client_refused = function()
         return label("LOGISTICS_BLOCKED_CLIENT_REFUSED",
-            "the game refused the call that action needs.")
+            "the game refused this, so do it yourself.")
     end,
     throttled = function()
         return label("LOGISTICS_BLOCKED_THROTTLED",
@@ -562,12 +562,12 @@ end
 function BBB:LogisticsIgnoredRefusalText(word)
     if word == "full" then
         return BBB.FormatLabel("LOGISTICS_SKIP_FULL",
-            "this market's skip list is full (%d items): /bbb logistics unskip frees a place.",
+            "Your skip list is full (%d items). Type /bbb logistics unskip <item>.",
             math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200)))
     end
     if word == "markets_full" then
         return BBB.FormatLabel("LOGISTICS_SKIP_MARKETS_FULL",
-            "%d markets already keep a skip list: /bbb logistics unskip all on one of them frees a place.",
+            "%d realms have skip lists, the limit. On one of them, type /bbb logistics unskip all.",
             math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED_MARKETS) or 16)))
     end
     return nil
@@ -1343,7 +1343,7 @@ function BBB:LogisticsStateText(sectionId, state, detail, total)
         local want = type(progress) == "table" and progress.requestedQty or 0
         if type(progress) == "table" and progress.interrupted then
             return BBB.FormatLabel("LOGISTICS_STATE_INTERRUPTED",
-                "This stopped part-done: %d of %d.", done, want)
+                "A task stopped at %d of %d items.", done, want)
         end
         return BBB.FormatLabel("LOGISTICS_STATE_IN_FLIGHT", "In progress: %d of %d.",
             done, want)
@@ -6070,7 +6070,7 @@ local function buildSection(self, sectionId, container, win)
                 captionFn = function() return call(view.skip, "GetText") end,
                 bodyFn = function()
                     return label("LOGISTICS_SKIP_ALWAYS_TIP",
-                        "Every task list row with this item is skipped on this market until you stop it. Your own Warehouse rules still move it.")
+                        "Skips it on this realm and faction until you press Stop skipping this item. Your own Warehouse rules still move it.")
                 end,
             })
         end

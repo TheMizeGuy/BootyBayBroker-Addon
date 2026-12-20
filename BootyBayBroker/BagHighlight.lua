@@ -379,12 +379,28 @@ local function isTool(itemId, forever)
     return ok and BBB.PlainValue(classId) == 2 and BBB.PlainValue(subclassId) == 20
 end
 
+-- The player's Hide list on the Auctioning tab read once (AHPost.lua `BBB:AHPostHiddenTest`):
+-- a test of (bag, slot, itemId, link), or nil where nothing is hidden.
+local function hiddenTest()
+    if not callable(BBB.AHPostHiddenTest) then return nil end
+    local ok, test = pcall(BBB.AHPostHiddenTest, BBB)
+    return ok and callable(test) and test or nil
+end
+
+local function isHidden(test, bag, slot, itemId, link)
+    if test == nil then return false end
+    local ok, hidden = pcall(test, bag, slot, itemId, link)
+    return ok and hidden == true
+end
+
 -- What the carried bags hold in stacks that can be listed: how many of each, by countKey,
 -- into `counts`, with each such slot's key into `slotKeys` and a link's item id into
 -- `keyItems` where those are given. `memo` is BBB:SlotNeverListable's. A stack the
 -- player locked (BBB.Containers.playerHeld) is neither counted nor keyed, nor a tool, nor a
--- stack a held leveling route keeps, whose item id goes into `kept` by slot where given.
-local function carriedCounts(counts, memo, slotKeys, keyItems, kept)
+-- stack a held leveling route keeps, whose item id goes into `kept` by slot where given. A
+-- counted stack of an item the player hid from Auctioning goes into `hidden` by slot where
+-- given: it is never marked.
+local function carriedCounts(counts, memo, slotKeys, keyItems, kept, hidden)
     local containers = BBB.Containers
     if type(containers) ~= "table" or not callable(containers.carriedBags)
         or not callable(containers.numSlots) or not callable(containers.slotItem)
@@ -393,6 +409,7 @@ local function carriedCounts(counts, memo, slotKeys, keyItems, kept)
     end
     local playerHeld = callable(containers.playerHeld) and containers.playerHeld or nil
     local walk, forever = keptStacks(), foreverClient()
+    local hides = hidden ~= nil and hiddenTest() or nil
     for _, bag in ipairs(containers.carriedBags()) do
         local okSlots, slots = pcall(containers.numSlots, bag)
         slots = okSlots and tonumber(slots) or 0
@@ -413,6 +430,9 @@ local function carriedCounts(counts, memo, slotKeys, keyItems, kept)
                 counts[key] = (counts[key] or 0) + stack
                 if slotKeys then slotKeys[slotIndex(bag, slot)] = key end
                 if keyItems and key ~= itemId then keyItems[key] = itemId end
+                if isHidden(hides, bag, slot, itemId, link) then
+                    hidden[slotIndex(bag, slot)] = true
+                end
             end
         end
     end
@@ -433,7 +453,8 @@ local function measure(profile, itemId, link, count)
 end
 
 --- Does the rule in force mark this stack? True only on a positive reading: the stack
---- can be listed (BBB:SlotNeverListable; `memo` is the caller's per-walk table), a source
+--- can be listed (BBB:SlotNeverListable; `memo` is the caller's per-walk table), its item
+--- is not one the player hid from Auctioning (where the stack is named by its slot), a source
 --- of the player's own prices it, and both amounts are met by `count` of the item, against
 --- what a vendor pays for the stack `link` names where that is a version of the item.
 --- `count` left out is what the carried bags hold of it in stacks that can be listed, read
@@ -462,14 +483,24 @@ function BBB:BagHighlightVerdict(itemId, isBound, bag, slot, memo, link, count)
         if count == nil then
             -- The slot's own key where it holds this item, so a caller with no link asks
             -- about the stack it named.
-            local slotKeys, keyItems, kept = {}, {}, {}
-            local counts = carriedCounts({}, memo, slotKeys, keyItems, kept)
-            if named and kept[slotIndex(bag, slot)] ~= nil then return false end
+            local slotKeys, keyItems, kept, hidden = {}, {}, {}, {}
+            local counts = carriedCounts({}, memo, slotKeys, keyItems, kept, hidden)
+            if named and (kept[slotIndex(bag, slot)] ~= nil or hidden[slotIndex(bag, slot)]) then
+                return false
+            end
             local held = named and slotKeys[slotIndex(bag, slot)] or nil
             if held ~= nil and (held == id or keyItems[held] == id) then key = held end
             count = counts[key]
         elseif named and keptAt(keptStacks(), bag, slot) ~= nil then
             return false
+        elseif named then
+            -- The stack in the named slot, where its item is one the player hid.
+            local test = hiddenTest()
+            if test ~= nil and type(containers) == "table" and callable(containers.slotItem) then
+                local read, slotId, _, _, _, slotLink = pcall(containers.slotItem, bag, slot)
+                slotId = read and tonumber(BBB.PlainValue(slotId)) or nil
+                if slotId == id and isHidden(test, bag, slot, id, slotLink) then return false end
+            end
         end
         return measure(profile, id, type(key) == "string" and key or nil, count)
     end)
@@ -542,11 +573,11 @@ local marks = {
     retraction = nil,  -- the one withdrawal pending, `{ deadline }`
     -- Per walk, emptied at its start: the windows; what the carried bags hold in stacks
     -- that can be listed (carriedCounts: the count by link else id, each such slot's key,
-    -- a link's item id); the rule's answer by that key; and BBB:SlotNeverListable's own
-    -- memo. `band` and `keyline` are the ring's inks; `profile` the rule in force, read
-    -- once.
+    -- a link's item id, the slots whose item the player hid from Auctioning); the rule's
+    -- answer by that key; and BBB:SlotNeverListable's own memo. `band` and `keyline` are
+    -- the ring's inks; `profile` the rule in force, read once.
     windows = {}, counts = {}, slotKeys = {}, keyItems = {}, verdicts = {}, listable = {},
-    band = {}, keyline = {}, profile = nil,
+    hidden = {}, band = {}, keyline = {}, profile = nil,
 }
 
 local function emptied(list)
@@ -784,7 +815,7 @@ function marks.paintButton(button)
     end
     -- A slot with a key is a carried stack that can be listed.
     local key = marks.slotKeys[slotIndex(bag, slot)]
-    if key == nil or not marks.verdict(key) then return end
+    if key == nil or marks.hidden[slotIndex(bag, slot)] or not marks.verdict(key) then return end
     local mark = marks.texture(button)
     if not mark then return end
     marks.lay(button, mark)
@@ -843,7 +874,7 @@ function marks.paint()
     if marks.profile and marks.findWindows() > 0 then
         emptied(marks.verdicts)
         carriedCounts(emptied(marks.counts), emptied(marks.listable), emptied(marks.slotKeys),
-            emptied(marks.keyItems))
+            emptied(marks.keyItems), nil, emptied(marks.hidden))
         local band, keyline = marks.band, marks.keyline
         band[1], band[2], band[3] = BBB.PaletteRGB("token", "mark.bag", 1, 1, 1)
         keyline[1], keyline[2], keyline[3] = BBB.PaletteRGB("token", "edge.window", 0.02,
@@ -892,6 +923,14 @@ function BBB:RequestBagMarks()
     if not marks.pending then marks.run() end
 end
 
+-- A Hide or a Show again on the Auctioning list moves no stack, so no bag event follows it:
+-- the marks follow the list's own notice (AHPost.lua `hiddenChanged`).
+if callable(BBB.OnPreferenceChanged) then
+    BBB:OnPreferenceChanged(function(id)
+        if id == "auctioning.hidden" then BBB:RequestBagMarks() end
+    end)
+end
+
 -- ── The marks in another addon's bags (BagAddons.lua) ───────────────────────
 --
 -- A bag addon's own item buttons wear the same ring, on a frame of ours an adapter hangs in each
@@ -908,7 +947,7 @@ marks.foreign = {
     -- The walk: when (GetTime) and at which serial; a bag event, a trigger of
     -- BBB:RequestBagMarks and every repaint of ours move the serial.
     stamp = nil, serial = 0, walked = -1, profile = nil, armed = nil,
-    counts = {}, slotKeys = {}, keyItems = {}, listable = {}, verdicts = {},
+    counts = {}, slotKeys = {}, keyItems = {}, listable = {}, verdicts = {}, hidden = {},
     band = {}, keyline = {},
     rings = setmetatable({}, { __mode = "k" }),     -- our frame -> its eight bars, or false
     lit = setmetatable({}, { __mode = "k" }),       -- our frame -> the slot index it rings
@@ -940,8 +979,9 @@ function marks.foreignWalk()
     emptied(f.listable)
     emptied(f.slotKeys)
     emptied(f.keyItems)
+    emptied(f.hidden)
     f.profile = marks.wanted() and marks.rule() or nil
-    if f.profile then carriedCounts(f.counts, f.listable, f.slotKeys, f.keyItems) end
+    if f.profile then carriedCounts(f.counts, f.listable, f.slotKeys, f.keyItems, nil, f.hidden) end
     local band, keyline = f.band, f.keyline
     band[1], band[2], band[3] = BBB.PaletteRGB("token", "mark.bag", 1, 1, 1)
     keyline[1], keyline[2], keyline[3] = BBB.PaletteRGB("token", "edge.window", 0.02, 0.02, 0.02)
@@ -966,7 +1006,7 @@ function marks.foreignMarked(bag, slot)
     local f = marks.foreignWalk()
     if not f.profile or type(bag) ~= "number" or type(slot) ~= "number" then return false end
     local key = f.slotKeys[slotIndex(bag, slot)]
-    return key ~= nil and marks.foreignVerdict(key)
+    return key ~= nil and not f.hidden[slotIndex(bag, slot)] and marks.foreignVerdict(key)
 end
 
 function marks.foreignWants(bag, slot)
@@ -1195,7 +1235,8 @@ end
 --
 -- Tooltip.lua says "Auction it" over a stack exactly where the rule in force marks it,
 -- and "Vendor it" where a vendor pays more for it than every auction figure of the
--- player's own brings after the house's cut (BBB:StackSaleFigures); else nothing. Both
+-- player's own brings after the house's exact share, as the merchant's list to sell weighs
+-- it (BBB:StackSaleFigures' third answer); else nothing. Both
 -- only on figures that are the stack's own, never on a stack that cannot be listed, and
 -- "Vendor it" never on a worn one, which a vendor pays less for. Retail re-dispatches the
 -- tooltip several times a second, so what the carried bags hold is walked once per bag
@@ -1266,15 +1307,13 @@ end
 
 function advice.measure(self, id, bag, slot, key, count)
     local link = type(key) == "string" and key or nil
-    local vendor, figures = self:StackSaleFigures(id, link, count)
+    local vendor, figures, vendorPaysMore = self:StackSaleFigures(id, link, count)
     if type(figures) ~= "table" then return nil end
     if figures.exact ~= true and link ~= nil and not advice.plain(id) then return nil end
     if self:BagHighlightVerdict(id, nil, bag, slot, advice.listable, link, count) then
         return "auction"
     end
-    if type(vendor) ~= "number" or vendor <= 0 then return nil end
-    local buyout, market = figures.buyoutNet, figures.marketNet
-    if (buyout ~= nil and buyout >= vendor) or (market ~= nil and market >= vendor) then
+    if type(vendor) ~= "number" or vendor <= 0 or vendorPaysMore ~= true then
         return nil
     end
     if not callable(self.VendorStackDamaged) or self:VendorStackDamaged(bag, slot) ~= false then

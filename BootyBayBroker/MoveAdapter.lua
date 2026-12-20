@@ -2393,7 +2393,8 @@ local REFUSAL_TEXT = {
     end,
     plan_inconsistent = function()
         return label("MOVE_REFUSAL_PLAN_INCONSISTENT",
-            "your task list moves the same item both ways; none of it will be run.")
+            "your task list moves the same item back and forth, so none of its moves will be"
+            .. " made.")
     end,
     wrong_realm = function()
         return label("MOVE_REFUSAL_WRONG_REALM", "that move belongs to another realm.")
@@ -2496,7 +2497,7 @@ end
 --- orders and verifies, and the player performs the drag in Blizzard's own UI.
 function BBB:MoveGuidedText()
     return label("MOVE_GUIDED_DRAG",
-        "drag the stack yourself; this list moves to the next one when it is in place.")
+        "drag the stack yourself and this list moves on once the stack is in place.")
 end
 
 -- ── The registry entry ──────────────────────────────────────────────────────

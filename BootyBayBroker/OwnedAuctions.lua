@@ -307,7 +307,7 @@ local function reportOwnerFault(self, err)
     if readFaultReported or type(self.Print) ~= "function" then return end
     readFaultReported = true
     self:Print(BBB.FormatLabel("CMD_FAULT_OWNER_READ",
-        "Owner list read failed (reported once): %s", tostring(err))
+        "Your auctions could not be read: %s", tostring(err))
         .. BBB.LocaleLabel("CMD_FAULT_REPORT",
             " — please report it at bootybaybroker.com."))
 end
@@ -371,6 +371,9 @@ local asker = {
     -- Created ids a close interrupted, with the frame clock of that close.
     carried = nil,
     lastReason = nil, heard = false,
+    -- The answers heard this visit, and how many had been heard when each created id was
+    -- announced: an id announced since the last answer is one no read can list yet.
+    answers = 0, announcedAt = {},
     -- The posting run: when the player was last noted at it, and the read its rest owes.
     activeAt = nil, restOwed = false, restArmed = false,
 }
@@ -391,6 +394,7 @@ local function resetAsker(open)
     asker.lastStoredRows, asker.removalSeen, asker.emptyHeld = 0, false, false
     asker.emptyHeldSerial = 0
     asker.lastReason, asker.heard = nil, false
+    asker.answers, asker.announcedAt = 0, {}
     asker.activeAt, asker.restOwed, asker.restArmed = nil, false, false
 end
 
@@ -884,7 +888,10 @@ local function noteAnswered()
     if asker.parked and asker.parkedReason == "resend" then
         asker.parked, asker.parkedReason = false, nil
     end
-    if asker.houseOpen then asker.heard = true end
+    if asker.houseOpen then
+        asker.heard = true
+        asker.answers = asker.answers + 1
+    end
 end
 
 -- The sold notification, by the client's own enum name, never by its number.
@@ -974,7 +981,12 @@ function BBB:OwnedAuctionsState()
     -- A sold auction is no listing for a lane to wait on; only the store waits to read its row.
     local created, cancelled = copySet(asker.created, true), copySet(asker.cancelled)
     local pendingCreated, pendingCancelled = 0, 0
-    for _ in pairs(created) do pendingCreated = pendingCreated + 1 end
+    -- Of those, the ones announced since the last answer: no read can list them yet.
+    local createdUnread = {}
+    for id in pairs(created) do
+        pendingCreated = pendingCreated + 1
+        if asker.announcedAt[id] == asker.answers then createdUnread[id] = true end
+    end
     for _ in pairs(cancelled) do pendingCancelled = pendingCancelled + 1 end
     local spend = {}
     for index, at in ipairs(asker.spend) do spend[index] = at end
@@ -997,6 +1009,7 @@ function BBB:OwnedAuctionsState()
         created = created,
         cancelled = cancelled,
         pendingCreated = pendingCreated,
+        createdUnread = createdUnread,
         pendingCancelled = pendingCancelled,
         expecting = pendingCreated > 0 or pendingCancelled > 0 or asker.emptyHeld,
         confirms = asker.confirms,
@@ -1122,6 +1135,7 @@ function BBB:OnOwnedAuctionsShow()
         asker.createdAt = carry.createdAt
         for _, id in ipairs(carry.ids) do
             rememberId(asker.created, asker.createdOrder, id)
+            asker.announcedAt[id] = 0
             -- A sold id keeps the count it had: a reopen grants it nothing.
             if carry.sold and carry.sold[id] and asker.created[id] then
                 asker.created[id] = carry.sold[id]
@@ -1161,6 +1175,7 @@ function BBB:OnOwnedAuctionChanged(event, auctionID)
         end
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" and id then
         rememberId(asker.created, asker.createdOrder, id)
+        asker.announcedAt[id] = asker.answers
         asker.createdAt = frameNow()
     end
     -- A new expectation earns its own confirms and tail.

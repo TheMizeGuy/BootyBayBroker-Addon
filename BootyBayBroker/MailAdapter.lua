@@ -216,9 +216,23 @@ local REASON_TEXT = {
             "your task list is out of date; the next one from the desktop app can load on its own,"
             .. " or right away after a reload.")
     end,
-    wrong_character = function()
+    -- Named where the task names its character (the refusal's diff), as the Logistics bar's
+    -- own refusal is (Logistics.lua `LogisticsBlockedText`), and not beside the player's own
+    -- name read as another's: an unread name cannot be told from the one the task names.
+    wrong_character = function(diff)
+        local character = type(diff) == "table" and diff.character or nil
+        if type(character) == "string" then
+            local name = BBB.SafeEcho(character, 64)
+            local okName, player = pcall(BBB.GetPlayerName, BBB)
+            local own = (name:match("^([^%-]+)%-") or name):match("^%s*(.-)%s*$")
+            if name:find("%S") and okName and type(player) == "string"
+                and BBB.FoldCase(own) ~= BBB.FoldCase(player) then
+                return BBB.FormatLabel("MAIL_SEND_BLOCK_WRONG_CHARACTER_NAMED",
+                    "%s is meant to send this mail.", name)
+            end
+        end
         return label("MAIL_SEND_BLOCK_WRONG_CHARACTER",
-            "this mail was selected for another character.")
+            "another of your characters is meant to send this mail.")
     end,
     money_unsupported = function()
         return label("MAIL_SEND_BLOCK_MONEY_UNSUPPORTED",
@@ -230,7 +244,7 @@ local REASON_TEXT = {
     end,
     item_ignored = function()
         return label("MAIL_SEND_BLOCK_ITEM_IGNORED",
-            "you asked to skip an item in this mail always; nothing will be sent.")
+            "this mail holds an item you skip in every task, so nothing is sent.")
     end,
     recipient_incompatible = function()
         return label("MAIL_SEND_BLOCK_RECIPIENT_INCOMPATIBLE",
@@ -244,8 +258,8 @@ local REASON_TEXT = {
             and type(recipient.name) == "string" and type(recipient.realm) == "string"
         then
             return BBB.FormatLabel("MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED_REALM",
-                "a name alone allows a character on this realm only; allow this one with its"
-                    .. " realm: /bbb logistics allow %s.",
+                "that character may be on another realm; allow the name and realm with"
+                    .. " /bbb logistics allow %s.",
                 BBB.SafeEcho(recipient.name .. "-" .. recipient.realm, MAX_RECIPIENT_BYTES))
         end
         return label("MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED",
@@ -263,7 +277,7 @@ local REASON_TEXT = {
     end,
     stack_unsplit = function()
         return label("MAIL_SEND_BLOCK_STACK_UNSPLIT",
-            "split a stack to that exact amount and try again.")
+            "your stacks do not add up to exactly what this mail needs, so split one.")
     end,
     variant_mismatch = function()
         return label("MAIL_SEND_BLOCK_VARIANT_MISMATCH",
@@ -292,7 +306,7 @@ local REASON_TEXT = {
     end,
     staging_mismatch = function()
         return label("MAIL_SEND_BLOCK_STAGING_MISMATCH",
-            "the mail is holding something else; nothing was sent.")
+            "the mail window holds other items, so nothing was sent.")
     end,
     send_in_flight = function()
         return label("MAIL_SEND_BLOCK_SEND_IN_FLIGHT",
@@ -314,7 +328,7 @@ local REASON_TEXT = {
     end,
     action_forbidden = function()
         return label("MAIL_SEND_BLOCK_ACTION_FORBIDDEN",
-            "the game refused this action for this addon.")
+            "the game makes you send this mail yourself.")
     end,
 }
 
@@ -1285,8 +1299,9 @@ end
 local taskRecord = ActionKit.taskRecord
 
 -- The validated `action` block for a uid, through the one reachable route, plus the
--- choke's own refusal word. An absent accessor is `adapter_unsupported`, not
--- `plan_stale`: no sync would fix it.
+-- choke's own refusal word, and on `wrong_character` the refusal's diff naming the
+-- character the task list gave the task to, where it names one. An absent accessor is
+-- `adapter_unsupported`, not `plan_stale`: no sync would fix it.
 local function freshAction(self, uid)
     if not callable(self.WorkflowActionTask) then return nil, "adapter_unsupported" end
     local ok, action, reason = pcall(self.WorkflowActionTask, self, uid)
@@ -1298,7 +1313,12 @@ local function freshAction(self, uid)
             return nil, mailbox.at() and "mail_window_hidden" or "mailbox_closed"
         end
         if reason == "in_combat" then return nil, "in_combat" end
-        if reason == "wrong_character" then return nil, "wrong_character" end
+        if reason == "wrong_character" then
+            local task = taskRecord(self, uid)
+            local character = type(task) == "table" and task.assignedCharacter or nil
+            return nil, "wrong_character",
+                type(character) == "string" and { character = character } or nil
+        end
         if reason == "plan_stale" then return nil, "plan_stale" end
         return nil, "validation_failed"
     end
@@ -1510,8 +1530,12 @@ function BBB:MailSendPrepare(request)
     end
     if inCombat("closed") then return refuse("in_combat") end
 
-    local action, chokeReason = freshAction(self, uid)
-    if not action then return refuse(chokeReason or "plan_stale") end
+    local action, chokeReason, chokeDiff = freshAction(self, uid)
+    if not action then
+        -- The diff is handed on beside the record, as the recipient refusal's is below.
+        local _, record = refuse(chokeReason or "plan_stale", chokeDiff)
+        return nil, record, chokeDiff
+    end
 
     local items, itemReason = readItems(action)
     if not items then return refuse(itemReason or "validation_failed") end
@@ -2294,9 +2318,9 @@ local function commit(prepared)
     -- the confirmation showed verbatim are compared against it; anything that moved stops
     -- here. Unconditional: `freshAction` answers `adapter_unsupported` on a shell without
     -- the plan choke.
-    local action, reason = freshAction(BBB, prepared.taskUid)
+    local action, reason, chokeDiff = freshAction(BBB, prepared.taskUid)
     if not action then
-        return done(commitRefusal(prepared, reason or "adapter_unsupported"))
+        return done(commitRefusal(prepared, reason or "adapter_unsupported", chokeDiff))
     end
     local items, itemReason = readItems(action)
     if not items then

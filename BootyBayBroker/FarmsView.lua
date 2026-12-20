@@ -183,8 +183,10 @@ W.GLYPH = { k = "kindKill", m = "navRoutes", h = "kindHerb", r = "kindRoute", d 
 
 -- What a row's figure is, in one clause: players' measured pace, or a route's ceiling.
 W.KIND_TIP = {
-    farm = function() return label("FARMS_KIND_FARM_TIP", "Players' pace here, at your prices.") end,
-    route = function() return label("FARM_ROUTE_GOLD_TIP", "If no one else mines it, at your prices.") end,
+    farm = function() return label("FARMS_KIND_FARM_TIP", "What players earn here, at your prices.") end,
+    route = function()
+        return label("FARM_ROUTE_GOLD_TIP", "What you earn if no one else mines this route, at your prices.")
+    end,
 }
 
 -- A dungeon farm's method in the words its name gains beside the other farm of its instance.
@@ -197,7 +199,7 @@ function W.dungeonTip(method)
     if method == 2 then
         return label("FARMS_DUNGEON_PICK_TIP", "Measured from players who farm it alone.")
     end
-    return label("FARMS_DUNGEON_TIP", "Measured from players who farm it alone. Class not measured.")
+    return label("FARMS_DUNGEON_TIP", "Measured from players who farm it alone. Your class may not manage it.")
 end
 
 function W.boundTip(row)
@@ -207,10 +209,11 @@ function W.boundTip(row)
         and type(fig.with) == "number" and type(fig.without) == "number"
         and fig.with == fig.with and fig.without == fig.without
         and fig.with ~= fig.without then
-        return label("FARMS_BOUND_ENCHANTING_TIP", "Bound drops counted disenchanted: you know Disenchant.")
+        return label("FARMS_BOUND_ENCHANTING_TIP",
+            "Bound drops count at disenchant value.")
     end
     if fig.ranks == "without" and fig.disenchants == true then
-        return label("FARMS_BOUND_VENDOR_TIP", "Bound drops counted at vendor pay.")
+        return label("FARMS_BOUND_VENDOR_TIP", "Bound drops count at vendor price.")
     end
     return nil
 end
@@ -400,7 +403,7 @@ function W.measured(row)
     end
     local coins = type(row.measured) == "table" and W.exact(W.rounded(row.measured.copper)) or nil
     if coins == nil then return nil end
-    return BBB.FormatLabel("FARM_ROUTE_MEASURED", "Measured mining in %s: about %s.", zone, coins)
+    return BBB.FormatLabel("FARM_ROUTE_MEASURED", "Players mining in %s make about %s an active hour.", zone, coins)
 end
 
 -- A gold amount whose coins after the gold are as wide as the widest of `copper`'s and
@@ -431,7 +434,8 @@ V.COLUMNS = {
         figures = function() return V.goldMost end, lower = function() return V.goldLower end,
         leadSample = function() return W.upTo() end, sortable = false,
         hint = function()
-            return label("FARMS_COL_GOLD_TIP", "Estimates at your prices; a route's assumes no one else mines it.")
+            return label("FARMS_COL_GOLD_TIP",
+                "Valued at your prices. A route's figure assumes no one else mines it.")
         end },
 }
 
@@ -1078,14 +1082,20 @@ function V.fillItems(provider, detail)
 end
 
 -- The pane's hovers: what the derived figures are, how pace is measured, a lowered figure.
-W.GOLD_TIP = function() return label("FARMS_GOLD_TIP", "An active hour of players' farming here, at your prices.") end
+W.GOLD_TIP = function()
+    return label("FARMS_GOLD_TIP", "What players earn here, at your prices.")
+end
 W.LOWERED = function(pct) return BBB.FormatLabel("FARMS_THIN_LOWERED", "Few runs: lowered %d%%.", pct) end
 W.PACE_KILL_TIP = function()
-    return label("FARMS_PACE_KILL_TIP", "Kills up to 5 minutes apart counted; trips away not.")
+    return label("FARMS_PACE_KILL_TIP",
+        "Gaps of up to 5 minutes between kills count as active time.")
 end
-W.PACE_NODE_TIP = function() return label("FARMS_PACE_NODE_TIP", "Waits of up to 15 minutes counted; trips away not.") end
+W.PACE_NODE_TIP = function()
+    return label("FARMS_PACE_NODE_TIP",
+        "Gaps of up to 15 minutes between nodes count as active time.")
+end
 W.PACE_RUN_TIP = function()
-    return label("FARMS_PACE_RUN_TIP", "Runs and resets counted; stops over 20 minutes not.")
+    return label("FARMS_PACE_RUN_TIP", "The hour includes runs, resets and breaks of up to 20 minutes.")
 end
 W.LAP_TIP = function() return label("FARM_ROUTE_LAP_TIP", "Riding, mining and fights included.") end
 W.NEEDS_UNKNOWN_TIP = function() return label("FARMS_NEEDS_UNKNOWN_TIP", "Some nodes have no known skill.") end

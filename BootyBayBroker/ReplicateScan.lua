@@ -2293,7 +2293,7 @@ end
 -- And at a house it cannot name (IsUnidentifiedAuctionHouse).
 local function sayUnidentifiedHouse()
     BBB:Print(BBB.LocaleLabel("SCANMSG_UNIDENTIFIED_HOUSE",
-        "Can't tell which auction house this is, so it is not scanned."))
+        "Can't tell which auction house this is. Use your faction's."))
 end
 
 -- The allowance's sentence, with the minutes left of `wait` (allowanceWait).
@@ -2746,7 +2746,8 @@ beginVisit = function(manual, foreign)
                 and BBB:ForeverRulesetUnreadable() then
                 -- /bbb status's sentence for this refusal, so the two agree.
                 BBB:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-                    "WoW Forever ruleset unreadable: no capture") .. ".")
+                    "Collection is off because the game does not say whether this WoW"
+                    .. " Forever realm is hardcore") .. ".")
             elseif not region or not BBB:HasSweepLane(region) then
                 BBB:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
                     "Auction scan sharing is not available for this game version or region")

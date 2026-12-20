@@ -2841,10 +2841,11 @@ local function sampledWidth(column, iconSize)
 end
 
 -- A money column declaring `figures`: the largest amount its rows draw in the money form
--- `tight`, as its cells spell it, beside its caption. A column of a few known figures
--- never keeps the room the worst case of any amount would need. Its coins are measured
--- UI.LIST_FIGURES_COIN_ROOM times their named size: a client was seen drawing a coin that
--- much larger than named, and a column fitted to its figures has no other room to spare.
+-- `tight`, as its cells spell it, beside its caption and any words its `sample` names. A
+-- column of a few known figures never keeps the room the worst case of any amount would
+-- need. Its coins are measured UI.LIST_FIGURES_COIN_ROOM times their named size, or its own
+-- `coinRoom`: a client was seen drawing a coin that much larger than named, and a column
+-- fitted to its figures has no other room to spare.
 UI.LIST_FIGURES_COIN_ROOM = 1.35
 
 local function figuresWidth(column, tight)
@@ -2858,9 +2859,16 @@ local function figuresWidth(column, tight)
         local fine, text = pcall(BBB.FormatMoneyIcons, BBB, copper)
         if fine and type(text) == "string" and BBB.PlainValue(text) ~= nil then
             local named = type(UI.CoinSize) == "function" and UI.CoinSize() or nil
-            local size = named and math.ceil(named * UI.LIST_FIGURES_COIN_ROOM) or nil
+            local room = column.coinRoom or UI.LIST_FIGURES_COIN_ROOM
+            local size = named and math.ceil(named * room) or nil
             need = textWidthIn("num", UI.CompactMoney(text, size, nil, tight == true))
                 + 2 * themeSpace("sm", 4)
+        end
+    end
+    if column.sample ~= nil then
+        local words = textWidthIn("num", sampleText(column.sample, "num"))
+        if words > 0 and words + 2 * themeSpace("sm", 4) > need then
+            need = words + 2 * themeSpace("sm", 4)
         end
     end
     local caption = textWidthIn("small", captionText(column))
@@ -3447,7 +3455,10 @@ end
 --   figures    a money column's own amounts: a function answering the largest copper
 --              amount its rows draw (nil for none). The column is MEASURED from that
 --              figure in its cells' form and from its caption, in place of the money
---              measurement, and follows it at every set handed over.
+--              measurement, and follows it at every set handed over. A `sample` beside
+--              it names the widest words its cells draw in a figure's place.
+--   coinRoom   with `figures`: how many times their named size its coins are measured
+--              (UI.LIST_FIGURES_COIN_ROOM where it states none).
 --   floorSample  the widest value its rows hold NOW, read as `sample` is: the column's
 --              floor, never under a `minWidth` it states (and on a flex column never over
 --              its `min`), so a column sized for every value it can hold shrinks to the
@@ -3567,6 +3578,7 @@ local function normalizeColumns(columns, iconSize, tight)
                 measured = measured or nil,
                 sample = sample,
                 figures = figures,
+                coinRoom = positive(column.coinRoom),
                 justify = column.justify,
                 sortable = column.sortable ~= false,
                 cell = kind,
@@ -4263,7 +4275,8 @@ end
 
 --- The keys `declared` would show in `list` at its width now, in the money form the list would
 --- draw it in, laid as a set handed over is laid; nothing on the list moves. A caller that holds
---- its columns' measures asks it before handing a set over. nil with no width.
+--- its columns' measures asks it before handing a set over. nil with no width. Then the width
+--- each shown key would be laid at.
 function UI.ListShownFor(list, declared)
     local width = type(list) == "table" and listWidth(list) or nil
     if type(declared) ~= "table" or width == nil then return nil end
@@ -4274,11 +4287,11 @@ function UI.ListShownFor(list, declared)
         width - searchReserve(list))
     if tight ~= (list._tightMoney == true) then set = normalizeColumns(declared, iconSize, tight) end
     fitShown(list, set, {}, width)
-    local shown = {}
+    local shown, widths = {}, {}
     for i = 1, #set do
-        if set[i].shown then shown[set[i].key] = true end
+        if set[i].shown then shown[set[i].key], widths[set[i].key] = true, set[i].w end
     end
-    return shown
+    return shown, widths
 end
 
 local function layoutColumns(list)

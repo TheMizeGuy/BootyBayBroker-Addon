@@ -49,7 +49,7 @@ TEXT.identity = function()
         local ok, text = pcall(BBB.IdentityNoFiguresText, BBB)
         if ok and type(text) == "string" then return text end
     end
-    return label("CRAFT_NO_PRICES_IDENTITY", "This character's realm is unreadable, so no prices load.")
+    return label("CRAFT_NO_PRICES_IDENTITY", "No prices load until the game names this character's realm.")
 end
 TEXT.noPoolTitle = function()
     return label("MARKET_STATE_NO_POOL_TITLE", "No prices for this realm")
@@ -4629,7 +4629,7 @@ function F.metaForms(view)
         view.metaForms = forms
     end
     for k = #forms, 1, -1 do forms[k] = nil end
-    view.metaAged = false
+    view.metaAged, view.metaShown = false, nil
     if market.state() ~= "open" then return forms end
     if view.mode == "deals" and view.dp ~= nil then
         -- With no row the list's own state says why; a count of nothing is not a fact.
@@ -4641,6 +4641,7 @@ function F.metaForms(view)
     end
     local rows, shown, _, _, newest = market.counts(view.p)
     if rows <= 0 then return forms end
+    view.metaShown = shown
     local count = TEXT.meta(rows, shown)
     local phrase = nil
     if (view.set == "wide" or view.oneSource) and not view.rebuilding and newest ~= nil then
@@ -4966,6 +4967,13 @@ function F.onNames(view)
         F.paintNames(view)
         return
     end
+    -- A re-mask that moved the rows the stamp counts is drawn in its own turn; the re-mask
+    -- itself comes at most once a beat.
+    local _, shown = market.counts(view.p)
+    if view.metaShown ~= nil and shown ~= view.metaShown then
+        F.paintNames(view)
+        return
+    end
     if view.metaArmed then return end
     view.metaArmed = true
     local beat = math.max(0, tonumber(BBB.MARKET_NAME_RESORT_SECONDS) or 1)
@@ -5015,7 +5023,9 @@ TEXT.chipAll = function() return label("MARKET_CHIP_BROWSE", "Browse") end
 TEXT.chipDeals = function() return label("MARKET_CHIP_DEALS", "Deals") end
 TEXT.chipStarred = function() return label("MARKET_CHIP_STARRED", "Starred") end
 TEXT.chipDealsHint = function()
-    return label("MARKET_CHIP_DEALS_HINT", "Items whose min buyout pays your minimum profit.")
+    return label("MARKET_CHIP_DEALS_HINT",
+        "Items you can buy at the min buyout and sell at auction or to a merchant for at least"
+        .. " your minimum profit.")
 end
 TEXT.shop = function() return label("MARKET_SHOP_THESE", "Shop these") end
 TEXT.details = function() return label("MARKET_DETAILS", "Details") end
@@ -5035,12 +5045,13 @@ end
 TEXT.oneCheap = function() return label("MARKET_DEAL_ONE_CHEAP", "one cheap listing") end
 TEXT.oneCheapHint = function()
     return label("MARKET_DEAL_ONE_CHEAP_HINT",
-        "Far under this item's usual level, so not confirmed. It may be gone.")
+        "One listing is far below the usual price and may already be gone.")
 end
 TEXT.unproven = function() return label("MARKET_DEAL_UNPROVEN", "unconfirmed") end
 TEXT.unprovenHint = function()
     return label("MARKET_DEAL_UNPROVEN_HINT",
-        "Not yet confirmed by a sale of yours. One such item a press.")
+        "Sell one to a merchant to confirm its vendor price. \"Shop these\" adds only one"
+            .. " unconfirmed deal at a time.")
 end
 TEXT.dealsReading = function() return label("MARKET_DEALS_READING", "Finding deals") end
 TEXT.dealsNoneTitle = function() return label("MARKET_DEALS_NONE_TITLE", "No deals right now") end
@@ -5060,7 +5071,7 @@ TEXT.dealsStaleHouse = function()
 end
 TEXT.scanTab = function() return label("MARKET_DEALS_SCAN_TAB", "Go to Scan") end
 TEXT.shopLeft = function()
-    return label("MARKET_SHOP_LEFT", "Left out: not yet confirmed by a sale of yours. One a press.")
+    return label("MARKET_SHOP_LEFT", "Left out: Shop these adds one unconfirmed deal at a time.")
 end
 TEXT.shopLeftHeld = function()
     return label("MARKET_SHOP_LEFT_HELD",
@@ -5826,9 +5837,11 @@ function F.settleEnter(view)
     if n == 1 then
         view.enterOwed = nil
         F.onEnter(view)
-    elseif n > 1 or (tonumber(market.namesPending()) or 0) <= 0 then
-        view.enterOwed = nil
+        return
     end
+    -- namesPending answers the names known and refused after the ones loading.
+    local pending = market.namesPending()
+    if n > 1 or (tonumber(pending) or 0) <= 0 then view.enterOwed = nil end
 end
 
 -- The category and the client's filters let go, the search kept: a level range or a

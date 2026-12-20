@@ -67,7 +67,7 @@ function T.tipUnmatched(money)
         money)
 end
 function T.tipUsed(n)
-    return BBB.FormatLabel("UI_PROFIT_TIP_USED", "%d units left with no sale.", n)
+    return BBB.FormatLabel("UI_PROFIT_TIP_USED", "Units gone with no sale: %d", n)
 end
 function T.emptyTitle() return label("UI_PROFIT_EMPTY_TITLE", "No sales in this period") end
 function T.emptyText()

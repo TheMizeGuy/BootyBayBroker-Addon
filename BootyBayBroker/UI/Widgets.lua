@@ -1668,8 +1668,15 @@ function UI.TooltipLine(tip, role, text, figure, indent)
     return (pcall(tip.AddLine, tip, text, r, g, b, true))
 end
 
-local function drawTooltip(tip, owner, caption, body, reasonFn)
-    tip:SetOwner(owner, "ANCHOR_RIGHT")
+-- `anchorFn(tip, owner)` owns and places the tooltip and answers true; without one, or where
+-- it answers anything else, the tooltip opens to the owner's right.
+local function drawTooltip(tip, owner, caption, body, reasonFn, anchorFn)
+    local placed = false
+    if anchorFn ~= nil then
+        local ok, done = pcall(anchorFn, tip, owner)
+        placed = ok and done == true
+    end
+    if not placed then tip:SetOwner(owner, "ANCHOR_RIGHT") end
     UI.TooltipLine(tip, "title", caption)
     UI.TooltipLine(tip, "line", body)
     local why = reasonFn and reasonFn()
@@ -1744,6 +1751,9 @@ function UI.AttachTooltip(frame, opts)
     -- scanner cannot read at a call site, a resolver holding its literal key is.
     local bodyFn = type(opts.bodyFn) == "function" and opts.bodyFn or nil
     local reasonFn = type(opts.reasonFn) == "function" and opts.reasonFn or nil
+    -- Where the tooltip opens, for a control that stands near a screen edge (the minimap
+    -- button); drawTooltip's `anchorFn`.
+    local anchorFn = type(opts.anchorFn) == "function" and opts.anchorFn or nil
     -- A hover that exists only to say why a control is greyed: it draws nothing
     -- while the reason resolver has nothing to say, where a tooltip would only repeat
     -- the caption the player is already pointing at.
@@ -1776,7 +1786,7 @@ function UI.AttachTooltip(frame, opts)
         if body == nil and (bodyKey ~= nil or bodyFallback ~= nil) then
             body = label(bodyKey, bodyFallback)
         end
-        pcall(drawTooltip, tip, self, head, body, reasonFn)
+        pcall(drawTooltip, tip, self, head, body, reasonFn, anchorFn)
     end
     local ok = pcall(wire, frame, "OnEnter", show)
     if not ok then return false end

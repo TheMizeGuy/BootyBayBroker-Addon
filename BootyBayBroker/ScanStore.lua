@@ -766,10 +766,10 @@ end
 function shared.rulesetRefusalText(read)
     if read then
         return BBB.FormatLabel("SCANMSG_RULESET",
-            "Not saved: this character's ruleset is not confirmed (%s read).", read)
+            "Not saved: could not tell if the realm is hardcore (%s read).", read)
     end
     return BBB.LocaleLabel("SCANMSG_RULESET_BARE",
-        "Not saved: this character's ruleset is not confirmed.")
+        "Not saved: could not tell if the realm is hardcore.")
 end
 
 -- Both finishers report through here, so "captured but not stored" is never announced as
@@ -937,6 +937,19 @@ local function wireGeneration(n)
     return type(n) == "number" and n >= 1 and n < 2 ^ 53 and n == floor(n)
 end
 
+-- Where the addon drops the scan the last visit stored (under its key, scanned at or after the
+-- visit began), the record stops naming that market, as IdentityRepair.lua clears a key it
+-- cannot keep, so LastScanSavedAt never dates it as one the desktop app took away.
+-- SavedVarsBudget.lua does the same for its own drops.
+local function forgetDroppedVisitKey(global, key, scannedAt)
+    local scanner = type(global) == "table" and global.scanner or nil
+    local visit = type(scanner) == "table" and scanner.lastVisit or nil
+    if type(visit) ~= "table" or visit.key ~= key then return end
+    local started = tonumber(visit.visitStartedAt)
+    if started and scannedAt < started then return end
+    visit.key = nil
+end
+
 -- Evict whole scan envelopes until the retained weight fits the budget, never the
 -- just-written key. A packed row weighs 1, a flat row EXPORT_FLAT_ROW_WEIGHT. Order: the
 -- shape this session's helper reads least, then flushed before unflushed, then oldest.
@@ -954,6 +967,7 @@ function BBB:PruneExports(keepKey)
             local stamped = type(envelope) == "table" and envelope.collectionGeneration or nil
             if key ~= keepKey and wireGeneration(stamped) and stamped ~= current then
                 exports[key] = nil
+                forgetDroppedVisitKey(self.db.global, key, BBB.NormalizeStamp(envelope, "scannedAt"))
             end
         end
     end
@@ -1000,6 +1014,7 @@ function BBB:PruneExports(keepKey)
     for _, candidate in ipairs(candidates) do
         if total <= budget then break end
         exports[candidate.key] = nil
+        forgetDroppedVisitKey(self.db.global, candidate.key, candidate.scannedAt)
         total = total - candidate.weight
         last, count, evictedRows = candidate, count + 1, evictedRows + candidate.rows
     end
@@ -1061,24 +1076,24 @@ function BBB:OwnScanKey(region)
     return region .. "/" .. realm .. "-" .. faction, realm, kind
 end
 
--- The stored reading of this realm key and whether it is the standalone summary: the
--- newer of the two stores by rebuildScanPrices' rule, so the status line names what
--- prices the tooltips. A table beats a scalar. Keyed by StoreExport's identity.
-local function lastScanEnvelope(self)
-    local g = self.db and self.db.global
-    if type(g) ~= "table" then return nil end
+-- The key this realm's scans are stored under, StoreExport's identity, or nil.
+local function lastScanKey()
     local region = BBB:GetUploadRegionKey()
     if not region then return nil end
-    local key
-    if BBB:GetUploadRealmName() then
-        key = region .. "/" .. BBB:GetRealmKey()
-    elseif type(BBB.OwnScanRealm) == "function" then
-        -- With no upload realm named, the own scan's key where one answers.
-        key = BBB:OwnScanKey(region)
-        if not key then return nil end
-    else
-        return nil
-    end
+    if BBB:GetUploadRealmName() then return region .. "/" .. BBB:GetRealmKey() end
+    -- With no upload realm named, the own scan's key where one answers.
+    if type(BBB.OwnScanRealm) == "function" then return BBB:OwnScanKey(region) end
+    return nil
+end
+
+-- The stored reading of this realm key (or of `key`, one StoreExport writes) and whether it
+-- is the standalone summary: the newer of the two stores by rebuildScanPrices' rule, so the
+-- status line names what prices the tooltips. A table beats a scalar.
+local function lastScanEnvelope(self, key)
+    local g = self.db and self.db.global
+    if type(g) ~= "table" then return nil end
+    if type(key) ~= "string" then key = lastScanKey() end
+    if not key then return nil end
     local exports, held = g.exports, g[LOCAL_SCAN_STORE]
     local e = type(exports) == "table" and exports[key] or nil
     local h = type(held) == "table" and held[key] or nil
@@ -1090,14 +1105,55 @@ local function lastScanEnvelope(self)
     return h, h ~= nil
 end
 
--- Server epoch of the last stored scan for this realm key, or nil.
-function BBB:GetLastScanAt()
-    local e = lastScanEnvelope(self)
+-- Server epoch of the last stored scan for this realm key (or for `key`), or nil.
+function BBB:GetLastScanAt(key)
+    local e = lastScanEnvelope(self, key)
     if e == nil then return nil end
     -- A scalar off disk would raise in the unwrapped /bbb status handler: answer false,
     -- which renders "unknown", never "never".
     if type(e) ~= "table" then return false end
     return e.scannedAt
+end
+
+-- Whether a record without `priced` was written by a release before the field (0.88.0): every
+-- later one writes "whole" once the store took a whole read, so its record without it stored none.
+local function recordBeforePriced(visit)
+    local version = visit.addonVersion
+    if version == nil then return true end
+    local major, minor = tostring(version):match("^(%d+)%.(%d+)")
+    major, minor = tonumber(major), tonumber(minor)
+    return major == 0 and minor ~= nil and minor < 88
+end
+
+-- Whether the last visit's record says it stored a whole read of this realm: `priced` is
+-- written "whole" only once the store took the read; a record from before that field counts
+-- where its read ended complete with rows banked.
+local function visitStoredWhole(visit)
+    if type(visit) ~= "table" or visit.lane ~= "replicate" then return false end
+    local key = lastScanKey()
+    if key == nil or visit.key ~= key then return false end
+    if visit.priced == "whole" then return true end
+    local banked = tonumber(visit.rowsBanked)
+    return visit.priced == nil and recordBeforePriced(visit)
+        and visit.stopReason == "replicate-complete" and banked ~= nil and banked > 0
+end
+
+-- When this realm's last scan was saved, for the surfaces that date the player's scan (/bbb
+-- status, the Dashboard): GetLastScanAt's, else, once the desktop app has taken the stored
+-- scan away, the start of the last visit that stored a whole read here; never on an install
+-- no desktop app writes. Never a price window's input: GetLastScanAt alone is. The second
+-- answer is true where the visit dates it.
+function BBB:LastScanSavedAt()
+    local at = self:GetLastScanAt()
+    if at ~= nil then return at, false end
+    if type(self.IsStandalone) == "function" and self:IsStandalone() then return nil end
+    local g = self.db and self.db.global
+    local scanner = type(g) == "table" and g.scanner or nil
+    local visit = type(scanner) == "table" and scanner.lastVisit or nil
+    if not visitStoredWhole(visit) then return nil end
+    local started = tonumber(visit.visitStartedAt)
+    if not started or started ~= started or started <= 0 or started >= 2 ^ 53 then return nil end
+    return math.floor(started), true
 end
 
 -- How many listings the stored export for this realm key holds, or nil: GetLastScanAt's

@@ -219,7 +219,7 @@ local function reportFault(self, faultKey, err)
         faults[faultKey] = true
     end
     self:Print(BBB.FormatLabel("CMD_FAULT_APPDATA",
-        "AppData %s could not be read (reported once): %s", faultKey, scrubFault(err))
+        "The desktop app's data could not be read (%s: %s)", faultKey, scrubFault(err))
         .. BBB.LocaleLabel("CMD_FAULT_REPORT",
             " — please report it at bootybaybroker.com."))
 end
@@ -2389,7 +2389,7 @@ function packagedPrices.fault(self, err)
     if not self.Print or faults[packagedPrices.FAULT] then return end
     faults[packagedPrices.FAULT] = true
     self:Print(BBB.FormatLabel("CMD_FAULT_PACKAGED",
-        "BootyBayBroker Data could not be read (reported once): %s", scrubFault(err))
+        "BootyBayBroker Data could not be read: %s", scrubFault(err))
         .. BBB.LocaleLabel("CMD_FAULT_REPORT", " — please report it at bootybaybroker.com."))
 end
 

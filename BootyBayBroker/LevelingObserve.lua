@@ -1675,7 +1675,7 @@ function BBB:LevelingSetItemBasis(itemId, basis)
             idle = nil
         elseif idle == nil then
             return nil, "cap", BBB.FormatLabel("CRAFT_LEVEL_BASIS_CAP",
-                "At most %d items can differ from the rest.", LEVELING_BASIS_MAX_ITEMS)
+                "Only %d materials can be changed. Change one back first.", LEVELING_BASIS_MAX_ITEMS)
         end
     end
     store = BBB.LevelingStore(true)

@@ -105,7 +105,28 @@ V.COLUMNS = {
       sortable = false, lead = true, sample = widestTimeWord },
 }
 
--- The widest name the list draws, so a column gives way before a listing's name is cut.
+-- The end of a name its cell keeps whole when the name is cut (the item cell's tail): its
+-- words from the first space past its middle, where two names of one kind differ ("Lesser
+-- Bracers| of the Bear", "Formula: Enchant Bracer| - Minor Stamina"). nil where it has none.
+function V.nameTail(name)
+    if type(name) ~= "string" then return nil end
+    local chars = 0
+    for i = 1, #name do
+        local byte = name:byte(i)
+        if byte < 0x80 or byte > 0xBF then chars = chars + 1 end
+    end
+    local seen = 0
+    for i = 1, #name - 1 do
+        local byte = name:byte(i)
+        if byte < 0x80 or byte > 0xBF then
+            seen = seen + 1
+            if byte == 32 and seen * 2 > chars then return name:sub(i) end
+        end
+    end
+    return nil
+end
+
+-- The widest name the list draws, so its icon gives way before a listing's name is cut.
 V.COLUMNS[1].want = function(measure)
     local best, widest = nil, -1
     for _, row in ipairs(V.rows) do
@@ -135,9 +156,10 @@ local function rowsOf(reading)
         if id and qty and qty > 0 then
             local band = tonumber(row[4]) or 0
             V.bands[band] = true
+            local name = UI.ItemName(id)
             rows[#rows + 1] = { itemId = id, qty = qty, total = total or 0,
                 each = total and math.floor(total / qty) or 0, band = band,
-                name = UI.ItemName(id) }
+                name = name, tail = V.nameTail(name) }
         end
     end
     table.sort(rows, function(a, b)
@@ -166,7 +188,12 @@ local function makeProvider()
     function provider:bind(row, i)
         local record, cells = self.rows[i], row.cells
         if record == nil or cells == nil then return end
-        if cells.item then cells.item:SetItem(record.itemId, nil, self.cache:Get(i, "item")) end
+        local item, name = cells.item, self.cache:Get(i, "item")
+        if item ~= nil and name ~= nil and callable(item.BindItem) then
+            item:BindItem(record.itemId, name, nil, nil, record.tail)
+        elseif item ~= nil then
+            item:SetItem(record.itemId, nil, name)
+        end
         if cells.qty then cells.qty:SetNumber(record.qty) end
         for _, key in ipairs({ "each", "total" }) do
             local cell = cells[key]

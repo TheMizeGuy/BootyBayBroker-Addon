@@ -1776,11 +1776,14 @@ local function widestWhen(measure)
     return "Sep 28 23:59"
 end
 
-local function widestKind()
-    local widest = ""
+-- The widest kind word as the column's face draws it: "Auction won" outruns the longer
+-- "Auction sale".
+local function widestKind(measure)
+    local widest, most = "", -1
     for _, word in pairs(KIND_WORD) do
         local said = word()
-        if type(said) == "string" and #said > #widest then widest = said end
+        local width = type(said) == "string" and (callable(measure) and measure(said) or #said) or -1
+        if width > most then widest, most = said, width end
     end
     return widest
 end
@@ -1844,6 +1847,113 @@ local function goldOf(row)
     return nil, false
 end
 
+-- ── Retail and WoW Forever: Gold to its figures, a subject's last part kept ──
+-- Gold takes its largest figure's room, which goes to What and Items, and a subject too
+-- wide for What keeps its last " - " part ("- Page 21") whole, cut before it.
+local fit = { cuts = {}, n = 0, CUTS_MAX = 256, ELLIPSIS = "..." }
+
+function fit.rows()
+    local pane = livePane
+    local provider = pane and pane.providers and pane.providers[pane.kind]
+    return provider and provider.rows or {}
+end
+
+function fit.mostGold()
+    local most = nil
+    for _, row in ipairs(fit.rows()) do
+        local figure = goldOf(row)
+        if figure ~= nil and (most == nil or figure > most) then most = figure end
+    end
+    return most
+end
+
+-- A paid charge draws with its minus: the largest figure with one, spaced, coins at their
+-- named size; nil where no charge is listed.
+function fit.signedGold()
+    local most = nil
+    for _, row in ipairs(fit.rows()) do
+        local figure, charge = goldOf(row)
+        if charge and (most == nil or figure > most) then most = figure end
+    end
+    if most == nil or not callable(BBB.FormatMoneyIcons) or not callable(UI.CompactMoney) then
+        return nil
+    end
+    local ok, coins = pcall(BBB.FormatMoneyIcons, BBB, most)
+    if not ok or type(coins) ~= "string" then return nil end
+    local coin = callable(UI.CoinSize) and UI.CoinSize() or nil
+    return "-" .. UI.CompactMoney(coins, coin and math.ceil(coin) or nil, nil, false)
+end
+
+-- The widest subject listed, as What's words: the room What and Items share goes to them
+-- before any gutter.
+function fit.widestSubject(measure)
+    local widest, most = nil, -1
+    for _, row in ipairs(fit.rows()) do
+        local subject = readable(row.subject)
+        local width = subject and measure(subject) or -1
+        if width > most then widest, most = subject, width end
+    end
+    return widest
+end
+
+function fit.tail(words)
+    local at = nil
+    for found in words:gmatch("() %- ") do at = found end
+    if at == nil or at <= 1 then return nil end
+    return words:sub(at)
+end
+
+-- `cell` holds `subject`; where it is wider than the cell and has a last " - " part, the
+-- longest start of the words before that part with the ellipsis, then the part, is drawn.
+function fit.cutSubject(cell, subject)
+    if BBB.FIRST_OPEN ~= true or type(subject) ~= "string" or not callable(UI.TextWidth) then return end
+    local tail = fit.tail(subject)
+    if tail == nil then return end
+    local room = tonumber((call(cell, "GetWidth")))
+    if room == nil or room <= 1 or UI.TextWidth(cell, 0) <= room then return end
+    local _, size = call(cell, "GetFont")
+    local key = tostring(size) .. "\1" .. room .. "\1" .. subject
+    local cut = fit.cuts[key]
+    if cut == nil then
+        cut = false
+        local head = subject:sub(1, #subject - #tail)
+        local lo, hi = 1, #head - 1
+        while lo <= hi do
+            local mid = math.floor((lo + hi) / 2)
+            local stop = mid
+            while stop > 0 and (head:byte(stop + 1) or 0) >= 0x80 and head:byte(stop + 1) <= 0xBF do
+                stop = stop - 1
+            end
+            local start = head:sub(1, stop):gsub("%s+$", "")
+            local candidate = start ~= "" and (start .. fit.ELLIPSIS .. tail) or nil
+            if candidate ~= nil then cell:SetUntrusted(candidate) end
+            -- No start (inside the first letter, or spaces) is too short, never too wide.
+            if candidate == nil then
+                lo = mid + 1
+            elseif UI.TextWidth(cell, 0) <= room then
+                cut, lo = candidate, mid + 1
+            else
+                hi = mid - 1
+            end
+        end
+        if fit.n >= fit.CUTS_MAX then fit.cuts, fit.n = {}, 0 end
+        fit.cuts[key], fit.n = cut, fit.n + 1
+    end
+    cell:SetUntrusted(cut or subject)
+end
+
+-- Laid on the columns once a pane is built, on Retail and WoW Forever only.
+function fit.columns(columns)
+    if BBB.FIRST_OPEN ~= true then return end
+    for _, column in ipairs(columns) do
+        if column.key == "gold" then
+            column.figures, column.coinRoom, column.sample = fit.mostGold, 1, fit.signedGold
+        elseif column.key == "subject" then
+            column.want = fit.widestSubject
+        end
+    end
+end
+
 local function makeProvider(owner, columns)
     local provider = { columns = columns, cache = UI.RowCache(columns), rows = {}, index = {} }
     local waiting = {}
@@ -1881,6 +1991,7 @@ local function makeProvider(owner, columns)
         for _, key in ipairs({ "when", "party", "subject", "items", "note" }) do
             if cells[key] then cells[key]:SetUntrusted(cache:Get(id, key)) end
         end
+        if cells.subject then fit.cutSubject(cells.subject, cache:Get(id, "subject")) end
         -- A letter with no items says so with the mark the Gold cell draws for no gold.
         local items = cells.items
         if items then
@@ -2033,6 +2144,8 @@ function BBB.MailHistoryBuildPane(owner, parent, opts)
         },
         sort = { key = "when", dir = "desc", markOnly = true },
     })
+    fit.columns(OPENED_COLUMNS)
+    fit.columns(SENT_COLUMNS)
     pane.providers = {
         opened = makeProvider(owner, OPENED_COLUMNS),
         sent = makeProvider(owner, SENT_COLUMNS),

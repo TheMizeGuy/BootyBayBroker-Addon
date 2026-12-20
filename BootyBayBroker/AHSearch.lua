@@ -669,7 +669,7 @@ function BBB:AHSearchRefusalText(reason)
             "every listing for this item is your own")
     elseif reason == "own_only_in_sample" then
         return BBB.LocaleLabel("AH_SEARCH_OWN_ONLY_IN_SAMPLE",
-            "only your own listings were read")
+            "the search stopped partway, and every listing it checked is your own")
     elseif reason == "item_pages_spent" then
         return BBB.LocaleLabel("AH_SEARCH_ITEM_PAGES_SPENT",
             "this item cannot be searched again on this visit; close and reopen the"
@@ -725,10 +725,10 @@ function BBB:AHSearchOutcomeText(result)
     if unread > 0 and type(result.rows) == "table" and #result.rows == 0 then
         if unread == 1 then
             return BBB.LocaleLabel("AH_SEARCH_VARIANT_UNREAD_ONE",
-                "1 listing could not be read as this variant")
+                "could not tell if 1 listing is this variant")
         end
         return BBB.FormatLabel("AH_SEARCH_VARIANT_UNREAD",
-            "%d listings could not be read as this variant", unread)
+            "could not tell if %d listings are this variant", unread)
     end
     if not result.soldOut then return nil end
     local bidOnly = tonumber(result.bidOnlyCount) or 0

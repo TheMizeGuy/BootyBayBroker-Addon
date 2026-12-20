@@ -60,8 +60,7 @@ end
 local function diagnosticText(key)
     if key == FALLBACK_FONT then
         return label("UI_THEME_FALLBACK_FONT",
-            "The game refused the addon's font size, so text uses Blizzard's own"
-            .. " fonts instead.")
+            "The game could not load the addon's font, so text uses Blizzard's fonts.")
     end
     return nil
 end

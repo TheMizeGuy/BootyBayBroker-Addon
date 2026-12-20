@@ -2151,16 +2151,38 @@ function BBB:AuctionOverVendor(itemId, link, count)
     return total, total - math.floor(total * cutBps(self) / 10000), vendor * qty
 end
 
+-- The list to sell's private helpers (below), kept in one table: this file is near Lua's
+-- local ceiling.
+local sell = {}
+
+-- Whether one unit at `figure` (nil for none) brings less than `limit` once the house keeps
+-- `bps` of it, on the exact share, as AHPost.lua's vendor floor measures a post: the one
+-- reading of "a vendor pays more", whatever the count.
+function sell.netsUnder(figure, limit, bps)
+    return figure == nil or figure * (10000 - bps) < limit * 10000
+end
+
+-- A stack's auction figure after the house's cut, taken once on the whole as the list to sell
+-- takes it, or nil.
+function sell.afterCut(self, total)
+    total = tonumber(total)
+    if total == nil then return nil end
+    return total - math.floor(total * cutBps(self) / 10000)
+end
+
 --- What `count` of `itemId` (one where none is given) brings by each outlet, off the
---- player's own sources: `vendor, figures`. `vendor` is what a vendor pays for that many
---- (0 where none buys it, nil while the item is unread, the stack `link` names deciding);
---- `figures` is nil where no figure can be stated, else `{ buyoutNet, marketNet, quote,
---- exact }` (`exact`: the figures are the price variant's the link names, not the item's):
---- each net is that figure for the count after the house's cut taken once on the whole,
---- present only where the quote supports it as a value (a min buyout far under its own
---- reading's level is not one: the sweep's level stands in where the quote holds one)
---- and its source and age can be stated, and
---- `quote` is the player's own sources' quote both are read from.
+--- player's own sources: `vendor, figures, vendorPaysMore`. `vendor` is what a vendor pays
+--- for that many (0 where none buys it, nil while the item is unread, the stack `link` names
+--- deciding); `figures` is nil where no figure can be stated, else `{ buyoutNet, marketNet,
+--- quote, exact }` (`exact`: the figures are the price variant's the link names, not the
+--- item's): each net is that figure for the count after the house's cut taken once on the
+--- whole, present only where the quote supports it as a value (a min buyout far under its own
+--- reading's level is not one: the sweep's level stands in where the quote holds one) and its
+--- source and age can be stated, and
+--- `quote` is the player's own sources' quote both are read from. `vendorPaysMore`, with
+--- `figures`, is true where a vendor pays more than every figure stated brings after the
+--- house's cut on the exact share the list to sell weighs (a net rounds the cut down once on
+--- the whole stack, so it can stand level with the vendor where the share is under it).
 function BBB:StackSaleFigures(itemId, link, count)
     local id = tonumber(itemId)
     if id == nil then return nil end
@@ -2185,8 +2207,11 @@ function BBB:StackSaleFigures(itemId, link, count)
         marketNet = market * qty - math.floor(market * qty * bps / 10000)
     end
     if buyoutNet == nil and marketNet == nil then return vendor, nil end
+    local paysMore = unit ~= nil and unit > 0
+        and sell.netsUnder(buyoutNet ~= nil and buyout or nil, unit, bps)
+        and sell.netsUnder(marketNet ~= nil and market or nil, unit, bps)
     return vendor, { buyoutNet = buyoutNet, marketNet = marketNet, quote = quote,
-        exact = quote.variantExact == true }
+        exact = quote.variantExact == true }, paysMore == true
 end
 
 -- The carried bags as they stand: the open visit's own reading, since every bag change at
@@ -2315,8 +2340,6 @@ end
 -- poor-quality stack.
 
 local MODE_PREF = "panel.merchant.worthMore"
--- The list's private helpers, kept in one table: this file is near Lua's local ceiling.
-local sell = {}
 
 -- The one gate: the list to sell exists only where FirstOpen.lua loaded, asked at call time.
 function sell.offered() return BBB.FIRST_OPEN == true end
@@ -2438,12 +2461,6 @@ end
 function sell.limit(itemId, vendorUnit)
     local base = sellValue(itemId)
     return (base ~= nil and base > 0 and base < vendorUnit) and base or vendorUnit
-end
-
--- Whether one unit at `figure` (nil for none) brings less than `limit` once the house keeps
--- `bps` of it, on the exact share, as AHPost.lua's vendor floor measures a post.
-function sell.netsUnder(figure, limit, bps)
-    return figure == nil or figure * (10000 - bps) < limit * 10000
 end
 
 -- Whether the player bought this item (and version) back at the open visit, whichever visit
@@ -2617,6 +2634,19 @@ function BBB:VendorSellListCarried(bags)
     end
     table.sort(rows, sell.rowOrder)
     return rows, memo.held or 0
+end
+
+-- A row of the list to sell holding two to this many stacks draws each after its whole count.
+sell.STACKS_DRAWN = 3
+
+-- Those stacks' counts in bag order ("20 + 7": the first is the stack a press of Sell sells),
+-- or nil where the row draws its whole count alone.
+function sell.stacksDrawn(row)
+    local slots = type(row) == "table" and row.slots or nil
+    if type(slots) ~= "table" or #slots < 2 or #slots > sell.STACKS_DRAWN then return nil end
+    local counts = {}
+    for i, slot in ipairs(slots) do counts[i] = tostring(slot.count) end
+    return table.concat(counts, " + ")
 end
 
 -- How many stacks the player locked the worth-more list would otherwise name: those of the
@@ -2903,7 +2933,7 @@ local TEXT = {
     end,
     -- Retail and WoW Forever's shorter words for lines the Classic dock keeps as they were.
     worthNone = function()
-        return label("VENDOR_DOCK_WORTH_NONE", "Nothing you carry is worth far more.")
+        return label("VENDOR_DOCK_WORTH_NONE", "Nothing you carry is worth far more at auction.")
     end,
     -- The WoW Forever pieces nothing judged: the Worth more tab's one muted line.
     unpricedVariants = function(count)
@@ -3267,6 +3297,22 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         if callable(opts.onChange) then pcall(opts.onChange) end
     end
 
+    -- The title row's count: the range's sales, and under a search the ones it lists of
+    -- them, as the Ledger's head counts a search.
+    local function headWords()
+        local count = #(pane.rows or {})
+        local filter = pane.provider and pane.provider.filter
+        if type(filter) == "string" and filter ~= "" then
+            local shown = pane.provider:count()
+            if count == 1 then
+                return BBB.FormatLabel("VENDOR_SALES_OF_ONE", "%d of %d sale", shown, count)
+            end
+            return BBB.FormatLabel("VENDOR_SALES_OF_MANY", "%d of %d sales", shown, count)
+        end
+        if count == 1 then return BBB.FormatLabel("VENDOR_SALES_ONE", "%d sale", count) end
+        return BBB.FormatLabel("VENDOR_SALES_MANY", "%d sales", count)
+    end
+
     -- The range chips: one segmented control (UI.ChipGroup), parented to the pane and
     -- placed by `SetLoneTab`: in the section's tab row while History is the only tab,
     -- else on a row of their own under the tabs.
@@ -3385,11 +3431,29 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         end,
     })
     pane.provider = makeHistoryProvider()
-    -- The totals follow the search as it narrows the list.
+    -- The totals follow the search as it narrows the list, and so does the title row's count
+    -- it stands under: the host is told a turn later, once the list has recorded the search
+    -- (its repaint hands the list's own search back to this provider). Only a new search on
+    -- the tab on screen tells it: the host's repaint reads prices.
     local narrow = pane.provider.setFilter
+    local headDue, searched = false, ""
+    local function headStale()
+        return pane.metaSaid ~= nil and headWords() ~= pane.metaSaid
+            and call(pane, "IsVisible") == true
+    end
     function pane.provider:setFilter(text)
         local answer = narrow(self, text)
         if pane.built and callable(pane.PaintTotals) then pane:PaintTotals() end
+        local now = type(text) == "string" and text or ""
+        local changed = now ~= searched
+        searched = now
+        if changed and pane.built and not pane.refreshing and not headDue and headStale()
+            and callable(BBB.ClientAfter) then
+            headDue = BBB.ClientAfter(0, function()
+                headDue = false
+                if headStale() then tellHost() end
+            end) == true
+        end
         return answer
     end
     if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
@@ -3852,8 +3916,11 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         pane.rangeEmpty = #rows == 0 and owner:VendorHistorySummary().held > 0
         pane.provider.columns = noPricePool(owner) and HISTORY_COLUMNS_UNPRICED
             or HISTORY_COLUMNS
+        -- The search the list re-issues here is not the player's: it tells the host nothing.
+        pane.refreshing = true
         pane.provider:Fill(rows)
         if pane.list then pane.list:SetProvider(pane.provider) end
+        pane.refreshing = nil
         local ordinal = nil
         for i, row in ipairs(rows) do
             if row.index == selectedIndex then ordinal, pane.selected = i, row end
@@ -3938,9 +4005,8 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
 
     --- The count the section's title row shows while this tab is up.
     function pane:MetaText()
-        local count = #(pane.rows or {})
-        if count == 1 then return BBB.FormatLabel("VENDOR_SALES_ONE", "%d sale", count) end
-        return BBB.FormatLabel("VENDOR_SALES_MANY", "%d sales", count)
+        pane.metaSaid = headWords()
+        return pane.metaSaid
     end
 
     function pane:SearchBox() return pane.list and pane.list.search or nil end
@@ -3978,7 +4044,9 @@ end
 -- count alone, the list's last resort, could cut the count.
 -- THE VENDOR RULE: the item's floor is a ten-letter name with the widest count listed;
 -- the vendor's figure gives way only where the dock cannot hold that floor beside both
--- figures, and a longer name is cut to the room that leaves.
+-- figures, and a longer name is cut to the room that leaves. The count is the whole count:
+-- a row's stacks ("(20 + 7)") never cost a column or a letter of its name, and where its whole
+-- words do not fit the row draws what it would with its stacks merged (provider:countFor).
 local WORTH_SAMPLE = "Copper Ore"
 local ELLIPSIS = "..."
 
@@ -4029,9 +4097,21 @@ local function baseStart(base, n)
     return (base:sub(1, i):gsub("%s+$", ""))
 end
 
+-- What a dock row's Auction cell draws: "bound" (Bound gear no auction can take says so in the
+-- one word its row does not show), "seen" (a row named on its variant's last sighting says so in
+-- words, never as a figure of the piece), "blank" (a junk row makes no auction claim), else
+-- "figure" and its copper: the stack after the house's cut, the figure both lists weigh against
+-- the vendor's (the Classic dock's rows carry none, and draw the quote's own).
+local function auctionDrawn(record)
+    if record.rule == "bound" then return "bound" end
+    if record.seenUnit ~= nil then return "seen" end
+    if record.auctionTotal == nil and record.rule == "junk" then return "blank" end
+    return "figure", record.auctionNet or record.auctionTotal
+end
+
 local function makeWorthProvider(host)
     local provider = { rows = {}, index = {}, names = {}, counts = {}, tails = {}, least = {},
-        fits = {} }
+        fits = {}, stacked = {}, plain = {}, bare = {} }
     provider.probe = UI.Label(host, { font = "body" })
     call(provider.probe, "Hide")
     -- A list holding a WoW Forever version also floors the item at that row's words: the
@@ -4061,21 +4141,94 @@ local function makeWorthProvider(host)
         sample = floorSample }
     local vendorColumn = { key = "vendor", titleKey = "VENDOR_COL_VENDOR_PAYS",
         titleFallback = "Vendor", cell = "money" }
+    -- The Auction heading's hover on Retail and WoW Forever: both lists' figure is the stack
+    -- after the house's cut.
     local auctionColumn = { key = "auction", titleKey = "VENDOR_COL_AUCTION_DOCK",
-        titleFallback = "Auction", cell = "money" }
-    provider.worthColumns = { itemColumn,
-        { key = "vendor", titleKey = "VENDOR_COL_VENDOR_PAYS", titleFallback = "Vendor",
-            cell = "money", dropOrder = 1 },
-        auctionColumn }
+        titleFallback = "Auction", cell = "money", hint = sell.offered() and TEXT.auctionCut or nil }
+    local worthVendor = { key = "vendor", titleKey = "VENDOR_COL_VENDOR_PAYS",
+        titleFallback = "Vendor", cell = "money", dropOrder = 1 }
+    provider.worthColumns = { itemColumn, worthVendor, auctionColumn }
     -- The list to sell keeps the Vendor figure, what the sale brings: the Auction one gives
     -- way first, and is not drawn where no row listed carries one. Where it stands it is the
     -- stack after the house's cut, the figure the list's rule weighs against the vendor's.
-    provider.sellColumns = { itemColumn, vendorColumn,
-        { key = "auction", titleKey = "VENDOR_COL_AUCTION_DOCK", titleFallback = "Auction",
-            cell = "money", dropOrder = 1, hint = function() return TEXT.auctionCut() end } }
-    provider.junkColumns = { itemColumn, vendorColumn }
+    -- Its own item column: each list holds its own measures (provider:Fit).
+    local sellItem = { key = "item", titleId = "ITEM", cell = "item", flex = true,
+        sample = floorSample }
+    local sellAuction = { key = "auction", titleKey = "VENDOR_COL_AUCTION_DOCK",
+        titleFallback = "Auction", cell = "money", dropOrder = 1, hint = TEXT.auctionCut }
+    provider.sellColumns = { sellItem, vendorColumn, sellAuction }
+    provider.junkColumns = { sellItem, vendorColumn }
     provider.columns = provider.worthColumns
     provider.cache = UI.RowCache(provider.columns)
+    -- The widest figure a cell draws over the rows listed (`drawn` answers as auctionDrawn).
+    local function mostDrawn(drawn)
+        local most = nil
+        for _, row in ipairs(provider.rows) do
+            local kind, copper = drawn(row)
+            copper = kind == "figure" and tonumber(copper) or nil
+            if copper ~= nil and (most == nil or copper > most) then most = copper end
+        end
+        return most
+    end
+    local function vendorDrawn(row) return "figure", row.vendorTotal end
+    local function vendorMost() return mostDrawn(vendorDrawn) end
+    local function auctionMost() return mostDrawn(auctionDrawn) end
+    -- The widest word an Auction cell draws in a figure's place, or nil.
+    local function auctionWords(measure)
+        local widest, most = nil, 0
+        for _, row in ipairs(provider.rows) do
+            local kind = auctionDrawn(row)
+            local text = (kind == "bound" and TEXT.bound()) or (kind == "seen" and TEXT.seenCell())
+                or nil
+            local width = text ~= nil and measure(text) or 0
+            if width > most then widest, most = text, width end
+        end
+        return widest
+    end
+    -- Each list's columns and the slot its measures are held in.
+    local fitted = {
+        sell = { held = "sellHeld", item = sellItem, vendor = vendorColumn, auction = sellAuction },
+        worth = { held = "worthHeld", item = itemColumn, vendor = worthVendor,
+            auction = auctionColumn },
+    }
+    -- BOTH LISTS' MONEY COLUMNS TAKE THEIR OWN FIGURES' ROOM (Retail and WoW Forever), not the
+    -- worst case of any amount, so the Auction figure that says why a row is listed stands
+    -- wherever the item's floor leaves it room, and the names keep the room the figures do
+    -- not use. A word a cell draws in a figure's place (Bound, Last seen) is measured beside
+    -- the figures, and the coins at their named size, the size the client draws them at in a
+    -- table. Every measure holds for the showing named `key` (the visit): a sale that shrinks
+    -- a count or a figure moves no column. `list` is "sell" or "worth"; a nil `key`: neither,
+    -- as on the Classic dock.
+    function provider:Fit(list, key)
+        local set, fit = fitted[list], key ~= nil
+        set.vendor.figures = fit and vendorMost or nil
+        set.auction.figures = fit and auctionMost or nil
+        set.auction.sample = fit and auctionWords or nil
+        set.vendor.coinRoom = fit and 1 or nil
+        set.auction.coinRoom = set.vendor.coinRoom
+        local held = self[set.held]
+        if key == nil then
+            held = nil
+        elseif held == nil or held.key ~= key then
+            held = { key = key, measures = {} }
+        end
+        self[set.held] = held
+        local measures = held and held.measures or nil
+        set.item.hold, set.vendor.hold, set.auction.hold = measures, measures, measures
+    end
+    -- What either list holds is measured afresh: a text scale, or the next showing. Answers
+    -- whether anything was held.
+    function provider:ForgetHeld()
+        local any = false
+        for _, set in pairs(fitted) do
+            local held = self[set.held]
+            if held ~= nil then
+                for slot in pairs(held.measures) do held.measures[slot] = nil end
+                held.words, held.wordsWidth, any = nil, nil, true
+            end
+        end
+        return any
+    end
     -- A row's key: the list to sell's stable string id, else its place (the worth-more list).
     function provider:keyAt(i)
         local row = self.rows[i]
@@ -4096,12 +4249,25 @@ local function makeWorthProvider(host)
         fitting = ""
         return UI.TextWidth(self.probe, 0)
     end
+    -- The words after a row's name in `room`: its whole count and its stacks ("×27 (20 + 7)")
+    -- where the row's whole words fit, else its whole count alone, as the row draws with its
+    -- stacks merged: the stacks never cost the name a letter. Held per row with the room's fits.
+    function provider:countFor(key, room)
+        local stacked = self.stacked[key]
+        if stacked == nil then return self.counts[key] end
+        if self.bare[key] == nil then
+            local plain = self.plain[key]
+            self.bare[key] = self:measure(plain:sub(1, #plain - #self.counts[key]) .. stacked)
+                > room
+        end
+        return self.bare[key] and self.counts[key] or stacked
+    end
     -- A version row cut to `room`, `t` of its words kept: its item's start (at least
     -- VERSION_LEAST characters), the ellipsis, those words whole and the count; nil where
     -- that does not fit.
     function provider:versionCut(key, t, room)
-        return cutWords(self, "", self.names[key], " " .. self.tails[key][t] .. self.counts[key],
-            VERSION_LEAST, room)
+        return cutWords(self, "", self.names[key],
+            " " .. self.tails[key][t] .. self:countFor(key, room), VERSION_LEAST, room)
     end
 
     -- A version row's words in `room`: the version's words whole, else as few as still tell
@@ -4123,7 +4289,7 @@ local function makeWorthProvider(host)
         for t = #tails, 1, -1 do out[#out + 1] = self:versionCut(key, t, room) or false end
         for n = VERSION_LEAST, 1, -1 do
             out[#out + 1] = cutWords(self, baseStart(self.names[key], n) .. ELLIPSIS .. " ",
-                tails[self.least[key]], self.counts[key], 1, room) or false
+                tails[self.least[key]], self:countFor(key, room), 1, room) or false
         end
         return out
     end
@@ -4177,7 +4343,11 @@ local function makeWorthProvider(host)
             local key = self:keyAt(i)
             local words, count = self.cache:Get(i, "item"), self.counts[key]
             if words ~= nil and count ~= nil and self:measure(words) > room then
-                if self.tails[key] ~= nil then
+                count = self:countFor(key, room)
+                local alone = count ~= self.stacked[key] and self.plain[key] or nil
+                if alone ~= nil and self:measure(alone) <= room then
+                    words = alone
+                elseif self.tails[key] ~= nil then
                     words = self:versionWords(key, room)
                         or fitWords(self, self.names[key], count, room)
                 else
@@ -4204,7 +4374,7 @@ local function makeWorthProvider(host)
     -- they fit, else cut. Kept per row until the room or the rows change.
     function provider:fitted(position, room)
         if self.fitRoom ~= room then
-            self.fitRoom, self.fits = room, {}
+            self.fitRoom, self.fits, self.bare = room, {}, {}
             if self.versioned and self.probe then self:fitAll(room) end
         end
         local key = self:keyAt(position)
@@ -4213,7 +4383,13 @@ local function makeWorthProvider(host)
         words = self.cache:Get(position, "item")
         local count = self.counts[key]
         if words ~= nil and count ~= nil and self.probe and self:measure(words) > room then
-            words = fitWords(self, self.names[key], count, room)
+            count = self:countFor(key, room)
+            local alone = count ~= self.stacked[key] and self.plain[key] or nil
+            if alone ~= nil and self:measure(alone) <= room then
+                words = alone
+            else
+                words = fitWords(self, self.names[key], count, room)
+            end
         end
         self.fits[key] = words
         return words
@@ -4231,6 +4407,16 @@ local function makeWorthProvider(host)
             local words = self.cache:Get(i, "item")
             local width = type(words) == "string" and self.probe and self:measure(words) or -1
             if width > most then widest, most = words, width end
+        end
+        -- Each list's widest words hold for the showing with its other measures.
+        local held = self.sellHeld
+        if self.columns == self.worthColumns then held = self.worthHeld end
+        if held ~= nil and widest ~= nil then
+            if held.words ~= nil and held.wordsWidth > most then
+                widest = held.words
+            else
+                held.words, held.wordsWidth = widest, most
+            end
         end
         local room, need = tonumber((call(list, "GetWidth"))), nil
         if widest ~= nil and room ~= nil and room > 0 and callable(UI.ListDeclaredWidth) then
@@ -4282,23 +4468,18 @@ local function makeWorthProvider(host)
         local quote = record.quote
         call(cells.auction, "SetInk", (record.variant ~= nil and type(quote) == "table"
             and quote.variantExact ~= true) and "text.low" or "text.hi")
-        -- A junk row makes no auction claim: its cell is blank, never a figure of nothing.
-        -- A row named on its variant's last sighting says so in words, never as a figure
-        -- of the piece; its hover, the variant's own tooltip, gives that min buyout and age.
-        -- Bound gear no auction can take says so in the one word its row does not show.
-        if cells.auction and record.rule == "bound" then
+        -- A last sighting's hover, the variant's own tooltip, gives that min buyout and age.
+        local drawn, copper = auctionDrawn(record)
+        if cells.auction and drawn == "bound" then
             call(cells.auction, "SetInk", "text.low")
             cells.auction:SetResolver(TEXT.bound)
-        elseif cells.auction and record.seenUnit ~= nil then
+        elseif cells.auction and drawn == "seen" then
             call(cells.auction, "SetInk", "text.low")
             cells.auction:SetResolver(TEXT.seenCell)
-        elseif cells.auction and record.auctionTotal == nil and record.rule == "junk" then
+        elseif cells.auction and drawn == "blank" then
             cells.auction:Clear()
         elseif cells.auction then
-            -- A row to sell draws its stack after the house's cut, the figure its rule set
-            -- under the vendor's; a row worth more, the quote's own.
-            cells.auction:SetCopper(record.rule == "priced" and record.auctionNet
-                or record.auctionTotal)
+            cells.auction:SetCopper(copper)
         end
     end
     function provider:sort() return false end
@@ -4307,17 +4488,27 @@ local function makeWorthProvider(host)
         self.rows = rows or {}
         self.cache:InvalidateAll()
         self.names, self.counts, self.tails, self.least, self.fitRoom = {}, {}, {}, {}, nil
+        self.stacked, self.plain, self.bare = {}, {}, {}
         self.versioned = false
         for i, row in ipairs(self.rows) do
             local name = row.name and BBB.SafeEcho(row.name, 64)
                 or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", row.itemId)
-            local words = BBB.FormatLabel("VENDOR_DOCK_ITEM_COUNT", "%s ×%d", name, row.qty)
+            local stacks = sell.stacksDrawn(row)
+            local plain = BBB.FormatLabel("VENDOR_DOCK_ITEM_COUNT", "%s ×%d", name, row.qty)
+            local words = stacks ~= nil
+                and BBB.FormatLabel("VENDOR_DOCK_ITEM_STACKS", "%s ×%d (%s)", name, row.qty,
+                    stacks)
+                or plain
             memo(self.cache, i, "item", words)
             -- The count's own words are what follows the name; a phrase that does not
-            -- open on the name is never cut.
-            if type(words) == "string" and words:sub(1, #name) == name and #words > #name then
+            -- open on the name is never cut. A row of a few stacks keeps its whole count's
+            -- words beside them, which it draws where its stacks give way.
+            if type(plain) == "string" and plain:sub(1, #name) == name and #plain > #name then
                 local key = self:keyAt(i)
-                self.names[key], self.counts[key] = name, words:sub(#name + 1)
+                self.names[key], self.counts[key] = name, plain:sub(#name + 1)
+                if words ~= plain and type(words) == "string" and words:sub(1, #name) == name then
+                    self.stacked[key], self.plain[key] = words:sub(#name + 1), plain
+                end
                 -- A WoW Forever version's own words ("of the Bear") are what tells two
                 -- rows of one item apart: a cut keeps them and takes from the item's name.
                 local base = row.variant ~= nil and row.link ~= nil and itemFacts(row.itemId)
@@ -4435,6 +4626,19 @@ end
 function saleBar.signature(row, live)
     return table.concat({ row.id, live.bag, live.slot, live.count, live.vendorUnit,
         tostring(live.link), tostring(row.auctionUnit) }, "|")
+end
+
+-- The line's count: the one stack a press sells, which a row of a few stacks draws first, and
+-- against the row's whole count where the row draws only that (`provider` says where its
+-- stacks gave way), so the line and the row agree.
+function saleBar.stackWords(count, row, provider)
+    local held = positive(row.qty)
+    local alone = sell.stacksDrawn(row) == nil
+        or (provider ~= nil and provider.bare[row.id] == true)
+    if held ~= nil and held > count and alone then
+        return BBB.FormatLabel("VENDOR_DOCK_STACK_OF", "×%d of %d", count, held)
+    end
+    return tostring(count)
 end
 
 function saleBar.rowById(container, id)
@@ -4777,9 +4981,12 @@ end
 
 -- The one-line source line keeps its age in view: where its words are cut, the age alone.
 function saleBar.keepAge(container)
-    if container.sourceAge ~= nil and call(container.source, "IsTruncated") == true then
-        say(container.source, container.sourceAge)
+    if container.sourceAge == nil or call(container.source, "IsTruncated") ~= true then return end
+    if container.sourceShort ~= nil then
+        say(container.source, container.sourceShort)
+        if call(container.source, "IsTruncated") ~= true then return end
     end
+    say(container.source, container.sourceAge)
 end
 
 -- Hide a shown part: whether it was shown.
@@ -4938,9 +5145,10 @@ function saleBar.paint(owner, container)
         review = true
     end
     local shown = line.prepared
+    local words = saleBar.stackWords(shown.count, row, container.provider)
     -- In a stop, the line states the stack the next press acts on (the stop's own context).
     bar:SetContext({ item = shown.itemId, total = shown.vendorUnit * shown.count,
-        qtyResolver = function() return tostring(shown.count) end })
+        qtyResolver = function() return words end })
     if review then return end
     if not (phase == "armed" and type(ctx) == "table" and ctx.prepared == shown) then
         press:SetContext({ taskUid = shown.taskUid, prepared = shown, asOf = frameNow(),
@@ -5090,7 +5298,7 @@ function saleBar.batchTip(container)
     end
     if batch.full then
         out[#out + 1] = label("VENDOR_BATCH_TIP_ROOM",
-            "The rest wait: every sale stays on the Buyback tab.")
+            "One press sells only what fits on the Buyback tab.")
     end
     return table.concat(out, "\n")
 end
@@ -5284,8 +5492,8 @@ function saleBar.runWord(owner, container, flight, word)
 end
 
 function saleBar.partialWords(run)
-    return BBB.FormatLabel("VENDOR_BATCH_PARTIAL", "%d of %d sold; the rest are still in your bags.",
-        run.sold or 0, run.of or 0)
+    return BBB.FormatLabel("VENDOR_BATCH_PARTIAL",
+        "%d of %d sold; the rest are still in your bags.", run.sold or 0, run.of or 0)
 end
 
 -- What a settled run says over the next line, or nil where it sold every stack it named.
@@ -5812,6 +6020,7 @@ local function buildDock(owner, container)
     function container:OnThemeChanged(kind)
         if kind ~= nil and kind ~= "scale" then return end
         self.provider:Refit()
+        if self.provider:ForgetHeld() then call(self.list, "SetProvider", self.provider) end
         self.provider:HoldWords()
         call(self.list, "Invalidate")
     end
@@ -5866,13 +6075,26 @@ local function buildDock(owner, container)
                 "Auction values: min buyout or market value · oldest price: %s",
                 text)
         end
-        container.sourceWhole = sentence
         container.sourceAge = sell.offered() and sentence ~= nil and text or nil
+        -- Where every figure the line dates is a stack after the house's cut (either list's,
+        -- with no callout over it), the line says so, and a shorter form keeps the
+        -- cut where the longer one does not fit. Its age is the oldest figure's, which the
+        -- hover names as such.
+        local afterCut = container.sourceAge ~= nil and container.afterCut == true
+        container.sourceShort = afterCut and BBB.FormatLabel("VENDOR_DOCK_SOURCE_NET_SHORT",
+            "Prices after AH cut: %s", text) or nil
+        container.sourceWhole = (afterCut and sentence ~= nil)
+            and (sentence .. "\n" .. TEXT.auctionCut()) or sentence
         if container.sourceAge ~= nil then
-            say(container.source, single
-                and BBB.FormatLabel("VENDOR_DOCK_SOURCE_CUT", "Auction prices: %s", text)
-                or BBB.FormatLabel("VENDOR_DOCK_SOURCE_OLDEST_CUT", "Auction prices, oldest: %s",
-                    text))
+            if afterCut then
+                say(container.source, BBB.FormatLabel("VENDOR_DOCK_SOURCE_NET_CUT",
+                    "Auction prices after the cut: %s", text))
+            else
+                say(container.source, single
+                    and BBB.FormatLabel("VENDOR_DOCK_SOURCE_CUT", "Auction prices: %s", text)
+                    or BBB.FormatLabel("VENDOR_DOCK_SOURCE_OLDEST_CUT",
+                        "Auction prices, oldest: %s", text))
+            end
             saleBar.keepAge(container)
         else
             say(container.source, sentence)
@@ -6083,6 +6305,11 @@ local function buildDock(owner, container)
             else
                 list, unjudged = owner:VendorWorthMoreCarried(20, bags)
             end
+            -- Retail and WoW Forever draw each stack after the house's cut, as the list to sell
+            -- does: both weigh the auction against the vendor under one Auction heading.
+            if terse then
+                for _, row in ipairs(list) do row.auctionNet = sell.afterCut(owner, row.auctionTotal) end
+            end
             -- A row named by a last sighting shows no figure, so no source line dates it.
             priced = {}
             for _, row in ipairs(list) do
@@ -6150,6 +6377,8 @@ local function buildDock(owner, container)
         call(container.headRow, container.headWanted and "Show" or "Hide")
         call(container.list, container.listHidden and "Hide" or "Show")
         container.provider:Fill(list)
+        container.provider:Fit(worth and "worth" or "sell",
+            terse and ((current and current.serial) or 0) or nil)
         if container.list then container.list:SetProvider(container.provider) end
         variantRule.holdAloneHover(container)
         container.provider:HoldWords()
@@ -6172,6 +6401,7 @@ local function buildDock(owner, container)
         for _, row in ipairs(priced) do figures[#figures + 1] = row end
         for _, warning in ipairs(warned) do figures[#figures + 1] = warning end
         container.figures = figures
+        container.afterCut = #priced > 0 and #warned == 0
         local ticking = paintSource()
         -- Ages that tick are moved by the tick below: an open-ended source then has
         -- nothing for the retraction's coarse repaint to do.
@@ -6227,8 +6457,9 @@ local function buildDock(owner, container)
     listen(function() container:RepaintSoon() end)
     call(container, "SetScript", "OnShow", function(self) self:Repaint() end)
     call(container, "SetScript", "OnHide", function(self)
-        -- The next showing opens on the stored tab, with nothing picked.
+        -- The next showing opens on the stored tab, with nothing picked, measured afresh.
         self.view, self.sellPick, self.batchHold = nil, nil, nil
+        self.provider:ForgetHeld()
         warnUnlessDocked(owner)
     end)
     sell.docks[container] = true

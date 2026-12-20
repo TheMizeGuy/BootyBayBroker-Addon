@@ -1042,7 +1042,7 @@ local function dumpRecording(self)
             .. " refusal in this session could not be kept."))
     else
         self:Print("  " .. BBB.LocaleLabel("RECORD_NO_REFUSAL",
-            "Refused: nothing, which is itself the observation."))
+            "The game refused nothing in this recording."))
     end
 
     -- SavedVariables flush only on /reload, logout or quit, so the line says what puts

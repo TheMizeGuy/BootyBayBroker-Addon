@@ -1619,7 +1619,8 @@ function BBB:FarmDocumentsStatusRows()
         if (st.dropped or 0) > 0 then
             row = BBB.FormatLabel("CMD_STATUS_FARM_DROPPED", "%s · dropped: %d", row, st.dropped)
         end
-        if st.held then row = BBB.FormatLabel("CMD_STATUS_FARM_HELD", "%s · held back by the off list", row) end
+        -- A held part has no copy in use, so its row is the part and its state alone.
+        if st.held then row = BBB.FormatLabel("CMD_STATUS_FARM_HELD", "Farm %s: switched off", PART[dataType]()) end
         if st.word ~= nil then row = BBB.FormatLabel("CMD_STATUS_FARM_REFUSED", "%s · refused: %s", row, st.word) end
         rows[#rows + 1] = row
     end

@@ -56,7 +56,13 @@ local TEXT = {}
 
 function TEXT.lead() return label("AUC_STEPS_LEAD", "Match") end
 
-function TEXT.units(count) return BBB.FormatLabel("LOGISTICS_CONTEXT_QTY", "×%d", count) end
+-- Named as listed units: a bare "×20" read as the stack the press posts, which the bar
+-- spells the same way.
+function TEXT.units(count) return BBB.FormatLabel("AUC_STEP_UNITS", "%d listed", count) end
+
+-- In place of the count where only the player's own units stand at the step: "Match" read as
+-- the market's price.
+function TEXT.own() return label("SHOP_STEP_YOURS", "Yours") end
 
 function TEXT.pick(copper, units)
     return BBB.FormatLabel("AUC_STEP_PICK", "Post at %s each, matching %d listed.",
@@ -74,18 +80,20 @@ function TEXT.read(seconds)
 end
 
 --- The steps a row may be posted at, cheapest first, at most PostSteps.MOST: each a step of
---- the row's reading that BBB.PriceStepPostPrice allows, with its price as `post`. Nil where
---- the row has no reading of the market or the client has no rule.
-function PostSteps.steps(row)
+--- the row's reading that BBB.PriceStepPostPrice allows, with its price as `post`, and none
+--- under `floor` where given. Nil where the row has no reading of the market or the client has
+--- no rule.
+function PostSteps.steps(row, floor)
     if type(row) ~= "table" or type(row.ladder) ~= "table" or not retailOrForever()
         or type(BBB.PriceStepsOfLevels) ~= "function" then
         return nil
     end
+    floor = tonumber(floor)
     local all = BBB.PriceStepsOfLevels(row.ladder, row.ladderBait)
     local out = {}
     for _, step in ipairs(all or {}) do
         local price = BBB.PriceStepPostPrice(step, row.ladderBait)
-        if price ~= nil then
+        if price ~= nil and (floor == nil or price >= floor) then
             step.post = price
             out[#out + 1] = step
             if #out >= PostSteps.MOST then break end
@@ -131,21 +139,30 @@ function PostSteps.clear(editor)
         call(chip.units, "Clear")
         call(chip, "Hide")
     end
-    strip.shown = 0
+    strip.shown, strip.floor = 0, nil
 end
 
--- One chip filled for `step`; answers its width.
-local function fillChip(chip, step, uid)
+-- One chip filled for `step` in `form`: "counts" with its count or Yours, "yours" with Yours
+-- on a step only the player lists at and the price alone on any other, "bare" with the price
+-- alone (a count left off stays on the hover); answers its width.
+local function fillChip(chip, step, uid, form)
     chip._step, chip._uid = step, uid
     call(chip.money, "SetCopper", step.post)
-    local units = tonumber(step.units) or 0
-    call(chip.units, "SetResolver", function() return TEXT.units(units) end)
-    call(chip.units, "SetInk", (tonumber(step.own) or 0) > 0 and "accent" or "text.mid")
     local pad, gap = PostSteps.PAD, space("xs", 2) + 2
-    local money, count = math.ceil(textWidth(chip.money)), math.ceil(textWidth(chip.units))
+    local money = math.ceil(textWidth(chip.money))
     call(chip.money, "ClearAllPoints")
     call(chip.money, "SetPoint", "LEFT", chip, "LEFT", pad, 0)
     call(chip.money, "SetWidth", math.max(1, money))
+    local units, own = tonumber(step.units) or 0, tonumber(step.own) or 0
+    local mine = own > 0 and own >= units
+    if form == "bare" or (form == "yours" and not mine) then
+        call(chip.units, "Clear")
+        return pad + money + pad
+    end
+    call(chip.units, "SetResolver", mine and TEXT.own
+        or function() return TEXT.units(units) end)
+    call(chip.units, "SetInk", own > 0 and "accent" or "text.mid")
+    local count = math.ceil(textWidth(chip.units))
     call(chip.units, "ClearAllPoints")
     call(chip.units, "SetPoint", "LEFT", chip.money, "RIGHT", gap, 0)
     call(chip.units, "SetWidth", math.max(1, count))
@@ -154,14 +171,14 @@ end
 
 --- The strip painted over `row` (UI/Auctioning.lua's editor paint): `lines` the editor's lines,
 --- `width` its width, `take(editor, terms)` the editor's own take of a price, `priceLine` the
---- price line's widest width. Draws only on a line of the price's own (two or more lines),
---- between its controls and the estimate at its right end, as many chips as fit whole.
---- Answers how many it drew.
-function PostSteps.paint(editor, row, lines, width, take, priceLine)
+--- price line's widest width, `floor` a min price no step under is offered at. Draws only on a
+--- line of the price's own (two or more lines), between its controls and the estimate at its
+--- right end, as many chips as fit whole. Answers how many it drew.
+function PostSteps.paint(editor, row, lines, width, take, priceLine, floor)
     local strip = PostSteps.ensure(editor)
     if strip == nil then return 0 end
     strip.take = type(take) == "function" and take or nil
-    local steps = (tonumber(lines) or 1) >= 2 and PostSteps.steps(row) or nil
+    local steps = (tonumber(lines) or 1) >= 2 and PostSteps.steps(row, floor) or nil
     width, priceLine = tonumber(width), tonumber(priceLine)
     if steps == nil or strip.take == nil or width == nil or priceLine == nil then
         PostSteps.clear(editor)
@@ -176,19 +193,33 @@ function PostSteps.paint(editor, row, lines, width, take, priceLine)
     call(strip.lead, "SetResolver", TEXT.lead)
     local lead = math.ceil(textWidth(strip.lead))
     local line = editor._line or 28
-    local placed = {}
-    local at = x + lead + gap
-    for index, step in ipairs(steps) do
-        local chip = strip.chips[index]
-        if chip == nil then break end
-        local chipWidth = fillChip(chip, step, row.taskUid)
-        chip._at = tonumber(row.ladderAt)
-        if at + chipWidth > right then
-            chip._step, chip._uid = nil, nil
-            break
+    local function lay(form)
+        local placed, at = {}, x + lead + gap
+        for index, step in ipairs(steps) do
+            local chip = strip.chips[index]
+            if chip == nil then break end
+            local chipWidth = fillChip(chip, step, row.taskUid, form)
+            chip._at = tonumber(row.ladderAt)
+            if at + chipWidth > right then
+                chip._step, chip._uid = nil, nil
+                break
+            end
+            placed[#placed + 1] = { chip = chip, x = at, width = chipWidth }
+            at = at + chipWidth + gap
         end
-        placed[#placed + 1] = { chip = chip, x = at, width = chipWidth }
-        at = at + chipWidth + gap
+        return placed
+    end
+    -- A strip never holds fewer steps for its words: where "N listed" would push off a step
+    -- the price alone keeps, every count gives way, and Yours too where it would cost a step.
+    local placed = lay("counts")
+    if #placed < #steps then
+        local bare = #lay("bare")
+        if bare <= #placed then
+            placed = lay("counts")
+        else
+            placed = lay("yours")
+            if #placed < bare then placed = lay("bare") end
+        end
     end
     if #placed == 0 then
         PostSteps.clear(editor)
@@ -213,7 +244,7 @@ function PostSteps.paint(editor, row, lines, width, take, priceLine)
         call(chip.units, "Clear")
         call(chip, "Hide")
     end
-    strip.shown = #placed
+    strip.shown, strip.floor = #placed, tonumber(floor)
     return #placed
 end
 
@@ -236,8 +267,9 @@ function PostSteps.hint(editor, chip)
     return table.concat(lines, "\n")
 end
 
---- A chip pressed: the row the editor speaks for is read again, and its price taken only where
---- the step still stands in its reading and the rule still allows it. Answers whether it was.
+--- A chip pressed: the row the editor speaks for is read again, under the min price the strip
+--- was painted with, and its price taken only where the step still stands in its reading and
+--- the rule still allows it. Answers whether it was.
 function PostSteps.pick(editor, chip)
     local strip = type(editor) == "table" and editor._postSteps or nil
     local step = type(chip) == "table" and chip._step or nil
@@ -245,7 +277,7 @@ function PostSteps.pick(editor, chip)
         or chip._uid ~= editor._uid or type(BBB.AHPostRow) ~= "function" then
         return false
     end
-    local fresh = PostSteps.steps(BBB:AHPostRow(chip._uid))
+    local fresh = PostSteps.steps(BBB:AHPostRow(chip._uid), strip.floor)
     for _, now in ipairs(fresh or {}) do
         if now.post == step.post then
             return strip.take(editor, { unitCopper = now.post }) == true

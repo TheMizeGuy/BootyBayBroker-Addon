@@ -628,7 +628,7 @@ local function heldWords(frame)
         other = key ~= nil and C.playerHeldKey(key)
     end
     if other then
-        return BBB.LocaleLabel("ITEM_LOCK_OTHER_STACK", "A stack of this is locked.")
+        return BBB.LocaleLabel("ITEM_LOCK_OTHER_STACK", "Another stack is locked.")
     end
     return nil
 end

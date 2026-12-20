@@ -1123,7 +1123,7 @@ local REASON_TEXT = {
     end,
     not_registered = function()
         return label("ACTION_REASON_NOT_REGISTERED",
-            "this action has not been set up yet on this login")
+            "open this action's section to set it up")
     end,
     -- The one arm refusal that is a durable client fact rather than a moment, so it
     -- also has a reason sentence (AHPostRowText falls through to this map).

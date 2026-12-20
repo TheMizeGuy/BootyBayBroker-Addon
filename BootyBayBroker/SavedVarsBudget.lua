@@ -547,6 +547,19 @@ local function savedGlobal(root)
     return type(global) == "table" and global or nil
 end
 
+-- A dropped scan the last visit stored (under its key, scanned at or after it began): the
+-- record stops naming that market, as ScanStore.lua's own drops do, so /bbb status and the
+-- Dashboard never date it as a scan the desktop app took away (ScanStore.lua LastScanSavedAt).
+-- A removal, so the reading stays exact or high.
+local function forgetDroppedVisitKey(global, entry)
+    local scanner = global and rawget(global, "scanner")
+    local visit = type(scanner) == "table" and rawget(scanner, "lastVisit") or nil
+    if type(visit) ~= "table" or rawget(visit, "key") ~= entry.key then return end
+    local started = tonumber(rawget(visit, "visitStartedAt"))
+    if started and entry.stamp < started then return end
+    visit.key = nil
+end
+
 --- Count the file, drop off the ladder while past `safe` (default SAFE_LITERALS; a
 --- parameter for fixtures), write the record. Answers the record, or nil with no file.
 function SavedVarsBudget.Enforce(self, safe)
@@ -576,6 +589,7 @@ function SavedVarsBudget.Enforce(self, safe)
             for index, entry in ipairs(result.drops) do
                 entry.parent[entry.key] = nil
                 if entry.kind == "export" then
+                    forgetDroppedVisitKey(savedGlobal(root), entry)
                     record.evictedScans = record.evictedScans + 1
                 elseif entry.kind == "mail" then
                     record.evictedMail = (record.evictedMail or 0) + 1

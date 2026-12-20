@@ -174,7 +174,7 @@ function A.refuse(code)
         end,
         lines = function()
             return BBB.LocaleLabel("ALERTS_REFUSE_LINES",
-                "The line under must be below the line over.")
+                "Alert below must be lower than Alert above.")
         end,
         item = function()
             return BBB.LocaleLabel("ALERTS_REFUSE_ITEM", "That item cannot be starred.")
@@ -688,11 +688,12 @@ if A.callable(BBB.RegisterPreference) then
         end,
         label = function() return BBB.LocaleLabel("PREF_ALERTS_LABEL", "Price alerts") end,
         text = function()
-            return BBB.LocaleLabel("PREF_ALERTS", "Show a note when a starred item crosses its line")
+            return BBB.LocaleLabel("PREF_ALERTS", "Show a note when a starred item hits its alert")
         end,
         hint = function()
-            return BBB.LocaleLabel("PREF_ALERTS_HINT",
-                "Set lines on a starred item in the Market. No sound and no chat.")
+            return BBB.LocaleLabel("PREF_ALERTS_HINT", "Shows a note on screen when an item's price"
+                .. " crosses the Alert below or Alert above you set on its Market page. The note"
+                .. " makes no sound and writes nothing in chat.")
         end,
     })
 end

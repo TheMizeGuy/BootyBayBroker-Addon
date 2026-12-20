@@ -666,7 +666,7 @@ if F.callable(BBB.RegisterPreference) then
         text = function() return label("PREF_LOOT_SESSION", "Loot session window") end,
         hint = function()
             return label("PREF_LOOT_SESSION_HINT",
-                "Values what you loot and the coin you pick up since you logged in.")
+                "Adds up the value of your loot and coin since you logged in.")
         end,
     })
 end

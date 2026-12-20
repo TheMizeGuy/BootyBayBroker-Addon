@@ -133,7 +133,7 @@ local TEXT = {
     end,
     reload = function() return label("UI_TASKS_RELOAD", "Reload now") end,
     withoutList = function()
-        return label("UI_TASKS_WITHOUT_LIST", "Works without a task list:")
+        return label("UI_TASKS_WITHOUT_LIST", "You can use these without a task list:")
     end,
     detailAnywhere = function() return label("UI_TASKS_DETAIL_ANYWHERE", "Anywhere") end,
     detailNote = function()
@@ -147,13 +147,13 @@ local TEXT = {
     wordByHand = function() return label("UI_ACTION_TITLE_GUIDED", "Your move") end,
     noteSyncOff = function()
         return label("UI_TASKS_NOTE_SYNC_OFF",
-            "a note on your task list; Results of tasks you run in game is off in the desktop"
-            .. " app, so an acknowledgement is not kept.")
+            "a note on your task list; to acknowledge it, turn on \"Results of tasks you run in"
+            .. " game\" in the desktop app.")
     end,
     noteSyncUnknown = function()
         return label("UI_TASKS_NOTE_SYNC_UNKNOWN",
-            "a note on your task list; the desktop app has not turned on Results of tasks you"
-            .. " run in game, so an acknowledgement is not kept.")
+            "a note on your task list; you can acknowledge it when \"Results of tasks you run in"
+            .. " game\" is on in the desktop app.")
     end,
     complete = function()
         return label("UI_TASKS_COMPLETE_BECAUSE", "nothing is left to do on this task.")
@@ -1310,12 +1310,12 @@ local function paintBarNow()
             -- Greyed with the state line's own sentence: the receipts lane would refuse
             -- the press into chat, behind this window.
             ack:SetReason("UI_TASKS_NOTE_SYNC_OFF",
-                "a note on your task list; Results of tasks you run in game is off in the"
-                .. " desktop app, so an acknowledgement is not kept.")
+                "a note on your task list; to acknowledge it, turn on \"Results of tasks you"
+                .. " run in game\" in the desktop app.")
         elseif row.sync ~= nil and row.sync ~= "on" then
             ack:SetReason("UI_TASKS_NOTE_SYNC_UNKNOWN",
-                "a note on your task list; the desktop app has not turned on Results of tasks"
-                .. " you run in game, so an acknowledgement is not kept.")
+                "a note on your task list; you can acknowledge it when \"Results of tasks you"
+                .. " run in game\" is on in the desktop app.")
         else
             ack:SetReason(nil)
         end

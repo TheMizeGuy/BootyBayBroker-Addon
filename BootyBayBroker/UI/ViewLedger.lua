@@ -55,7 +55,7 @@ end
 -- an account rotation leaves them in this character's file.
 function TEXT.scopeSharedText()
     return label("UI_LEDGER_SCOPE_SHARED",
-        "Kept in this character's file, with rows another character recorded.")
+        "This character's record, with some rows another character recorded.")
 end
 
 -- The title row's right-hand meta: the range on screen and how many rows it holds.
@@ -238,7 +238,7 @@ function TEXT.colGainText() return label("UI_LEDGER_COL_GAIN", "Gain") end
 function TEXT.sumWorthText() return label("UI_LEDGER_SUM_WORTH", "Worth now") end
 function TEXT.sumRealisedText() return label("UI_LEDGER_SUM_REALISED", "Realised") end
 function TEXT.holdUncostedText(n)
-    return BBB.FormatLabel("UI_LEDGER_HOLD_UNCOSTED", "%d more with no cost on record", n)
+    return BBB.FormatLabel("UI_LEDGER_HOLD_UNCOSTED", "Held with no cost on record: %d", n)
 end
 -- What Invested and Worth now leave out: the rows with a cost and no price, or no gain shown.
 function TEXT.holdLeftOutText(model)
@@ -257,7 +257,7 @@ function TEXT.holdLeftOutText(model)
 end
 function TEXT.holdUnrecordedText(units, n)
     return BBB.FormatLabel("UI_LEDGER_HOLD_UNRECORDED",
-        "Average over %d bought; %d left with no record", units, n)
+        "You bought %d, and there is no record of where %d of them went.", units, n)
 end
 function TEXT.holdOldestText(age)
     return BBB.FormatLabel("UI_LEDGER_HOLD_OLDEST", "Oldest price: %s", age)
@@ -266,11 +266,12 @@ function TEXT.holdVersionsText()
     return label("UI_LEDGER_HOLD_VERSIONS", "Each version has its own price.")
 end
 function TEXT.holdUnmatchedText()
-    return label("UI_LEDGER_HOLD_UNMATCHED", "A sale with no purchase on record books nothing.")
+    return label("UI_LEDGER_HOLD_UNMATCHED", "Sales with no purchase on record add nothing to Realised.")
 end
 function TEXT.holdEmptyTitle() return label("UI_LEDGER_HOLD_EMPTY_TITLE", "No holdings yet") end
 function TEXT.holdEmptyText()
-    return label("UI_LEDGER_HOLD_EMPTY", "Auction-house buys you still carry or bank show here.")
+    return label("UI_LEDGER_HOLD_EMPTY",
+        "Items you bought at auction show here while they are in your bags or bank.")
 end
 function TEXT.holdBankText()
     return label("UI_LEDGER_HOLD_BANK", "Bank not counted yet: open it once.")
@@ -432,7 +433,7 @@ end
 -- Over the tiles while one item is drilled: they still total every item in the range,
 -- which the item's own panel under the list does not.
 function TEXT.drilledScopeText()
-    return label("UI_LEDGER_SCOPE_DRILLED", "Totals for every item in this range.")
+    return label("UI_LEDGER_SCOPE_DRILLED", "The totals below still count every item in this range.")
 end
 
 -- The drill-in's filter chip: the item's name and a close mark, and its hover.
@@ -476,25 +477,27 @@ function TEXT.charOverflowText(count)
     return BBB.FormatLabel("UI_LEDGER_WHO_MORE_MANY", "and %d more characters", count)
 end
 
--- The count reads in its own number ("1 row of 500", "6 rows of 500"). Only a row
--- the desktop app has collected ages out; the rest stay until the cap. So the age
--- clause is said only while the app collects them (the lane granted): with the lane
+-- The count reads in its own number ("1 row kept (limit 500)", "6 rows kept (limit 500)").
+-- Only a row the desktop app has collected ages out; the rest stay until the cap. So the
+-- age clause is said only while the app collects them (the lane granted): with the lane
 -- off or unknown nothing is collected, and the line is the count alone.
 function TEXT.keptText(rows, capacity)
     if rows == 1 then
-        return BBB.FormatLabel("UI_LEDGER_FOOTER_KEPT_ONE", "%d row of %d kept.", rows, capacity)
+        return BBB.FormatLabel("UI_LEDGER_FOOTER_KEPT_ONE", "%d row kept (limit %d).", rows,
+            capacity)
     end
-    return BBB.FormatLabel("UI_LEDGER_FOOTER_KEPT_MANY", "%d rows of %d kept.", rows, capacity)
+    return BBB.FormatLabel("UI_LEDGER_FOOTER_KEPT_MANY", "%d rows kept (limit %d).", rows,
+        capacity)
 end
 
 function TEXT.retentionText(days, rows, capacity)
     if rows == 1 then
         return BBB.FormatLabel("UI_LEDGER_FOOTER_RETENTION_ONE",
-            "%d row of %d kept. Rows the desktop app has collected are removed after %d days.",
+            "%d row kept (limit %d). Rows the desktop app has read are removed after %d days.",
             rows, capacity, days)
     end
     return BBB.FormatLabel("UI_LEDGER_FOOTER_RETENTION_MANY",
-        "%d rows of %d kept. Rows the desktop app has collected are removed after %d days.",
+        "%d rows kept (limit %d). Rows the desktop app collected are removed after %d days.",
         rows, capacity, days)
 end
 
@@ -571,9 +574,9 @@ end
 -- removes a row to make room, only by age, as the footer's retention line says.
 function TEXT.nearlyFullText(percent, rows, capacity, days)
     return BBB.FormatLabel("UI_LEDGER_LOCAL_NEARLY_FULL",
-        "The ledger on this computer is %d%% full (%d of %d rows). A full ledger never removes"
-        .. " rows to make room: new rows are not recorded until you clear older ones or they"
-        .. " pass %d days.", percent, rows, capacity, days)
+        "The ledger on this computer is %d%% full (%d of %d rows). Once full, it records no new"
+        .. " rows until you clear old ones or rows older than %d days are removed.", percent, rows,
+        capacity, days)
 end
 
 -- The local store's one action (Ledger.lua `BBB:LedgerLocalClear`), on the Vendor
@@ -653,10 +656,12 @@ local FAULT_TEXT = {
     ledger_temp_invoices_seen = function(count)
         if count == 1 then
             return BBB.FormatLabel("UI_LEDGER_FAULT_TEMP_ONE",
-                "%d placeholder invoice was seen and deliberately not booked.", count)
+                "%d Sale Pending mail was skipped. Its sale is recorded when the gold arrives.",
+                count)
         end
         return BBB.FormatLabel("UI_LEDGER_FAULT_TEMP_MANY",
-            "%d placeholder invoices were seen and deliberately not booked.", count)
+            "Sale Pending mails were skipped %d times. Sales are recorded when the gold arrives.",
+            count)
     end,
     -- A sale invoice the store refused, whatever refused it: a sale these figures leave
     -- out. A refused invoice is read again on every later pass, so the count is attempts.
@@ -1037,15 +1042,81 @@ for i = 1, #COLUMNS do
     if key == "kind" then COLUMNS[i].want = view.widestKindSaid end
 end
 
+-- A name's last " - " part (" - Page 26"), which tells it from its siblings, or nil.
+function view.nameTail(name)
+    if type(name) ~= "string" then return nil end
+    local at = nil
+    for found in name:gmatch("() %- ") do at = found end
+    if at == nil or at <= 1 then return nil end
+    return name:sub(at)
+end
+
 -- The row's item cell: by its id where it has one (the client's name, icon, quality and
 -- link; the kept words until the client has the item), else the kept words alone, never
--- looked up by name.
+-- looked up by name. On Retail and WoW Forever a client's name too wide for the column keeps
+-- its last " - " part whole and is cut before it, as a version's name keeps its suffix; the
+-- kept words are off disk, so they never take BindItem's trusted draw.
 function view.bindItem(cell, record, text)
     local id = tonumber(record.itemId)
+    if id ~= nil and BBB.FIRST_OPEN == true and type(cell.BindItem) == "function" then
+        local name = type(UI.ItemName) == "function" and UI.ItemName(id) or nil
+        local tail = view.nameTail(name)
+        if tail ~= nil then return cell:BindItem(id, name, record.quality, nil, tail) end
+    end
     if id ~= nil then
         cell:SetItem(id, record.quality, text)
     else
         cell:SetItem(nil, nil, text, true)
+    end
+end
+
+-- The largest figure a money column draws over the range (a dash draws none), for the
+-- column's own room on Retail and WoW Forever (`view.fitFigures`).
+function view.mostFigure(key)
+    local most = nil
+    local rows = view.rangeRows or {}
+    for i = 1, #rows do
+        local row = rows[i]
+        local copper
+        if key == "net" then
+            copper = not row.unpriced and tonumber(row.signedNet) or nil
+        elseif not (row.dashes ~= nil and row.dashes[key]) then
+            copper = tonumber(row[key])
+        end
+        if copper ~= nil and copper < 0 then copper = -copper end
+        if copper ~= nil and (most == nil or copper > most) then most = copper end
+    end
+    return most
+end
+
+-- The Net column's widest words: its largest figure with the sign it leads with, in the
+-- spaced form (the wider one), coins at their named size.
+function view.signedSample()
+    local most = view.mostFigure("net")
+    if most == nil or most == 0 or type(BBB.FormatMoneyIcons) ~= "function"
+        or type(UI.CompactMoney) ~= "function" then
+        return nil
+    end
+    local ok, text = pcall(BBB.FormatMoneyIcons, BBB, most)
+    if not ok or type(text) ~= "string" then return nil end
+    local coin = type(UI.CoinSize) == "function" and UI.CoinSize() or nil
+    return "+" .. UI.CompactMoney(text, coin and math.ceil(coin) or nil, nil, false)
+end
+
+-- THE MONEY COLUMNS TAKE THEIR OWN FIGURES' ROOM on Retail and WoW Forever, not the worst
+-- case of any amount, so the Item column keeps the room the figures do not use (as the
+-- vendor panel's lists, VendorHistory.lua provider:Fit). Coins at their named size, the size
+-- a table draws them at; each refill hands the list its columns again, which re-measures.
+function view.fitFigures()
+    if BBB.FIRST_OPEN ~= true then return end
+    for i = 1, #COLUMNS do
+        local column = COLUMNS[i]
+        if MONEY_COLUMNS[column.key] then
+            local key = column.key
+            column.figures = function() return view.mostFigure(key) end
+            column.coinRoom = 1
+            if key == "net" then column.sample = view.signedSample end
+        end
     end
 end
 
@@ -1699,6 +1770,9 @@ local CHARACTER_SAMPLE = "Bartholomewx"
 -- The widest the Character column is measured to from the names it holds; a longer name
 -- is cut, whole on the row's hover.
 local CHARACTER_MAX = 160
+-- Retail and WoW Forever: the Character column over one character's rows, wider than any
+-- list, so it drops before every other column and never takes the Item column's room.
+local CHARACTER_ONE = 2 ^ 20
 local ITEM_SAMPLE = "Netherweave Cloth"
 
 local function measure(probe, text)
@@ -1828,6 +1902,9 @@ local function measureColumns(kinds)
             end
             local head = measure(body, headText(column)) + HEAD_ARROW_ROOM
             local width = math.ceil(math.max(head, content + COLUMN_PAD))
+            if column.key == "who" and BBB.FIRST_OPEN == true and not view.mixed then
+                width = CHARACTER_ONE
+            end
             if firstWord ~= nil then
                 local floor = math.ceil(math.max(head, firstWord + COLUMN_PAD))
                 view.kindColumn, view.kindFloor = column, floor < width and floor or nil
@@ -4479,6 +4556,7 @@ local function buildSection(container, win)
     -- pinned in (UI/List.lua's "follow").
     local slot = UI.Frame(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
     container.listSlot, view.listSlot = slot, slot
+    view.fitFigures()
     view.provider = makeProvider()
     view.emptyState = emptyModel()
     local searchSlot = header and header.slots and header.slots.search or nil

@@ -1101,7 +1101,7 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.LocaleLabel("AH_BUY_COMBAT", "not while you are in combat")
     elseif reason == "wrong_generation" then
         return BBB.LocaleLabel("AH_BUY_WRONG_GENERATION",
-            "this realm's auction house is not the one this attempt spoke to")
+            "the addon lost track of the auction house, so reopen it and search again")
     elseif reason == "item_key_ambiguous" then
         -- The search's own key: one fact, one sentence, whichever lane says it.
         return BBB.LocaleLabel("AH_SEARCH_ITEM_KEY_AMBIGUOUS",
@@ -1229,7 +1229,7 @@ function BBB:AHBuyRefusalText(reason, detail)
             "the vendor's price for this item is not known yet")
     elseif reason == "deal_short" then
         return BBB.LocaleLabel("AH_BUY_DEAL_SHORT",
-            "a vendor no longer pays your minimum profit over this listing")
+            "this listing no longer makes your minimum profit at a vendor")
     elseif reason == "deal_unproven_spent" then
         return BBB.LocaleLabel("AH_BUY_DEAL_UNPROVEN_SPENT",
             "you have bought one item with an unconfirmed vendor price this visit")
