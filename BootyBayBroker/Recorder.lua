@@ -883,9 +883,14 @@ local function identityText(self)
     local version, iface = nil, nil
     local info = globalValue("GetBuildInfo")
     if type(info) == "function" then
-        local ok, build, _, _, tocVersion = pcall(info)
+        local ok, patch, build, _, tocVersion = pcall(info)
         if ok then
-            version = build
+            version = patch
+            if guardedString(self, "GetGameVersion") == "forever"
+                and not isSecret(patch) and type(patch) == "string" and patch:match("^%d+%.%d+%.%d+$")
+                and not isSecret(build) and type(build) == "string" and build:match("^%d+$") then
+                version = patch .. "." .. build
+            end
             iface = tonumber(tocVersion)
         end
     end

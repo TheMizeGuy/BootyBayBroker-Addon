@@ -73,10 +73,10 @@ function R.itemReader(name)
     return read
 end
 
-function R.itemName(api, a, b)
+function R.itemName(api, ...)
     local read = R.itemReader(api)
     if not read then return nil end
-    local ok, name = pcall(read, a, b)
+    local ok, name = pcall(read, ...)
     if ok then return named(name) end
     return nil
 end

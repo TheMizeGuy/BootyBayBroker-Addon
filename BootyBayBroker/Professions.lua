@@ -576,9 +576,11 @@ local function enumeratedLines()
     if not list then return nil end
     local ok, a, b, c, d, e, f = pcall(list)
     if not ok then return nil end
+    -- Empty primary slots can precede a learned secondary profession.
+    local slots = { a, b, c, d, e, f }
     local indexes = {}
-    for _, index in ipairs({ a, b, c, d, e, f }) do
-        local n = positiveInteger(index)
+    for slot = 1, 6 do
+        local n = positiveInteger(slots[slot])
         if n then indexes[#indexes + 1] = n end
     end
     if #indexes == 0 then return nil end
@@ -598,6 +600,46 @@ local function enumeratedLines()
         rows[#rows + 1] = row
     end
     return rows
+end
+
+-- A saved tier child may precede its parent's first enumeration by an entire session.
+local function confirmedChild(child, parent)
+    if type(child.id) ~= "number" or not positiveInteger(child.id) then return false end
+    local lookup = namespaceMember("C_TradeSkillUI", "GetProfessionInfoBySkillLineID")
+    if not lookup then
+        local book = ask(BBB.LevelingBookLine, BBB, parent.id)
+        return type(book) == "table" and rawget(book, "id") == parent.id
+            and rawget(book, "child") == child.id
+    end
+    local ok, matches = pcall(function()
+        local info = lookup(child.id)
+        return type(info) == "table" and info.professionID == child.id
+            and info.professionName == child.name and info.parentProfessionID == parent.id
+            and (info.parentProfessionName == nil or info.parentProfessionName == parent.name)
+    end)
+    return ok and matches
+end
+
+local function ensureEnumeratedLine(store, row)
+    if row.id and row.name and not findLine(store, "modern", row.id, nil) then
+        -- A legacy window wrote this line before the enumeration reached its slot: it takes
+        -- the id, and the service drops its id-less row for the same name.
+        local legacy = findLine(store, "legacy", nil, row.name)
+        if legacy and legacy.id == nil and legacy.source == "legacy" then legacy.id = row.id end
+        local saved = store.identity.gameVersion == "forever"
+            and findLine(store, "modern", nil, row.name) or nil
+        if saved and saved.source == "modern" then
+            -- Keep the stored capture and flag the unresolved name collision.
+            if not confirmedChild(saved, row) then
+                store.truncated = true
+                return nil
+            end
+            -- The line stays on the id the service already holds it under: a second id for
+            -- one name would stand beside the first there until it aged out.
+            return saved
+        end
+    end
+    return ensureLine(store, "modern", row.id, row.name)
 end
 
 -- ── The read seam ───────────────────────────────────────────────────────────
@@ -1196,6 +1238,20 @@ local function lineIdForWindow(store, id, name, parentId, parentName)
     if parentName ~= nil and parentName ~= name then return id end
     local parent = findLine(store, "modern", parentId, nil)
     if not parent or parent.name ~= name then return id end
+    -- A window seen before its parent was enumerated already owns the recipes and cooldowns,
+    -- under the id the service holds them by: the parent's empty row gives way to it.
+    if parent.source == "modern" and parent.observedAt == nil
+        and parent.recipes == "" and parent.cooldowns == nil then
+        local child = findLine(store, "modern", id, nil)
+        if child and child.source == "modern" and child.name == name then
+            child.rank = parent.rank or child.rank
+            child.maxRank = parent.maxRank or child.maxRank
+            for i, line in ipairs(store.lines) do
+                if line == parent then table.remove(store.lines, i) break end
+            end
+            return id
+        end
+    end
     return parentId
 end
 
@@ -1457,7 +1513,7 @@ function BBB:CaptureProfessions(hint)
     if enumerated then
         store.linesKnown = #enumerated
         for _, row in ipairs(enumerated) do
-            local line = ensureLine(store, "modern", row.id, row.name)
+            local line = ensureEnumeratedLine(store, row)
             if line then
                 if row.rank then line.rank = row.rank end
                 if row.maxRank then line.maxRank = row.maxRank end
