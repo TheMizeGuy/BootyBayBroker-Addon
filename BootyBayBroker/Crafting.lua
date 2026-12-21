@@ -5025,7 +5025,9 @@ local function rowShortfall(self, row, crafts, memo)
     if next(made) ~= nil and callable(self.CraftMakeRows) then
         rows, covered = self:CraftMakeRows(rows[1].recipe, crafts, sums, carried, stored)
     end
-    if memo == nil and callable(self.CraftQuoteMemo) then memo = self:CraftQuoteMemo(view.basis) end
+    if memo == nil and callable(self.CraftQuoteMemo) then
+        memo = self:CraftQuoteMemo(view.basis, nil, true)
+    end
     local ok, needs = pcall(self.CraftNeeds, self, { rows = rows, carried = carried,
         stored = stored, memo = memo })
     if not ok or type(needs) ~= "table" then return {} end
@@ -5118,7 +5120,7 @@ end
 function BBB:CraftBomShopThis()
     if not view.finishRecipeQuantity() then return false end
     -- Priced as the pane is, so a material its cost made is shopped as its maker's.
-    local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis) or nil
+    local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis, nil, true) or nil
     local rows = self:CraftBomRows(nil, memo)
     local row = bomSelectedRow(self, rows)
     if row == nil then return false end
@@ -6235,7 +6237,7 @@ end
 
 -- A figure's source words in this section, led by its basis where the paint asked the
 -- other one (the profession window's own rule): the min buyout of an item with no market
--- value, or the reverse. Never a merchant's or a trainer's, never off Retail and WoW Forever.
+-- value or with a newer scan of the player's, or the reverse. Never a merchant's or a trainer's, never off Retail and WoW Forever.
 function view.basisLed(figure, words)
     local asked = view.basis
     if BBB.FIRST_OPEN ~= true or type(figure) ~= "table" or asked == nil
@@ -8079,7 +8081,7 @@ function view.needsShopThis(self)
     local rows, ask = view.needRows, view.needAsk
     if type(rows) ~= "table" then
         local carried = self:CraftCarried()
-        local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis) or nil
+        local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(view.basis, nil, true) or nil
         local needRows, _, needAsk = self:CraftNeedsRows(carried, memo,
             self:CraftQueueViewRows(carried, memo))
         rows, ask = needRows, needAsk
@@ -10530,7 +10532,7 @@ function BBB:RefreshCraftingSection()
     -- disagree.
     local basis = callable(self.CraftOverlayBasis) and self:CraftOverlayBasis() or nil
     view.basis = basis
-    local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(basis) or nil
+    local memo = callable(self.CraftQuoteMemo) and self:CraftQuoteMemo(basis, nil, true) or nil
     -- The open window is walked whatever tab is on screen: its rows carry the client's
     -- own names and list seats the queue's rows use. A walk already done costs nothing.
     if callable(self.CraftEnsureLive) then pcall(self.CraftEnsureLive, self) end

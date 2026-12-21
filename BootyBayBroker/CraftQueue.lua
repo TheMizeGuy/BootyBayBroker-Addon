@@ -1666,12 +1666,36 @@ end
 --- A fresh memo for one paint. `basis` "market" prices the paint's items by market value
 --- first (`BBB:ItemUnitValue`'s `basis`); `basisFor`, a table of item id to "market" or
 --- "buyout", decides one item's over it. Neither given, every item takes the value rule.
---- On Retail and WoW Forever `CraftRowMath` also makes or buys each material through it,
---- unless the memo's `make` is false, which buys every one.
-function BBB:CraftQuoteMemo(basis, basisFor)
+--- `ownScan` true (the profession window, the Crafting menu and a recipe item's tooltip):
+--- on WoW Forever, under "market", an item the player's own scan read after its market
+--- value takes the value rule over the player's own figures instead. On Retail and WoW
+--- Forever `CraftRowMath` also makes or buys each material through it, unless the memo's
+--- `make` is false, which buys every one.
+function BBB:CraftQuoteMemo(basis, basisFor, ownScan)
     return { figures = {}, reads = 0, open = nil, closed = false, broken = false,
         basis = basis == "market" and "market" or nil,
-        basisFor = type(basisFor) == "table" and basisFor or nil }
+        basisFor = type(basisFor) == "table" and basisFor or nil,
+        ownScan = ownScan == true or nil }
+end
+
+-- Where the player's own half of `quote` (a guildmate's figure left out) is their scan, read
+-- strictly after the delivered market value, and the value rule takes that scan's figure: its
+-- min buyout, or its level where the min buyout is far under it, as `copper, "buyout", own`
+-- (`own` the copy whose words name the scan). Else nil, and the market value stands: a figure
+-- the value rule refuses, either stamp missing.
+local function ownScanFigure(self, itemId, quote)
+    if type(quote) ~= "table" or quote.ownFromScan ~= true then return nil end
+    local own = self:OwnItemPriceQuote(itemId, nil, quote)
+    if type(own) ~= "table" or own.fromScan ~= true then return nil end
+    local scanAt, marketAt = self:QuoteFigureStamp(own), self:QuoteFigureStamp(own, "market")
+    if type(scanAt) ~= "number" or type(marketAt) ~= "number" or scanAt <= marketAt then
+        return nil
+    end
+    if own.buyout and not own.buyoutUnsupported then
+        if not own.buyoutFarUnder then return own.buyout, "buyout", own end
+        if own.buyoutLevel then return own.buyoutLevel, "buyout", own end
+    end
+    return nil
 end
 
 -- The market half: the owner's value rule in the order the memo asks for this item, one
@@ -1686,6 +1710,21 @@ local function marketFigure(self, memo, itemId)
     end
     local lead = memo.basisFor and memo.basisFor[itemId] or memo.basis
     local ok, copper, basis, quote = pcall(self.ItemUnitValue, self, itemId, nil, nil, lead)
+    -- WoW Forever alone: only its readings carry the far-under level and the row's verdict
+    -- that keep a lone cheap listing from pricing the item.
+    local forever = false
+    if ok and basis == "market" and memo.ownScan and lead == "market"
+        and callable(self.GetGameVersion) and callable(self.OwnItemPriceQuote)
+        and callable(self.QuoteFigureStamp) then
+        local okVersion, version = pcall(self.GetGameVersion, self)
+        forever = okVersion and version == "forever"
+    end
+    if forever then
+        local okOwn, ownCopper, ownBasis, own = pcall(ownScanFigure, self, itemId, quote)
+        if okOwn and type(ownCopper) == "number" then
+            copper, basis, quote = ownCopper, ownBasis, own
+        end
+    end
     if not ok then copper, basis, quote = nil, nil, nil end
     memo.reads = memo.reads + 1
     if quote == nil then

@@ -465,7 +465,7 @@ local function heldCraft(self, itemId)
         and now ~= nil and held.at ~= nil and now >= held.at and now - held.at < CACHE_SECONDS then
         return held.craft
     end
-    local craft = self:RecipeItemCraft(itemId, self:CraftQuoteMemo(basis))
+    local craft = self:RecipeItemCraft(itemId, self:CraftQuoteMemo(basis, nil, true))
     held.item, held.basis, held.at = itemId, basis, now
     held.generation, held.craft = generation, craft
     return craft
@@ -514,7 +514,10 @@ end
 local hooked = false
 if BBB.HAS_MODERN_TOOLTIP and (gameVersion() == "forever" or rawget(BBB, "INTERFACE") == nil) then
     hooked = ask(BBB.RegisterTooltipRows, BBB, recipeRows) == true
-    ask(BBB.RegisterPriceSourcesListener, BBB, function() generation = generation + 1 end)
+    local function sourcesMoved() generation = generation + 1 end
+    ask(BBB.RegisterPriceSourcesListener, BBB, sourcesMoved)
+    -- The player's own scan moves the figures too, and tells only this registry.
+    ask(BBB.RegisterScanSnapshotListener, BBB, sourcesMoved)
 end
 
 --- Whether a recipe item's tooltip carries the craft it teaches: WoW Forever, with its rows

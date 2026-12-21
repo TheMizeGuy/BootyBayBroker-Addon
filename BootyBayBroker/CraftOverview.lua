@@ -125,7 +125,9 @@ end
 function O.knownRows(self)
     if not O.callable(self.CraftBomRows) or not O.callable(self.CraftQuoteMemo) then return nil end
     local basis = O.callable(self.CraftOverlayBasis) and self:CraftOverlayBasis() or nil
-    local ok, rows = pcall(function() return self:CraftBomRows(nil, self:CraftQuoteMemo(basis)) end)
+    local ok, rows = pcall(function()
+        return self:CraftBomRows(nil, self:CraftQuoteMemo(basis, nil, true))
+    end)
     return ok and type(rows) == "table" and rows or nil
 end
 

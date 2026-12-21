@@ -305,7 +305,7 @@ function BBB:CraftOverlayPaint()
     paint.rows, paint.detail, paint.best = overlayParts(self)
     paint.best = paint.best and paint.detail and BBB.FIRST_OPEN == true
     if callable(self.CraftQuoteMemo) then
-        local ok, memo = pcall(self.CraftQuoteMemo, self, paint.basis)
+        local ok, memo = pcall(self.CraftQuoteMemo, self, paint.basis, nil, true)
         if ok and type(memo) == "table" then paint.memo = memo end
     end
     if callable(self.CraftForeignWindow) then
@@ -464,7 +464,7 @@ local function basisWord(basis)
 end
 
 -- Whether a figure was priced by the basis the paint did not ask for: the min buyout of
--- an item with no market value, or the reverse. Never a merchant's price or a made one,
+-- an item with no market value or with a newer scan of the player's, or the reverse. Never a merchant's price or a made one,
 -- and never on a client that offers no choice of basis.
 local function otherBasis(paint, figure)
     return BBB.FIRST_OPEN == true and type(figure) == "table" and figure.basis ~= "vendor"
