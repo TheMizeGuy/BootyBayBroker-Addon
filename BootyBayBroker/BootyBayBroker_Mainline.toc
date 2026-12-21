@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: Meipath LLC
-## Version: 0.95.2
+## Version: 0.96.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auctions
 ## Category-deDE: Auktionen
@@ -53,6 +53,9 @@ Core.lua
 Bridge.lua
 # After Bridge.lua, whose ProfileTable every entry reads through.
 Preferences.lua
+# Retail and WoW Forever only: the auction dock's tab order and opening tab, whose two
+# settings join the registry above at load.
+DockTabs.lua
 WorkflowPlan.lua
 Collectors.lua
 SavedVarsBudget.lua

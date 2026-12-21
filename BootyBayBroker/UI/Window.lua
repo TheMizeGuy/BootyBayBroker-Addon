@@ -3723,8 +3723,9 @@ grid.SETTINGS_TABS = {
       groups = { "scan", "share", "house", "sell", "auctioning", "highlight", "deals" } },
     { id = "locks", page = "locks", groups = { "locks" } },
     { id = "sections", page = "sections",
-      groups = grid.PANELS_PAGE == "sections" and { "sections", "panels", "vendor", "alerts" }
-          or { "sections", "alerts" } },
+      groups = grid.PANELS_PAGE == "sections"
+          and { "sections", "docktabs", "panels", "vendor", "alerts" }
+          or { "sections", "docktabs", "alerts" } },
     { id = "help", groups = { "help", "news" } },
 }
 
@@ -5823,6 +5824,203 @@ function grid.navTab.layout(section, panel, width)
     return y + lines * rowH + math.max(lines - 1, 0) * gapY
 end
 
+-- THE AUCTION HOUSE TABS (Retail and WoW Forever: DockTabs.lua's `dock.open` and `dock.order`):
+-- the tab each visit to the house opens on, and the dock's tabs as a track whose picked tab the
+-- two presses after it move one place. The pick is the control's own, never a setting: kept
+-- across the page's repaints, let go at the build and at the tab's Restore defaults.
+grid.dockTabs = { words = {} }
+
+-- The word the dock's row draws for a tab, as a resolver, so a translation is followed.
+function grid.dockTabs.word(id)
+    local words = grid.dockTabs.words
+    if words[id] == nil then
+        words[id] = function() return UI.DockTabWord(id) end
+    end
+    return words[id]
+end
+
+function grid.dockTabs.build(section, canvas)
+    local DT = BBB.DockTabs
+    if BBB.FIRST_OPEN ~= true or type(DT) ~= "table" or type(UI.DockTabWord) ~= "function" then
+        return nil
+    end
+    local panel = titledPanel(canvas, DT.TEXT.group)
+    if panel == nil then return nil end
+    local height = grid.controlHeight()
+    panel.open = UI.Dropdown(panel, {
+        dynamic = true, width = grid.hidden.WIDTH, height = height,
+        onSelect = function(id) grid.prefs.ask("SetPreference", "dock.open", id) end,
+    })
+    local order = UI.Frame(panel, {})
+    if order ~= nil then
+        local chips = {}
+        for i, id in ipairs(DT.DEFAULT) do chips[i] = { id = id, text = grid.dockTabs.word(id) } end
+        order.chips = UI.ChipGroup(order, { chips = chips, height = height,
+            onSelect = function() grid.dockTabs.presses(panel) end })
+        order.left = UI.IconButton(order, { glyph = "chevronLeft", size = height, kind = "secondary",
+            tooltipFn = DT.TEXT.left, onClick = function() grid.dockTabs.move(panel, -1, "left") end })
+        order.right = UI.IconButton(order, { glyph = "chevronRight", size = height,
+            kind = "secondary", tooltipFn = DT.TEXT.right,
+            onClick = function() grid.dockTabs.move(panel, 1, "right") end })
+    end
+    if not (panel.open and order and order.chips and order.left and order.right) then
+        call(panel, "Hide")
+        return nil
+    end
+    panel.order, order._tabsShown = order, {}
+    order.chips:Select(nil, true)
+    panel.openLabel = rowLabel(panel, DT.TEXT.open)
+    panel.orderLabel = rowLabel(panel, DT.TEXT.order)
+    grid.prefs.addLabel(section, "sections", panel.openLabel)
+    grid.prefs.addLabel(section, "sections", panel.orderLabel)
+    function panel:ContentHeight()
+        return grid.dockTabs.layout(section, self, settingsWidth(section))
+    end
+    grid.dockTabs.paint(panel)
+    return panel
+end
+
+-- The settings as they stand: the default tab's choices and its choice, the track in the order in force
+-- showing the tabs the dock has, the pick kept where its tab still shows. Answers whether the
+-- group shows.
+function grid.dockTabs.paint(panel)
+    local DT = BBB.DockTabs
+    local order = panel.order
+    local chips = order.chips
+    local shown = grid.prefs.ask("PreferenceOffered", "dock.order") == true
+    if panel._offered ~= shown then
+        panel._offered = shown
+        -- A group may be built with no heading or label of its own.
+        local words = { heading = DT.TEXT.group, openLabel = DT.TEXT.open, orderLabel = DT.TEXT.order }
+        for key, resolver in pairs(words) do
+            local region = panel[key]
+            if region ~= nil then
+                if shown then region:SetResolver(resolver) else region:Clear() end
+            end
+        end
+        if not shown then chips:Select(nil, true) end
+    end
+    if not shown then return false end
+    local info = grid.prefs.ask("PreferenceInfo", "dock.open")
+    local ok, choices = false, nil
+    if type(info) == "table" and type(info.choices) == "function" then
+        ok, choices = pcall(info.choices, BBB)
+    end
+    local items = {}
+    for _, choice in ipairs(ok and type(choices) == "table" and choices or {}) do
+        items[#items + 1] = { id = choice.id,
+            text = choice.id == DT.LAST and DT.TEXT.openLast or grid.dockTabs.word(choice.id) }
+    end
+    panel.open:SetItems(items, grid.prefs.ask("Preference", "dock.open") or DT.DEFAULT_OPEN)
+    local on = {}
+    for _, id in ipairs(UI.DockTabIds() or {}) do on[id] = true end
+    local list, placed = {}, {}
+    local inForce = grid.prefs.ask("Preference", "dock.order")
+    for _, id in ipairs(type(inForce) == "table" and inForce or {}) do
+        if chips:Chip(id) ~= nil and not placed[id] then
+            list[#list + 1], placed[id] = id, true
+        end
+    end
+    for _, id in ipairs(DT.DEFAULT) do
+        if not placed[id] then list[#list + 1] = id end
+    end
+    chips:SetOrder(list)
+    for _, id in ipairs(DT.DEFAULT) do
+        if order._tabsShown[id] ~= (on[id] == true) then
+            order._tabsShown[id] = on[id] == true
+            chips:SetChipShown(id, on[id] == true)
+        end
+    end
+    local picked = chips:Selected()
+    if picked ~= nil and not on[picked] then chips:Select(nil, true) end
+    chips:Refresh()
+    grid.dockTabs.presses(panel)
+    return true
+end
+
+-- The order in force and where the picked tab stands in it, or nil while none is picked.
+function grid.dockTabs.at(panel)
+    local picked = panel.order.chips:Selected()
+    local list = grid.prefs.ask("Preference", "dock.order")
+    if picked == nil or type(list) ~= "table" then return list, nil end
+    for i = 1, #list do
+        if list[i] == picked then return list, i end
+    end
+    return list, nil
+end
+
+-- Each press live where the picked tab has a tab of the track on that side, else greyed with why.
+function grid.dockTabs.presses(panel)
+    local DT = BBB.DockTabs
+    local order = panel.order
+    local list, at = grid.dockTabs.at(panel)
+    if at == nil then
+        order.left:SetReason("UI_SETTINGS_DOCK_TABS_PICK", DT.TEXT.pick)
+        order.right:SetReason("UI_SETTINGS_DOCK_TABS_PICK", DT.TEXT.pick)
+        return
+    end
+    local chips = order.chips
+    if list[at - 1] ~= nil and chips:Chip(list[at - 1]) ~= nil then
+        order.left:SetReason(nil)
+    else
+        order.left:SetReason("UI_SETTINGS_DOCK_TABS_FIRST", DT.TEXT.first)
+    end
+    if list[at + 1] ~= nil and chips:Chip(list[at + 1]) ~= nil then
+        order.right:SetReason(nil)
+    else
+        order.right:SetReason("UI_SETTINGS_DOCK_TABS_LAST", DT.TEXT.last)
+    end
+end
+
+-- The picked tab one place toward `step` among the tabs shown, written as the new order: the
+-- setting's own apply moves the open dock's row, and the page's repaint keeps the pick. The
+-- press `side` names answers in its open hover, which says why once the move greyed it.
+function grid.dockTabs.move(panel, step, side)
+    local list, at = grid.dockTabs.at(panel)
+    local to = at ~= nil and at + step or nil
+    if to == nil or list[to] == nil or panel.order.chips:Chip(list[to]) == nil then return false end
+    list[at], list[to] = list[to], list[at]
+    local moved = grid.prefs.ask("SetPreference", "dock.order", list) == true
+    if side ~= nil and type(UI.RefreshTooltip) == "function" then
+        UI.RefreshTooltip(panel.order[side])
+    end
+    return moved
+end
+
+function grid.dockTabs.unpick(panel)
+    if panel ~= nil then panel.order.chips:Select(nil, true) end
+end
+
+-- The default tab on the group's first row; the track and its two presses beside the order's label in the
+-- control column, else on a line of their own from the group's edge, the presses on the line under
+-- the track, from where it starts, where they still do not fit. The control frame holds them all.
+function grid.dockTabs.layout(section, panel, width)
+    local gapY, gapX, pair = themeSpace("sm", 4), themeSpace("lg", 12), themeSpace("sm", 4)
+    local rowH = grid.controlHeight()
+    local column = labelColumn(section)
+    local wide = math.min(grid.hidden.WIDTH, math.max(width - column, UI.WINDOW_HIT_TARGET))
+    if panel._wide ~= wide then
+        panel._wide = wide
+        call(panel.open, "SetWidth", wide)
+    end
+    local y = layoutRow(panel, panel.openLabel, panel.open, column, grid.groupHead(panel)) + gapY
+    local order = panel.order
+    placeAt(panel.orderLabel, "LEFT", panel, 0, y + rowH / 2)
+    local track, presses = order.chips:Layout(), 2 * rowH + pair
+    local x, line = column, y
+    if x + track + gapX + presses > width then x, line = 0, y + rowH end
+    local px, pressLine = x + track + gapX, line
+    if px + presses > width then px, pressLine = x, line + rowH + gapY end
+    local right = math.max(x + track, px + presses)
+    local foot = pressLine + rowH
+    call(order, "SetSize", right - x, foot - line)
+    placeAt(order, "TOPLEFT", panel, x, line)
+    placeAt(order.chips, "TOPLEFT", order, 0, 0)
+    placeAt(order.left, "TOPLEFT", order, px - x, pressLine - line)
+    placeAt(order.right, "TOPLEFT", order, px - x + rowH + pair, pressLine - line)
+    return foot
+end
+
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
 -- in a column after the longest. Each entry is [key region, meaning block], under
 -- `help.<name>Key` and `help.<name>`. The bindings' second row has an empty key: it says
@@ -6739,6 +6937,7 @@ function grid.prefs.restore(win, section)
             section.restoreHeld = section.restoreHeld or { page = page, reason = refusal.reason }
         end
     end
+    if page == "sections" then grid.dockTabs.unpick(section.docktabs) end
     win:RefreshSettings()
     return true
 end
@@ -6863,6 +7062,8 @@ grid.prefs.OWN = {
     ["vendor.gain"] = function(section) return section.vendor and section.vendor.gain end,
     ["watch.deals.profit"] = function(section) return section.deals and section.deals.gain end,
     ["nav.open"] = function(section) return section.sections and section.sections.open end,
+    ["dock.open"] = function(section) return section.docktabs and section.docktabs.open end,
+    ["dock.order"] = function(section) return section.docktabs and section.docktabs.order end,
 }
 
 -- The control the page gives registry entry `id`, or nil.
@@ -7236,6 +7437,7 @@ local function buildSettings(win, host)
     section.auctioning = auctioning
     section.locks = grid.lock.build(section, canvas)
     section.sections = grid.navTab.build(section, canvas)
+    section.docktabs = grid.dockTabs.build(section, canvas)
 
     -- ── The Vendor group: the least profit before the vendor's panel names an item.
     local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor) or nil
@@ -7403,6 +7605,8 @@ holdSection("settings", {
         -- The lock is the page's own control, not a registry row: another addon's lock is read here.
         if type(UI.KeepLauncherLock) == "function" then UI.KeepLauncherLock() end
         if panel.minimapLock then panel.minimapLock:SetChecked(UI.WindowState().minimapLock) end
+        -- The dock's row can be named after the page was built (a build read late).
+        if panel.docktabs then grid.dockTabs.paint(panel.docktabs) end
         if type(panel.prefRows) == "table" then
             for i = 1, #panel.prefRows do panel.prefRows[i].refusal = nil end
             panel.restoreHeld = nil
@@ -7824,6 +8028,7 @@ local function buildWindow()
         if panel.auctioning then grid.hidden.paint(panel.auctioning) end
         if panel.locks then grid.lock.paint(panel.locks) end
         if panel.sections then grid.navTab.paint(panel.sections) end
+        if panel.docktabs then grid.dockTabs.paint(panel.docktabs) end
         -- The reset press follows the mount in force: a window to move, or none.
         if panel.dockReset then
             call(panel.dockReset, dockIsWindow() and "Show" or "Hide")

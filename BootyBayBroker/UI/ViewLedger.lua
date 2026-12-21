@@ -338,25 +338,26 @@ end
 -- either (`keepWho`): it is then the one cell that tells a row's owner. The unit price
 -- goes before the fee: with Gross, Fee and Net on screen a row reads as its own sum, and
 -- the unit price is what quantity and gross already state.
--- A compact section cuts the type to its widest first word before Gross drops
--- (`fitKindColumn`); the whole word is the row's hover head.
+-- Once the character, unit price and fee are gone, a compact section cuts the type to its
+-- widest first word to keep Gross (`fitKindColumn`); the whole word is the row's hover head.
 local COLUMNS = {
     { key = "when", titleId = "WHEN", width = 96, cell = "text", priority = 1 },
-    { key = "kind", titleId = "KIND", width = 80, cell = "text", priority = 2 },
+    { key = "kind", titleId = "KIND", width = 80, cell = "text", priority = 2,
+      shrinksAfterDrops = 3 },
     { key = "item", titleId = "ITEM", width = 118, min = 118, flex = true,
       cell = "item", priority = 1 },
     { key = "qty", titleId = "QTY", width = 32, cell = "num", justify = "RIGHT",
       priority = 1 },
     { key = "unit", titleKey = "UI_LEDGER_COL_UNIT", titleFallback = "Unit price",
-      cell = "money", priority = 5 },
+      cell = "money", dropOrder = 2 },
     { key = "gross", titleKey = "UI_LEDGER_COL_GROSS", titleFallback = "Gross",
       cell = "money", priority = 3 },
     { key = "fee", titleKey = "UI_LEDGER_COL_FEE", titleFallback = "Fee",
-      cell = "money", priority = 4 },
+      cell = "money", dropOrder = 3 },
     { key = "net", titleKey = "UI_LEDGER_COL_NET", titleFallback = "Net",
       cell = "money", priority = 1 },
     { key = "who", titleKey = "UI_LEDGER_COL_WHO", titleFallback = "Character",
-      width = 76, cell = "text", priority = 6, lead = true },
+      width = 76, cell = "text", dropOrder = 1, lead = true },
 }
 
 -- The Character column kept whenever `rows` are more than one character's, at its declared
@@ -374,8 +375,8 @@ local function keepWho(rows)
     for i = 1, #COLUMNS do
         local column = COLUMNS[i]
         if column.key == "who" then
-            column.ownPriority = column.ownPriority or column.priority
-            column.priority = mixed and 1 or column.ownPriority
+            column.ownDropOrder = column.ownDropOrder or column.dropOrder
+            column.dropOrder = not mixed and column.ownDropOrder or nil
         end
     end
     if not mixed then return false, nil end
@@ -2678,9 +2679,9 @@ local function listFloor()
     return themeRow("header", 22) + rows
 end
 
--- A compact section cuts the Type column to its widest first word before a money column
--- drops for it; a wider one keeps every word whole. Answers whether the floor moved,
--- the cue to hand the list its provider again.
+-- A compact section cuts the Type column to its widest first word before Gross drops for
+-- it; a wider one keeps every word whole. Answers whether the floor moved, the cue to
+-- hand the list its provider again.
 local function fitKindColumn(width)
     local column = view.kindColumn
     if column == nil then return false end

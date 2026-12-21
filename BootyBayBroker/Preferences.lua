@@ -21,8 +21,9 @@
 --   BBB:PreferenceChanged(id)          for a module that wrote its own cell
 --
 -- A declaration: `id`, `page` ("general", "game", "auction", "locks", "sections"), `group`,
--- `kind` ("toggle", "choice", "number", "money"), `default` (a value, or a function for
--- one the install decides), `read(self)` and `write(self, value)`, and optionally
+-- `kind` ("toggle", "choice", "number", "money", or "order": a list holding each of its
+-- `choices` ids once, which needs `atDefault` and `reset`), `default` (a value, or a
+-- function for one the install decides), `read(self)` and `write(self, value)`, and optionally
 -- `offered(self)`, `needs` (the id of the toggle it depends on), `beside` (the id of a toggle whose line
 -- the page draws this one on, after its words, where that line has room), `choices(self)`
 -- for a choice, `apply(self, value)` run after a write, `reset(self)` where putting the
@@ -41,7 +42,7 @@ local label = BBB.LocaleLabel
 local registry = { order = {}, byId = {}, listeners = {} }
 
 local PAGES = { general = 1, game = 2, auction = 3, locks = 4, sections = 5 }
-local KINDS = { toggle = true, choice = true, number = true, money = true }
+local KINDS = { toggle = true, choice = true, number = true, money = true, order = true }
 
 local function callable(value) return type(value) == "function" end
 
@@ -60,6 +61,10 @@ function BBB:RegisterPreference(def)
     end
     if PAGES[def.page] == nil or type(def.group) ~= "string" or not KINDS[def.kind]
         or not callable(def.read) or not callable(def.write) then
+        return false
+    end
+    -- A list is never `==` its default, so an order says itself whether it is at its default.
+    if def.kind == "order" and not (callable(def.atDefault) and callable(def.reset)) then
         return false
     end
     registry.byId[def.id] = def
@@ -134,10 +139,25 @@ end
 
 local function accepts(self, def, value)
     if def.kind == "toggle" then return type(value) == "boolean" end
-    if def.kind == "choice" then
+    if def.kind == "choice" or def.kind == "order" then
         if not callable(def.choices) then return false end
         local ok, choices = pcall(def.choices, self)
         if not ok or type(choices) ~= "table" then return false end
+        if def.kind == "order" then
+            if type(value) ~= "table" then return false end
+            local want, n, count = {}, 0, 0
+            for _, choice in ipairs(choices) do
+                if type(choice) ~= "table" or type(choice.id) ~= "string" then return false end
+                want[choice.id], n = true, n + 1
+            end
+            for _ in pairs(value) do count = count + 1 end
+            if count ~= n then return false end
+            for i = 1, n do
+                if value[i] == nil or not want[value[i]] then return false end
+                want[value[i]] = nil
+            end
+            return true
+        end
         for _, choice in ipairs(choices) do
             if type(choice) == "table" and choice.id == value then return true end
         end

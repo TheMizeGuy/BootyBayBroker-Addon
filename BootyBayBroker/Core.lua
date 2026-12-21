@@ -3176,6 +3176,12 @@ end
 -- before it, since a player may never have run those; an entry no client reads any more is
 -- dropped.
 BBB.WHATS_NEW = {
+    { version = "0.96.0", lines = {
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_DOCK_TABS",
+                "The auction house opens on its Auctioning tab, and Scan is the last tab (Settings, Sections).")
+        end },
+    } },
     { version = "0.95.0", lines = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_BID_SKIPPED",
@@ -3184,18 +3190,6 @@ BBB.WHATS_NEW = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_MINIMAP_LOCK",
                 "The minimap button can be locked in place (Settings, General).")
-        end },
-    } },
-    { version = "0.93.0", lines = {
-        { forever = true, text = function()
-            return BBB.LocaleLabel("WHATS_NEW_BOUND_DISENCHANT",
-                "Item value counts bound gear at its disenchant value where that is known and higher.")
-        end },
-    } },
-    { version = "0.90.0", lines = {
-        { text = function()
-            return BBB.LocaleLabel("WHATS_NEW_TOOLTIP_KEY",
-                "Item tooltips can show prices only while you hold Shift, Ctrl or Alt (Settings, In game).")
         end },
     } },
 }
@@ -4905,8 +4899,8 @@ function slash.logisticsAllow(self, verb, nameArg, ctx)
                 -- A new market past the store's bound: refused, never another
                 -- market's list dropped to make room.
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_MARKETS_FULL",
-                    "Mail lists are already kept for %d realms. To make room, log in on one of"
-                    .. " them and remove every name on its list.",
+                    "You can only keep %d mail lists. To make room, log in on a realm with one"
+                    .. " and remove every name from its list.",
                     math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX) or 20)))
             elseif okAdd and why == "invalid_name" then
                 self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_INVALID",

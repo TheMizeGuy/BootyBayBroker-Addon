@@ -375,7 +375,7 @@ local STATE_TEXT = {
     adapter_unsupported = function()
         return label("AUC_STATE_ADAPTER_UNSUPPORTED",
             "The game will not let an addon post for you. Post in the auction house's own"
-            .. " window and this list updates.")
+            .. " window.")
     end,
     in_combat = function()
         return label("AUC_STATE_IN_COMBAT", "not while you are in combat.")
@@ -519,12 +519,12 @@ local ROW_BADGE = {
     -- it. Shopping's tone for the same state (SHOP_STATUS_WAITING); a word no wider than
     -- "Re-checking", so the State column takes no width from the item names.
     unpriced = { "info", function() return label("AUC_ROW_NOT_SEARCHED", "Unsearched") end },
-    -- Away from the house, a row a held figure prices (Retail and WoW Forever, rowBadgeKey):
-    -- the counterpart of Unsearched, under the done mark in the quiet tone: the queued row's
-    -- dash read as "no price" beside a word that says it has one.
+    -- Away from the house, a row a held figure prices (rowBadgeKey): the counterpart of
+    -- Unsearched, under the done mark in the quiet tone: the queued row's dash read as "no
+    -- price" beside a word that says it has one.
     priced = { "muted", function() return label("AUC_ROW_PRICED", "Priced") end, "done" },
     -- At the house, a row a held figure prices that no run of searches will reach: its search
-    -- goes out when the player picks it or prices them all (Retail and WoW Forever).
+    -- goes out when the player picks it or prices them all.
     pick = { "info", function() return label("AUC_ROW_PRICE_IT", "Price it") end },
     needs_price = { "warn", function() return label("AUC_ROW_NEEDS_PRICE", "Needs price") end },
     -- A bag row whose undercut would post under what a vendor pays: the lane passes it
@@ -548,7 +548,8 @@ end
 -- price beside a typed one), which the warn tone asks for and "skipped" does not say.
 -- Where that min price is the vendor's (AHPost.lua steps.vendorOver) the row says where
 -- it is worth more instead: "vendor it". `away`: the list is a preview away from the house.
-local function rowBadgeKey(model, postingOff, running, away)
+-- `spent`: the visit's search budget reads 0 left, which it never does where none binds.
+local function rowBadgeKey(model, postingOff, running, away, spent)
     -- A bag row whose post the game never confirmed is held, its Post greyed, until its
     -- listing turns up or the house closes (surface.releaseUnknowns): it cannot post.
     if model.source == "local" and type(UI.IsUnknownLatched) == "function"
@@ -565,26 +566,31 @@ local function rowBadgeKey(model, postingOff, running, away)
         if postingOff then return postingOff == "paused" and "paused" or "blocked" end
         return tonumber(model.held.vendorCopper) ~= nil and "vendor" or "needs_price"
     end
-    -- A row not searched yet is "queued" only while a run of searches is under way. On
-    -- Retail and WoW Forever a row that draws a figure (queueProvider:figures) is not
-    -- "unsearched", which is for a row nothing prices: away from the house it is "priced",
-    -- and at the house, where no run will reach it, it says what does. The Classic clients
-    -- keep "unsearched" for it, as 0.94.4 drew it.
+    -- `postingOff` is "paused" where the switch is the website's for this release.
+    local off = postingOff == "paused" and "paused" or "blocked"
+    -- A row not searched yet is "queued" only while a run of searches is under way. A row
+    -- that draws a figure (queueProvider:figures) is not "unsearched", which is for a row
+    -- nothing prices: away from the house it is "priced", and at the house, where no run
+    -- will reach it, it says what does, or that it cannot post. Where the visit's searches
+    -- are spent, or its own search was refused for them, nothing searches it until the
+    -- house is reopened, and it stays "unsearched" (a visit budget binds on the Classic
+    -- clients alone).
     local why = model.reason
     if model.state == "deferred" and not running
         and (why == "not_priced" or why == "budget_spent" or why == "scan_running") then
         local live = type(model.live) == "table" and model.live or nil
         local estimate = type(model.estimate) == "table" and model.estimate or nil
         local unit = (live ~= nil and live.unitCopper) or (estimate ~= nil and estimate.unitCopper)
-        if (tonumber(unit) or 0) > 0 and ask("AHPostRetailOrForever") == true then
+        if (tonumber(unit) or 0) > 0 then
             if away then return "priced" end
-            if why == "not_priced" then return "pick" end
+            if ask("AHPostRetailOrForever") ~= true and (spent or why == "budget_spent") then
+                return "unpriced"
+            end
+            if why == "not_priced" then return postingOff and off or "pick" end
             return "deferred"
         end
         return "unpriced"
     end
-    -- `postingOff` is "paused" where the switch is the website's for this release.
-    local off = postingOff == "paused" and "paused" or "blocked"
     if model.state == "deferred" and model.reason == "needs_price" then
         -- With posting switched off a price of the player's own posts nothing either:
         -- the row says it cannot post, never asks for a price.
@@ -826,15 +832,16 @@ function TEXT.budgetTip()
 end
 
 function TEXT.buildTip()
-    -- With the visit's searches spent the press still re-reads the bags and the owned
-    -- list (the one release of an unknown post's latch), and the hover says that is all.
-    if BBB:AuctioningState() == "budget_spent" then
+    -- With the visit's searches spent, by a build or by Shopping or Cancel scan, the press
+    -- still re-reads the bags and the owned list (the one release of an unknown post's
+    -- latch), and the hover says that is all.
+    local spent, _, remaining = ask("WorkflowSearchBudget")
+    if BBB:AuctioningState() == "budget_spent" or remaining == 0 then
         return label("AUC_CHECK_PRICES_TIP_SPENT",
             "No searches are left on this visit, so this only reads your bags and your"
             .. " auctions again. Close and reopen the auction house to price the list.")
     end
     -- Where no visit budget binds there is no search of the visit's to spend.
-    local spent, _, remaining = ask("WorkflowSearchBudget")
     if type(spent) == "number" and remaining == nil then
         return BBB.FormatLabel("AUC_CHECK_PRICES_TIP_PLAIN",
             "Checks up to %d of the items not checked in the last few minutes.",
@@ -3164,7 +3171,8 @@ end
 
 -- The badge a queue row wears (rowBadgeKey's word in ROW_BADGE).
 function surface.rowBadge(model)
-    local key = rowBadgeKey(model, surface.postingOff, surface.queueRunning, surface.away)
+    local key = rowBadgeKey(model, surface.postingOff, surface.queueRunning, surface.away,
+        surface.searchesSpent)
     return ROW_BADGE[key] or ROW_BADGE.deferred
 end
 
@@ -4234,6 +4242,8 @@ local function refillQueue()
     surface.queueRunning = sectionState == "building" or sectionState == "throttled"
         or sectionState == "waiting_coordinator"
     surface.away = sectionState == "ah_closed"
+    local _, _, left = ask("WorkflowSearchBudget")
+    surface.searchesSpent = left == 0
     -- The player's filter, here so every per-row cache below follows the rows shown; the
     -- head still counts every row (queueProvider.allRows).
     queueProvider.allRows = rows
@@ -4389,7 +4399,7 @@ end
 function surface.filterPasses(model)
     if not surface.filterActive() then return true end
     if surface.filterState ~= "all" and rowBadgeKey(model, surface.postingOff,
-        surface.queueRunning, surface.away) ~= surface.filterState then
+        surface.queueRunning, surface.away, surface.searchesSpent) ~= surface.filterState then
         return false
     end
     if surface.filterQuery ~= "" then
@@ -8676,7 +8686,7 @@ local function paintQueueHead(pane, state, status, compact)
             local tally = {}
             for _, model in ipairs(queueProvider.allRows or queueProvider.rows) do
                 local word = rowBadgeKey(model, surface.postingOff, surface.queueRunning,
-                    surface.away)
+                    surface.away, surface.searchesSpent)
                 if word == "armed_stale" then word = "checking" end
                 tally[word] = (tally[word] or 0) + 1
             end
@@ -10805,18 +10815,23 @@ local function mirrorSelection(view)
     end
 end
 
--- EACH VISIT'S FIRST PAINT TAKES THE FIT A REPAINT TAKES: the stack gives the pane's bags list
--- its width only in the relayout after its set was handed over, so a set worked out with no
--- width (the names at the item column's floor, Price from given the room) is worked out again.
--- The visit's hold and its sold per day decision still start at the next paint, as they did
--- when this paint had no width: rows read before their prices land decide nothing for the visit.
-function surface.paneRefit(view)
-    if not view.paneUnlaid or not surface.inPane(view) or listShape(view) ~= "wide" then
+-- THE PANE'S FIRST PAINT OF A VISIT DECIDES NOTHING FOR THE VISIT: its hold and its sold per day
+-- decision start at the next paint, so rows read before their prices land decide neither.
+-- surface.paneOpening stands from the visit's edge to that paint (`painted`: the call ends a
+-- paint), whichever way the tab came up. Opened on, the dock laid it out before its first
+-- paint. Pressed later, that paint has no width (the stack gives the bags list its width only
+-- in the relayout after its set was handed over), and the set worked out with none (the names
+-- at the item column's floor, Price from given the room) is first worked out again.
+function surface.paneRefit(view, painted)
+    local unlaid = view.paneUnlaid
+    if not (unlaid or (painted and surface.paneOpening)) or not surface.inPane(view)
+        or listShape(view) ~= "wide" then
         return false
     end
     local list = view.queuePane and view.queuePane.list
     if (tonumber(call(list, "LaidWidth")) or widthOf(list)) <= 0 then return false end
-    call(list, "SetProvider", surface.paneQueueFor(view))
+    if unlaid then call(list, "SetProvider", surface.paneQueueFor(view)) end
+    surface.paneOpening = nil
     surface.paneHold = nil
     local sold = surface.sold.state
     if type(sold) == "table" and type(sold.decided) == "table" then sold.decided.pane = nil end
@@ -10853,7 +10868,7 @@ local function paintView(view)
     surface.paintRulesBack(view)
     view.barPaint = nil
     relayout(view)
-    surface.paneRefit(view)
+    surface.paneRefit(view, true)
     -- The focus is drawn and scrolled into view AFTER the stack has placed the list:
     -- a list whose rows just grew a second line (or whose height the relayout moved)
     -- answers its visible range for the size it now has.
@@ -11195,7 +11210,7 @@ local function ensureListener()
     frame:SetScript("OnEvent", function(_frame, event, first)
         if event == "AUCTION_HOUSE_SHOW" then
             visitOpen = true
-            surface.paneHold, surface.sold.state = nil, nil
+            surface.paneHold, surface.sold.state, surface.paneOpening = nil, nil, true
             surface.releaseVisit(true)
             syncDataEvents()
             pcall(BBB.AuctioningRefresh, BBB)

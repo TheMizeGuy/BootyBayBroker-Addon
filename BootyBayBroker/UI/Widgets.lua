@@ -3129,6 +3129,24 @@ function ctl.dropOwnedTip(owner)
     end
 end
 
+-- `ids` as a fresh list where it holds each id of `order` once and nothing else, else nil:
+-- the one new order a tab bar or a chip group takes (`SetOrder`).
+function ctl.permutation(order, ids)
+    if type(ids) ~= "table" then return nil end
+    local want, n, count = {}, #order, 0
+    for i = 1, n do want[order[i]] = true end
+    for _ in pairs(ids) do count = count + 1 end
+    if count ~= n then return nil end
+    local out = {}
+    for i = 1, n do
+        local id = ids[i]
+        if id == nil or not want[id] then return nil end
+        want[id] = nil
+        out[i] = id
+    end
+    return out
+end
+
 function UI.TabBar(parent, opts)
     opts = options(opts) or {}
     local tabs = type(opts.tabs) == "table" and opts.tabs or nil
@@ -3345,6 +3363,16 @@ function UI.TabBar(parent, opts)
         return widest
     end
 
+    -- The same tabs in another order, laid out again; false, and nothing moves, for a list
+    -- that is not the built ids once each. The selection stays where it is.
+    function frame:SetOrder(ids)
+        local order = ctl.permutation(self.order, ids)
+        if order == nil then return false end
+        self.order = order
+        self:Layout()
+        return true
+    end
+
     -- Shows or hides one tab and lays the bar out again, so a fitted bar closes up
     -- round a tab that is not offered. A hidden tab that was selected stays the
     -- bar's selection: which tab the surface shows instead is the caller's call.
@@ -3450,8 +3478,8 @@ end
 -- maxBytes } }, selected, onSelect(id), point, height (Theme.control "md"), minWidth
 -- (UI.CHIP_MIN_WIDTH), chipWidth. The build's own selection is not reported. Methods:
 -- Select(id[, quiet]) (nil chooses none, until a press chooses one), Selected(), Refresh(),
--- Layout() -> width, SetChipShown(id, shown), Chip(id). `group.thumb` is the plate and
--- `thumb._chip` the member it stands in.
+-- Layout() -> width, SetChipShown(id, shown), SetOrder(ids), Chip(id). `group.thumb` is the
+-- plate and `thumb._chip` the member it stands in.
 UI.CHIP_MIN_WIDTH = 44
 -- How far a plate stands inside its member, in units.
 ctl.CHIP_INSET = 2
@@ -3640,6 +3668,16 @@ function UI.ChipGroup(parent, opts)
         -- The thumb is the group's, so it goes with a chosen member that is put away.
         local thumb = self.thumb
         if thumb ~= nil and thumb._chip == chip then call(thumb, shown and "Show" or "Hide") end
+        self:Layout()
+        return true
+    end
+
+    -- The same members in another order, laid out again with the thumb on the chosen one;
+    -- false, and nothing moves, for a list that is not the built ids once each.
+    function frame:SetOrder(ids)
+        local order = ctl.permutation(self.order, ids)
+        if order == nil then return false end
+        self.order = order
         self:Layout()
         return true
     end

@@ -3381,11 +3381,11 @@ L["LOGISTICS_MAIL_ROW_CHANGED"] = "Changed; the mail above now shows its current
 L["LOGISTICS_MARK_DONE"] = "Mark as done"
 -- Chat lines after a refused "Skip this item in every task". A skip list is kept per realm
 -- and faction. FULL: this one holds the most items allowed (%d); <item> is what the player
--- types in, as the list shows it. MARKETS_FULL: %d realms already have a list (a realm's two
--- factions counted apart), the most allowed; typed while playing on one of them, the
--- command clears that realm's list.
+-- types in, as the list shows it. MARKETS_FULL: %d is the most skip lists kept, one per realm
+-- and faction, so it counts lists, never realms; the command, typed on a realm and faction
+-- with a list, empties that list and frees its place.
 L["LOGISTICS_SKIP_FULL"] = "Your skip list is full (%d items). Type /bbb logistics unskip <item>."
-L["LOGISTICS_SKIP_MARKETS_FULL"] = "%d realms have skip lists, the limit. On one of them, type /bbb logistics unskip all."
+L["LOGISTICS_SKIP_MARKETS_FULL"] = "All %d skip lists are in use. On a realm with one, type /bbb logistics unskip all."
 L["LOGISTICS_PICK_A_ROW"] = "pick a row in the list to work it."
 L["LOGISTICS_TITLE_NOTHING_SELECTED"] = "Nothing selected"
 L["LOGISTICS_PICK_A_MAIL_ROW"] = "pick a row in the task list above to send it."
@@ -4328,7 +4328,7 @@ L["AUC_STATE_READING"] = "Reading your auctions."
 L["AUC_STATE_AH_CLOSED"] = "open the auction house to work this list."
 L["AUC_STATE_WRONG_SCOPE"] = "These posting tasks belong to another character or realm."
 L["AUC_STATE_ADAPTER_DISABLED"] = "posting is switched off."
-L["AUC_STATE_ADAPTER_UNSUPPORTED"] = "The game will not let an addon post for you. Post in the auction house's own window and this list updates."
+L["AUC_STATE_ADAPTER_UNSUPPORTED"] = "The game will not let an addon post for you. Post in the auction house's own window."
 L["AUC_STATE_IN_COMBAT"] = "not while you are in combat."
 L["AUC_STATE_SWEEP_RUNNING"] = "A market scan is running; posting waits until it finishes."
 L["AUC_STATE_PLAYER_RESULTS"] = "waiting: you or another addon is searching."
@@ -4365,8 +4365,8 @@ L["AUC_OWNED_SOLD"] = "Sold"
 -- carry a sentence for.
 L["AUC_ROW_READY"] = "Ready"
 L["AUC_ROW_SKIPPED"] = "Skipped"
--- A row waiting its turn for a search while a run of searches prices the list (and, on the
--- older clients, one a price the addon holds already shows a figure for).
+-- A row waiting its turn for a search, while a run of searches prices the list or a scan of
+-- the house holds the searches.
 L["AUC_ROW_QUEUED"] = "Queued"
 -- The row's state as the one word its badge carries; the row's whole sentence is
 -- the detail line's once the row is focused.
@@ -4640,12 +4640,13 @@ L["CMD_LOGISTICS_ALLOW_ALREADY"] = "%s is already on this realm's mail list."
 L["CMD_LOGISTICS_FORGET_ABSENT"] = "%s is not on this realm's mail list."
 L["CMD_LOGISTICS_ALLOW_FULL"] = "That list already holds %d names; take one off with"
     .. " /bbb logistics forget <name> first."
--- A name refused because %d realms already keep a mail list. "Realm" in these lines is a realm
+-- A name refused because every mail list is in use: %d is the most mail lists kept, one per
+-- realm and faction, so it counts lists, never realms. "Realm" in these lines is a realm
 -- with the faction played on it (each faction of a realm keeps its own list); say "realm",
--- the one word the player knows. A realm's place frees once every name on its list is
--- removed, which is done while playing a character there.
-L["CMD_LOGISTICS_ALLOW_MARKETS_FULL"] = "Mail lists are already kept for %d realms. To make"
-    .. " room, log in on one of them and remove every name on its list."
+-- the one word the player knows. A list's place frees once every name on it is removed,
+-- which is done while playing a character on that realm and faction.
+L["CMD_LOGISTICS_ALLOW_MARKETS_FULL"] = "You can only keep %d mail lists. To make room, log in"
+    .. " on a realm with one and remove every name from its list."
 L["CMD_LOGISTICS_ALLOW_INVALID"] = "That is not a character name this addon can mail."
 L["CMD_LOGISTICS_ALLOW_UNREADABLE"] = "That list could not be changed here."
 L["CMD_LOGISTICS_ALLOW_HEADER"] = "Characters on the mail list for %s:"
@@ -4862,12 +4863,11 @@ L["AUC_ROW_CHECKING"] = "Checking"
 L["AUC_ROW_NEEDS_PRICE"] = "Needs price"
 -- A bag row whose undercut would post under what a vendor pays: where it is worth more.
 L["AUC_ROW_VENDOR"] = "Vendor it"
--- A post queue row nothing prices yet: not searched at the house this visit while no run of searches is pricing the list, or a row seen away from the house with no price. Shopping says "Not searched" (SHOP_STATUS_WAITING); keep this no wider than AUC_ROW_REPRICE so the State column takes no width from the item names.
+-- A post queue row nothing prices yet: not searched at the house this visit while no run of searches is pricing the list, or a row seen away from the house with no price; on the Classic clients also a priced row no search can reach until the house is reopened, the visit's searches being spent. Shopping says "Not searched" (SHOP_STATUS_WAITING); keep this no wider than AUC_ROW_REPRICE so the State column takes no width from the item names.
 L["AUC_ROW_NOT_SEARCHED"] = "Unsearched"
 -- A post queue row away from the auction house that a price the addon holds already prices:
--- the counterpart of AUC_ROW_NOT_SEARCHED, shown in the same State column (Retail and WoW
--- Forever). It claims no more than that the row has a price; keep it no wider than
--- AUC_ROW_REPRICE.
+-- the counterpart of AUC_ROW_NOT_SEARCHED, shown in the same State column. It claims no more
+-- than that the row has a price; keep it no wider than AUC_ROW_REPRICE.
 L["AUC_ROW_PRICED"] = "Priced"
 -- The same row at the auction house, where no search has read it and none is under way: it
 -- waits for the player, who prices it by picking the row (AUC_STATE_CHOOSE) or pressing
@@ -8459,12 +8459,30 @@ L["ERRORS_KIND_FORBIDDEN"] = "Forbidden"
 L["UI_SETTINGS_TAB_SECTIONS"] = "Sections"
 -- The label of the choice of the section the window opens on.
 L["UI_SETTINGS_NAV_OPEN"] = "Opens on"
--- That choice's first member: the section the player last had open.
+-- That choice's first member, and the first member of the auction house tabs' default tab
+-- (UI_SETTINGS_DOCK_TABS_OPEN): the section, or the tab, the player last had open. Word it
+-- without agreeing with either noun.
 L["UI_SETTINGS_NAV_OPEN_LAST"] = "Where you left it"
 -- The label beside the switches, one per section, that keep a section in the sidebar.
 L["UI_SETTINGS_NAV_SHOWN"] = "In the sidebar"
 -- On the hover of a switch whose section is the last one left besides Settings.
 L["UI_SETTINGS_NAV_KEEP"] = "One section besides Settings stays in the sidebar."
+-- The same tab's group for the row of tabs the addon draws inside the auction house (Shopping,
+-- Auctioning, Scan ...): which one a visit opens on and their order.
+L["PREF_GROUP_DOCK_TABS"] = "Auction house tabs"
+-- The label of the tab a visit to the auction house opens on: its list holds the tabs and
+-- UI_SETTINGS_NAV_OPEN_LAST. A noun, never the window's "Opens on": beside a tab named for
+-- selling that read as starting a sale, and as the window's own row on the same page.
+L["UI_SETTINGS_DOCK_TABS_OPEN"] = "Default tab"
+-- The label of that order: the tabs side by side, one of them picked.
+L["UI_SETTINGS_DOCK_TABS_ORDER"] = "Order"
+-- The hover of the two arrow presses that move the picked tab one place along the row.
+L["UI_SETTINGS_DOCK_TABS_LEFT"] = "Move left"
+L["UI_SETTINGS_DOCK_TABS_RIGHT"] = "Move right"
+-- Why those presses are greyed: no tab picked, or the picked tab already at that end.
+L["UI_SETTINGS_DOCK_TABS_PICK"] = "Pick a tab first."
+L["UI_SETTINGS_DOCK_TABS_FIRST"] = "Already the first tab."
+L["UI_SETTINGS_DOCK_TABS_LAST"] = "Already the last tab."
 -- /bbb and a hidden section's word (/bbb mail). %s is the section's name.
 L["CMD_SECTION_HIDDEN"] = "%s is hidden; show it again in Settings, Sections."
 -- The title of the menu a right-click on a list's header opens: a line per column to show or hide.
@@ -8481,6 +8499,11 @@ L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
 -- Settings, Help tab: the heading over the same lines. No version: each line names its own.
 L["UI_SETTINGS_NEWS"] = "What's new"
 -- What the newest releases added, one line each (at most three a release), newest first.
+-- Addon 0.96.0: the auction house tabs' default and order (PREF_GROUP_DOCK_TABS). "Auctioning"
+-- and "Scan" are the tabs as they read there (UI_DOCK_TAB_AUCTIONING, UI_DOCK_TAB_SCAN);
+-- "Settings, Sections" is the section and its tab (UI_NAV_SETTINGS, UI_SETTINGS_TAB_SECTIONS).
+-- Name the Auctioning tab as a tab: "opens on Auctioning" read as starting to post.
+L["WHATS_NEW_DOCK_TABS"] = "The auction house opens on its Auctioning tab, and Scan is the last tab (Settings, Sections)."
 -- Addon 0.95.0. "Undercuts" is the section's own name (UI_NAV_UNDERCUTS) and "Cancel next" its
 -- press (UI_CONFIRM_CANCEL_NEXT), named as they read there; "a bid" as the row's Reason says it
 -- (AUC_VERDICT_HAS_BID).
@@ -8488,12 +8511,6 @@ L["WHATS_NEW_BID_SKIPPED"] = "Undercuts: Cancel next skips an auction with a bid
 -- Addon 0.95.0: the Lock the button switch (UI_SETTINGS_MINIMAP_LOCK). "Settings, General" is
 -- the section and its tab (UI_NAV_SETTINGS, UI_SETTINGS_TAB_GENERAL).
 L["WHATS_NEW_MINIMAP_LOCK"] = "The minimap button can be locked in place (Settings, General)."
--- Addon 0.93.0, WoW Forever alone. "Item value" is the Dashboard's figure (UI_DASH_KPI_VALUE);
--- the rest says what that figure's hover says (UI_DASH_VALUE_BOUND).
-L["WHATS_NEW_BOUND_DISENCHANT"] = "Item value counts bound gear at its disenchant value where that is known and higher."
--- Addon 0.90.0: the Show choice under Item tooltips (PREF_TOOLTIP_KEY_*: name the keys as it
--- does). "Settings, In game" is the section and its tab (UI_NAV_SETTINGS, UI_SETTINGS_TAB_GAME).
-L["WHATS_NEW_TOOLTIP_KEY"] = "Item tooltips can show prices only while you hold Shift, Ctrl or Alt (Settings, In game)."
 
 -- The Leveling route's step banner (LevelingBanner.lua, WoW Forever): its Settings switch
 -- and its hover, the /bbb step help row, the hovers of its two arrows, and the same switch as

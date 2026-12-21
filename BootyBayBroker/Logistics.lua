@@ -567,7 +567,7 @@ function BBB:LogisticsIgnoredRefusalText(word)
     end
     if word == "markets_full" then
         return BBB.FormatLabel("LOGISTICS_SKIP_MARKETS_FULL",
-            "%d realms have skip lists, the limit. On one of them, type /bbb logistics unskip all.",
+            "All %d skip lists are in use. On a realm with one, type /bbb logistics unskip all.",
             math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED_MARKETS) or 16)))
     end
     return nil

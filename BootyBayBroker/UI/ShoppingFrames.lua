@@ -1837,6 +1837,10 @@ local function emptyListModel(view)
     if type(shared) == "table" then
         for key, value in pairs(shared) do model[key] = value end
     end
+    -- By its own key: for a section the dock holds the shared title is the hand-off's.
+    model.titleResolver = function()
+        return label("UI_SECTION_EMPTY_TITLE_SHOPPING", "Nothing to buy")
+    end
     -- What to do IN GAME, for an empty list (no list of the player's own, or one with
     -- nothing on it); never the shell's shared next step that points at the site.
     -- The title says the list is empty; the line under it is the one way to fill it.

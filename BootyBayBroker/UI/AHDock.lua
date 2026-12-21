@@ -456,9 +456,8 @@ local function replicateClient()
     return ok and supported == true
 end
 
--- The section lists. Separate constants rather than a copy-and-insert, so
--- "the replicate lane adds one tab in front" is readable as one line and every other
--- client's list is provably the one it always had.
+-- The section lists, each in the order the Classic manifests show it; Retail and WoW
+-- Forever show a copy in the order DockTabs.lua keeps (`ahSections`).
 local AH_SECTIONS = { "shopping", "auctioning", "cancel" }
 local AH_SECTIONS_SCAN = { "scan", "shopping", "auctioning", "cancel" }
 -- With Watch's own tab, where Watch loaded and its surface registered.
@@ -486,12 +485,27 @@ local function watchClient()
     return type(BBB.WatchState) == "function" and DOCK_ONLY.watch ~= nil
 end
 
+-- One guarded call into DockTabs.lua (Retail and WoW Forever), nil where it is absent.
+function PANE.tell(name, ...)
+    local model = BBB.DockTabs
+    local fn = type(model) == "table" and model[name] or nil
+    if type(fn) ~= "function" then return nil end
+    local ok, answer = pcall(fn, ...)
+    if not ok then return nil end
+    return answer
+end
+
 -- Which of the lists this client carries. A function rather than a value because the
 -- auction dock asks it twice — once for the spec and once at the build that turns
 -- sections into tabs; see `resolveSections` for the window between them.
 local function ahSections()
-    if not replicateClient() then return AH_SECTIONS end
-    return watchClient() and AH_SECTIONS_WATCH or AH_SECTIONS_SCAN
+    local list = AH_SECTIONS
+    if replicateClient() then
+        list = watchClient() and AH_SECTIONS_WATCH or AH_SECTIONS_SCAN
+    end
+    local ordered = PANE.tell("Order", list)
+    if type(ordered) == "table" and #ordered == #list then return ordered end
+    return list
 end
 
 -- One guarded read off the addon table. Every fact this section renders comes through
@@ -1826,8 +1840,9 @@ local function installScanHook()
 end
 
 -- The surface. `container` is the frame `paintSurface` built for the tab; `dock` is
--- passed for parity with the registered surfaces' `build(container, host)` and is not
--- read, because this section renders nothing about the window it is docked to.
+-- passed for parity with the registered surfaces' `build(container, host)` and read only
+-- for its first-mount re-measure (`PANE.remeasure`): this section renders nothing about
+-- the window it is docked to.
 local SCAN_SURFACE = {
     tabKey = "UI_DOCK_TAB_SCAN",
     tabFallback = "Scan",
@@ -1920,7 +1935,7 @@ local SCAN_SURFACE = {
         repaintScan(view)
         return true
     end,
-    build = function(container)
+    build = function(container, dock)
         if type(UI.Label) ~= "function" or type(UI.Button) ~= "function" then
             return false
         end
@@ -2152,6 +2167,7 @@ local SCAN_SURFACE = {
         scanViews[#scanViews + 1] = view
         installScanHook()
         repaintScan(view)
+        PANE.remeasure(dock)
         return true
     end,
     -- NO `activate`: `paintSurface` does not call it (CancelScan's activate spends the
@@ -2548,6 +2564,7 @@ end
 local function selectTab(dock, id)
     if dock.content == nil or dock.frames == nil then return false end
     dock.selected = id
+    if dock.id == "auction" then PANE.tell("Picked", id) end
     for _, sectionId in ipairs(dock.spec.sections) do
         local frame = dock.frames[sectionId]
         if frame ~= nil then
@@ -3136,7 +3153,7 @@ end
 -- inherit Auctioning's large queue forever; sizing before selection clips the lazy
 -- surface that has not published its container yet.
 local function measureContent(dock)
-    local id = dock.selected or dock.spec.sections[1]
+    local id = dock.selected or PANE.opening(dock)
     local height, declared = sectionHeight(dock, id)
     local top = dock.panel ~= nil and panelTopInset(dock.panel) or 0
     local bar = dock.content ~= nil and dock.content.tabBar or nil
@@ -3150,7 +3167,7 @@ end
 -- row's claim stops at the screen less a gap on each side: a window wider than the
 -- screen shows no more of its tabs, and the client's clamp would only move it.
 local function measureWidth(dock)
-    local id = dock.selected or dock.spec.sections[1]
+    local id = dock.selected or PANE.opening(dock)
     local pad = 2 * UI.DOCK_BODY_PAD
     local width = math.max(UI.DOCK_COMPANION_WIDTH, sectionWidth(dock, id) + pad)
     local bar = dock.content ~= nil and dock.content.tabBar or nil
@@ -3452,7 +3469,7 @@ local function anchorCompanion(dock, host)
     -- THE LAYOUT FIRST: every measurement below is the laid-out surface's own, and a
     -- surface asked for its compact width before it laid itself out compact would
     -- answer for the layout it had.
-    applyLayout(dock, dock.selected)
+    applyLayout(dock, dock.selected or PANE.opening(dock))
     local width = measureWidth(dock)
     -- A measured surface is content-sized and host-clamped; a hard content minimum keeps
     -- at least the host viewport and may grow past it.
@@ -3464,7 +3481,7 @@ local function anchorCompanion(dock, host)
     else
         available = nil
     end
-    local selected = surfaceEntry(dock, dock.selected)
+    local selected = surfaceEntry(dock, dock.selected or PANE.opening(dock))
     local hardMinimum = declaredHeight and selected ~= nil
         and selected.contentMinimum == true
     local height = need
@@ -3990,10 +4007,35 @@ local function deferFirstRefit(dock)
     if dock.refitArmed then return false end
     local timer = _G.C_Timer
     if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
-    local armed = pcall(timer.After, 0, function() pcall(UI.ScanSurfaceRefresh) end)
+    local armed = pcall(timer.After, 0, function()
+        dock.refitRan = true
+        pcall(UI.ScanSurfaceRefresh)
+    end)
     if not armed then return false end
     dock.refitArmed = true
     return true
+end
+
+-- A scan view first built after that guard ran (its tab picked later in the session) takes
+-- the same one re-measure a frame after its own build.
+function PANE.remeasure(dock)
+    if type(dock) ~= "table" or not dock.refitRan then return false end
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    return (pcall(timer.After, 0, function() pcall(UI.ScanSurfaceRefresh) end))
+end
+
+-- The tab a visit opens on where no door named one: DockTabs.lua's answer for the auction
+-- dock where it is on the list, else the list's first.
+function PANE.opening(dock)
+    local list = dock.spec.sections
+    local id = dock.id == "auction" and PANE.tell("Opening", list) or nil
+    if type(id) == "string" then
+        for _, known in ipairs(list) do
+            if known == id then return id end
+        end
+    end
+    return list[1]
 end
 
 -- ── The pane mount (UI/AHPane.lua) ──────────────────────────────────────────
@@ -4073,7 +4115,7 @@ function PANE.shown(dock)
     relayoutTabs(content.tabBar, { status = true })
     placeWell(dock)
     dock.open = true
-    local wanted = (asked ~= nil and asked ~= "status") and asked or dock.spec.sections[1]
+    local wanted = (asked ~= nil and asked ~= "status") and asked or PANE.opening(dock)
     if content.tabBar then pcall(content.tabBar.Select, content.tabBar, wanted) end
     selectTab(dock, wanted)
     call(content, "Show")
@@ -4279,9 +4321,8 @@ local function mount(dock, host)
         -- Ahead of the toggle, which takes the skinned row's height and selection.
         skinDock(dock, host)
         ensureToggle(dock, host)
-        local first = dock.spec.sections[1]
         local wanted = (dock.selected ~= nil and dock.selected ~= "status")
-            and dock.selected or first
+            and dock.selected or PANE.opening(dock)
         if content.tabBar then pcall(content.tabBar.Select, content.tabBar, wanted) end
         selectTab(dock, wanted)
         paintPanelTitle(dock)
@@ -4445,6 +4486,8 @@ end
 function Dock:ToggleFollowsTabRow() return self.toggleAfterTab == true end
 function Dock:IsOpen() return self.open == true end
 function Dock:Selected() return self.selected end
+-- The tab in use, or between visits the one the last visit ended on.
+function Dock:LeftOn() return self.selected or self.leftOn end
 function Dock:Retries() return self.retries or 0 end
 function Dock:HookRefused() return self.hookRefused == true end
 -- Why the pane did not mount this session (a missing region, a refused hook, a raise),
@@ -4815,12 +4858,10 @@ function UI.AHDock()
         hideEvent = "AUCTION_HOUSE_CLOSED",
         hideMethod = "OnAuctionDockClosed",
         priority = UI.DOCK_PRIORITY,
-        -- THE SCAN TAB FIRST, only where the replicate lane is this client's scan
-        -- (`ahSections`: WoW Forever, and MoP Classic on the modern house): the one
-        -- section that needs nothing from the site, and `mount` selects `sections[1]`.
         -- Asked here (from `BBB:InitAHDock` at OnEnable), never at file scope, and asked
         -- AGAIN at the build through `sectionsAt`, since GetGameVersion() can still read
-        -- `classic-era` at OnEnable and UI.Dock memoises the spec.
+        -- `classic-era` at OnEnable and UI.Dock memoises the spec. The tab a visit opens
+        -- on is `PANE.opening`'s.
         sections = ahSections(),
         sectionsAt = ahSections,
         statusTab = true,
@@ -4889,7 +4930,57 @@ end
 function BBB:OnAuctionDockClosed()
     local dock = UI.DockById("auction")
     if dock == nil then return false end
-    return hostGone(dock)
+    local gone = hostGone(dock)
+    -- The visit's end, never inside one: where DockTabs.lua answers the tab a visit opens on,
+    -- it answers the next visit's afresh ("Where you left it" from the pick it stored).
+    if type(BBB.DockTabs) == "table" then
+        dock.leftOn, dock.selected = dock.selected or dock.leftOn, nil
+    end
+    return gone
+end
+
+-- The auction dock's tabs as its row has them, or will at its build: a fresh list, nil
+-- where there is no auction dock.
+function UI.DockTabIds()
+    local dock = docks.auction
+    if dock == nil then return nil end
+    local list = dock.content ~= nil and dock.spec.sections or ahSections()
+    local out = {}
+    for i, id in ipairs(list) do out[i] = id end
+    return out
+end
+
+-- The word the dock's row draws for a section, the registered surface's own first.
+function UI.DockTabWord(id)
+    local dock = docks.auction
+    if dock == nil then return nil end
+    local key, fallback = captionPair(dock, id)
+    if key == nil then return nil end
+    return label(key, fallback)
+end
+
+-- The row put in DockTabs.lua's order at once: the members the dock already has, Status
+-- first, then the well and the window fitted to it. Before the build, the build takes it.
+function UI.DockReorder()
+    local dock = docks.auction
+    if dock == nil then return false end
+    local current = dock.spec.sections
+    local list = PANE.tell("Order", current)
+    if type(list) ~= "table" or #list ~= #current then return false end
+    local bar = dock.content ~= nil and dock.content.tabBar or nil
+    if bar == nil or type(bar.SetOrder) ~= "function" then
+        dock.spec.sections = list
+        return true
+    end
+    local ids = {}
+    if dock.spec.statusTab then ids[1] = "status" end
+    for _, id in ipairs(list) do ids[#ids + 1] = id end
+    local ok, moved = pcall(bar.SetOrder, bar, ids)
+    if not ok or moved ~= true then return false end
+    dock.spec.sections = list
+    placeWell(dock)
+    pcall(dock.Refit, dock)
+    return true
 end
 
 -- The player's switch for each panel beside a Blizzard window: Core.lua's profile cells,
