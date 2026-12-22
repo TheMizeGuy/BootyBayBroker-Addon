@@ -3176,6 +3176,12 @@ end
 -- before it, since a player may never have run those; an entry no client reads any more is
 -- dropped.
 BBB.WHATS_NEW = {
+    { version = "0.97.0", lines = {
+        { text = function()
+            return BBB.LocaleLabel("WHATS_NEW_VENDOR_KEEP",
+                "At a merchant, press Keep on an item so Sell all skips it.")
+        end },
+    } },
     { version = "0.96.0", lines = {
         { text = function()
             return BBB.LocaleLabel("WHATS_NEW_DOCK_TABS",

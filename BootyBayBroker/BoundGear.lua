@@ -42,18 +42,18 @@ local MAIN_HAND = { 16 }
 -- ── The rule ────────────────────────────────────────────────────────────────
 
 -- The lines that must each read false, in the order they are asked, and the word each
--- answers when it does not.
+-- answers when it does not. The kept list is asked last of all (G.judge), so `kept` says
+-- it is the one line that holds the piece off.
 local KEEPSAKE = { { "tool", "tool" }, { "trinket", "trinket" }, { "use", "use" },
     { "equip", "equip" }, { "enchanted", "enchant" }, { "inSet", "equipment_set" },
-    { "quest", "quest" }, { "itemSet", "item_set" }, { "kept", "kept" },
-    { "noValue", "no_value" } }
+    { "quest", "quest" }, { "itemSet", "item_set" }, { "noValue", "no_value" } }
 
 --- Whether `piece` may be offered, measured against `wornLevel(slot)`: the item level
 --- worn there, 0 for an empty slot, false where it cannot be read. `piece` holds `bound`,
 --- `quality`, `classId`, `subclassId`, `slots` (worn slot ids), `level`, and `tool`,
 --- `trinket`, `use`, `equip`, `enchanted`, `itemSet`, `inSet`, `quest`, `kept`,
 --- `noValue`, each of which must be false. Answers true, or false and the first line that
---- does not hold; nil anywhere is a no.
+--- does not hold, the kept list asked last; nil anywhere is a no.
 function G.judge(piece, wornLevel)
     if type(piece) ~= "table" then return false, "unread" end
     if piece.bound ~= true then return false, "bound" end
@@ -77,6 +77,7 @@ function G.judge(piece, wornLevel)
         if type(worn) ~= "number" or worn <= 0 then return false, "worn" end
         if level >= worn then return false, "level" end
     end
+    if piece.kept ~= false then return false, "kept" end
     return true
 end
 
@@ -368,8 +369,8 @@ local function keptSet(memo)
         local set = {}
         local read = BBB.BagSpaceKept
         if callable(read) then
-            local ok, list = pcall(read, BBB)
-            if ok and type(list) == "table" then
+            local ok, list, unreadable = pcall(read, BBB)
+            if ok and type(list) == "table" and unreadable ~= true then
                 for i = 1, #list do
                     local id = tonumber(list[i])
                     if id then set[id] = true end

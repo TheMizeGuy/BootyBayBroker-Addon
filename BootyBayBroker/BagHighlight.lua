@@ -1238,10 +1238,11 @@ end
 -- player's own brings after the house's exact share, as the merchant's list to sell weighs
 -- it (BBB:StackSaleFigures' third answer); else nothing. Both
 -- only on figures that are the stack's own, never on a stack that cannot be listed, and
--- "Vendor it" never on a worn one, which a vendor pays less for. Retail re-dispatches the
--- tooltip several times a second, so what the carried bags hold is walked once per bag
--- change, and the last answer is kept for its slot until the bags, a price source or a
--- setting moves, and a second at most: a source can also close by the clock.
+-- "Vendor it" never on a worn one, which a vendor pays less for, nor on a kept item. Retail
+-- re-dispatches the tooltip several times a second, so what the carried bags hold is walked
+-- once per bag change, and the last answer is kept for its slot until the bags, a price
+-- source, a setting or the kept list moves, and a second at most: a source can also close
+-- by the clock.
 local advice = {
     -- What the carried bags hold in stacks that can be listed (carriedCounts), and whether
     -- that stands for the bags as they are and for what the leveling routes keep (`serial`).
@@ -1286,6 +1287,12 @@ function advice.listen()
     if type(lock) == "table" and callable(lock.onChange) then
         pcall(lock.onChange, advice.bagsMoved)
     end
+    -- A Keep or Offer again moves Vendor it. BagSpace.lua loads after this file, so it is
+    -- asked here, at the first tooltip.
+    local space = BBB.BagSpace
+    if type(space) == "table" and callable(space.onKeptChange) then
+        pcall(space.onKeptChange, advice.forget)
+    end
 end
 
 function advice.clock()
@@ -1319,6 +1326,8 @@ function advice.measure(self, id, bag, slot, key, count)
     if not callable(self.VendorStackDamaged) or self:VendorStackDamaged(bag, slot) ~= false then
         return nil
     end
+    -- An item the player keeps is one the list to sell never offers.
+    if callable(self.VendorSellKept) and self:VendorSellKept(id) ~= false then return nil end
     return "vendor"
 end
 

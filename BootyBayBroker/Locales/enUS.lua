@@ -5609,6 +5609,14 @@ L["VENDOR_UNPRICED_VARIANTS"] = "No price for %d variants you carry."
 -- label in place of a figure (the row's hover, the piece's own tooltip, says that min buyout
 -- and its age). It must fit the money column on one line: keep it two short words at most.
 L["VENDOR_DOCK_SEEN_CELL"] = "Last seen"
+-- One item's state, the participle of BAG_SPACE_KEEP: the merchant dock's list to sell draws
+-- it in a kept row's Vendor cell in place of its figure, muted, and a sale refused for a kept
+-- stack says it alone. One short word: it must fit the money column.
+L["VENDOR_DOCK_KEPT"] = "Kept"
+-- The merchant dock's press over a picked kept row of its list to sell: it takes the item off
+-- the kept list and sells nothing, so it must never read as selling or offering the item.
+-- At most about 18 characters: the bar's slot at text scale 1.3.
+L["VENDOR_DOCK_STOP_KEEPING"] = "Stop keeping"
 L["VENDOR_SETTINGS_UNREADABLE"] = "Your vendor settings could not be read. Nothing was changed. Type /reload, then try again."
 L["VENDOR_DOCK_UNRECORDED_ONE"] = "Your vendor history is full, so this sale was not recorded; clear older sales in the Vendor section's History tab."
 L["VENDOR_DOCK_UNRECORDED"] = "Your vendor history is full, so %d sales at this visit were not recorded; clear older sales in the Vendor section's History tab."
@@ -7222,6 +7230,8 @@ L["CRAFT_LEARN_SIDE_HORDE"] = "Only the Horde can learn it."
 -- rows show the item, its count, its figure and its source. "Bag space" is the window's
 -- name, as written.
 -- The window's title, the press captions, the second press and the kept list's press.
+-- BAG_SPACE_KEEP also stands in the merchant dock's bar over a picked row of its list to
+-- sell, where it keeps the item.
 L["BAG_SPACE_TITLE"] = "Bag space"
 L["BAG_SPACE_DELETE"] = "Delete"
 L["BAG_SPACE_COMBINE"] = "Combine"
@@ -7290,6 +7300,8 @@ L["BAG_SPACE_FAIL_MOVED"] = "That stack changed. Pick it again."
 L["BAG_SPACE_FAIL_LATE"] = "The game did not take the press. Press again."
 L["BAG_SPACE_CLEARED"] = "That stack changed, so nothing is picked."
 L["BAG_SPACE_CLEARED_PRICE"] = "Its price changed. Pick it again."
+-- These two also say, in the merchant dock's bar, why its Keep or Offer again did nothing;
+-- the first is also the greyed Keep's hover there.
 L["BAG_SPACE_KEPT_FULL"] = "Kept list is full (%d)."
 L["BAG_SPACE_KEEP_FAILED"] = "Could not save that."
 -- The foot: how many stacks were left out; its hover lists the reasons, one count each.
@@ -7869,6 +7881,11 @@ L["ITEM_LOCK_THIS_STACK"] = "This item is locked."
 L["ITEM_LOCK_SOLD_BUYBACK"] = "Buy back %s: it was locked."
 -- The same, once the buyback list no longer holds it. %s is the item's link.
 L["ITEM_LOCK_SOLD"] = "Sold %s: it was locked."
+-- A kept item (Bag space's Keep, BAG_SPACE_KEEP) sold by hand, in ITEM_LOCK_SOLD's two forms:
+-- while the merchant's buyback list holds the sale, then once it no longer does. "marked
+-- Keep" names that press. %s is the item's link.
+L["VENDOR_KEPT_SOLD_BUYBACK"] = "Buy back %s: it's marked Keep."
+L["VENDOR_KEPT_SOLD"] = "Sold %s: it's marked Keep."
 -- Settings: the title of the tab that lists the locks.
 L["UI_SETTINGS_ITEM_LOCK"] = "Locked items"
 -- The line under "None" (UI_SETTINGS_HIDDEN_NONE) when nothing is locked: how to lock an item.
@@ -8499,6 +8516,12 @@ L["CMD_HELP_MEANING_NEW"] = "what recent versions added"
 -- Settings, Help tab: the heading over the same lines. No version: each line names its own.
 L["UI_SETTINGS_NEWS"] = "What's new"
 -- What the newest releases added, one line each (at most three a release), newest first.
+-- Addon 0.97.0: Keep on the merchant panel (VENDOR_DOCK_KEPT, VENDOR_DOCK_STOP_KEEPING). "Keep"
+-- and "Sell all" are the panel's presses as they read there (BAG_SPACE_KEEP, VENDOR_DOCK_SELL_ALL).
+-- Name both as presses, quoted where the language quotes a press, never as the sentence's verbs:
+-- a loose "keep" reads as keeping gold or bags, and a bare "Sell all" as telling the player to
+-- sell. It says only that Sell all leaves the item unsold.
+L["WHATS_NEW_VENDOR_KEEP"] = "At a merchant, press Keep on an item so Sell all skips it."
 -- Addon 0.96.0: the auction house tabs' default and order (PREF_GROUP_DOCK_TABS). "Auctioning"
 -- and "Scan" are the tabs as they read there (UI_DOCK_TAB_AUCTIONING, UI_DOCK_TAB_SCAN);
 -- "Settings, Sections" is the section and its tab (UI_NAV_SETTINGS, UI_SETTINGS_TAB_SECTIONS).

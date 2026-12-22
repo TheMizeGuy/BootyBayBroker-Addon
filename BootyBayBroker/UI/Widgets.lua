@@ -7698,14 +7698,19 @@ function ctl.paintQuality(region, quality)
 end
 
 -- An item cell's name in the low ink, text.mid while its row is raised (SetRaised).
-function ctl.paintLowInk(cell)
+-- `muting`: a muted cell's (SetMuted), which keeps the ink its name had for when it is let go.
+function ctl.paintLowInk(cell, muting)
+    if not muting then cell._nameLow = true end
     cell._lowInk, cell._qualityName = true, false
     return paintText(cell.text, cell._raised and "text.mid" or "text.low")
 end
 
 -- An item cell's name in its quality's ink where the cell names qualities and the
--- quality has one, else text.hi; remembered, so a colour broadcast can re-tint it.
+-- quality has one, else text.hi; remembered, so a colour broadcast can re-tint it. A muted
+-- cell keeps the low ink until it is let go.
 function ctl.inkName(cell, quality)
+    cell._nameLow, cell._nameQuality = false, quality
+    if cell._muted then return ctl.paintLowInk(cell, true) end
     cell._lowInk = false
     cell._qualityName = (cell._quality and ctl.paintQuality(cell.text, quality)) == true
     if not cell._qualityName then paintText(cell.text, "text.hi") end
@@ -7922,7 +7927,9 @@ function ctl.inkTail(cell)
         call(tail, "Hide")
         return
     end
-    if not (cell._qualityName and ctl.paintQuality(tail, cell._itemQuality)) then
+    if cell._muted then
+        paintText(tail, cell._raised and "text.mid" or "text.low")
+    elseif not (cell._qualityName and ctl.paintQuality(tail, cell._itemQuality)) then
         paintText(tail, "text.hi")
     end
     call(tail, "Show")
@@ -8423,9 +8430,31 @@ function UI.ItemCell(parent, opts)
         raised = raised and true or false
         if self._raised == raised then return false end
         self._raised = raised
-        if self._lowInk and self.text then ctl.paintLowInk(self) end
+        if self._lowInk and self.text then ctl.paintLowInk(self, self._muted) end
+        if self._muted and self._boundTail ~= nil then ctl.inkTail(self) end
         return true
     end
+
+    -- A row the player set aside (`on`): the name in the low ink, lifted with its row by
+    -- rule L1, and the icon greyed; let go, the name takes its own ink again.
+    function frame:SetMuted(on)
+        on = on == true or nil
+        if self._muted == on then return false end
+        self._muted = on
+        if self.icon then UI.TintIcon(self.icon, on and "text.low" or nil) end
+        if self.text == nil then return true end
+        if on then
+            ctl.paintLowInk(self, true)
+        elseif self._nameLow then
+            ctl.paintLowInk(self)
+        else
+            ctl.inkName(self, self._nameQuality)
+        end
+        ctl.inkTail(self)
+        return true
+    end
+
+    function frame:IsMuted() return self._muted == true end
 
     -- The exact item a SetItem row is (a gear variant's own link), answered by ItemLink in
     -- place of the item id's until the next SetItem or BindItem; nil for the id's.

@@ -750,14 +750,26 @@ function BagSpace.onKeptChange(fn)
     if callable(fn) then P.keptListeners[#P.keptListeners + 1] = fn end
 end
 
---- The items the player keeps off the list, by id, ascending.
+--- The items the player keeps off the list, by id, ascending. Second answer: true where
+--- the list cannot be read (no settings section, or a stored value this build cannot
+--- read), which the first answers as none.
 function BBB:BagSpaceKept()
     local section = P.section()
-    local list = section and P.storedKept(section) or {}
+    local list, unreadable = nil, section == nil
+    if section ~= nil then list, unreadable = P.storedKept(section) end
+    list = list or {}
     local out = {}
     for i = 1, #list do out[i] = list[i] end
     table.sort(out)
-    return out
+    return out, unreadable == true
+end
+
+--- Whether the kept list holds its cap, so a Keep would be refused `full`.
+function BBB:BagSpaceKeptFull()
+    local section = P.section()
+    if section == nil then return false end
+    local list, unreadable = P.storedKept(section)
+    return not unreadable and #list >= P.keptCap()
 end
 
 --- Keep `itemId` off the list. Answers true, or false and `invalid`, `unreadable` or

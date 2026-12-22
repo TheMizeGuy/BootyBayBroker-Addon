@@ -150,6 +150,22 @@ local function heldDiff()
     return diff
 end
 
+-- A stack of an item the player keeps (BBB:VendorSellKept): `locally_ignored` on the wire,
+-- said in the kept row's own word.
+local function keptDiff()
+    local diff = diffFor("locally_ignored")
+    diff.kept = true
+    return diff
+end
+
+-- Whether the list to sell keeps `itemId` from every sale, asked where VendorHistory.lua,
+-- which loads after this file, answers; a read that raises is a doubt, so kept.
+local function keptItem(self, itemId)
+    if not callable(self.VendorSellKept) then return false end
+    local ok, kept = pcall(self.VendorSellKept, self, itemId)
+    return not ok or kept ~= false
+end
+
 local function positive(value)
     local n = tonumber(value)
     if not n or n ~= n or n < 0 then return nil end
@@ -2532,7 +2548,7 @@ end
 local function saleRefusal(prepared, reason, diff)
     local shaped = diff or diffFor(reason)
     shaped = { reason = shaped.reason, fields = shaped.fields or {}, sale = true,
-        held = shaped.held, where = shaped.where }
+        held = shaped.held, kept = shaped.kept, where = shaped.where }
     return ActionKit.commitRefusal(prepared, reason, shaped, "sold", saleLatched)
 end
 
@@ -2683,6 +2699,9 @@ local function commit(self, prepared, batch)
     if BBB.Containers.playerHeld(live.bag, live.slot) then
         return saleRefusal(prepared, "locally_ignored", heldDiff())
     end
+    if keptItem(self, live.itemId) then
+        return saleRefusal(prepared, "locally_ignored", keptDiff())
+    end
     -- The slot the call names, taken before the verdict sees the record.
     local bag, slot, count = live.bag, live.slot, live.count
 
@@ -2790,6 +2809,8 @@ local function sellBatch(self, list)
             reason, fields = saleSlotDiff(entry, live)
             if reason == nil and BBB.Containers.playerHeld(live.bag, live.slot) then
                 reason, diff = "locally_ignored", heldDiff()
+            elseif reason == nil and keptItem(self, live.itemId) then
+                reason, diff = "locally_ignored", keptDiff()
             end
         end
         if reason ~= nil then
@@ -3132,6 +3153,9 @@ function BBB:VendorRefusalText(reason, diff, family)
     if not entry then return nil end
     if reason == "locally_ignored" and type(diff) == "table" and diff.held == true then
         return label("ITEM_LOCK_REASON", "Locked")
+    end
+    if reason == "locally_ignored" and type(diff) == "table" and diff.kept == true then
+        return label("VENDOR_DOCK_KEPT", "Kept")
     end
     if type(diff) == "table" and diff.sale == true and SALE_TEXT[reason] then
         entry = SALE_TEXT[reason]
